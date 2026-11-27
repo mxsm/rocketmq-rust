@@ -12,6 +12,7 @@ See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/re
 
 ### Fixed
 
+- **fix(model):** Write LZ4 message bodies as LZ4 frames, as Java RocketMQ does, so Java and Rust clients can read each other's LZ4 messages. Bodies written by earlier Rust versions still decode ([#13258](https://github.com/mxsm/rocketmq-rust/issues/13258)).
 - Restore Client library tests when `admin-mutation` is enabled on its own ([#13093](https://github.com/mxsm/rocketmq-rust/issues/13093)).
 - **fix(protocol):** Translate physical offsets within a static topic queue mapping so pull responses return the advancing logical offset ([#13103](https://github.com/mxsm/rocketmq-rust/issues/13103)).
 - Restore `--locked` builds of the standalone MCP Query workspace by updating its `jsonschema` lockfile entry to 0.63.1 ([#13058](https://github.com/mxsm/rocketmq-rust/issues/13058)).
