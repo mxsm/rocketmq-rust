@@ -1,11 +1,4 @@
-import {
-  Banknote,
-  ChartNoAxesCombined,
-  CircleDollarSign,
-  Gauge,
-  ShieldCheck,
-  TriangleAlert,
-} from "lucide-react";
+import { ShieldCheck, TriangleAlert } from "lucide-react";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 
@@ -110,13 +103,11 @@ export function FinOpsCenterPage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${report.ledger_entries.toLocaleString()} ledger entries`}
-              icon={<CircleDollarSign size={18} />}
               label="总成本"
               value={formatUsd(report.total_cost_micros)}
             />
             <EnterpriseMetric
               detail={`${formatCompact(totalTokens)} tokens`}
-              icon={<ChartNoAxesCombined size={18} />}
               label="模型请求"
               value={formatCompact(
                 rows.reduce((sum, row) => sum + row.request_count, 0),
@@ -124,14 +115,12 @@ export function FinOpsCenterPage() {
             />
             <EnterpriseMetric
               detail={`${minutesSaved.toLocaleString()} minutes saved`}
-              icon={<Gauge size={18} />}
               label="成功结果"
               tone="success"
               value={successfulOutcomes.toLocaleString()}
             />
             <EnterpriseMetric
               detail={`${report.entries_missing_cost} entries missing cost`}
-              icon={<Banknote size={18} />}
               label="成本覆盖"
               tone={
                 (report.cost_coverage_basis_points ?? 0) >= 9_900
@@ -147,6 +136,7 @@ export function FinOpsCenterPage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="finops"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

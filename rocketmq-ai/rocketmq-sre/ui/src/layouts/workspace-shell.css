@@ -15,28 +15,27 @@
   background: var(--sidebar-surface, var(--card));
   border-right: 1px solid var(--border);
 }
-.shell-brand { display: flex; align-items: center; gap: 14px; padding: 25px var(--shell-edge) 23px; }
+.shell-brand { display: flex; align-items: center; gap: 12px; padding: 20px var(--shell-edge); }
 .shell-brand > svg { color: var(--primary); }
-.shell-brand > span { padding-left: 15px; border-left: 1px solid var(--border); }
+.shell-brand > span { padding-left: 16px; border-left: 1px solid var(--border); }
 .shell-brand strong, .shell-brand small { display: block; font-family: var(--font-editorial, Georgia, serif); }
 .shell-brand strong { font-size: clamp(21px, 1.8vw, 28px); line-height: 1.1; letter-spacing: -.035em; }
 .shell-brand small { margin-top: 1px; font-size: 14px; letter-spacing: .035em; color: var(--muted-foreground); }
-.shell-sections { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 17px 16px; scrollbar-width: thin; }
-.shell-section { border-bottom: 1px solid var(--border); }
+.shell-sections { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 16px 16px; scrollbar-width: thin; }
+.shell-section { border-bottom: 1px solid var(--border-subtle); }
 .shell-section:last-child { border-bottom: 0; }
-.shell-section-heading { display: flex; align-items: center; min-height: 55px; gap: 2px; }
+.shell-section-heading { display: flex; align-items: center; min-height: 44px; gap: 4px; }
 .shell-section-heading > a {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 13px;
+  gap: 12px;
   align-self: stretch;
   min-width: 0;
-  padding: 7px 6px;
+  padding: 8px;
   color: inherit;
   text-decoration: none;
-  font-family: var(--font-editorial, inherit);
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
 }
 .shell-section-heading > button {
@@ -51,30 +50,30 @@
   border-radius: 4px;
   cursor: pointer;
 }
-.shell-section-heading.is-current { color: var(--primary); }
+.shell-section-heading.is-current > a > svg { color: var(--primary); }
 .shell-section-heading > a:hover, .shell-section-heading > button:hover { color: var(--primary); }
 .shell-subnav:not([hidden]) {
   display: grid;
   gap: 2px;
-  margin: 0 0 18px 15px;
-  padding-left: 11px;
+  margin: 0 0 12px 16px;
+  padding-left: 12px;
   border-left: 1px solid var(--border);
 }
 .shell-subnav-link {
   position: relative;
   display: block;
   padding: 8px 12px;
-  border-radius: 5px;
+  border-radius: 4px;
   color: var(--muted-foreground);
   font-size: 14px;
   text-decoration: none;
 }
 .shell-subnav-link:hover { background: var(--accent); color: var(--foreground); }
-.shell-subnav-link.is-active { color: var(--foreground); background: var(--sidebar-active, var(--accent)); font-weight: 650; }
+.shell-subnav-link.is-active { color: var(--foreground); background: var(--sidebar-active, var(--accent)); font-weight: 600; }
 .shell-subnav-link.is-active::before {
   content: "";
   position: absolute;
-  inset: 9px auto 9px -13px;
+  inset: 8px auto 8px -14px;
   width: 3px;
   background: var(--ring);
   border-radius: 4px;
@@ -87,15 +86,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 66px;
+  min-height: 56px;
   padding: 8px var(--shell-edge);
   background: var(--background);
   border-bottom: 1px solid var(--border-subtle);
 }
-.shell-today { display: inline-flex; gap: 8px; color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
-.shell-today time { color: var(--foreground); font-family: var(--font-editorial, inherit); font-size: 14px; }
 .shell-scope, .shell-cluster, .shell-boundary, .shell-disclosure > summary { display: flex; align-items: center; }
-.shell-scope { flex-wrap: wrap; min-width: 0; gap: 8px 13px; }
+.shell-scope { width: 100%; flex-wrap: wrap; min-width: 0; gap: 8px 12px; }
 .shell-cluster { min-width: 0; gap: 8px; font-size: 13px; }
 .shell-scope select, .shell-scope input, .shell-preferences select {
   min-width: 0;
@@ -109,7 +106,7 @@
 }
 .shell-cluster select { max-width: min(22vw, 240px); }
 .shell-demo { padding: 3px 7px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; color: var(--muted-foreground); }
-.shell-boundary { gap: 6px; padding-left: 12px; border-left: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+.shell-boundary { gap: 8px; margin-inline-start: auto; color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
 .shell-disclosure { position: relative; }
 .shell-disclosure > summary {
   min-height: 32px;
@@ -121,8 +118,11 @@
 }
 .shell-disclosure > summary::-webkit-details-marker { display: none; }
 .shell-disclosure > summary:hover { background: var(--accent); }
-.shell-filters > summary { padding: 4px 8px; border: 1px solid var(--border); font-size: 12px; }
-.shell-filters > summary > span { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell-filters { min-width: 0; max-width: 100%; }
+.shell-filters > summary { flex-wrap: wrap; gap: 8px; padding: 4px 8px; border: 1px solid var(--border); font-size: 12px; }
+.shell-window-label, .shell-timezone { color: var(--muted-foreground); }
+.shell-range { font-variant-numeric: tabular-nums; }
+.shell-resource-key { max-width: 18ch; padding-left: 8px; border-left: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shell-disclosure-body {
   position: absolute;
   z-index: 30;
@@ -153,7 +153,6 @@
 .shell-sidebar :focus-visible, .shell-toolbar :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 @media (max-width: 1060px) {
-  .shell-today { display: none; }
   .shell-filters { position: static; }
   .shell-filters .shell-disclosure-body { left: var(--shell-edge); top: calc(100% - 4px); }
 }

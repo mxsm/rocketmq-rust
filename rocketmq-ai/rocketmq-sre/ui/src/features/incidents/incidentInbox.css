@@ -24,9 +24,10 @@
 
 .incident-inbox-heading h1 {
   font-size: var(--page-title-size);
+  font-weight: 600;
   line-height: 1.1;
   margin: 0;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.025em;
 }
 
 .incident-inbox-heading-date {
@@ -197,13 +198,6 @@
   margin-right: 0.65rem;
   border-right: 1px solid var(--inbox-rule);
 }
-.incident-inbox-severity::before {
-  content: "";
-  width: 0.6em;
-  height: 0.6em;
-  border-radius: 2px;
-  background: currentColor;
-}
 .incident-inbox-flags,
 .incident-inbox-counts,
 .incident-inbox-resources {
@@ -267,22 +261,18 @@
 }
 .incident-inbox-detail {
   display: inline-flex;
-  width: min(100%, 13rem);
-  min-height: 42px;
+  min-height: 40px;
   align-items: center;
-  justify-content: center;
-  gap: 0.9rem;
-  text-decoration: none;
-  border-radius: var(--radius);
-  padding: 0.55rem 0.9rem;
-  margin-top: 0.35rem;
-  font-weight: 650;
-  color: var(--action-ink, var(--primary-foreground));
-  background: var(--action-fill, var(--primary));
+  gap: 8px;
+  border-radius: 4px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  margin-top: 4px;
+  font-weight: 500;
+  color: var(--primary);
 }
 .incident-inbox-detail:hover {
-  background: var(--action-hover, var(--action-fill));
-  text-decoration: underline;
+  color: var(--foreground);
 }
 .incident-inbox-detail:focus-visible {
   outline: 2px solid var(--ring);

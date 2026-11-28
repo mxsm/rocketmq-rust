@@ -36,6 +36,11 @@ it("opens the calendar in the change sidebar and carries the workspace window in
   );
 
   await screen.findByRole("heading", { name: "Calendar" });
+  const scope = within(screen.getByRole("region", { name: "全局范围" }));
+  expect(scope.getByLabelText(/全局范围.*08:00.*Asia\/Shanghai/)).toBeVisible();
+  await user.click(screen.getByLabelText("账号与偏好"));
+  await user.selectOptions(screen.getByRole("combobox", { name: "时区" }), "UTC");
+  expect(scope.getByLabelText(/全局范围.*00:00.*UTC/)).toBeVisible();
   const nav = within(screen.getByRole("navigation", { name: "主导航" }));
   expect(nav.getByRole("link", { name: "变更" })).toHaveAttribute("aria-current", "location");
   expect(nav.getByRole("link", { name: "变更日历" })).toHaveAttribute("aria-current", "page");

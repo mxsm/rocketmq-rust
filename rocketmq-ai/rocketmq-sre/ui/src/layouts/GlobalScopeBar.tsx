@@ -13,7 +13,16 @@ export function GlobalScopeBar() {
   const scope = useWorkspaceScope();
   const { clusters, api, demoMode } = useSreData();
   const m = useWorkspaceMessages();
-  const english = useOperatorPreferences().locale === "en-US";
+  const { locale, timeZone } = useOperatorPreferences();
+  const english = locale === "en-US";
+  const windowLabel = scope.invalid ? "" : new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short",
+    hourCycle: "h23",
+    timeZone,
+  }).formatRange(new Date(scope.window.start), new Date(scope.window.end));
+  const scopeLabel = [m.globalScope, scope.resourceKey, windowLabel, windowLabel && timeZone]
+    .filter(Boolean).join(" · ");
   const [start, setStart] = useState(scope.window.start.slice(0, 16));
   const [end, setEnd] = useState(scope.window.end.slice(0, 16));
   const [error, setError] = useState(false);
@@ -78,11 +87,18 @@ export function GlobalScopeBar() {
       )}
       <ShellDisclosure
         className="shell-filters"
-        label={m.globalScope}
+        label={scopeLabel}
         summary={
           <>
-            <Clock3 aria-hidden="true" size={15} />
-            <span>{scope.resourceKey ?? (english ? "Resource & time" : "资源与时间")}</span>
+            <Clock3 aria-hidden="true" size={16} />
+            <span className="shell-window-label">{m.timeWindow}</span>
+            {windowLabel && (
+              <span className="shell-range" title={`${scope.window.start} – ${scope.window.end}`}>
+                {windowLabel}
+              </span>
+            )}
+            {windowLabel && <span className="shell-timezone">{timeZone}</span>}
+            {scope.resourceKey && <span className="shell-resource-key">{scope.resourceKey}</span>}
             <ChevronDown aria-hidden="true" size={14} />
           </>
         }
@@ -161,6 +177,7 @@ export function GlobalScopeBar() {
             </Button>
           </form>
           <div className="shell-scope-hint">
+            <span>{m.today} · {new Intl.DateTimeFormat(locale, { dateStyle: "long", timeZone }).format(new Date())}</span>
             <span>{m.scopeHint}</span>
             {demoMode && <span>{m.demoHint}</span>}
           </div>

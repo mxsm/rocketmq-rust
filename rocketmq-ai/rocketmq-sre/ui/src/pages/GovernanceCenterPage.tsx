@@ -1,12 +1,4 @@
-import {
-  BadgeCheck,
-  FileKey2,
-  GitCompareArrows,
-  KeyRound,
-  Network,
-  ShieldCheck,
-  ShieldX,
-} from "lucide-react";
+import { BadgeCheck, Network } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { loadGovernanceVersions } from "@/api/enterprise";
@@ -143,33 +135,23 @@ export function GovernanceCenterPage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${artifacts.length} visible in current filter`}
-              icon={<FileKey2 size={18} />}
               label="治理对象"
               value={snapshot.governanceArtifacts.items.length}
             />
             <EnterpriseMetric
               detail="Active versions without signature"
-              icon={<KeyRound size={18} />}
               label="Unsigned"
               tone={compliance.unsigned_active > 0 ? "critical" : "success"}
               value={compliance.unsigned_active}
             />
             <EnterpriseMetric
               detail={`${compliance.overdue_review} overdue review`}
-              icon={<GitCompareArrows size={18} />}
               label="Quarantined"
               tone={compliance.quarantined > 0 ? "warning" : "success"}
               value={compliance.quarantined}
             />
             <EnterpriseMetric
               detail={formatObserved(compliance.observed_at)}
-              icon={
-                compliance.compliant ? (
-                  <ShieldCheck size={18} />
-                ) : (
-                  <ShieldX size={18} />
-                )
-              }
               label="Compliance"
               tone={compliance.compliant ? "success" : "warning"}
               value={compliance.compliant ? "PASS" : "ATTENTION"}
@@ -177,6 +159,7 @@ export function GovernanceCenterPage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="governance"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

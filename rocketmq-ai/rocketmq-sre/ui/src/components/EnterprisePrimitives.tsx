@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useFleetMessages } from "@/i18n/fleetMessages";
 import type { EnterpriseFilters } from "@/hooks/useEnterpriseData";
 
 import { Badge } from "./ui/badge";
@@ -28,6 +29,7 @@ export function EnterpriseScopeBar({
   filters,
   regions,
   owners,
+  searchContext,
   showHealth = true,
   onFilter,
   onReset,
@@ -36,26 +38,29 @@ export function EnterpriseScopeBar({
   filters: EnterpriseFilters;
   regions: Array<{ id: string; label: string }>;
   owners: string[];
+  searchContext: keyof ReturnType<typeof useFleetMessages>["search"];
   showHealth?: boolean;
   onFilter: (key: keyof EnterpriseFilters, value: string | number) => void;
   onReset: () => void;
   onExport: () => void;
 }) {
+  const m = useFleetMessages();
+  const searchLabel = m.search[searchContext];
   return (
-    <section className="enterprise-scope-bar" aria-label="Fleet 查询条件">
+    <section className="enterprise-scope-bar" aria-label={m.filters}>
       <label className="enterprise-search">
         <Search aria-hidden="true" size={14} />
-        <span className="sr-only">搜索</span>
+        <span className="sr-only">{searchLabel}</span>
         <input
-          aria-label="搜索集群、组件或 owner"
+          aria-label={searchLabel}
           onChange={(event) => onFilter("search", event.target.value)}
-          placeholder="搜索 cluster / component / owner"
+          placeholder={searchLabel}
           spellCheck={false}
           value={filters.search}
         />
       </label>
       <FilterSelect
-        label="区域"
+        label={m.region}
         onChange={(value) => onFilter("region", fromSelectValue(value))}
         options={regions.map((region) => ({
           value: region.id,
@@ -64,32 +69,32 @@ export function EnterpriseScopeBar({
         value={toSelectValue(filters.region)}
       />
       <FilterSelect
-        label="环境"
+        label={m.environment}
         onChange={(value) =>
           onFilter("environment", fromSelectValue(value))
         }
         options={[
-          { value: "production", label: "Production" },
-          { value: "staging", label: "Staging" },
-          { value: "test", label: "Test" },
+          { value: "production", label: m.production },
+          { value: "staging", label: m.staging },
+          { value: "test", label: m.test },
         ]}
         value={toSelectValue(filters.environment)}
       />
       <FilterSelect
-        label="Owner"
+        label={m.owner}
         onChange={(value) => onFilter("owner", fromSelectValue(value))}
         options={owners.map((owner) => ({ value: owner, label: owner }))}
         value={toSelectValue(filters.owner)}
       />
       {showHealth && (
         <FilterSelect
-          label="健康"
+          label={m.health}
           onChange={(value) => onFilter("health", fromSelectValue(value))}
           options={[
-            { value: "healthy", label: "Healthy" },
-            { value: "degraded", label: "Degraded" },
-            { value: "critical", label: "Critical" },
-            { value: "disconnected", label: "Disconnected" },
+            { value: "healthy", label: m.healthy },
+            { value: "degraded", label: m.degraded },
+            { value: "critical", label: m.critical },
+            { value: "disconnected", label: m.disconnected },
           ]}
           value={toSelectValue(filters.health)}
         />
@@ -97,11 +102,11 @@ export function EnterpriseScopeBar({
       <span className="enterprise-toolbar-spacer" />
       <Button onClick={onReset} size="sm" type="button" variant="ghost">
         <FilterX size={14} />
-        重置
+        {m.reset}
       </Button>
       <Button onClick={onExport} size="sm" type="button" variant="outline">
         <Download size={14} />
-        导出 CSV
+        {m.export}
       </Button>
     </section>
   );
@@ -111,23 +116,18 @@ export function EnterpriseMetric({
   label,
   value,
   detail,
-  icon,
   tone = "neutral",
 }: {
   label: string;
   value: ReactNode;
   detail: string;
-  icon: ReactNode;
   tone?: "neutral" | "success" | "warning" | "critical";
 }) {
   return (
     <article className={`enterprise-metric tone-${tone}`}>
-      <span className="enterprise-metric-icon">{icon}</span>
-      <div>
-        <span>{label}</span>
-        <strong>{value}</strong>
-        <small>{detail}</small>
-      </div>
+      <span>{label}</span>
+      <strong>{value}</strong>
+      <small>{detail}</small>
     </article>
   );
 }
@@ -168,12 +168,13 @@ export function EnterprisePageFooter({
   total: number;
   onPage: (page: number) => void;
 }) {
+  const m = useFleetMessages();
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(page, totalPages);
   return (
     <footer className="enterprise-pagination">
       <span>
-        第 {safePage} / {totalPages} 页 · {total} 条
+        {m.page(safePage, totalPages, total)}
       </span>
       <div>
         <Button
@@ -183,7 +184,7 @@ export function EnterprisePageFooter({
           type="button"
           variant="outline"
         >
-          上一页
+          {m.previous}
         </Button>
         <Button
           disabled={safePage >= totalPages}
@@ -192,7 +193,7 @@ export function EnterprisePageFooter({
           type="button"
           variant="outline"
         >
-          下一页
+          {m.next}
         </Button>
       </div>
     </footer>
@@ -204,11 +205,12 @@ export function EnterpriseBoundary({
 }: {
   children: ReactNode;
 }) {
+  const m = useFleetMessages();
   return (
     <aside className="enterprise-boundary">
       <ShieldAlert aria-hidden="true" size={17} />
       <div>
-        <strong>类型化控制边界</strong>
+        <strong>{m.permissions}</strong>
         <span>{children}</span>
       </div>
     </aside>
@@ -226,13 +228,14 @@ function FilterSelect({
   options: Array<{ value: string; label: string }>;
   onChange: (value: string) => void;
 }) {
+  const m = useFleetMessages();
   return (
     <Select onValueChange={onChange} value={value}>
       <SelectTrigger aria-label={label} className="enterprise-filter-select">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={ALL}>{label} · 全部</SelectItem>
+        <SelectItem value={ALL}>{label} · {m.all}</SelectItem>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
