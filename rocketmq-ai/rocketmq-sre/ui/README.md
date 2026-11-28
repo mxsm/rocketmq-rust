@@ -4,6 +4,8 @@
 数据只在 Vite development 模式或显式开发配置下可用。UI 不调用 RocketMQ
 Dashboard mutation API。
 
+浏览器助手可读取的路由、数据来源、字段和人工操作边界见[原生 WebMCP 页面读取契约](webmcp-tools.md)。
+
 ## 工作区与调查
 
 主导航分为值班台、调查、变更、可靠性、知识、设置六区。当前区的二级导航
