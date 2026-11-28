@@ -15,6 +15,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { WorkspaceScopeProvider, useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useSreData } from "@/data/SreDataContext";
 import { useWorkspaceMessages } from "@/i18n/workspaceMessages";
+import { PageToolBoundary } from "@/webmcp/usePageTool";
 import {
   type OperatorLocale,
   type OperatorTimeZone,
@@ -128,7 +129,9 @@ function WorkspaceShell() {
               </div>
             </div>
           ) : (
-            <Outlet key={`${scope.scopeKey}:${location.pathname}`} />
+            <PageToolBoundary>
+              <Outlet key={`${scope.scopeKey}:${location.pathname}`} />
+            </PageToolBoundary>
           )}
         </main>
       </div>
