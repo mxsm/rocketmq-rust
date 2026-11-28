@@ -11,6 +11,7 @@ import {
 } from "@/data/phase1Demo";
 import { IncidentsPage } from "@/pages/WorkflowPages";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
+import { PageToolBoundary } from "@/webmcp/usePageTool";
 
 interface RegisteredTool {
   name: string;
@@ -38,12 +39,14 @@ vi.mock("@/auth/AuthContext", () => ({
     status: "authenticated",
     session: {
       tenantId: DEMO_TENANT_ID,
+      subject: "operator-a",
+      roles: ["diagnose"],
       clusterIds: allowed ? [DEMO_CLUSTER_ID] : [],
     },
   }),
 }));
 vi.mock("@/context/WorkspaceScopeContext", () => ({
-  useWorkspaceScope: () => ({ scopeKey: identity, invalid: false }),
+  useWorkspaceScope: () => ({ scopeKey: identity, clusterId: DEMO_CLUSTER_ID, invalid: false }),
 }));
 vi.mock("@/hooks/useClusterScope", () => ({
   useClusterScope: () => ({
@@ -61,13 +64,13 @@ vi.mock("@/hooks/useClusterScope", () => ({
 vi.mock("@/hooks/useWorkflowProgress", () => ({
   useWorkflowProgress: () => ({ transport: "sse" }),
 }));
-vi.mock("@/data/SreDataContext", () => ({ useSreData: () => ({ api }) }));
+vi.mock("@/data/SreDataContext", () => ({ useSreData: () => ({ api, demoMode: true }) }));
 
 function page() {
   return (
     <MemoryRouter>
       <OperatorPreferencesProvider>
-        <IncidentsPage />
+        <PageToolBoundary><IncidentsPage /></PageToolBoundary>
       </OperatorPreferencesProvider>
     </MemoryRouter>
   );
@@ -209,5 +212,37 @@ describe("incident queue", () => {
     );
     expect(registerTool).not.toHaveBeenCalled();
     expect(listIncidents).not.toHaveBeenCalled();
+  });
+
+  it("returns the visible queue in order and flags the 25-row cutoff independently of partial data", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
+    const records = structuredClone(phase1Incidents);
+    records.partial = false;
+    records.items = Array.from({ length: 26 }, (_, i) => {
+      const view = structuredClone(records.items[i % 2]);
+      view.incident.id = "incident-" + i;
+      return view;
+    });
+    listIncidents.mockResolvedValue(records);
+    render(page());
+    await screen.findAllByRole("listitem");
+    const links = screen.getAllByRole("link", { name: /View incident/ });
+    const tool = registerTool.mock.calls.at(-1)![0];
+    expect(tool.name).toBe("list_incident_queue");
+    const result = await tool.execute({}, { signal: new AbortController().signal });
+    expect(result).toEqual({
+      observed_at: records.observed_at,
+      partial: false,
+      has_more: true,
+      incidents: links.slice(0, 25).map((link) => ({
+        id: link.getAttribute("href")!.split("/").at(-1),
+        status: expect.any(String),
+        severity: expect.any(String),
+        updated_at: expect.any(String),
+        partial: expect.any(Boolean),
+        stale: expect.any(Boolean),
+      })),
+    });
   });
 });
