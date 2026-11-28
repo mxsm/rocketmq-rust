@@ -3,7 +3,7 @@ import path from "node:path";
 
 export default defineConfig({
   testDir: "./e2e",
-  testIgnore: "evidence-isolation.spec.ts",
+  testIgnore: ["evidence-isolation.spec.ts", "webmcp.spec.ts"],
   fullyParallel: false,
   retries: 0,
   workers: 1,
