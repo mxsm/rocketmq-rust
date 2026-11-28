@@ -467,12 +467,12 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
     /// # use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
     /// # async fn example(client: &TransportClient) -> Result<(), rocketmq_transport::api::TransportError> {
     /// let request = RemotingCommand::create_request_command(/* ... */);
-    /// let outcome = client.invoke_request(
+    /// let request_result = client.invoke_request(
     ///     Some(&"127.0.0.1:10911".into()),
     ///     request,
     ///     3000 // 3 second timeout
     /// ).await?;
-    /// match outcome {
+    /// match request_result {
     ///     OutboundRequestResult::Response(response) => {
     ///         let _ = response.code();
     ///     }
