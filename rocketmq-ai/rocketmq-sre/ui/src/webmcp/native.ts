@@ -1,3 +1,5 @@
+import { ApiError } from "@/api/client";
+import type { ToolOutcome } from "./activity";
 import type { PageToolDefinition } from "./contracts";
 
 export interface NativePageTool {
@@ -30,11 +32,18 @@ function requireEmptyObject(input: unknown) {
   }
 }
 
+function isScopeDenial(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403 ||
+    ["unauthorized_scope", "cluster_not_allowed", "scope_denied", "scope_mismatch"].includes(error.code));
+}
+
 export async function registerPageTool(
   context: NativeModelContext,
   definition: PageToolDefinition,
   registration: AbortSignal,
   expiresAt: number | undefined,
+  permitted: () => boolean,
+  report: (outcome: ToolOutcome, elapsedMs: number) => void,
 ) {
   const { name, description, read, unavailableMessage, untrustedContentHint } = definition;
   await context.registerTool({
@@ -43,17 +52,25 @@ export async function registerPageTool(
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: untrustedContentHint ? { readOnlyHint: true, untrustedContentHint: true } : { readOnlyHint: true },
     async execute(input, { signal }) {
-      requireEmptyObject(input);
+      const start = performance.now();
+      try {
+        requireEmptyObject(input);
+      } catch (error) {
+        report("invalid_input", performance.now() - start);
+        throw error;
+      }
       const active = AbortSignal.any([registration, signal]);
+      const expired = () => expiresAt !== undefined && Date.now() >= expiresAt * 1000;
       function checkAccess() {
-        active.throwIfAborted();
-        if (expiresAt !== undefined && Date.now() >= expiresAt * 1000) {
+        if (active.aborted) throw new DOMException("The page tool call was cancelled.", "AbortError");
+        if (!permitted()) throw new DOMException("The page tool is disabled.", "AbortError");
+        if (expired()) {
           throw new Error("The page session has expired.");
         }
       }
-      checkAccess();
       let onAbort: (() => void) | undefined;
       try {
+        checkAccess();
         const result = await new Promise<object>((resolve, reject) => {
           // A transport may ignore abort or never settle. Release this call immediately.
           onAbort = () => reject(active.reason);
@@ -61,10 +78,17 @@ export async function registerPageTool(
           Promise.resolve(read(active)).then(resolve, reject);
         });
         checkAccess();
+        report("succeeded", performance.now() - start);
         return result;
-      } catch {
+      } catch (error) {
+        const denied = expired() || isScopeDenial(error);
+        const outcome = active.aborted || !permitted() ? "cancelled" : denied ? "denied" : "unavailable";
+        report(outcome, performance.now() - start);
         checkAccess();
-        throw new Error(unavailableMessage ?? "The scoped page summary is unavailable.");
+        const message = denied ? "Access to the current page scope is denied." :
+          unavailableMessage ?? "The scoped page summary is unavailable.";
+        // eslint-disable-next-line preserve-caught-error -- A browser caller must not receive the upstream response via Error.cause.
+        throw new Error(message);
       } finally {
         if (onAbort) active.removeEventListener("abort", onAbort);
       }

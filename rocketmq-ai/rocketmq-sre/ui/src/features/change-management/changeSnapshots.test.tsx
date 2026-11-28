@@ -24,7 +24,7 @@ import { RunbooksPage } from "@/pages/RunbookPages";
 import { AuditPageView, ChangeCenterPage, PlanPage, QuarantinePageView } from "@/pages/SupervisedExecutionPages";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
 import type { NativePageTool } from "@/webmcp/native";
-import { PageToolBoundary } from "@/webmcp/usePageTool";
+import { PilotPageToolBoundary as PageToolBoundary } from "@/test/PilotPageToolBoundary";
 
 const principal = { subject: "reader", tenantId: tenant, roles: ["operator"], clusterIds: [cluster], token: "fixture" };
 const scheduleId = "33000000-0000-4000-8000-000000000001";

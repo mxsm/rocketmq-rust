@@ -11,7 +11,7 @@ import {
 } from "@/data/phase1Demo";
 import { IncidentsPage } from "@/pages/WorkflowPages";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
-import { PageToolBoundary } from "@/webmcp/usePageTool";
+import { PilotPageToolBoundary as PageToolBoundary } from "@/test/PilotPageToolBoundary";
 
 interface RegisteredTool {
   name: string;
