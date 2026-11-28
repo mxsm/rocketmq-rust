@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 
@@ -25,6 +26,7 @@ import {
   safeEvidenceJson,
   type EvidenceAccess,
   type EvidenceFreshnessPolicy,
+  type EvidenceMetadata,
 } from "./evidencePresentation";
 import {
   evidenceErrorKind,
@@ -41,6 +43,7 @@ interface EvidenceDrawerProps {
   onClose: () => void;
   access?: EvidenceAccess;
   freshnessPolicy?: EvidenceFreshnessPolicy;
+  renderMetadata?: (metadata: EvidenceMetadata) => ReactNode;
 }
 
 /** A new scope or revision never reuses an earlier drawer's metadata or content. */
@@ -61,6 +64,7 @@ function EvidenceDrawerSession({
   onClose,
   access = SELECTED_RESOURCE,
   freshnessPolicy,
+  renderMetadata,
 }: EvidenceDrawerProps) {
   const m = useEvidenceMessages();
   const scope = useWorkspaceScope();
@@ -236,6 +240,7 @@ function EvidenceDrawerSession({
           )}
           {evidence && (
             <>
+              {!metadata.loading && renderMetadata?.(evidence)}
               <div className="investigation-badges">
                 <Badge
                   variant={

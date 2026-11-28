@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+
 import type { DiagnosisRevision } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
@@ -75,7 +77,14 @@ export function DiagnosisRevisionList({
               <div>
                 <span>Evidence 引用</span>
                 <p>
-                  {revision.evidence_ids.join(" · ") || "没有可引用证据"}
+                  {revision.evidence_ids.length ? revision.evidence_ids.map((id, index) => (
+                    <span key={id}>
+                      {index > 0 && " · "}
+                      <Link to={{ pathname: "/evidence", search: new URLSearchParams({ evidence_id: id }).toString() }}>
+                        {id}
+                      </Link>
+                    </span>
+                  )) : "没有可引用证据"}
                 </p>
               </div>
               <div>

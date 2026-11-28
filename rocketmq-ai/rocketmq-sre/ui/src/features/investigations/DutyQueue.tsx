@@ -2,6 +2,7 @@ import { ArrowRight } from "lucide-react";
 import { useCallback } from "react";
 import { Link } from "react-router-dom";
 
+import { ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthContext";
 import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,7 @@ import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 
 import { investigationInScope, investigationStatusLabels } from "./investigationPresentation";
 
@@ -29,6 +31,10 @@ export function DutyQueue() {
         api.listIncidents(scope.clusterId, signal),
       ]);
       return {
+        denied: [investigations, incidents].some(
+          (result) => result.status === "rejected" && result.reason instanceof ApiError &&
+            (result.reason.status === 401 || result.reason.status === 403),
+        ),
         investigations:
           investigations.status === "fulfilled"
             ? investigations.value
@@ -62,6 +68,8 @@ export function DutyQueue() {
     ) ?? [];
   const rows = [
     ...investigations.map(({ investigation }) => ({
+      id: investigation.id,
+      type: "investigation",
       kind: m.queueInvestigation,
       title: investigation.title,
       status: investigation.status,
@@ -70,6 +78,8 @@ export function DutyQueue() {
       to: `/investigations/${investigation.id}`,
     })),
     ...incidents.map(({ incident }) => ({
+      id: incident.id,
+      type: "incident",
       kind: m.queueIncident,
       title: incident.title,
       status: incident.status,
@@ -88,6 +98,26 @@ export function DutyQueue() {
   const unavailable = investigationsMissing || incidentsMissing;
   const partial = [resource.data?.investigations, resource.data?.incidents]
     .some((page) => page?.partial || page?.next_cursor);
+  const visibleRows = rows.slice(0, 8);
+  const pendingEvidence = resource.data && !unavailable
+    ? rows.filter((row) => row.status === "needs_evidence").length : null;
+  const observations = [resource.data?.investigations?.observed_at, resource.data?.incidents?.observed_at]
+    .filter((value): value is string => !!value && Number.isFinite(Date.parse(value)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a));
+  usePageSnapshot("get_duty_overview",
+    "Read visible follow-up counts and up to eight prioritized duty items for this workspace and time window.",
+    scope.scopeKey,
+    !resource.loading && !resource.error && !resource.data?.denied &&
+      (resource.data?.investigations || resource.data?.incidents) ? {
+        investigation_count: investigationsMissing ? null : investigations.length,
+        incident_count: incidentsMissing ? null : incidents.length,
+        pending_evidence_count: pendingEvidence,
+        observed_at: observations[0] ?? null,
+        partial: partial || !!unavailable,
+        has_more: rows.length > visibleRows.length || !!(resource.data.investigations?.next_cursor || resource.data.incidents?.next_cursor),
+        items: visibleRows.map(({ id, type, status, updatedAt }) => ({ id, type, status, updated_at: updatedAt })),
+      } : undefined,
+  );
 
   return (
     <DataSurface
@@ -113,9 +143,7 @@ export function DutyQueue() {
         <span>
           {m.pendingEvidence}{" "}
           <strong>
-            {!resource.data || unavailable
-              ? "—"
-              : rows.filter((row) => row.status === "needs_evidence").length}
+            {pendingEvidence ?? "—"}
           </strong>
         </span>
         <Link className="table-link" to="/changes">
@@ -150,7 +178,7 @@ export function DutyQueue() {
             </tr>
           </thead>
           <tbody>
-            {rows.slice(0, 8).map((row) => (
+            {visibleRows.map((row) => (
               <tr key={row.to}>
                 <td>{row.kind}</td>
                 <td>
