@@ -1,3 +1,4 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
 import {
   AlertTriangle,
   ArrowRight,
@@ -66,6 +67,8 @@ export function ChangeSchedulesPage() {
   const [error, setError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
 
+  const { acceptPage, loaded } = useChangeListBinding(clusterId, status, refresh);
+
   useEffect(() => {
     if (!clusterId && clusters[0]) {
       setClusterId(clusters[0].id);
@@ -89,6 +92,8 @@ export function ChangeSchedulesPage() {
       api.listRunbooks(clusterId, 256, controller.signal),
     ])
       .then(([schedulePage, runbookPage]) => {
+        if (controller.signal.aborted) return;
+        acceptPage(schedulePage);
         setSchedules(schedulePage.items);
         setRunbooks(runbookPage.items);
       })
@@ -107,9 +112,15 @@ export function ChangeSchedulesPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId, refresh, status]);
+  }, [acceptPage, api, clusterId, refresh, status]);
 
   const canCreate = auth.session?.roles.includes("operator") ?? false;
+
+  const visibleSchedules = schedules.filter(item => item.cluster_id === clusterId && item.tenant_id === auth.session?.tenantId && (status === "all" || item.status === status));
+  const queue = loaded && !error && !loading ? {
+    key: loaded.key, partial: loaded.partial || visibleSchedules.length !== schedules.length,
+    schedules: visibleSchedules.map(({ id, status, scheduled_start, scheduled_end }) => ({ id, status, scheduled_start, scheduled_end })),
+  } : undefined;
 
   return (
     <div className="page change-page">
@@ -186,6 +197,7 @@ export function ChangeSchedulesPage() {
         </section>
 
         <ScheduleComposer
+          queue={queue}
           canCreate={canCreate}
           clusterId={clusterId}
           demoMode={demoMode}

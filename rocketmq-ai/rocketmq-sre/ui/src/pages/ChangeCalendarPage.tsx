@@ -1,3 +1,5 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   AlertTriangle,
   CalendarClock,
@@ -60,6 +62,8 @@ export function ChangeCalendarPage() {
   const [error, setError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
 
+  const { acceptPage, loaded } = useChangeListBinding(clusterId, from, to, refresh);
+
   useEffect(() => {
     if (!clusterId && clusters[0]) {
       setClusterId(clusters[0].id);
@@ -81,7 +85,11 @@ export function ChangeCalendarPage() {
         256,
         controller.signal,
       )
-      .then((page) => setWindows(page.items))
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        acceptPage(page);
+        setWindows(page.items);
+      })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
           setError(
@@ -97,9 +105,16 @@ export function ChangeCalendarPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId, from, refresh, to]);
+  }, [acceptPage, api, clusterId, from, refresh, to]);
 
   const canCreate = auth.session?.roles.includes("operator") ?? false;
+
+  const scopedWindows = windows.filter(item => item.cluster_id === clusterId && item.tenant_id === auth.session?.tenantId);
+  usePageSnapshot("list_visible_change_windows", "List maintenance and freeze windows for the selected calendar range.", loaded?.key,
+    loaded && !error && !loading ? {
+      partial: loaded.partial || scopedWindows.length !== windows.length,
+      windows: scopedWindows.map(({ id, kind, starts_at, ends_at }) => ({ id, kind, starts_at, ends_at })),
+    } : undefined);
 
   return (
     <div className="page change-page">

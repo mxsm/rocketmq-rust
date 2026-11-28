@@ -1,3 +1,5 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   AlertTriangle,
   ArrowRight,
@@ -112,6 +114,8 @@ export function ReleaseEscortPage() {
   const [error, setError] = useState<string>();
   const [reloadKey, setReloadKey] = useState(0);
 
+  const { acceptPage, loaded } = useChangeListBinding(clusterId, status, reloadKey);
+
   useEffect(() => {
     if (!clusterId && clusters[0]) {
       setClusterId(clusters[0].id);
@@ -132,7 +136,11 @@ export function ReleaseEscortPage() {
         200,
         controller.signal,
       )
-      .then((page) => setReleases(page.items))
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        acceptPage(page);
+        setReleases(page.items);
+      })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
           setError(
@@ -148,7 +156,14 @@ export function ReleaseEscortPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId, reloadKey, status]);
+  }, [acceptPage, api, clusterId, reloadKey, status]);
+
+  const visibleReleases = releases.filter(item => item.tenant_id === auth.session?.tenantId && item.cluster_id === clusterId && (status === "all" || item.status === status));
+  usePageSnapshot("list_visible_releases", "List release IDs, phases and latest updates in the selected cluster.", loaded?.key,
+    loaded && !error && !loading ? {
+      partial: loaded.partial || visibleReleases.length !== releases.length,
+      releases: visibleReleases.map(({ id, status, updated_at }) => ({ id, status, updated_at })),
+    } : undefined);
 
   const createRelease = async (event: FormEvent) => {
     event.preventDefault();

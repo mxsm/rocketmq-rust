@@ -1,3 +1,5 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   BookOpenCheck,
   GitCompareArrows,
@@ -24,7 +26,7 @@ import {
   ChangeStatePanel,
   RunbookDiff,
 } from "@/features/change-management/ChangeWorkspace";
-import { formatChangeTimestamp } from "@/features/change-management/changePresentation";
+import { diffRunbooks, formatChangeTimestamp } from "@/features/change-management/changePresentation";
 import { createMockChangeManagementApi } from "@/data/phase3ChangeDemo";
 
 const EMPTY_RUNBOOK_VERSIONS: RunbookDefinition[] = [];
@@ -49,6 +51,8 @@ export function RunbooksPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
 
+  const { acceptPage, loaded } = useChangeListBinding(clusterId);
+
   useEffect(() => {
     if (!clusterId && clusters[0]) {
       setClusterId(clusters[0].id);
@@ -65,6 +69,8 @@ export function RunbooksPage() {
     void api
       .listRunbooks(clusterId, 256, controller.signal)
       .then((page) => {
+        if (controller.signal.aborted) return;
+        acceptPage(page);
         setRunbooks(page.items);
         const first = page.items[0];
         setSelectedId((current) =>
@@ -88,7 +94,7 @@ export function RunbooksPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId]);
+  }, [acceptPage, api, clusterId]);
 
   const families = useMemo(() => groupRunbooks(runbooks), [runbooks]);
   const versions = families.get(selectedId) ?? EMPTY_RUNBOOK_VERSIONS;
@@ -110,6 +116,17 @@ export function RunbooksPage() {
 
   const before = versions.find((item) => item.version === beforeVersion);
   const after = versions.find((item) => item.version === afterVersion);
+
+  usePageSnapshot("list_visible_runbooks", "List runbook versions and the current structural comparison in this cluster.",
+    loaded && JSON.stringify([loaded.key, selectedId, beforeVersion, afterVersion]),
+    loaded && !error && !loading ? {
+      partial: loaded.partial,
+      runbooks: runbooks.map(({ id, version, risk }) => ({ id, version, risk })),
+      comparison: before && after ? { before: before.version, after: after.version,
+        changed_rows: diffRunbooks(before, after).filter(row => row.status !== "unchanged").length,
+        steps_before: before.steps.length, steps_after: after.steps.length,
+        compensation_edges_before: before.compensation_edges.length, compensation_edges_after: after.compensation_edges.length } : null,
+    } : undefined);
 
   return (
     <div className="page change-page">

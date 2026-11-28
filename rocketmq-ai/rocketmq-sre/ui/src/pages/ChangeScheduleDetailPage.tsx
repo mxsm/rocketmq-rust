@@ -33,6 +33,9 @@ import {
 } from "@/features/change-management/ChangeWorkspace";
 import { formatChangeTimestamp } from "@/features/change-management/changePresentation";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
+import { ChangeDetailTool } from "@/features/change-management/ChangeDetailTool";
+import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { useSerialResourceRefresh } from "@/hooks/useSerialResourceRefresh";
 
 const liveStatuses = new Set<ChangeSchedule["status"]>([
   "scheduled",
@@ -54,37 +57,26 @@ export function ChangeScheduleDetailPage() {
         : undefined,
     [auth.requestContext, demoMode],
   );
-  const [schedule, setSchedule] = useState<ChangeSchedule>();
-  const [runbook, setRunbook] = useState<RunbookDefinition>();
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string>();
-  const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
 
-  const load = useCallback(async () => {
-    if (!api || !scheduleId) {
-      return;
-    }
-    try {
-      const next = await api.getSchedule(scheduleId);
-      const definition = await api.getRunbook(
-        next.cluster_id,
-        next.runbook_id,
-        next.runbook_version,
-      );
-      setSchedule(next);
-      setRunbook(definition);
-      setError(undefined);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "排程详情加载失败",
-      );
-    }
-  }, [api, scheduleId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const tenantId = auth.session?.tenantId;
+  const claims = JSON.stringify([...(auth.session?.clusterIds ?? [])].sort());
+  const read = useCallback(async (signal: AbortSignal) => {
+    if (!api || !scheduleId) throw new Error("排程详情不可用");
+    const schedule = await api.getSchedule(scheduleId, signal);
+    if (schedule.id !== scheduleId || schedule.tenant_id !== tenantId ||
+        !(JSON.parse(claims) as string[]).includes(schedule.cluster_id)) throw new Error("排程范围不匹配");
+    signal.throwIfAborted();
+    const runbook = await api.getRunbook(schedule.cluster_id, schedule.runbook_id, schedule.runbook_version, signal);
+    if (runbook.id !== schedule.runbook_id || runbook.version !== schedule.runbook_version) throw new Error("Runbook 版本不匹配");
+    return { schedule, runbook };
+  }, [api, claims, scheduleId, tenantId]);
+  const resource = useAsyncResource(read);
+  const load = useSerialResourceRefresh(resource.reload);
+  const error = resource.error ? "排程详情加载失败" : undefined;
+  const { schedule, runbook } = (!error && resource.data) || {};
 
   const scheduleStatus = schedule?.status;
 
@@ -107,8 +99,8 @@ export function ChangeScheduleDetailPage() {
     setBusy(operation);
     setMessage(undefined);
     try {
-      const next = await invoke();
-      setSchedule(next);
+      await invoke();
+      await load();
       setReason("");
       setMessage("状态已持久化并写入审计时间线。");
     } catch (cause) {
@@ -148,6 +140,13 @@ export function ChangeScheduleDetailPage() {
 
   return (
     <ObjectScopeBoundary object={schedule}>
+    {!resource.loading && !busy && (
+      <ChangeDetailTool name="get_schedule_summary" description="Read the current schedule, runbook version, completed steps and manual gate state."
+        binding={JSON.stringify([scheduleId, runbook.id, runbook.version])}
+        summary={{ id: schedule.id, status: schedule.status, runbook_version: runbook.version,
+          step_count: runbook.steps.length, completed_steps: schedule.completed_steps.length,
+          waiting_for_manual_gate: Boolean(schedule.waiting_manual_gate), updated_at: schedule.updated_at }} />
+    )}
     <div className="page change-page schedule-detail-page">
       <PageHeader
         title={runbook.name}

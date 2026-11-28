@@ -1,3 +1,5 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   ArrowUpRight,
   Cable,
@@ -104,6 +106,8 @@ export function IntegrationManagementPage() {
   const [message, setMessage] = useState<string>();
   const [reloadKey, setReloadKey] = useState(0);
 
+  const { acceptPage, loaded } = useChangeListBinding(clusterId, reloadKey);
+
   useEffect(() => {
     if (!clusterId && clusters[0]) {
       setClusterId(clusters[0].id);
@@ -134,6 +138,8 @@ export function IntegrationManagementPage() {
       ),
     ])
       .then(([descriptorItems, targetPage, deliveryPage]) => {
+        if (controller.signal.aborted) return;
+        acceptPage(deliveryPage);
         setDescriptors(descriptorItems);
         setTargets(targetPage.items);
         setDeliveries(deliveryPage.items);
@@ -158,7 +164,7 @@ export function IntegrationManagementPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId, reloadKey]);
+  }, [acceptPage, api, clusterId, reloadKey]);
 
   const selectedDescriptor = descriptors.find(
     (item) => item.id === draft.descriptorId,
@@ -227,6 +233,17 @@ export function IntegrationManagementPage() {
       );
     }
   };
+
+  const scopedDeliveries = deliveries.filter(item => item.tenant_id === auth.session?.tenantId && item.cluster_id === clusterId);
+  usePageSnapshot("get_delivery_summary", "Read recorded integration delivery statuses and attempts for the selected cluster. Recipient acknowledgement is unknown.", loaded?.key,
+    loaded && !error && !loading ? {
+      partial: loaded.partial || scopedDeliveries.length !== deliveries.length,
+      deliveries: scopedDeliveries.map(item => {
+        const channel = descriptors.find(d => d.id === item.descriptor_id && d.version === item.descriptor_version)?.integration_kind;
+        return { id: item.id, status: item.status, attempt_count: item.attempt_count,
+          channel: channel && isAdapterKind(channel) ? channel : null, recipient_acknowledged: null };
+      }),
+    } : undefined);
 
   return (
     <div className="page change-page release-page">
