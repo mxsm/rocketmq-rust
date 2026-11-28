@@ -16,6 +16,8 @@ import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 import { CapabilityVerificationDetails } from "./CapabilityVerificationDetails";
 import { scopedCapabilityProjection } from "./capabilityVerification";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+
 const LAYERS: Array<keyof CapabilityLayers> = [
   "registered",
   "handler",
@@ -26,9 +28,10 @@ const LAYERS: Array<keyof CapabilityLayers> = [
 ];
 
 export function CapabilityQualityMatrix({
-  projection: incoming,
+  projection: incoming, ready = true,
 }: {
   projection: CapabilityQualityProjection;
+  ready?: boolean;
 }) {
   const projection = scopedCapabilityProjection(incoming);
   const m = useCapabilityMessages();
@@ -46,6 +49,14 @@ export function CapabilityQualityMatrix({
     packs.find((pack) => pack.pack_id === selection?.packId) ?? packs[0];
   const selectedLayer = selection?.layer ?? "target_observed";
   const fact = selectedPack?.layers[selectedLayer];
+  const session = usePageToolSession();
+  usePageSnapshot("get_coverage_summary", "Read scoped target observation, test verification and production verification for the visible scenario.",
+    JSON.stringify([projection.cluster_id, projection.investigation_id, projection.revision_id, scenarioId, selectedPack?.pack_id, selectedLayer]),
+    ready && session?.tenantId === projection.tenant_id && !!projection.cluster_id && session.clusterIds.includes(projection.cluster_id) ? {
+      observed_at: projection.observed_at, partial: projection.partial, scenario: scenarioId, execution_eligible: false,
+      packs: packs.map(({ pack_id, layers }) => ({ pack_id, target_observed: layers.target_observed.status,
+        test_verified: layers.test_verified.status, production_verified: layers.production_verified.status })),
+    } : undefined);
 
   return (
     <div className="capability-quality-stack">

@@ -13,10 +13,13 @@ import { PageHeader } from "@/components/PageHeader";
 import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { exportCsv, useEnterpriseData } from "@/hooks/useEnterpriseData";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise, includesRecord } from "@/features/reliability/enterpriseScope";
+
 const PAGE_SIZE = 25;
 
 export function FleetCompliancePage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("compliance");
   const snapshot = resource.data;
   const owners = useMemo(
     () =>
@@ -63,6 +66,19 @@ export function FleetCompliancePage() {
     (finding) => finding.severity === "critical",
   );
 
+  const session = usePageToolSession();
+  const visibleAssets = pageAssets.filter((asset) => includesRecord(session, asset));
+  const findings = openFindings.filter((finding) => includesRecord(session, finding) &&
+    (!resource.filters.region || finding.region_id === resource.filters.region));
+  usePageSnapshot("get_compliance_summary", "Read visible authorized asset counts and recorded compliance findings in the selected region.",
+    JSON.stringify([resource.filters, currentPage]), session && canReadEnterprise(session) && !resource.loading &&
+    snapshot && snapshot.fleet.tenant.id === session.tenantId ? {
+      page: currentPage, assets_on_page: visibleAssets.length, actionable_count: findings.length,
+      critical_count: findings.filter((f) => f.severity === "critical").length,
+      findings: findings.slice(0, 12).map(({ severity, state, observed_at }) => ({ severity, state, observed_at })),
+      has_more: currentPage < pageCount || findings.length > 12 || snapshot.compliance.total > snapshot.compliance.items.length,
+      partial: visibleAssets.length !== pageAssets.length || openFindings.some((f) => !includesRecord(session, f)),
+    } : undefined);
   const download = () => {
     exportCsv(
       `rocketmq-compliance-${new Date().toISOString().slice(0, 10)}.csv`,

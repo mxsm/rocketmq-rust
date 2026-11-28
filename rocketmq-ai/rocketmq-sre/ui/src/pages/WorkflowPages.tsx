@@ -70,6 +70,7 @@ import {
   incidentOwnerOptions,
   incidentStatusLabels,
 } from "@/features/incidents/incidentPresentation";
+import { InspectionDetailSnapshot, InspectionListSnapshot } from "@/features/reliability/ReliabilitySnapshot";
 import { SupervisedDiagnosisPanel } from "@/features/incidents/SupervisedDiagnosisPanel";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
@@ -1483,6 +1484,7 @@ export function InspectionsPage() {
         }
       />
       <ReadOnlyBoundary compact />
+      <InspectionListSnapshot clusterId={scope.clusterId} page={resource.loading || resource.error ? undefined : resource.data} />
       <div className="inspection-toolbar">
         <label>
           <span>检查模板</span>
@@ -1693,6 +1695,7 @@ export function InspectionDetailPage() {
 
   return (
     <ObjectScopeBoundary object={resource.data?.run}>
+    <InspectionDetailSnapshot inspectionId={inspectionId} view={resource.loading || resource.error ? undefined : resource.data} reportAvailable={!!report} />
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/inspections">

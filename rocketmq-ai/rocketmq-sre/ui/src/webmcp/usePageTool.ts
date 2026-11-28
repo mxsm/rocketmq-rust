@@ -10,12 +10,18 @@ import {
 import { useLocation } from "react-router-dom";
 
 import { useAuth } from "@/auth/AuthContext";
+import type { AuthSession } from "@/auth/AuthContext";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useSreData } from "@/data/SreDataContext";
 import { boundedSnapshot, type PageToolDefinition } from "./contracts";
 import { nativeModelContext, registerPageTool } from "./native";
 
-const PageToolContext = createContext<{ key: string; expiresAt?: number } | undefined>(undefined);
+export type PageToolSession = Pick<AuthSession, "tenantId" | "clusterIds" | "roles">;
+const PageToolContext = createContext<{ key: string; session: PageToolSession; expiresAt?: number } | undefined>(undefined);
+
+export function usePageToolSession() {
+  return useContext(PageToolContext)?.session;
+}
 
 export function PageToolBoundary({ children }: PropsWithChildren) {
   const { status, session, mode } = useAuth();
@@ -27,6 +33,7 @@ export function PageToolBoundary({ children }: PropsWithChildren) {
     (!scope.clusterId || session.clusterIds.includes(scope.clusterId)) &&
     (session.expiresAt === undefined || session.expiresAt * 1000 > Date.now());
   const owner = ready ? {
+    session: { tenantId: session.tenantId, clusterIds: session.clusterIds, roles: session.roles },
     key: JSON.stringify([
       session.tenantId, session.subject, [...session.roles].sort(), [...session.clusterIds].sort(),
       mode, demoMode, scope.scopeKey, location.pathname, location.search,

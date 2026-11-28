@@ -54,6 +54,8 @@ import {
 } from "@/pages/autonomy-operations/OperationsAnalyticsPanel";
 import { AutonomySettingsPanel } from "@/pages/autonomy-operations/AutonomySettingsPanel";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+
 const ALL_CLUSTERS = "all-clusters";
 const ALL_OUTCOMES = "all-outcomes";
 const EMPTY_ANALYTICS_DRAFT: OperationsAnalyticsDraft = {
@@ -134,6 +136,31 @@ export function AutonomyOperationsPage() {
   const resource = useAsyncResource(load);
   const report = resource.data?.report;
   const outcomes = resource.data?.outcomes;
+  const session = usePageToolSession();
+  const analytics = resource.data?.analytics;
+  const authorizedCluster = (id: string) => !!session?.clusterIds.includes(id) && (!effectiveClusterId || id === effectiveClusterId);
+  const authorized = session?.roles.some((role) => ["operator", "diagnose", "rocketmq:diagnose"].includes(role));
+  const rows = outcomes?.items.filter((entry) => entry.tenant_id === session?.tenantId && authorizedCluster(entry.cluster_id) &&
+    (!effectiveOutcomeClass || effectiveOutcomeClass === entry.class));
+  usePageSnapshot("get_autonomy_summary", "Read observed outcome counts, report period and effective analytics for the selected authorized clusters.",
+    JSON.stringify([period, clusterId, outcomeClass, operationsView, analyticsFilters]),
+    authorized && report && outcomes && rows && analytics && !resource.loading && !resource.error &&
+    session?.tenantId === report.tenant_id && analytics.tenant_id === session.tenantId &&
+    report.window.period === period && analytics.window.period === period &&
+    report.cluster_ids.length > 0 && analytics.filters.cluster_ids.length > 0 &&
+    report.cluster_ids.every(authorizedCluster) && analytics.filters.cluster_ids.every(authorizedCluster) &&
+    analytics.filters.scenario === (normalizedDimension(analyticsFilters.scenario) ?? null) &&
+    analytics.filters.action_id === (normalizedDimension(analyticsFilters.actionId) ?? null) &&
+    analytics.filters.provider_family === (normalizedDimension(analyticsFilters.providerFamily) ?? null) &&
+    analytics.filters.model_family === (normalizedDimension(analyticsFilters.modelFamily) ?? null) &&
+    (!effectiveClusterId || authorizedCluster(effectiveClusterId)) ? {
+      observed_at: report.generated_at, period, window_start: report.window.start, window_end: report.window.end,
+      successes: report.outcomes.successes, execution_failures: report.outcomes.execution_failures,
+      denied: report.outcomes.denied, human_handoffs: report.outcomes.human_handoffs,
+      visible_outcomes: rows.length, analytics_incidents: analytics.incidents.total, analytics_observed_at: analytics.observed_at,
+      partial: !report.window.complete || !analytics.window.complete || rows.length !== outcomes.items.length || report.warnings.length > 0,
+      has_more: outcomes.truncated,
+    } : undefined);
   const successRate = report
     ? ratioBasisPoints(
         report.outcomes.successes,

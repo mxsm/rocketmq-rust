@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
+import { ClusterSnapshot } from "@/features/reliability/ReliabilitySnapshot";
 
 export function ClusterDetailPage() {
   const { clusterId = "" } = useParams();
@@ -36,13 +37,13 @@ export function ClusterDetailPage() {
       return;
     }
     const controller = new AbortController();
+    setSnapshot(undefined);
+    setError(undefined);
     void capability(clusterId, controller.signal)
-      .then(setSnapshot)
-      .catch((cause: unknown) =>
-        setError(
-          cause instanceof Error ? cause.message : "能力快照暂不可用",
-        ),
-      );
+      .then((result) => { if (!controller.signal.aborted) setSnapshot(result); })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "能力快照暂不可用");
+      });
     return () => controller.abort();
   }, [capability, clusterId]);
 
@@ -51,10 +52,11 @@ export function ClusterDetailPage() {
       return;
     }
     const controller = new AbortController();
+    setHealth(undefined);
     setHealthError(undefined);
     void api
       .getClusterHealth(clusterId, controller.signal)
-      .then(setHealth)
+      .then((result) => { if (!controller.signal.aborted) setHealth(result); })
       .catch((cause: unknown) => {
         if (
           !(cause instanceof DOMException && cause.name === "AbortError")
@@ -79,6 +81,7 @@ export function ClusterDetailPage() {
 
   return (
     <ObjectScopeBoundary object={{ tenant_id: cluster.tenant_id, cluster_id: cluster.id }}>
+    <ClusterSnapshot cluster={cluster} capability={error ? undefined : snapshot} health={healthError ? undefined : health} />
     <div className="page">
       <Button asChild size="sm" variant="ghost">
         <Link className="back-link" to="/clusters">

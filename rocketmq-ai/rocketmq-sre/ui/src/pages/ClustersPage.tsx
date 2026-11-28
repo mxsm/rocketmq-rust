@@ -6,8 +6,17 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+
 export function ClustersPage() {
   const { clusters, loading, error, refresh } = useSreData();
+  const session = usePageToolSession();
+  const visible = clusters.filter((cluster) => session?.tenantId === cluster.tenant_id && session.clusterIds.includes(cluster.id));
+  usePageSnapshot("list_authorized_clusters", "List authorized cluster IDs, environments, onboarding states and update times.",
+    "directory", session && !loading && (!error || visible.length > 0) ? {
+      partial: !!error || visible.length !== clusters.length,
+      clusters: visible.map(({ id, environment, state, updated_at }) => ({ id, environment, state, updated_at })),
+    } : undefined);
 
   return (
     <div className="page">

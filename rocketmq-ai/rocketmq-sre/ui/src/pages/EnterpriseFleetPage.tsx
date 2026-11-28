@@ -19,12 +19,15 @@ import {
 import { useFleetMessages } from "@/i18n/fleetMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise, includesRecord } from "@/features/reliability/enterpriseScope";
+
 const PAGE_SIZE = 50;
 const ROW_HEIGHT = 58;
 const VIEWPORT_HEIGHT = 464;
 
 export function EnterpriseFleetPage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("fleet");
   const m = useFleetMessages();
   const { locale, timeZone } = useOperatorPreferences();
   const clock = useMemo(
@@ -71,6 +74,17 @@ export function EnterpriseFleetPage() {
     (inspection) => inspection.state === "running",
   );
   const progress = runningInspection && inspectionProgress(runningInspection);
+  const session = usePageToolSession();
+  const visible = pageRows.filter((row) => includesRecord(session, row));
+  usePageSnapshot("get_fleet_summary", "Summarize the authorized fleet registrations on the current filtered directory page.",
+    JSON.stringify([resource.filters, currentPage]), session && canReadEnterprise(session) && !resource.loading &&
+    snapshot && snapshot.fleet.tenant.id === session.tenantId ? {
+      observed_at: snapshot.fleet.observed_at, region: resource.filters.region || null, page: currentPage,
+      visible_count: visible.length, active: visible.filter((r) => r.state === "active").length,
+      degraded: visible.filter((r) => r.state === "read_only_degraded").length,
+      states: visible.map(({ cluster_id, state }) => ({ cluster_id, state })), partial: visible.length !== pageRows.length,
+      has_more: currentPage < pageCount,
+    } : undefined);
 
   const download = () => {
     exportCsv(
