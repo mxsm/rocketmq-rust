@@ -1,0 +1,202 @@
+import { expect, test, type JSHandle, type Page } from "@playwright/test";
+import { DEMO_CLUSTER_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
+import { correlationId, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
+import { oidcUser } from "./fixtures/evidenceData";
+
+interface DiscoveredTool {
+  name: string;
+  annotations: { readOnlyHint?: boolean };
+}
+interface Consumer {
+  registerTool?: unknown;
+  getTools(): Promise<DiscoveredTool[]>;
+  executeTool(tool: DiscoveredTool, input: object): Promise<string>;
+}
+interface ToolDocument extends Document { modelContext: Consumer }
+const investigation = phase1Investigations.items[0].investigation;
+const conversation = phase1Conversations.items[0].conversation;
+const inspection = phase1Inspections.items[0].run;
+const scheduleId = "33000000-0000-4000-8000-000000000001";
+const releaseId = "45000000-0000-4000-8000-000000000001";
+const list = expect.any(Array);
+const count = expect.any(Number);
+const partial = expect.any(Boolean);
+type Scenario = [string, string, Record<string, unknown>, "http"?];
+const cases: Scenario[] = [
+  ["/", "get_duty_overview", { incident_count: 2, items: list }],
+  ["/incidents", "list_incident_queue", { incidents: [expect.objectContaining({ id: incidentId }), expect.any(Object)] }, "http"],
+  ["/incidents/" + incidentId, "get_incident_summary", { id: incidentId, revision_count: 1, evidence_count: 2 }],
+  ["/incidents/" + incidentId + "/postmortem", "get_postmortem_inputs", { id: incidentId, evidence_count: 2 }],
+  ["/postmortems/" + postmortemId, "get_postmortem_status", { id: postmortemId, status: "draft" }, "http"],
+  ["/operations", "get_shift_handoff_summary", { unresolved_incident_count: count, report: expect.any(Object) }],
+  ["/action-items", "list_visible_action_items", { items: list }],
+  ["/investigations", "list_visible_investigations", { items: list, observed_at: expect.any(String) }],
+  ["/investigations/" + investigation.id, "get_investigation_summary", { id: investigation.id, status: expect.any(String) }],
+  ["/ask", "list_visible_conversations", { items: expect.arrayContaining([expect.objectContaining({ id: conversation.id })]) }],
+  ["/conversations/" + conversation.id, "get_conversation_status", { id: conversation.id, turn_count: count }],
+  ["/assets", "list_visible_assets", { items: expect.arrayContaining([expect.objectContaining({ id: phase1Assets.items[0].id })]) }],
+  ["/topology", "get_topology_summary", { asset_count: phase1Topology.assets.length, edge_count: phase1Topology.edges.length }],
+  ["/evidence", "list_evidence_metadata", { evidence: list, partial }],
+  ["/journeys", "get_visible_message_journey", { hops: list }],
+  ["/changes/runbooks", "list_visible_runbooks", { runbooks: list }],
+  ["/changes/calendar", "list_visible_change_windows", { windows: list }],
+  ["/changes/schedules", "list_visible_schedules", { schedules: list }],
+  ["/changes/schedules/" + scheduleId, "get_schedule_summary", { id: scheduleId, waiting_for_manual_gate: true }],
+  ["/changes/releases", "list_visible_releases", { releases: list }],
+  ["/changes/releases/" + releaseId, "get_release_status", { id: releaseId, status: expect.any(String) }],
+  ["/changes/integrations", "get_delivery_summary", { deliveries: expect.arrayContaining([expect.objectContaining({ recipient_acknowledged: null })]) }],
+  ["/changes/plans/" + planId, "get_plan_status", { id: planId, risk: "r1" }, "http"],
+  ["/changes/executions/" + executionId, "get_execution_observation", { steps: list, stale: true, history: null }, "http"],
+  ["/changes/audit/" + correlationId, "get_scoped_audit_summary", { event_count: 1, events: [{ event_kind: "plan_created", occurred_at: expect.any(String) }] }, "http"],
+  ["/changes/quarantines", "list_visible_quarantines", { quarantines: [] }, "http"],
+  ["/fleet", "get_fleet_summary", { visible_count: count, states: list, partial }],
+  ["/fleet/compliance", "get_compliance_summary", { assets_on_page: count, critical_count: count, findings: list, partial }],
+  ["/fleet/dr", "get_dr_summary", { plans: list, exercises: list, partial }],
+  ["/inspections", "list_visible_inspections", { inspections: expect.arrayContaining([expect.objectContaining({ id: inspection.id })]), partial }],
+  ["/inspections/" + inspection.id, "get_inspection_summary", { id: inspection.id, status: inspection.status }],
+  ["/forecasts", "get_forecast_summary", { cluster_id: DEMO_CLUSTER_ID, partial }],
+  ["/coverage", "get_coverage_summary", { execution_eligible: false }],
+  ["/knowledge", "get_knowledge_matches", { mode: "metadata", items: list }],
+  ["/clusters", "list_authorized_clusters", { clusters: list }],
+  ["/clusters/" + DEMO_CLUSTER_ID, "get_cluster_snapshot", { cluster_id: DEMO_CLUSTER_ID, read_only_confirmed: true }],
+  ["/models", "get_model_health_summary", { profile_count: count }],
+  ["/governance", "get_governance_summary", { artifacts: count, compliant: expect.any(Boolean), partial }],
+  ["/finops", "get_finops_summary", { cost_unit: "USD micros", rows: list, partial }],
+  ["/autonomy", "get_autonomy_summary", { visible_outcomes: count }],
+  ["/system", "get_system_status", { read_only_catalog: true }],
+];
+const manual = ["/changes", "/clusters/onboard"];
+
+async function discover(page: Page) {
+  return page.evaluate(async () => (await (document as ToolDocument).modelContext.getTools()).map(t => t.name));
+}
+
+async function waitForTool(page: Page, name: string) {
+  await expect.poll(() => discover(page), { message: "Only the current authorized page tool should be discoverable" }).toEqual([name]);
+}
+
+async function expectRevoked(page: Page, old: JSHandle<DiscoveredTool>) {
+  await expect.poll(() => discover(page)).toEqual([]);
+  expect(await page.evaluate(async tool => {
+    try {
+      await (document as ToolDocument).modelContext.executeTool(tool, {});
+      return false;
+    } catch {
+      return true;
+    }
+  }, old)).toBe(true);
+}
+
+for (const [route, name, expected, mode] of cases) {
+  test(name + " on " + route, async ({ page, baseURL }) => {
+    const http = await installWebMcpData(page, baseURL!);
+    try {
+      await page.goto(routeUrl(route, mode === "http"));
+      await waitForTool(page, name);
+      const result = await page.evaluate(async (name) => {
+        const mc = (document as ToolDocument).modelContext;
+        const tool = (await mc.getTools()).find(candidate => candidate.name === name)!;
+        const signals = (window as unknown as { __sreHttpSignals: { url: string }[] }).__sreHttpSignals;
+        const start = signals.length;
+        const encoded = await mc.executeTool(tool, {});
+        let invalidRejected = false;
+        try { await mc.executeTool(tool, { cluster_id: "outside" }); }
+        catch { invalidRejected = true; }
+        return { encoded, readOnly: tool.annotations.readOnlyHint, invalidRejected, calls: signals.slice(start).map(call => call.url) };
+      }, name);
+      expect(result.readOnly).toBe(true);
+      expect(result.invalidRejected).toBe(true);
+      expect(Buffer.byteLength(result.encoded)).toBeLessThanOrEqual(16 * 1024);
+      expect(result.encoded).not.toMatch(/synthetic-private|vault:\/\/|s3:\/\/|"(?:access_token|idempotency_key|precondition_hash|plan_hash|signature|endpoint|secret_reference|message_body|content_hash)"\s*:/i);
+      const snapshot = JSON.parse(result.encoded);
+      expect(snapshot).toMatchObject(expected);
+      for (const value of Object.values(snapshot)) if (Array.isArray(value)) expect(value.length).toBeLessThanOrEqual(25);
+      if (name === "list_incident_queue") {
+        expect(result.calls).toEqual(["/v1/incidents?cluster_id=" + DEMO_CLUSTER_ID]);
+        const ids = await page.locator(".incident-inbox-detail").evaluateAll(links => links.map(el => new URL((el as HTMLAnchorElement).href).pathname.split("/").at(-1)));
+        expect(snapshot.incidents.map((row: { id: string }) => row.id)).toEqual(ids);
+      } else {
+        expect(result.calls).toEqual([]);
+      }
+      const old = await page.evaluateHandle(async () => (await (document as ToolDocument).modelContext.getTools())[0]);
+      await http.unload();
+      await expectRevoked(page, old);
+    } finally { await http.dispose(); }
+  });
+}
+
+test("the two human-only routes publish no tools and changing route or signing out revokes discovery", async ({ page, baseURL }) => {
+  const http = await installWebMcpData(page, baseURL!);
+  try {
+    await page.goto(routeUrl("/incidents"));
+    await waitForTool(page, "list_incident_queue");
+    const old = await page.evaluateHandle(async () => (await (document as ToolDocument).modelContext.getTools())[0]);
+    await page.locator('nav a[href^="/changes?"]').first().click();
+    await expectRevoked(page, old);
+    await page.goto(routeUrl(manual[1]));
+    await expect(page.locator("main form").first()).toBeVisible();
+    expect(await discover(page)).toEqual([]);
+    await page.goto(routeUrl("/incidents"));
+    await waitForTool(page, "list_incident_queue");
+    await http.unload();
+    await expect.poll(() => discover(page)).toEqual([]);
+    await expect(page.locator(".incident-inbox-timeline")).toHaveCount(0);
+  } finally { await http.dispose(); }
+});
+
+test("an operator losing the selected cluster cannot receive a pending HTTP queue result", async ({ page, baseURL }) => {
+  const http = await installWebMcpData(page, baseURL!);
+  try {
+    await page.goto(routeUrl("/incidents", true));
+    await expect(page.locator(".incident-inbox-detail")).toHaveCount(2);
+    await waitForTool(page, "list_incident_queue");
+    const hold = http.holdNext(call => call.url.pathname === "/v1/incidents");
+    const call = page.evaluate(async () => {
+      const mc = (document as ToolDocument).modelContext;
+      const [tool] = await mc.getTools();
+      try { await mc.executeTool(tool, {}); return "returned"; }
+      catch { return "discarded"; }
+    });
+    await hold.entered;
+    // Same UI and URL, new tenant and allowed cluster set from the OIDC lifecycle.
+    await http.publish(oidcUser("different-operator"));
+    await hold.release();
+    expect(await call).toBe("discarded");
+    await expect.poll(() => discover(page)).toEqual([]);
+    await expect(page.locator(".incident-inbox-detail")).toHaveCount(0);
+  } finally { await http.dispose(); }
+});
+
+test.describe("manual pages without browser support", () => {
+  for (const [route, name, ,mode] of cases) {
+    test(name + " keeps its desktop route usable", async ({ page, baseURL }) => {
+      const http = await installWebMcpData(page, baseURL!);
+      try {
+        await page.goto(routeUrl(route, mode === "http"));
+        expect(await page.evaluate(() => typeof (document as ToolDocument).modelContext?.registerTool)).toBe("undefined");
+        await expect(page.locator("main").getByRole("heading").first()).toBeVisible();
+        await expect(page.getByRole("navigation", { name: "Workspaces" }).getByRole("link").first()).toBeVisible();
+      } finally { await http.dispose(); }
+    });
+  }
+});
+
+test("registration rejection preserves manual navigation, filters and incident detail", async ({ page, baseURL }) => {
+  const http = await installWebMcpData(page, baseURL!);
+  try {
+    await page.addInitScript(() => {
+      const context = (document as ToolDocument).modelContext;
+      Object.defineProperty(context, "registerTool", { value: async () => { throw new DOMException("Denied", "NotAllowedError"); } });
+    });
+    await page.goto(routeUrl("/incidents"));
+    const filter = page.getByRole("searchbox");
+    await filter.fill("orders");
+    const visible = page.locator(".incident-inbox-detail");
+    await expect(visible).toHaveCount(1);
+    expect(await discover(page)).toEqual([]);
+    await visible.click();
+    await expect(page).toHaveURL(new RegExp("/incidents/" + incidentId));
+    await expect(page.locator(".incident-summary")).toBeVisible();
+    expect(await discover(page)).toEqual([]);
+  } finally { await http.dispose(); }
+});

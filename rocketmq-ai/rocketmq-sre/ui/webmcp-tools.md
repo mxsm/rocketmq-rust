@@ -8,6 +8,12 @@
 
 集群健康读取在缓存过期时可能保存评估，[SLO 服务](../crates/rocketmq-sre-control-plane/src/slo/service.rs) 负责该路径。[升级与容灾就绪读取](../crates/rocketmq-sre-control-plane/src/forecast/service.rs) 也会持久化报告。工具不能重新执行这些读取，不能启动状态评估、投递、审批、执行或回滚。现有[读取审计](../crates/rocketmq-sre-control-plane/src/read_audit.rs)遵循服务端策略。
 
+### 原生浏览器验收
+
+从本目录运行 `npm run test:e2e:webmcp`，需已安装支持 WebMCP 的 Google Chrome。Playwright 启动独立临时浏览器与本地 Vite 服务，默认端口 32114，可通过 `SRE_WEBMCP_TEST_PORT` 调整。原生组在启动时打开 `WebMCP,WebMCPTesting`，用浏览器发现的原始对象调用各页工具。手动组在禁用该功能的 Chrome 中访问相同页面。浏览器不能发现工具时原生组会报告失败。
+
+测试使用受控 OIDC 会话、页面演示数据和版本化 HTTP 响应。事件队列验证一次带当前集群参数的 GET 并与界面 ID 顺序比较，快照工具验证调用期间零业务请求。用例还覆盖收回身份或集群权限、拒绝注册、两个纯人工入口，以及敏感字段与输出大小。真实 Control Plane 和目标集群的部署验收应另行记录。[浏览器测试用例](e2e/webmcp.spec.ts)
+
 ### 值班台 · 7 个路由
 
 | 路由 | 工具或处置 | 页面、数据来源及输出 | 约束与人工操作 |

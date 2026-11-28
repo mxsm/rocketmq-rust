@@ -73,7 +73,8 @@ export class EvidenceHttpFixture {
     ) => ResponseFixture | undefined,
   ) {}
 
-  async install() {
+  async install(initialUser = oidcUser()) {
+    this.sessions.set(initialUser.access_token, initialUser);
     const authority = new URL("/oidc", this.baseURL).href;
     await this.page.addInitScript(
       ({ authority, initialUser }) => {
@@ -113,7 +114,7 @@ export class EvidenceHttpFixture {
           return original(input, init);
         };
       },
-      { authority, initialUser: oidcUser() },
+      { authority, initialUser },
     );
 
     // Only this E2E project wraps the application's actual manager instance.
