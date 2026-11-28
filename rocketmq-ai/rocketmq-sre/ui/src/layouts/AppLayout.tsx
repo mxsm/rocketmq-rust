@@ -48,12 +48,6 @@ function WorkspaceShell() {
   });
   const expandedGroup =
     navigation.path === location.pathname ? navigation.expanded : activeGroup.id;
-  const today = new Intl.DateTimeFormat(preferences.locale, {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    timeZone: preferences.timeZone,
-  }).format(new Date());
 
   return (
     <div className="app-shell investigation-shell workspace-shell">
@@ -81,7 +75,7 @@ function WorkspaceShell() {
                     onClick={() => setNavigation({ path: to, expanded: id })}
                     to={{ pathname: to, search: scope.invalid ? "" : scope.searchFor() }}
                   >
-                    <Icon aria-hidden="true" size={20} strokeWidth={1.7} />
+                    <Icon aria-hidden="true" size={18} strokeWidth={1.6} />
                     <span>{m[label]}</span>
                   </Link>
                   <button
@@ -119,10 +113,6 @@ function WorkspaceShell() {
       <div className="workspace">
         <header className="shell-toolbar">
           <GlobalScopeBar key={scope.scopeKey} />
-          <span className="shell-today">
-            {english ? "Today" : "当前日期"}
-            <time>{today}</time>
-          </span>
         </header>
         <main className="main-content" id="workspace-content" tabIndex={-1}>
           {loading && !clusters.length ? (

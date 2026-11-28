@@ -1,18 +1,7 @@
-import {
-  Activity,
-  ArchiveX,
-  BookOpenCheck,
-  CalendarRange,
-  FileCheck2,
-  Fingerprint,
-  Play,
-  RefreshCw,
-  Route,
-  ShieldAlert,
-} from "lucide-react";
+import { Activity, ChevronRight, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { createSupervisedSreApi } from "@/api/supervisedClient";
 import type {
@@ -61,119 +50,62 @@ function useSupervisedApi() {
 }
 
 export function ChangeCenterPage() {
-  const navigate = useNavigate();
-  const scope = useClusterScope();
-  const [planId, setPlanId] = useState("");
-  const [executionId, setExecutionId] = useState("");
-  const [correlationId, setCorrelationId] = useState("");
-  const clusterId = scope.clusterId;
-
-  const go = (event: FormEvent, path: string) => {
-    event.preventDefault();
-    navigate(path);
-  };
-
+  const { clusterId } = useClusterScope();
   return (
     <div className="page">
       <PageHeader
-        description="从不可变计划开始，完成异构 Critic、人工审批、受围栏执行、验证回滚和审计追踪。"
+        description="安排变更窗口，核对执行计划，追踪验证、回滚和审批记录。"
         title="变更中心"
       />
-      <section className="change-guardrail">
-        <ShieldAlert size={18} />
+      <aside className="change-guardrail" aria-label="变更审批要求">
+        <ShieldCheck aria-hidden="true" size={16} />
         <div>
-          <strong>所有变更都经过 Control Plane 与独立 Executor</strong>
-          <p>这里没有 shell、raw RequestCode 或任意 JSON Patch；外部系统也不能绕过审批与围栏。</p>
+          <strong>R1 / R2 需人工审批</strong>
+          <p>控制平面审核变更，独立执行器按批准范围执行。外部系统也须经过审批。</p>
         </div>
-        <code>R1/R2 · HUMAN APPROVAL</code>
-      </section>
-      <section className="change-entry-grid">
-        <article className="change-entry-card">
-          <header>
-            <BookOpenCheck size={18} />
-            <div>
-              <h2>Runbook 库</h2>
-              <p>检查不可变版本、结构化步骤以及版本之间的可读差异。</p>
-            </div>
-          </header>
-          <Button onClick={() => navigate("/changes/runbooks")}>
-            打开 Runbook
-          </Button>
-        </article>
-        <article className="change-entry-card">
-          <header>
-            <CalendarRange size={18} />
-            <div>
-              <h2>变更日历</h2>
-              <p>维护绝对时间窗口、冻结期、黑名单和资源并发约束。</p>
-            </div>
-          </header>
-          <Button onClick={() => navigate("/changes/calendar")}>
-            打开变更日历
-          </Button>
-        </article>
-        <article className="change-entry-card">
-          <header>
-            <Route size={18} />
-            <div>
-              <h2>Runbook 排程</h2>
-              <p>先预演窗口与资源冲突，再创建、暂停或人工接管排程。</p>
-            </div>
-          </header>
-          <Button onClick={() => navigate("/changes/schedules")}>
-            打开排程队列
-          </Button>
-        </article>
-        <EntryCard
-          description="查看步骤、脱敏 diff、Evidence、风险、Critic 和回滚方式。"
-          icon={<FileCheck2 size={18} />}
-          label="打开 Plan"
-          onChange={setPlanId}
-          onSubmit={(event) => go(event, `/changes/plans/${encodeURIComponent(planId)}`)}
-          placeholder="Action Plan UUID"
-          value={planId}
+      </aside>
+      <section className="change-entry-grid" aria-label="变更工作流">
+        <ChangeDestination
+          title="Runbook 库"
+          description="查看操作步骤，对比不可变版本之间的差异。"
+          to="/changes/runbooks"
         />
-        <EntryCard
-          description="实时查看 precheck、intent、apply、verify、rollback 与人工接管状态。"
-          icon={<Play size={18} />}
-          label="跟踪 Execution"
-          onChange={setExecutionId}
-          onSubmit={(event) =>
-            go(event, `/changes/executions/${encodeURIComponent(executionId)}`)
-          }
-          placeholder="Execution UUID"
-          value={executionId}
+        <ChangeDestination
+          title="变更日历"
+          description="查看维护窗口、冻结期、黑名单和资源并发限制。"
+          to="/changes/calendar"
         />
-        <EntryCard
-          description="按 correlation ID 查询发起人、审批人、策略、证据和错误。"
-          icon={<Fingerprint size={18} />}
-          label="查询 Audit"
-          onChange={setCorrelationId}
-          onSubmit={(event) =>
-            go(event, `/changes/audit/${encodeURIComponent(correlationId)}`)
-          }
-          placeholder="Correlation UUID"
-          value={correlationId}
+        <ChangeDestination
+          title="Runbook 排程"
+          description="预演窗口和资源冲突，创建、暂停或接管排程。"
+          to="/changes/schedules"
         />
-        <article className="change-entry-card">
-          <header>
-            <ArchiveX size={18} />
-            <div>
-              <h2>资源隔离</h2>
-              <p>查看回滚失败后的持久 quarantine，并提交 Evidence 驱动的解除请求。</p>
-            </div>
-          </header>
-          <Button
-            disabled={!clusterId}
-            onClick={() =>
-              navigate(
-                `/changes/quarantines${clusterId ? `?cluster_id=${encodeURIComponent(clusterId)}` : ""}`,
-              )
-            }
-          >
-            打开隔离清单
-          </Button>
-        </article>
+        <RecordLookup
+          title="变更计划"
+          description="核对计划步骤、脱敏差异、证据、风险评估和回滚方式。"
+          inputLabel="计划 ID"
+          action="查看计划"
+          path="/changes/plans"
+        />
+        <RecordLookup
+          title="执行进度"
+          description="跟踪预检查、执行意图、应用、验证、回滚及人工接管状态。"
+          inputLabel="执行 ID"
+          action="查看进度"
+          path="/changes/executions"
+        />
+        <RecordLookup
+          title="审计记录"
+          description="按关联 ID 查找发起人、审批人、策略、证据和错误。"
+          inputLabel="关联 ID"
+          action="查询记录"
+          path="/changes/audit"
+        />
+        <ChangeDestination
+          title="隔离清单"
+          description="查看回滚失败后仍被隔离的资源，凭证据申请解除隔离。"
+          to={clusterId ? `/changes/quarantines?cluster_id=${encodeURIComponent(clusterId)}` : undefined}
+        />
       </section>
     </div>
   );
@@ -587,45 +519,58 @@ export function QuarantinePageView() {
   );
 }
 
-function EntryCard({
-  icon,
-  label,
-  description,
-  placeholder,
-  value,
-  onChange,
-  onSubmit,
-}: {
-  icon: React.ReactNode;
-  label: string;
+function ChangeDestination({ title, description, to }: {
+  title: string;
   description: string;
-  placeholder: string;
-  value: string;
-  onChange: (value: string) => void;
-  onSubmit: (event: FormEvent) => void;
+  to?: string;
 }) {
+  const summary = <div><h2>{title}</h2><p>{description}</p></div>;
+  if (!to) {
+    return (
+      <div className="change-entry-row">
+        {summary}
+        <span className="change-entry-unavailable">请先选择集群</span>
+      </div>
+    );
+  }
   return (
-    <article className="change-entry-card">
-      <header>
-        {icon}
-        <div>
-          <h2>{label}</h2>
-          <p>{description}</p>
-        </div>
-      </header>
-      <form onSubmit={onSubmit}>
+    <Link className="change-entry-row change-entry-link" to={to} aria-label={title}>
+      {summary}
+      <ChevronRight aria-hidden="true" size={16} />
+    </Link>
+  );
+}
+
+function RecordLookup({ title, description, inputLabel, action, path }: {
+  title: string;
+  description: string;
+  inputLabel: string;
+  action: string;
+  path: string;
+}) {
+  const navigate = useNavigate();
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const id = new FormData(event.currentTarget).get("id");
+    if (typeof id === "string" && id.trim()) {
+      navigate(`${path}/${encodeURIComponent(id.trim())}`);
+    }
+  };
+  return (
+    <div className="change-entry-row">
+      <div><h2>{title}</h2><p>{description}</p></div>
+      <form aria-label={title} onSubmit={submit}>
         <input
+          aria-label={inputLabel}
           className="text-input"
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
+          name="id"
+          placeholder={inputLabel}
           required
-          value={value}
+          pattern={".*\\S.*"}
         />
-        <Button size="sm" type="submit">
-          打开
-        </Button>
+        <Button type="submit" variant="outline">{action}</Button>
       </form>
-    </article>
+    </div>
   );
 }
 

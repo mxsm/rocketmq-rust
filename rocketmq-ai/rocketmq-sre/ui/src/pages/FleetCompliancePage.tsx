@@ -1,10 +1,4 @@
-import {
-  Boxes,
-  FileWarning,
-  Fingerprint,
-  ScanSearch,
-  ShieldCheck,
-} from "lucide-react";
+import { ScanSearch, ShieldCheck } from "lucide-react";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 
@@ -122,27 +116,23 @@ export function FleetCompliancePage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${snapshot.assets.total} total server-side`}
-              icon={<Boxes size={18} />}
               label="资产索引"
               value={assets.length}
             />
             <EnterpriseMetric
               detail="当前查询范围"
-              icon={<ShieldCheck size={18} />}
               label="Healthy"
               tone="success"
               value={assets.filter((asset) => asset.health === "healthy").length}
             />
             <EnterpriseMetric
               detail={`${criticalFindings.length} critical`}
-              icon={<FileWarning size={18} />}
               label="Open findings"
               tone={openFindings.length > 0 ? "warning" : "success"}
               value={openFindings.length}
             />
             <EnterpriseMetric
               detail="Expected vs live digest"
-              icon={<Fingerprint size={18} />}
               label="模板覆盖"
               tone={snapshot.compliance.total > 0 ? "warning" : "success"}
               value={`${Math.max(
@@ -156,6 +146,7 @@ export function FleetCompliancePage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="compliance"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

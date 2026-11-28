@@ -1,11 +1,4 @@
-import {
-  AlarmClock,
-  ArchiveRestore,
-  CheckCheck,
-  ClipboardCheck,
-  DatabaseBackup,
-  ShieldAlert,
-} from "lucide-react";
+import { CheckCheck, ShieldAlert } from "lucide-react";
 import { useMemo } from "react";
 
 import {
@@ -119,13 +112,11 @@ export function DrCenterPage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${plans.filter((plan) => plan.active).length} active`}
-              icon={<DatabaseBackup size={18} />}
               label="恢复计划"
               value={plans.length}
             />
             <EnterpriseMetric
               detail={`${exercises.length - completed.length} pending / running`}
-              icon={<ArchiveRestore size={18} />}
               label="演练完成"
               tone={completed.length > 0 ? "success" : "warning"}
               value={completed.length}
@@ -136,7 +127,6 @@ export function DrCenterPage() {
                   ? `target ${formatDuration(latestCompleted.target.rto_seconds)}`
                   : "尚无完成记录"
               }
-              icon={<AlarmClock size={18} />}
               label="最近实际 RTO"
               tone={latestCompleted ? "success" : "warning"}
               value={
@@ -147,7 +137,6 @@ export function DrCenterPage() {
             />
             <EnterpriseMetric
               detail={`${snapshot.drActionItems.items.length} total`}
-              icon={<ClipboardCheck size={18} />}
               label="待跟进"
               tone={pendingActions.length > 0 ? "warning" : "success"}
               value={pendingActions.length}
@@ -155,6 +144,7 @@ export function DrCenterPage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="dr"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

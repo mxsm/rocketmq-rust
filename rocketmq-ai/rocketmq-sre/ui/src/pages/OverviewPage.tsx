@@ -15,7 +15,6 @@ import type {
 } from "@/api/types";
 import { FleetHealthOverview } from "@/components/HealthOverview";
 import { PageHeader } from "@/components/PageHeader";
-import { ReadOnlyBoundary } from "@/components/ReadOnlyBoundary";
 import {
   AvailabilityBadge,
   StatusBadge,
@@ -126,10 +125,11 @@ export function OverviewPage() {
     <div className="page command-center-page">
       <PageHeader
         title="集群战情台"
-        description="汇总只读接入、安全握手和证据覆盖状态，缺失数据始终显式标记。"
+        description="查看待跟进的事件与调查，核对集群的只读接入和证据覆盖情况。"
         actions={
           <Button
             disabled={loading || capabilities.loading || fleet.loading}
+            variant="outline"
             onClick={() => {
               void refresh();
               void fleet.reload();
@@ -144,8 +144,6 @@ export function OverviewPage() {
           </Button>
         }
       />
-
-      <ReadOnlyBoundary />
 
       <DutyQueue />
       <CapabilityQualitySummary />
@@ -208,10 +206,10 @@ export function OverviewPage() {
           value={selectedCapability?.schema_version ?? "未采集"}
         />
         <SummaryItem
-          label="变更能力"
+          label="接入权限"
           value={
             selectedCapability?.mutation_supported === false
-              ? "不可用"
+              ? "只读"
               : "未认证"
           }
           safe={selectedCapability?.mutation_supported === false}

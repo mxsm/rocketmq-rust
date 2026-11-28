@@ -74,64 +74,39 @@
 
 .enterprise-metric {
   display: grid;
-  min-height: 108px;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 12px;
-  padding: 17px 18px;
+  min-width: 0;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 20px 16px;
   border-right: 1px solid var(--border-subtle);
+}
+
+.enterprise-metric:first-child {
+  padding-inline-start: 0;
 }
 
 .enterprise-metric:last-child {
   border-right: 0;
 }
 
-.enterprise-metric-icon {
-  display: grid;
-  width: 34px;
-  height: 34px;
-  place-items: center;
-  color: var(--muted-foreground);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--secondary);
-}
-
-.enterprise-metric.tone-success .enterprise-metric-icon {
-  color: var(--success);
-  border-color: var(--success-border);
-  background: var(--success-muted);
-}
-
-.enterprise-metric.tone-warning .enterprise-metric-icon {
+.enterprise-metric.tone-warning > strong {
   color: var(--enterprise-signal);
-  border-color: var(--warning-border);
-  background: var(--warning-muted);
 }
 
-.enterprise-metric.tone-critical .enterprise-metric-icon {
+.enterprise-metric.tone-critical > strong {
   color: var(--enterprise-critical);
-  border-color: var(--danger-border);
-  background: var(--danger-muted);
 }
 
-.enterprise-metric > div {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.enterprise-metric > div > span,
+.enterprise-metric > span,
 .enterprise-metric small {
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
-.enterprise-metric > div > span {
-  font-weight: 550;
+.enterprise-metric > span {
+  font-weight: 600;
 }
 
 .enterprise-metric strong,
@@ -314,7 +289,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 12px;
   min-height: 72px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   color: var(--foreground);
   border: 0;
   border-right: 1px solid var(--border-subtle);
@@ -331,24 +306,33 @@
   background: var(--muted);
 }
 
-.fleet-region-strip button.selected {
+.fleet-region-strip button[aria-pressed="true"] {
   background: var(--accent);
   box-shadow: inset 0 -2px var(--primary);
+}
+
+.fleet-region-strip button[aria-pressed="true"] strong {
+  color: var(--primary);
+}
+
+.fleet-region-strip button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .fleet-region-strip button > span {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .fleet-region-strip strong {
   grid-row: 1 / span 2;
   grid-column: 2;
   align-self: center;
-  color: var(--enterprise-accent);
+  color: var(--foreground);
   font-family: var(--font-mono);
   font-size: 24px;
   font-variant-numeric: tabular-nums;
@@ -356,11 +340,9 @@
 }
 
 .fleet-region-strip small {
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .fleet-table-header,
@@ -384,7 +366,7 @@
   border-bottom: 1px solid var(--border-subtle);
   background: var(--secondary);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .fleet-table-header > span,
@@ -402,6 +384,12 @@
 
 .fleet-virtual-spacer {
   position: relative;
+}
+
+.fleet-empty {
+  margin: 0;
+  padding: 24px 12px;
+  color: var(--muted-foreground);
 }
 
 .fleet-virtual-window {
@@ -482,23 +470,12 @@
 
 .fleet-worst-list article {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
   min-height: 57px;
   padding: 9px 12px;
   border-top: 1px solid var(--border-subtle);
-}
-
-.fleet-worst-icon {
-  display: grid;
-  width: 29px;
-  height: 29px;
-  place-items: center;
-  color: var(--enterprise-signal);
-  border: 1px solid var(--warning-border);
-  border-radius: calc(var(--radius) - 2px);
-  background: var(--warning-muted);
 }
 
 .fleet-worst-list article > div {

@@ -15,45 +15,97 @@
   letter-spacing: -0.01em;
 }
 
+.change-guardrail {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 16px;
+  color: var(--muted-foreground);
+}
+
+.change-guardrail > svg {
+  flex: none;
+  align-self: center;
+}
+
+.change-guardrail > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.change-guardrail strong,
+.change-guardrail p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.change-guardrail strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
 .change-entry-grid {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
   border-top: 1px solid var(--border);
 }
 
-.change-entry-card {
+.change-entry-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 34%);
   align-items: center;
-  gap: 2rem;
-  min-height: 0;
-  padding: 1.4rem 0;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
+  gap: 24px;
+  padding: 16px 8px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
-.change-entry-card > header {
-  align-items: baseline;
-  gap: 1rem;
+.change-entry-row h2,
+.change-entry-row p {
+  margin: 0;
 }
 
-.change-entry-card h2 {
-  font-family: var(--font-editorial);
-  font-size: 1.4rem;
+.change-entry-row h2 {
+  font: 600 1.4rem/1.3 var(--font-editorial);
 }
 
-.change-entry-card p {
-  font-size: 1rem;
+.change-entry-row p {
+  margin-top: 4px;
+  color: var(--muted-foreground);
+  line-height: 1.5;
 }
 
-.change-entry-card > button {
+.change-entry-link {
+  color: var(--foreground);
+  text-decoration: none;
+}
+
+.change-entry-link > svg,
+.change-entry-unavailable {
   justify-self: end;
-  min-width: 10rem;
+  color: var(--muted-foreground);
 }
 
-.change-entry-card > form input {
+.change-entry-link:hover {
+  background: var(--muted);
+}
+
+.change-entry-link:is(:hover, :focus-visible) :is(h2, svg) {
+  color: var(--primary);
+}
+
+.change-entry-link:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.change-entry-row form {
+  display: flex;
+  gap: 8px;
+}
+
+.change-entry-row input {
+  flex: 1;
   min-width: 0;
 }
 

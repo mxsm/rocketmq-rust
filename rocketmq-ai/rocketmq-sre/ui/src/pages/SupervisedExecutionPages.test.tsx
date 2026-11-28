@@ -93,11 +93,26 @@ describe("supervised change scope", () => {
     const user = userEvent.setup();
     render(<Fixture initialSearch={`?cluster_id=${B}`} center />);
 
-    await user.click(screen.getByRole("button", { name: "打开隔离清单" }));
+    await user.click(screen.getByRole("link", { name: "隔离清单" }));
 
     expect(locationUrl().pathname).toBe("/changes/quarantines");
     expect(locationUrl().searchParams.get("cluster_id")).toBe(B);
     expect(locationUrl().searchParams.has("cluster")).toBe(false);
+  });
+
+  it.each([
+    ["计划 ID", "查看计划", "plans"],
+    ["执行 ID", "查看进度", "executions"],
+    ["关联 ID", "查询记录", "audit"],
+  ])("opens the scoped %s record from the change center", async (inputLabel, action, path) => {
+    const user = userEvent.setup();
+    render(<Fixture initialSearch={`?cluster_id=${B}`} center />);
+
+    await user.type(screen.getByRole("textbox", { name: inputLabel }), "  record/123  ");
+    await user.click(screen.getByRole("button", { name: action }));
+
+    expect(locationUrl().pathname).toBe(`/changes/${path}/record%2F123`);
+    expect(locationUrl().searchParams.get("cluster_id")).toBe(B);
   });
 
   it("migrates an authorized old cluster alias while preserving unrelated query and hash", async () => {
