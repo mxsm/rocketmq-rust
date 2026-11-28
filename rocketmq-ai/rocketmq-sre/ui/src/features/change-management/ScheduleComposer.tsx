@@ -33,6 +33,7 @@ import {
   toDateTimeLocal,
 } from "./changePresentation";
 import { createMockChangeManagementApi } from "@/data/phase3ChangeDemo";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 
 interface BindingDraft {
   stepId: string;
@@ -49,12 +50,14 @@ export function ScheduleComposer({
   canCreate,
   demoMode,
   onCreated,
+  queue,
 }: {
   clusterId: string;
   runbooks: RunbookDefinition[];
   canCreate: boolean;
   demoMode: boolean;
   onCreated: (schedule: ChangeSchedule) => void;
+  queue?: { key: string; partial: boolean; schedules: Pick<ChangeSchedule, "id" | "status" | "scheduled_start" | "scheduled_end">[] };
 }) {
   const auth = useAuth();
   const api = useMemo(
@@ -71,13 +74,17 @@ export function ScheduleComposer({
   const [startsAt, setStartsAt] = useState(defaults.startsAt);
   const [endsAt, setEndsAt] = useState(defaults.endsAt);
   const [bindings, setBindings] = useState<BindingDraft[]>([]);
-  const [preview, setPreview] = useState<ChangeSchedulePreview>();
+  const [loadedPreview, setPreview] = useState<{ draft: object; result: ChangeSchedulePreview }>();
   const [busy, setBusy] = useState<"preview" | "create">();
   const [message, setMessage] = useState<string>();
 
   const selected = runbooks.find(
     (runbook) => runbookKey(runbook) === selection,
   );
+  const draft = useMemo(() => ({ clusterId, selection, startsAt, endsAt, bindings }), [clusterId, selection, startsAt, endsAt, bindings]);
+  const preview = loadedPreview?.draft === draft ? loadedPreview.result : undefined;
+  usePageSnapshot("list_visible_schedules", "Read the filtered schedule queue and conflict count from the current manual preview.",
+    queue?.key, queue ? { partial: queue.partial, schedules: queue.schedules, preview_conflict_count: preview?.conflicts.length ?? null } : undefined);
 
   useEffect(() => {
     if (!selection && runbooks[0]) {
@@ -165,7 +172,11 @@ export function ScheduleComposer({
     setBusy("preview");
     setMessage(undefined);
     try {
-      setPreview(await api.previewSchedule(input));
+      const result = await api.previewSchedule(input);
+      if (result.schedule.tenant_id === auth.session?.tenantId && result.schedule.cluster_id === clusterId &&
+          result.schedule.runbook_id === selected?.id && result.schedule.runbook_version === selected?.version) {
+        setPreview({ draft, result });
+      }
     } catch (cause) {
       setPreview(undefined);
       setMessage(

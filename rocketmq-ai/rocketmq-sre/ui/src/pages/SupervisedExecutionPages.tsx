@@ -7,7 +7,6 @@ import { createSupervisedSreApi } from "@/api/supervisedClient";
 import type {
   ActionPlanView,
   ActionReadinessView,
-  AuditPage,
   QuarantinePage,
   ResourceQuarantine,
 } from "@/api/types";
@@ -28,6 +27,8 @@ import { firstReadinessExpiry, planApprovalChecksPass, planNavigationSearch, pla
 import { useReadinessExpiry } from "@/features/incidents/useReadinessExpiry";
 import { ActionReadinessScopeError } from "@/features/incidents/actionReadinessPresentation";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
+import { ChangeDetailTool } from "@/features/change-management/ChangeDetailTool";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   formatTimestamp,
   shortDigest,
@@ -198,6 +199,14 @@ function PlanPageSession({ planId, auth, api, identityKey }: ReturnType<typeof u
 
   return (
     <ObjectScopeBoundary object={planScopeObject(view.plan)}>
+    {!resource.error && !resource.loading && !busy && (
+      <ChangeDetailTool name="get_plan_status" description="Read the current plan state, risk, critic gate and recorded approval decision."
+        binding={JSON.stringify([planId, view.plan.version])} summary={{ id: planId, status: view.plan.status,
+          version: view.plan.version, risk: view.risk, critic: view.critic_state,
+          approval: view.latest_approval?.plan_id === planId && view.latest_approval.tenant_id === tenantId &&
+            view.latest_approval.cluster_id === view.plan.cluster_id && view.latest_approval.plan_hash === view.plan.plan_hash
+            ? view.latest_approval.decision : null, expires_at: view.plan.expires_at }} />
+    )}
     <div className="page">
       <PageHeader
         actions={
@@ -273,26 +282,19 @@ export function AuditPageView() {
   const { api, auth } = useSupervisedApi();
   const scope = useClusterScope();
   const [searchParams] = useSearchParams();
-  const [audit, setAudit] = useState<AuditPage>();
-  const [error, setError] = useState<string>();
-
-  const load = useCallback(async () => {
-    if (!api || !correlationId) return;
-    try {
-      setAudit(await api.getAudit(correlationId));
-      setError(undefined);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "审计加载失败");
-    }
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (!api || !correlationId) throw new Error("审计详情不可用");
+    const result = await api.getAudit(correlationId, signal);
+    if (result.correlation_id !== correlationId) throw new Error("审计范围不匹配");
+    return result;
   }, [api, correlationId]);
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const resource = useAsyncResource(load);
+  const audit = resource.error ? undefined : resource.data;
 
   if (!audit) {
-    return <LoadState title="审计详情" error={error} onRetry={() => void load()} />;
+    return <LoadState title="审计详情" error={resource.error ? "审计加载失败" : undefined} onRetry={() => void resource.reload()} />;
   }
-  const authorizedItems = audit.items.filter((item) => item.tenant_id === auth.session?.tenantId
+  const authorizedItems = audit.items.filter((item) => item.correlation_id === correlationId && item.tenant_id === auth.session?.tenantId
     && auth.hasClusterScope(item.cluster_id)
     && scope.clusters.some((cluster) => cluster.id === item.cluster_id && cluster.tenant_id === item.tenant_id));
   const selectedCluster = searchParams.has("cluster_id") ? scope.clusterId : authorizedItems[0]?.cluster_id;
@@ -301,6 +303,11 @@ export function AuditPageView() {
   const filtered = items.length !== audit.items.length;
   return (
     <ObjectScopeBoundary object={auditScope}>
+    {!resource.loading && selectedCluster && auth.hasClusterScope(selectedCluster) && (
+      <ChangeDetailTool name="get_scoped_audit_summary" description="Read audit event categories and times for this correlation in the selected cluster."
+        binding={JSON.stringify([correlationId, selectedCluster])} summary={{ partial: audit.partial || filtered,
+          event_count: items.length, events: items.map(({ event_kind, occurred_at }) => ({ event_kind, occurred_at })) }} />
+    )}
     <div className="page">
       <PageHeader
         description="完整展示人、策略、计划、Evidence、执行结果与人工隔离操作，不显示凭据或目标配置全文。"
@@ -357,6 +364,14 @@ export function QuarantinePageView() {
   const items = resource.data?.items.filter((item) => item.cluster_id === clusterId
     && item.tenant_id === auth.session?.tenantId
     && (!requestedResource || item.resource_key === requestedResource)) ?? [];
+  const permitted = availableClusters.some(cluster => cluster.id === clusterId);
+  usePageSnapshot("list_visible_quarantines", "List current and cleared quarantines matching this cluster and resource.",
+    permitted ? JSON.stringify([clusterId, requestedResource]) : undefined,
+    resource.data && !resource.error && !resource.loading ? {
+      partial: resource.data.partial, quarantines: items.map(item => ({
+        id: item.id, state: item.cleared_at ? "cleared" : "active", created_at: item.created_at, cleared_at: item.cleared_at ?? null,
+      })),
+    } : undefined);
 
   useEffect(() => {
     setSelection(undefined);

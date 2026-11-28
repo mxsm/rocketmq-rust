@@ -10,6 +10,7 @@ import { ExecutionObservationPanel, ExecutionFact } from "@/features/executions/
 import { ExecutionScopeError } from "@/features/executions/executionPresentation";
 import { executionObservationMatches, observationScopeObject } from "@/features/executions/executionObservationPresentation";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
+import { ChangeDetailTool } from "@/features/change-management/ChangeDetailTool";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useDeadlineClock } from "@/hooks/useDeadlineClock";
 import { useSerialResourceRefresh } from "@/hooks/useSerialResourceRefresh";
@@ -67,6 +68,17 @@ function ExecutionSession({ executionId, auth, api }: ReturnType<typeof useSuper
     ? projectWorkspaceSearch("", { clusterId: view.binding.cluster_id, window: scope.window })
     : `?cluster_id=${encodeURIComponent(view.binding.cluster_id)}`;
   return <ObjectScopeBoundary object={observationScopeObject(view)}>
+    {!resource.error && !resource.loading && (
+      <ChangeDetailTool name="get_execution_observation" description="Read recorded execution attempts, verification, compensation and operator takeover observations."
+        binding={executionId} summary={{ observed_at: view.observed_at, valid_until: view.valid_until, stale: !current,
+          partial: view.timeline_partial || view.steps.some(step => step.partial), history: current ? view.history.state : null,
+          reconciliation: current ? view.reconciliation.state : null, manual_takeover: current ? view.manual_takeover.state : null,
+          business_recovery: current ? view.business_recovery.state : null, steps: view.steps.map(step => ({
+            sequence: step.sequence, attempt_count: step.attempts.length, effect: current ? step.effect.state : null,
+            compensation: current ? step.compensation.state : null, latest_verification: step.verifications.at(-1)?.recorded_outcome ?? null,
+            partial: step.partial,
+          })) }} />
+    )}
     <div className="page execution-observation-workspace">
       <PageHeader title={m.title} description={m.introduction}
         actions={<Button disabled={resource.loading} variant="outline" onClick={() => void refresh()}>{m.refresh}</Button>} />

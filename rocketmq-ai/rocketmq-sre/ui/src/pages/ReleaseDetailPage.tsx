@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { createMockReleaseManagementApi } from "@/data/phase3ReleaseDemo";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
+import { ChangeDetailTool } from "@/features/change-management/ChangeDetailTool";
 import {
   ChangeStatePanel,
 } from "@/features/change-management/ChangeWorkspace";
@@ -167,6 +168,19 @@ export function ReleaseDetailPage() {
 
   return (
     <ObjectScopeBoundary object={workflow}>
+    {workflow && workflow.id === releaseId && !loading && !busy && !error && (
+      <ChangeDetailTool name="get_release_status" description="Read the selected release phase, regression signal and reported outcome."
+        binding={releaseId} summary={{ id: workflow.id, status: workflow.status, updated_at: workflow.updated_at,
+          regression_detected: workflow.regression_detected, verification_in_progress: workflow.status === "verifying",
+          manual_takeover: workflow.status === "manual_takeover",
+          rollback_phase: workflow.status === "rolling_back" || workflow.status === "rolled_back" ? workflow.status : null,
+          readiness: workflow.readiness ? { observed_at: workflow.readiness.observed_at, valid_until: workflow.readiness.valid_until,
+            capacity_ready: workflow.readiness.capacity_ready, quorum_ready: workflow.readiness.quorum_ready,
+            pdb_ready: workflow.readiness.pdb_ready, store_recovery_ready: workflow.readiness.store_recovery_ready,
+            synthetic_probe_ready: workflow.readiness.synthetic_probe_ready } : null,
+          final_status: detail?.report?.release_id === releaseId &&
+            detail.report.cluster_id === workflow.cluster_id && detail.report.tenant_id === workflow.tenant_id ? detail.report.final_status : null }} />
+    )}
     <div className="page change-page release-detail-page">
       <PageHeader
         title={workflow?.release_ref ?? "发布护航详情"}
