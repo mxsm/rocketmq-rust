@@ -1,5 +1,5 @@
 import { ShieldCheck, TriangleAlert } from "lucide-react";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -12,8 +12,23 @@ import { PageHeader } from "@/components/PageHeader";
 import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { exportCsv, useEnterpriseData } from "@/hooks/useEnterpriseData";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise } from "@/api/enterpriseAccess";
+import { loadEnterpriseSnapshot } from "@/api/enterprise";
+import { useAuth } from "@/auth/AuthContext";
+import { useSreData } from "@/data/SreDataContext";
+import { useAsyncResource } from "@/hooks/useAsyncResource";
+
 export function FinOpsCenterPage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("finops");
+  const { requestContext } = useAuth();
+  const { demoMode } = useSreData();
+  const readRegions = useCallback(async (signal: AbortSignal) => {
+    if (!canReadEnterprise(requestContext)) return undefined;
+    const { fleet } = await loadEnterpriseSnapshot(requestContext, {}, demoMode, signal, ["fleet"]);
+    return fleet.tenant.id === requestContext?.tenantId ? fleet.regions : undefined;
+  }, [demoMode, requestContext]);
+  const regions = useAsyncResource(readRegions);
   const snapshot = resource.data;
   const report = snapshot?.finops;
   const rows = useMemo(() => {
@@ -41,6 +56,16 @@ export function FinOpsCenterPage() {
     0,
   );
   const forecast = report?.forecasts.at(0);
+  const session = usePageToolSession();
+  const visible = rows.filter((row) => session?.clusterIds.includes(row.dimensions.cluster_id));
+  usePageSnapshot("get_finops_summary", "Read attributable usage and cost from visible authorized showback rows in this report period.",
+    JSON.stringify([resource.filters, report?.from, report?.to]), session && canReadEnterprise(session, "finops") && report &&
+    report.tenant_id === session.tenantId && !resource.loading ? {
+      observed_at: report.generated_at, from: report.from, to: report.to, cost_unit: "USD micros",
+      rows: visible.map(({ request_count, input_tokens, output_tokens, cost_micros }) => ({
+        request_count, input_tokens, output_tokens, cost_micros,
+      })), partial: report.entries_missing_cost > 0 || report.warnings.length > 0 || visible.length !== rows.length,
+    } : undefined);
 
   const download = () => {
     exportCsv(
@@ -142,10 +167,9 @@ export function FinOpsCenterPage() {
             onFilter={resource.setFilter}
             onReset={resource.resetFilters}
             owners={[]}
-            regions={snapshot.fleet.regions.map((region) => ({
-              id: region.id,
-              label: region.display_name,
-            }))}
+            regions={regions.data && !regions.error
+              ? regions.data.map(({ id, display_name }) => ({ id, label: display_name }))
+              : [...new Set(report.rows.map((row) => row.dimensions.region_id).filter(Boolean))].map((id) => ({ id, label: id }))}
             showHealth={false}
           />
 

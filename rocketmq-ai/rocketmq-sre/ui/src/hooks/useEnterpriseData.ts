@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import {
   loadEnterpriseSnapshot,
   type EnterpriseQuery,
 } from "@/api/enterprise";
-import type { EnterpriseSnapshot } from "@/api/enterpriseTypes";
+import { useAsyncResource } from "./useAsyncResource";
 import { useAuth } from "@/auth/AuthContext";
 import { useSreData } from "@/data/SreDataContext";
 
@@ -27,14 +27,18 @@ export interface EnterpriseFilters {
   page: number;
 }
 
-export function useEnterpriseData() {
+const sections = {
+  fleet: ["fleet", "inspections"],
+  compliance: ["fleet", "assets", "compliance"],
+  dr: ["fleet", "drPlans", "drExercises", "drActionItems"],
+  governance: ["governanceArtifacts", "governanceCompliance"],
+  finops: ["finops"],
+} as const;
+
+export function useEnterpriseData<K extends keyof typeof sections>(section: K) {
   const auth = useAuth();
   const { demoMode } = useSreData();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [data, setData] = useState<EnterpriseSnapshot>();
-  const [error, setError] = useState<unknown>();
-  const [loading, setLoading] = useState(true);
-  const [reloadRevision, setReloadRevision] = useState(0);
   const filters = useMemo(
     () => filtersFromSearch(searchParams),
     [searchParams],
@@ -49,28 +53,10 @@ export function useEnterpriseData() {
     [filters.environment, filters.health, filters.owner, filters.region],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setError(undefined);
-    void loadEnterpriseSnapshot(
-      auth.requestContext,
-      query,
-      demoMode,
-      controller.signal,
-    )
-      .then((snapshot) => {
-        setData(snapshot);
-        setLoading(false);
-      })
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(reason);
-          setLoading(false);
-        }
-      });
-    return () => controller.abort();
-  }, [auth.requestContext, demoMode, query, reloadRevision]);
+  const load = useCallback((signal: AbortSignal) => loadEnterpriseSnapshot<(typeof sections)[K][number]>(
+    auth.requestContext, query, demoMode, signal, sections[section],
+  ), [auth.requestContext, demoMode, query, section]);
+  const resource = useAsyncResource(load);
 
   const setFilter = useCallback(
     (key: keyof EnterpriseFilters, value: string | number) => {
@@ -100,13 +86,11 @@ export function useEnterpriseData() {
   }, [searchParams, setSearchParams]);
 
   return {
-    data,
-    error,
-    loading,
+    ...resource,
+    data: resource.error ? undefined : resource.data,
     filters,
     setFilter,
     resetFilters,
-    reload: () => setReloadRevision((revision) => revision + 1),
   };
 }
 

@@ -139,7 +139,7 @@ function CoverageContent({
         />
       )}
       {resource.projection && (
-        <CapabilityQualityMatrix projection={resource.projection} />
+        <CapabilityQualityMatrix projection={resource.projection} ready={!resource.loading} />
       )}
     </div>
   );

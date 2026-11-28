@@ -11,8 +11,11 @@ import { PageHeader } from "@/components/PageHeader";
 import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { exportCsv, useEnterpriseData } from "@/hooks/useEnterpriseData";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise, includesRecord } from "@/features/reliability/enterpriseScope";
+
 export function DrCenterPage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("dr");
   const snapshot = resource.data;
   const plans = useMemo(
     () =>
@@ -53,6 +56,19 @@ export function DrCenterPage() {
       (item) => item.status !== "done" && item.status !== "cancelled",
     ) ?? [];
 
+  const session = usePageToolSession();
+  const currentPlans = plans.filter((item) => includesRecord(session, item));
+  const currentExercises = exercises.filter((item) => includesRecord(session, item));
+  const actions = snapshot?.drActionItems.items.filter((item) => includesRecord(session, item));
+  usePageSnapshot("get_dr_summary", "Read existing authorized DR plan, exercise and action-item states on this page.",
+    JSON.stringify(resource.filters), session && canReadEnterprise(session, "dr") && snapshot && actions && !resource.loading &&
+    snapshot.fleet.tenant.id === session.tenantId ? {
+      plans: currentPlans.map(({ active, version, updated_at }) => ({ active, version, updated_at })),
+      exercises: currentExercises.map(({ state, mode, updated_at }) => ({ state, mode, updated_at })),
+      actions: actions.map(({ status, updated_at }) => ({ status, updated_at })),
+      has_more: snapshot.drPlans.truncated || snapshot.drExercises.truncated || snapshot.drActionItems.truncated,
+      partial: currentPlans.length !== plans.length || currentExercises.length !== exercises.length || actions.length !== snapshot.drActionItems.items.length,
+    } : undefined);
   const download = () => {
     exportCsv(
       `rocketmq-dr-exercises-${new Date().toISOString().slice(0, 10)}.csv`,

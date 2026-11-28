@@ -51,6 +51,8 @@ import {
   windowLabel,
 } from "@/pages/forecastFormat";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+
 type Forecast = ClusterForecastReport["forecasts"][number];
 type Backlog = ClusterForecastReport["backlog_etas"][number];
 
@@ -94,6 +96,7 @@ export function ForecastPage() {
       ),
       api.getDrReadiness(cluster.id, cluster.region, controller.signal),
     ]).then(([forecastResult, upgradeResult, drResult]) => {
+      if (controller.signal.aborted) return;
       if (forecastResult.status === "fulfilled") {
         setReport(forecastResult.value);
       } else if (!controller.signal.aborted) {
@@ -239,6 +242,24 @@ export function ForecastWorkspace({
   onRunSimulation: () => void;
 }) {
   const summary = useMemo(() => forecastSummary(report), [report]);
+  const session = usePageToolSession();
+  const matches = (item: { tenant_id: string; cluster_id: string }) =>
+    cluster.tenant_id === session?.tenantId && session.clusterIds.includes(cluster.id) &&
+    item.tenant_id === session.tenantId && item.cluster_id === cluster.id;
+  const forecasts = report.forecasts.filter(matches);
+  const upgradeReport = upgrade && matches(upgrade) && upgrade.target_version === cluster.rocketmq_version ? upgrade : undefined;
+  const drReport = dr && matches(dr) && dr.target_region === cluster.region ? dr : undefined;
+  const scenario = simulation && matches(simulation) && simulation.kind === simulationKind ? simulation : undefined;
+  usePageSnapshot("get_forecast_summary", "Read the displayed cluster forecasts and existing upgrade, DR and simulation observations.",
+    JSON.stringify([cluster.id, cluster.rocketmq_version, cluster.region, simulationKind, scenario?.id]),
+    matches(report) ? {
+      cluster_id: cluster.id, observed_at: report.observed_at,
+      partial: report.partial || forecasts.length !== report.forecasts.length || !upgradeReport || !drReport,
+      forecasts: forecasts.map(({ metric, window, status, sample_start, sample_end }) => ({ metric, window, status, sample_start, sample_end })),
+      upgrade: upgradeReport ? { status: upgradeReport.status, observed_at: upgradeReport.observed_at, expires_at: upgradeReport.expires_at } : null,
+      dr: drReport ? { status: drReport.status, observed_at: drReport.observed_at, expires_at: drReport.expires_at } : null,
+      simulation: scenario ? { kind: scenario.kind, status: scenario.status, observed_at: scenario.created_at } : null,
+    } : undefined);
   return (
     <>
       <section className="forecast-summary-grid" aria-label="预测摘要">
