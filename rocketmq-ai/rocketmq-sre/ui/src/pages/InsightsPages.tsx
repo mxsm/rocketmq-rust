@@ -21,6 +21,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useClusterScope } from "@/hooks/useClusterScope";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
@@ -43,6 +45,14 @@ export function MessageJourneyPage() {
     [api, scope.clusterId, submitted],
   );
   const resource = useAsyncResource(load);
+  const journey = readySnapshot(resource);
+  usePageSnapshot("get_visible_message_journey", "Read the observed stages, latency and missing hops for the last submitted journey on this page.",
+    JSON.stringify([scope.clusterId, submitted]), scope.cluster && journey?.cluster_id === scope.cluster.id ? {
+      partial: journey.partial, has_more: journey.hops.length > 25,
+      hops: journey.hops.slice(0, 25).map(hop => ({
+        stage: hop.stage, status: hop.status, observed_at: hop.observed_at, latency_ms: hop.latency_ms ?? null,
+      })),
+    } : undefined);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setSubmitted(query.trim());

@@ -11,7 +11,10 @@ import {
   Split,
   UserRoundCheck,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "@/auth/AuthContext";
+import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { Link } from "react-router-dom";
 
 import type {
@@ -55,53 +58,44 @@ const operationLabels: Record<OperationKind, string> = {
 
 export function OperationsPage() {
   const { api, clusters, loading } = useSreData();
+  const { session } = useAuth();
   const [clusterId, setClusterId] = useState("all");
-  const [handoff, setHandoff] = useState<ShiftHandoffSummary>();
-  const [daily, setDaily] = useState<OperationsReport>();
-  const [weekly, setWeekly] = useState<OperationsReport>();
   const [reportWindow, setReportWindow] =
     useState<OperationsReportWindow>("daily");
-  const [error, setError] = useState<string>();
-  const [refreshToken, setRefreshToken] = useState(0);
+  const [downloadError, setDownloadError] = useState<string>();
   const requestedCluster = clusterId === "all" ? undefined : clusterId;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(undefined);
-    void Promise.all([
-      api.getShiftHandoff(requestedCluster, controller.signal),
-      api.getOperationsReport(
-        "daily",
-        requestedCluster,
-        controller.signal,
-      ),
-      api.getOperationsReport(
-        "weekly",
-        requestedCluster,
-        controller.signal,
-      ),
-    ])
-      .then(([nextHandoff, nextDaily, nextWeekly]) => {
-        setHandoff(nextHandoff);
-        setDaily(nextDaily);
-        setWeekly(nextWeekly);
-      })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : "运营摘要暂不可用。",
-          );
-        }
-      });
-    return () => controller.abort();
-  }, [api, refreshToken, requestedCluster]);
-
-  const report = reportWindow === "daily" ? daily : weekly;
+  const load = useCallback(async (signal: AbortSignal) => {
+    const [handoff, daily, weekly] = await Promise.all([
+      api.getShiftHandoff(requestedCluster, signal),
+      api.getOperationsReport("daily", requestedCluster, signal),
+      api.getOperationsReport("weekly", requestedCluster, signal),
+    ]);
+    return { handoff, daily, weekly };
+  }, [api, requestedCluster]);
+  const resource = useAsyncResource(load);
+  const handoff = resource.data?.handoff;
+  const report = resource.data?.[reportWindow];
+  const error = downloadError ?? (resource.error ? (resource.error instanceof Error ? resource.error.message : "运营摘要暂不可用。") : undefined);
+  const authorized = (finding: { cluster_id: string }) =>
+    session?.clusterIds.includes(finding.cluster_id) && (!requestedCluster || finding.cluster_id === requestedCluster);
+  const matching = handoff && report && session && session.clusterIds.length > 0 &&
+    (!requestedCluster || session.clusterIds.includes(requestedCluster)) &&
+    handoff.tenant_id === session.tenantId && report.tenant_id === session.tenantId && report.window === reportWindow &&
+    [handoff.unresolved_incidents, handoff.new_incidents, handoff.overdue_action_items, handoff.source_gaps,
+      handoff.expiring_certificates, handoff.capacity_risks, report.forecast_errors].every(rows => rows.every(authorized));
+  usePageSnapshot("get_shift_handoff_summary", "Read the visible shift handoff counts and selected daily or weekly report period for the authorized cluster selection.",
+    JSON.stringify([clusterId, reportWindow]), matching && !resource.loading && !resource.error ? {
+      observed_at: handoff.generated_at, partial: handoff.partial || report.partial,
+      unresolved_incident_count: handoff.unresolved_incidents.length, new_incident_count: handoff.new_incidents.length,
+      overdue_action_item_count: handoff.overdue_action_items.length, source_gap_count: handoff.source_gaps.length,
+      capacity_risks: handoff.capacity_risks.length, expiring_certificates: handoff.expiring_certificates.length,
+      report: { window: report.window, start: report.window_start, end: report.window_end, observed_at: report.generated_at,
+        forecast_error_samples: report.forecast_errors.length },
+    } : undefined);
 
   const downloadReport = async (format: "markdown" | "html") => {
-    setError(undefined);
+    setDownloadError(undefined);
     try {
       const blob = await api.downloadOperationsReport(
         reportWindow,
@@ -117,7 +111,7 @@ export function OperationsPage() {
       anchor.click();
       URL.revokeObjectURL(href);
     } catch (cause) {
-      setError(
+      setDownloadError(
         cause instanceof Error ? cause.message : "运营报告下载失败。",
       );
     }
@@ -130,7 +124,7 @@ export function OperationsPage() {
         description="汇总交接班风险、日报/周报和 Incident 元数据操作。集群资源始终只读；确认、分派、抑制、合并与拆分只写入 SRE 审计域。"
         actions={
           <div className="operations-header-actions">
-            <Select value={clusterId} onValueChange={setClusterId}>
+            <Select value={clusterId} onValueChange={value => { setDownloadError(undefined); setClusterId(value); }}>
               <SelectTrigger
                 aria-label="运营集群范围"
                 className="cluster-select"
@@ -154,7 +148,7 @@ export function OperationsPage() {
         }
       />
 
-      {loading && !handoff ? (
+      {(loading || resource.loading) && !handoff ? (
         <div className="state-panel" role="status">
           <LoaderCircle className="spin" size={24} />
           正在生成交接班摘要…
@@ -206,7 +200,7 @@ export function OperationsPage() {
                 initialIncidentId={
                   handoff.unresolved_incidents[0]?.incident_id ?? ""
                 }
-                onApplied={() => setRefreshToken((value) => value + 1)}
+                onApplied={() => void resource.reload()}
               />
             </TabsContent>
           </Tabs>

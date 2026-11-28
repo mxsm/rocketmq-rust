@@ -24,9 +24,11 @@ import { useRunLabel } from "./runLabels";
 
 export function InvestigationRunWorkspace({
   investigation,
+  parentReady = true,
   children,
 }: {
   investigation: InvestigationView["investigation"];
+  parentReady?: boolean;
   children: ReactNode;
 }) {
   const scope = useWorkspaceScope();
@@ -34,6 +36,7 @@ export function InvestigationRunWorkspace({
     <RunWorkspaceSession
       key={`${scope.scopeKey}:${investigation.id}`}
       investigation={investigation}
+      parentReady={parentReady}
     >
       {children}
     </RunWorkspaceSession>
@@ -42,9 +45,11 @@ export function InvestigationRunWorkspace({
 
 function RunWorkspaceSession({
   investigation,
+  parentReady,
   children,
 }: {
   investigation: InvestigationView["investigation"];
+  parentReady: boolean;
   children: ReactNode;
 }) {
   const m = useRunMessages();
@@ -297,6 +302,7 @@ function RunWorkspaceSession({
         <InvestigationRunDetail
           key={selection.id}
           investigation={investigation}
+          parentReady={parentReady}
           runId={selection.id}
           revisionId={selection.revisionId}
         />

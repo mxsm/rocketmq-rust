@@ -9,6 +9,7 @@ import { useSreData } from "@/data/SreDataContext";
 import { EvidenceDrawer } from "@/features/evidence/EvidenceDrawer";
 import type { EvidenceFreshnessPolicy } from "@/features/evidence/evidencePresentation";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useRunMessages } from "@/i18n/runMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 import {
@@ -20,10 +21,12 @@ import { useRunLabel } from "./runLabels";
 
 export function RunRevision({
   run,
+  readable,
   revisionId,
   observedAt,
 }: {
   run: InvestigationRun;
+  readable: boolean;
   revisionId?: string;
   observedAt?: string;
 }) {
@@ -38,6 +41,12 @@ export function RunRevision({
   const selected = revisionId
     ? results.find((result) => result.run_revision_id === revisionId)
     : results[0];
+  usePageSnapshot("get_investigation_summary", "Read this investigation run's status while it has no saved diagnosis revision.",
+    run.id, readable && !selected && !revisionId ? {
+      id: run.effective_scope.investigation_id, run_id: run.id, status: run.status,
+      revision_id: null, updated_at: run.updated_at, evidence_count: run.evidence_ids.length,
+      diagnosis_status: null, partial: null,
+    } : undefined);
   return (
     <DataSurface title={m.revisions} description={m.advisory}>
       {!results.length && <p>{m.noRevisions}</p>}
@@ -76,7 +85,8 @@ export function RunRevision({
       {selected && (
         <RunRevisionBody
           key={`${run.id}:${selected.run_revision_id}:${selected.revision_digest}`}
-          runId={run.id}
+          run={run}
+          readable={readable}
           result={selected}
           observedAt={observedAt}
         />
@@ -86,17 +96,20 @@ export function RunRevision({
 }
 
 function RunRevisionBody({
-  runId,
+  run,
+  readable,
   result,
   observedAt,
 }: {
-  runId: string;
+  run: InvestigationRun;
+  readable: boolean;
   result: InvestigationPackResult;
   observedAt?: string;
 }) {
   const m = useRunMessages();
   const label = useRunLabel();
   const { api } = useSreData();
+  const runId = run.id;
   const { formatDateTime } = useOperatorPreferences();
   const {
     run_revision_id: id,
@@ -164,6 +177,12 @@ function RunRevisionBody({
   );
   const resource = useAsyncResource(load);
   const revision = resource.error ? undefined : resource.data;
+  usePageSnapshot("get_investigation_summary", "Read the selected investigation run and saved diagnosis revision, including progress and evidence coverage.",
+    JSON.stringify([runId, id]), readable && revision && !resource.loading && sameRunScope(scope, run.effective_scope) ? {
+      id: scope.investigation_id, run_id: runId, status: run.status, updated_at: run.updated_at,
+      revision_id: revision.id, diagnosis_status: revision.status, partial: revision.partial,
+      evidence_count: revision.evidence_ids.length, required_evidence_quality: result.required_evidence_quality,
+    } : undefined);
   const [drawer, setDrawer] = useState<{
     id: string;
     policy?: EvidenceFreshnessPolicy;

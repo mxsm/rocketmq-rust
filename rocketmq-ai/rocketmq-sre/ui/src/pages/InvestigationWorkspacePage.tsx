@@ -38,6 +38,7 @@ import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useWorkspaceMessages } from "@/i18n/workspaceMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 
 export function InvestigationWorkspacePage() {
   const { investigationId = "" } = useParams();
@@ -76,11 +77,13 @@ export function InvestigationWorkspacePage() {
               Saved manual resources retain their existing canonical-path boundary. */}
           <InvestigationRunWorkspace
             investigation={resource.data.investigation}
+            parentReady={!resource.loading && !resource.error}
           >
             <InvestigationWorkspace
               view={resource.data}
               reload={resource.reload}
               refreshing={resource.loading}
+              readable={!resource.loading && !resource.error}
             />
           </InvestigationRunWorkspace>
         </ObjectScopeBoundary>
@@ -93,10 +96,12 @@ function InvestigationWorkspace({
   view,
   reload,
   refreshing,
+  readable,
 }: {
   view: InvestigationView;
   reload: () => Promise<void>;
   refreshing: boolean;
+  readable: boolean;
 }) {
   const scope = useWorkspaceScope();
   const m = useWorkspaceMessages();
@@ -169,6 +174,15 @@ function InvestigationWorkspace({
       withinWindow(event.occurred_at, scope.window),
   );
   const conversationId = object.conversation_id ?? revision?.conversation_id;
+  usePageSnapshot("get_investigation_summary", "Read the saved investigation's current status, visible diagnosis revision, evidence gaps and latest visible timeline update.",
+    JSON.stringify([object.id, revision?.id]), readable ? {
+      id: object.id, status: object.status, updated_at: object.updated_at,
+      revision_id: revision?.id ?? null, diagnosis_status: revision?.status ?? null,
+      partial: revision?.partial ?? null, evidence_count: revision ? evidenceIds.length : null,
+      missing_evidence_count: revision ? missing.length : null,
+      latest_event_at: timeline.reduce<string | null>((latest, event) =>
+        !latest || Date.parse(event.occurred_at) > Date.parse(latest) ? event.occurred_at : latest, null),
+    } : undefined);
   const diagnosisLabels = english
     ? {
         healthy: "Healthy",
