@@ -26,10 +26,12 @@ import { useInvestigationRun } from "./useInvestigationRun";
 
 export function InvestigationRunDetail({
   investigation,
+  parentReady,
   runId,
   revisionId,
 }: {
   investigation: InvestigationView["investigation"];
+  parentReady: boolean;
   runId: string;
   revisionId?: string;
 }) {
@@ -165,6 +167,7 @@ export function InvestigationRunDetail({
               <RunAssessment run={run} />
               <RunRevision
                 run={run}
+                readable={parentReady && matched && !state.loading && !state.error}
                 revisionId={revisionId}
                 observedAt={state.controls?.observed_at}
               />

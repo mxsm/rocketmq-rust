@@ -14,6 +14,7 @@ import { itemId, itemMatches, searchMatches, validSearch } from "@/features/know
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useClusterScope } from "@/hooks/useClusterScope";
 import { useKnowledgeMessages } from "@/i18n/knowledgeMessages";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 
 export function KnowledgePage() {
   const { api } = useSreData();
@@ -79,6 +80,30 @@ function KnowledgeWorkspace({ api, tenant, cluster, roles, allowedClusters, focu
   const listMatches = Array.isArray(list.data?.items) && list.data.items.length <= 100 && list.data.items.every((item) => itemMatches(item, tenant, cluster));
   const rows = listMatches ? (list.data?.items ?? []).filter((item) => [item.title, item.component].some((value) => value.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()))) : [];
   const matches = submitted && search.data && searchMatches(search.data, submitted, tenant);
+  const searchPage = matches && !search.loading && !search.error &&
+    (submitted.include_unvalidated || search.data?.items.every(item => item.review_status === "validated"))
+    ? search.data : undefined;
+  const metadata = listMatches && !list.loading && !list.error ? list.data : undefined;
+  const snapshot = submitted ? searchPage && {
+    mode: "search", observed_at: searchPage.observed_at, partial: searchPage.partial,
+    rocketmq_version: submitted.rocketmq_version,
+    has_more: searchPage.items.length > 25 || searchPage.bounds.results_truncated ? true : searchPage.bounds.candidate_limit_reached ? null : false,
+    candidate_limit_reached: searchPage.bounds.candidate_limit_reached,
+    items: searchPage.items.slice(0, 25).map(item => ({
+      id: item.knowledge_item_id, chunk_id: item.id, review_status: item.review_status,
+      validity: item.validity, eligible_for_diagnosis: item.eligible_for_diagnosis,
+    })),
+  } : metadata && {
+    mode: "metadata", observed_at: metadata.observed_at, partial: metadata.partial,
+    has_more: rows.length > 25 || Boolean(metadata.next_cursor) ? true : metadata.next_cursor === undefined ? null : false,
+    items: rows.slice(0, 25).map(item => ({
+      id: item.id, review_status: item.review_status, rocketmq_version_range: item.rocketmq_version_range,
+      valid_from: item.valid_from ?? null,
+      valid_until: item.valid_until ?? null, review_due_at: item.review_due_at, conflict: item.conflict,
+    })),
+  };
+  usePageSnapshot("get_knowledge_matches", "Read bounded metadata from the submitted, version-bound knowledge search or the currently filtered metadata list.",
+    JSON.stringify([tenant, cluster, submitted, filter]), snapshot);
   return <>
     {focus && !itemId(focus) && <p role="alert">{t("focusInvalid")}</p>}
     <section className="knowledge-section" aria-label={t("searchTitle")}>

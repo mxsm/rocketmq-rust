@@ -32,6 +32,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useClusterScope } from "@/hooks/useClusterScope";
 
 const kindLabels: Record<AssetKind, string> = {
@@ -100,6 +102,15 @@ export function AssetsPage() {
       }),
     [kind, resource.data?.items, search],
   );
+  const page = readySnapshot(resource);
+  usePageSnapshot("list_visible_assets", "List up to 25 asset IDs, kinds and observation times matching this page's search and type filters.",
+    JSON.stringify([scope.clusterId, search, kind]), scope.cluster && page?.items.every(asset => belongsToCluster(asset, scope.cluster)) ? {
+      observed_at: page.observed_at, partial: page.partial,
+      has_more: filtered.length > 25 || Boolean("next_cursor" in page && page.next_cursor),
+      items: filtered.slice(0, 25).map(asset => ({
+        id: asset.id, kind: asset.kind, partial: asset.partial, observed_at: asset.observed_at,
+      })),
+    } : undefined);
 
   return (
     <div className="page">
@@ -227,6 +238,14 @@ export function TopologyPage() {
       ),
     [resource.data?.assets],
   );
+  const topology = readySnapshot(resource);
+  usePageSnapshot("get_topology_summary", "Read asset and relation counts, collection gaps and observation time for the selected cluster's saved topology.",
+    scope.clusterId || undefined, scope.cluster && topology &&
+      topology.assets.every(asset => belongsToCluster(asset, scope.cluster)) &&
+      topology.edges.every(edge => belongsToCluster(edge, scope.cluster)) ? {
+        observed_at: topology.observed_at, partial: topology.partial, asset_count: topology.assets.length,
+        edge_count: topology.edges.length, warning_count: topology.warnings.length,
+      } : undefined);
 
   return (
     <div className="page">

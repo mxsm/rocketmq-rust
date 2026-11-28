@@ -29,6 +29,9 @@ import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
+import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useClusterScope } from "@/hooks/useClusterScope";
 
 const statusLabels: Record<string, string> = {
@@ -63,6 +66,9 @@ export function IncidentPostmortemPage() {
   );
   const resource = useAsyncResource(load);
 
+  const input = readySnapshot(resource);
+  const revisions = input?.diagnosis_revisions;
+
   const create = async () => {
     if (creating) return;
     setCreating(true);
@@ -85,6 +91,19 @@ export function IncidentPostmortemPage() {
 
   return (
     <ObjectScopeBoundary object={resource.data?.incident}>
+    <WorkflowSnapshot
+      name="get_postmortem_inputs"
+      description="Read the current incident's saved status, evidence and diagnosis revision counts before drafting a postmortem."
+      binding={incidentId}
+      snapshot={input?.incident.id === incidentId && revisions?.every(revision => revision.incident_id === incidentId) ? {
+        id: incidentId,
+        status: input.incident.status,
+        evidence_count: new Set(revisions.flatMap(revision => revision.evidence_ids)).size,
+        diagnosis_revision_count: revisions.length,
+        partial: revisions.length ? revisions.some(revision => revision.partial) : null,
+        updated_at: input.incident.updated_at,
+      } : undefined}
+    />
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to={`/incidents/${incidentId}`}>
@@ -176,6 +195,7 @@ export function PostmortemDetailPage() {
   );
   const resource = useAsyncResource(load);
   const latest = resource.data?.revisions.at(-1);
+  const detail = readySnapshot(resource);
 
   useEffect(() => {
     if (latest) {
@@ -230,6 +250,20 @@ export function PostmortemDetailPage() {
 
   return (
     <ObjectScopeBoundary object={resource.data?.postmortem}>
+    <WorkflowSnapshot
+      name="get_postmortem_status"
+      description="Read the current postmortem's saved revision, publication status and action item count."
+      binding={postmortemId}
+      snapshot={detail?.postmortem.id === postmortemId && detail.action_items.every(item =>
+        item.postmortem_id === postmortemId && item.tenant_id === detail.postmortem.tenant_id && item.cluster_id === detail.postmortem.cluster_id,
+      ) ? {
+        id: postmortemId,
+        status: detail.postmortem.status,
+        revision: detail.postmortem.current_revision,
+        action_item_count: detail.action_items.length,
+        updated_at: detail.postmortem.updated_at,
+      } : undefined}
+    />
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
@@ -457,6 +491,13 @@ export function ActionItemsPage() {
     [api, scope.clusterId],
   );
   const resource = useAsyncResource(load);
+
+  const page = readySnapshot(resource);
+  usePageSnapshot("list_visible_action_items", "List up to 25 saved action item IDs, states and due dates in the selected cluster.",
+    scope.clusterId || undefined, scope.cluster && page?.items.every(item => belongsToCluster(item, scope.cluster)) ? {
+      observed_at: page.observed_at, partial: page.partial, has_more: page.items.length > 25,
+      items: page.items.slice(0, 25).map(item => ({ id: item.id, status: item.status, due_at: item.due_at ?? null })),
+    } : undefined);
 
   return (
     <div className="page">

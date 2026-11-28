@@ -19,6 +19,8 @@ import {
   investigationStatusLabels,
 } from "@/features/investigations/investigationPresentation";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useWorkspaceMessages } from "@/i18n/workspaceMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
@@ -101,6 +103,17 @@ export function InvestigationsPage() {
       });
     }
   };
+
+  const visible = items.slice(currentPage * 50, currentPage * 50 + 50);
+  const page = readySnapshot(resource);
+  usePageSnapshot("list_visible_investigations", "List up to 25 saved investigations from the filtered, visible page in the current workspace.",
+    JSON.stringify([scope.scopeKey, cursor, currentPage, query, status]), scope.clusterId && page?.ownerScope === scope.scopeKey ? {
+      observed_at: page.observed_at, partial: page.partial,
+      has_more: visible.length > 25 || currentPage < pages - 1 || Boolean(nextCursor),
+      items: visible.slice(0, 25).map(({ investigation }) => ({
+        id: investigation.id, status: investigation.status, updated_at: investigation.updated_at,
+      })),
+    } : undefined);
 
   return (
     <div className="page investigations-page">
@@ -185,8 +198,7 @@ export function InvestigationsPage() {
                 </tr>
               </thead>
               <tbody>
-                {items
-                  .slice(currentPage * 50, currentPage * 50 + 50)
+                {visible
                   .map((view) => (
                     <tr key={view.investigation.id}>
                       <td>

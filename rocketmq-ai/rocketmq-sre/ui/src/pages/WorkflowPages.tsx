@@ -73,6 +73,9 @@ import {
 import { SupervisedDiagnosisPanel } from "@/features/incidents/SupervisedDiagnosisPanel";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
+import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useClusterScope } from "@/hooks/useClusterScope";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
@@ -129,6 +132,13 @@ export function AskSrePage() {
   );
   const resource = useAsyncResource(load);
   const progress = useWorkflowProgress(scope.clusterId, resource.reload);
+  const page = readySnapshot(resource);
+  usePageSnapshot("list_visible_conversations", "List up to 25 saved conversation IDs and update times in the selected cluster.",
+    scope.clusterId || undefined, scope.cluster && page?.items.every(view => belongsToCluster(view.conversation, scope.cluster)) ? {
+      observed_at: page.observed_at, partial: page.partial,
+      has_more: page.items.length > 25 || Boolean("next_cursor" in page && page.next_cursor),
+      items: page.items.slice(0, 25).map(({ conversation }) => ({ id: conversation.id, updated_at: conversation.updated_at })),
+    } : undefined);
   useEffect(() => {
     const context = scope.urlContext;
     if (!context?.resourceKind || !context.resourceKey) {
@@ -340,6 +350,8 @@ export function ConversationDetailPage() {
   );
   const conversation = useAsyncResource(loadConversation);
   const turns = useAsyncResource(loadTurns);
+  const current = readySnapshot(conversation)?.conversation;
+  const history = readySnapshot(turns);
   const [question, setQuestion] = useState("");
   const [resourcePath, setResourcePath] = useState("");
   const [windowSeconds, setWindowSeconds] = useState(900);
@@ -423,6 +435,17 @@ export function ConversationDetailPage() {
 
   return (
     <ObjectScopeBoundary object={conversation.data?.conversation}>
+    <WorkflowSnapshot
+      name="get_conversation_status"
+      description="Read the selected conversation's saved status and turn count without starting a query."
+      binding={conversationId}
+      snapshot={current?.id === conversationId && history?.items.every(({ turn }) =>
+        turn.conversation_id === conversationId && turn.tenant_id === current.tenant_id && turn.cluster_id === current.cluster_id,
+      ) ? {
+        id: current.id, status: current.status, turn_count: history.items.length,
+        observed_at: history.observed_at, updated_at: current.updated_at,
+      } : undefined}
+    />
     <div className="page conversation-page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/ask">
