@@ -57,6 +57,7 @@ import {
   IncidentInboxFilters,
 } from "@/features/incidents/IncidentInbox";
 import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
+import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useAuth } from "@/auth/AuthContext";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
@@ -1275,6 +1276,10 @@ export function IncidentDetailPage() {
   return (
     <ObjectScopeBoundary object={resource.data?.incident}>
     <div className="page">
+      {resource.data?.incident.id === incidentId && !resource.error && !resource.loading &&
+        !topology.loading && !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) && (
+          <IncidentSummaryTool view={resource.data} topology={topology.error ? undefined : topology.data} />
+        )}
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
           <ArrowLeft size={15} />

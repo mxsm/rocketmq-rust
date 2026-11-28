@@ -11,6 +11,7 @@ import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { resourcePath } from "@/context/workspaceScope";
 import { useSreData } from "@/data/SreDataContext";
 import { EvidenceDrawer } from "@/features/evidence/EvidenceDrawer";
+import { EvidenceMetadataTool } from "@/features/evidence/EvidenceMetadataTool";
 import {
   evidenceAvailability,
   evidenceOutsideWindow,
@@ -83,6 +84,7 @@ export function EvidenceExplorerPage() {
   );
   const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
   const currentPage = Math.min(page, pages - 1);
+  const visible = items.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
   const close = useCallback(() => {
     setShowList(true);
     const next = new URLSearchParams(params);
@@ -97,6 +99,16 @@ export function EvidenceExplorerPage() {
 
   return (
     <div className="page evidence-explorer-page">
+      {showList && !invalidReference && !evidenceId && !!scope.clusterId && resource.data &&
+        !resource.loading && !resource.error && (
+        <EvidenceMetadataTool
+          bindingKey={JSON.stringify([scope.scopeKey, query, quality, currentPage])}
+          items={visible}
+          observedAt={resource.data.observed_at}
+          partial={resource.data.partial}
+          hasMore={currentPage + 1 < pages || ("next_cursor" in resource.data && !!resource.data.next_cursor)}
+        />
+      )}
       <PageHeader
         title={m.explorer}
         description={m.description}
@@ -197,12 +209,7 @@ export function EvidenceExplorerPage() {
                 </tr>
               </thead>
               <tbody>
-                {items
-                  .slice(
-                    currentPage * PAGE_SIZE,
-                    currentPage * PAGE_SIZE + PAGE_SIZE,
-                  )
-                  .map((item) => (
+                {visible.map((item) => (
                     <tr key={item.evidence_id}>
                       <td>
                         <DatabaseZap aria-hidden="true" size={14} />{" "}
@@ -268,7 +275,21 @@ export function EvidenceExplorerPage() {
           </nav>
         )}
       </DataSurface>
-      {evidenceId && <EvidenceDrawer evidenceId={evidenceId} onClose={close} />}
+      {evidenceId && (
+        <EvidenceDrawer
+          evidenceId={evidenceId}
+          onClose={close}
+          renderMetadata={(metadata) => (
+            <EvidenceMetadataTool
+              bindingKey={JSON.stringify([scope.scopeKey, metadata.evidence_id])}
+              items={[metadata]}
+              observedAt={metadata.observed_at}
+              partial={metadata.partial}
+              hasMore={false}
+            />
+          )}
+        />
+      )}
     </div>
   );
 }
