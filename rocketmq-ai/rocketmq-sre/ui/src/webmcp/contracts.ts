@@ -13,7 +13,7 @@ const MAX_BYTES = 16 * 1024;
 const encoder = new TextEncoder();
 
 /** Preserve list order and metadata, and signal truncation separately from incomplete evidence. */
-export function boundedSnapshot(snapshot: object): object {
+export function boundedSnapshot(snapshot: object, onTruncate: () => void): object {
   const result: Record<string, unknown> = {};
   const lists: unknown[][] = [];
   let truncated = false;
@@ -34,6 +34,8 @@ export function boundedSnapshot(snapshot: object): object {
     if (!tail) throw new Error("The page summary exceeds the output limit.");
     tail.pop();
     result.has_more = true;
+    truncated = true;
   }
+  if (truncated) onTruncate();
   return result;
 }

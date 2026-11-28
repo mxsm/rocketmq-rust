@@ -13,7 +13,7 @@ import { EvidenceExplorerPage } from "@/pages/EvidenceExplorerPage";
 import { IncidentDetailPage, IncidentsPage } from "@/pages/WorkflowPages";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
 import type { NativePageTool } from "@/webmcp/native";
-import { PageToolBoundary } from "@/webmcp/usePageTool";
+import { PilotPageToolBoundary as PageToolBoundary } from "@/test/PilotPageToolBoundary";
 
 const session = { subject: "reader", tenantId: DEMO_TENANT_ID, clusterIds: [DEMO_CLUSTER_ID], roles: ["diagnose"] };
 const scopeQuery = "?cluster_id=" + DEMO_CLUSTER_ID + "&window_start=2026-07-27T00%3A00%3A00Z&window_end=2026-07-28T00%3A00%3A00Z";

@@ -4,7 +4,7 @@
 数据只在 Vite development 模式或显式开发配置下可用。UI 不调用 RocketMQ
 Dashboard mutation API。
 
-浏览器助手可读取的路由、数据来源、字段和人工操作边界见[原生 WebMCP 页面读取契约](webmcp-tools.md)。
+浏览器助手可读取的路由、数据来源、字段和人工操作边界见[原生 WebMCP 页面读取契约](webmcp-tools.md)。默认策略保留事件队列工具。其他工具按租户和功能域启用，配置示例、验证及回退步骤见[WebMCP 发布指南](webmcp-rollout.md)。
 
 ## 工作区与调查
 

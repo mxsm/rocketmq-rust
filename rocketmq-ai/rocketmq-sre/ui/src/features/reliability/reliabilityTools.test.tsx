@@ -9,7 +9,7 @@ import { EnterpriseFleetPage } from "@/pages/EnterpriseFleetPage";
 import { FinOpsCenterPage } from "@/pages/FinOpsCenterPage";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
 import type { NativePageTool } from "@/webmcp/native";
-import { PageToolBoundary } from "@/webmcp/usePageTool";
+import { PilotPageToolBoundary as PageToolBoundary } from "@/test/PilotPageToolBoundary";
 import { ClusterSnapshot, InspectionDetailSnapshot, InspectionListSnapshot } from "./ReliabilitySnapshot";
 
 const identity = vi.hoisted(() => ({

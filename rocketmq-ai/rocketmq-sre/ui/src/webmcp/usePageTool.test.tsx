@@ -3,8 +3,10 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ApiError } from "@/api/client";
 import type { NativePageTool } from "./native";
-import { PageToolBoundary, usePageSnapshot, usePageTool } from "./usePageTool";
+import { PilotPageToolBoundary as PageToolBoundary } from "@/test/PilotPageToolBoundary";
+import { usePageSnapshot, usePageTool } from "./usePageTool";
 
 const state = vi.hoisted(() => ({
   status: "authenticated",
@@ -146,12 +148,38 @@ describe("native page tool lifecycle", () => {
     state.session.expiresAt = expiry;
     render(probe(read));
     const result = call(current());
+    const activity = vi.fn();
+    window.addEventListener("rocketmq-sre:webmcp-activity", activity);
     const clock = vi.spyOn(Date, "now").mockReturnValue(expiry * 1000);
     try {
       finish({ count: 2 });
       await expect(result).rejects.toThrow("expired");
+      expect(activity.mock.calls.at(-1)?.[0].detail.outcome).toBe("denied");
     } finally {
+      window.removeEventListener("rocketmq-sre:webmcp-activity", activity);
       clock.mockRestore();
+    }
+  });
+
+  it("reports controlled access and scope denials separately from outages without exposing upstream details", async () => {
+    const sensitive = "private authorization or service response";
+    const read = vi.fn<Read>()
+      .mockRejectedValueOnce(new ApiError(401, "authentication_required", sensitive))
+      .mockRejectedValueOnce(new ApiError(403, "forbidden", sensitive))
+      .mockRejectedValueOnce(new ApiError(409, "scope_mismatch", sensitive))
+      .mockRejectedValueOnce(new ApiError(503, "source_unavailable", sensitive));
+    render(probe(read));
+    const activity = vi.fn();
+    window.addEventListener("rocketmq-sre:webmcp-activity", activity);
+    try {
+      for (const outcome of ["denied", "denied", "denied", "unavailable"]) {
+        await expect(call(current())).rejects.toThrow(outcome === "denied" ? /page scope is denied/ : /unavailable/);
+        const detail = activity.mock.calls.at(-1)?.[0].detail;
+        expect(detail.outcome).toBe(outcome);
+        expect(JSON.stringify(detail)).not.toContain(sensitive);
+      }
+    } finally {
+      window.removeEventListener("rocketmq-sre:webmcp-activity", activity);
     }
   });
 

@@ -22,7 +22,7 @@ import { ActionItemsPage, IncidentPostmortemPage, PostmortemDetailPage } from "@
 import { AskSrePage, ConversationDetailPage } from "@/pages/WorkflowPages";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
 import type { NativePageTool } from "@/webmcp/native";
-import { PageToolBoundary } from "@/webmcp/usePageTool";
+import { PilotPageToolBoundary as PageToolBoundary } from "@/test/PilotPageToolBoundary";
 
 const incident = phase1Incidents.items[0].incident;
 const investigation = phase1Investigations.items[0].investigation;
