@@ -1525,12 +1525,12 @@ async fn removed_endpoint_rejects_new_work_and_closes_after_drain_timeout() {
 
     assert!(client.get_name_server_address_list().is_empty());
     assert!(!client.connection_registry.contains(&identity));
-    let outcome = time::timeout(Duration::from_secs(1), request)
+    let request_result = time::timeout(Duration::from_secs(1), request)
         .await
         .expect("drained request deadline")
         .expect("drained request task")
         .expect("expected drain is a normal rejection");
-    let rejection = match outcome {
+    let rejection = match request_result {
         OutboundRequestResult::Rejected(rejection) => rejection,
         other => panic!("expected a typed session-close rejection, got {other:?}"),
     };
