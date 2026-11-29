@@ -4468,7 +4468,7 @@ pub(super) fn broker_member_group_from_route_data(
     broker_member_group
 }
 
-pub(super) fn cluster_names_for_topic_route(
+pub(crate) fn cluster_names_for_topic_route(
     cluster_info: &ClusterInfo,
     topic_route_data: &TopicRouteData,
 ) -> HashSet<CheetahString> {
