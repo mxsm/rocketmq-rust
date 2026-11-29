@@ -1,249 +1,474 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="阿里云测试结论：RocketMQ Rust 与 Java 5.5.0 的领先、落后与原因">
-<title>阿里云测试结论：RocketMQ Rust 对 Java 5.5.0</title>
-<link rel="stylesheet" href="../aliyun-report.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Conclusions from 26 Alibaba Cloud workloads comparing RocketMQ Rust with Apache RocketMQ 5.5.0. Throughput, CPU per message, tail latency, and the three remaining gaps.">
+  <meta name="theme-color" content="#fbfaf6">
+  <link rel="canonical" href="https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.html">
+  <link rel="alternate" hreflang="en" href="https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html">
+  <title>Alibaba Cloud benchmark conclusions | RocketMQ Rust</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fbfaf6;
+      --ink: #172b30;
+      --muted: #4b6061;
+      --line: #cbd3cb;
+      --green: #08675f;
+      --wash: #e9efe7;
+      --copper: #944325;
+      font-family: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.62; }
+    a { color: var(--green); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    :focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
+    .wrap { width: min(1192px, 100% - clamp(36px, 9vw, 128px)); margin-inline: auto; }
+    .skip { position: absolute; top: -5em; left: 1em; background: white; padding: .5rem 1rem; }
+    .skip:focus { top: .3em; }
+    .masthead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--ink); padding-block: 16px; }
+    .brand { color: var(--ink); font-size: 1.05rem; font-weight: 750; text-decoration: none; }
+    .masthead small, .meta, .rail h2, thead, .result-label { font-size: .75rem; font-weight: 650; letter-spacing: .075em; text-transform: uppercase; }
+    .masthead small, .meta, .rail h2 { color: var(--muted); }
+    .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, .42fr); gap: clamp(32px, 6vw, 88px); align-items: center; padding-block: clamp(38px, 6vw, 82px); }
+    .meta { display: flex; flex-wrap: wrap; gap: .25rem .85rem; margin: 0 0 14px; }
+    .meta time { font-weight: 500; letter-spacing: .03em; }
+    h1, main h2, .stat { font-family: "STIX Two Text", Georgia, "Times New Roman", serif; font-weight: 500; }
+    h1 { font-size: clamp(2.7rem, 5.1vw, 5rem); letter-spacing: -.047em; line-height: 1.04; margin: 0; text-wrap: balance; }
+    .deck { max-width: 63ch; font-size: 1.08rem; color: var(--muted); margin: 1.1rem 0 0; }
+    .headline-result { padding-left: clamp(20px, 3.3vw, 46px); border-left: 1px solid var(--line); }
+    .stat { margin: 0; line-height: 1; font-variant-numeric: lining-nums tabular-nums; color: var(--green); font-size: clamp(3.5rem, 6vw, 6rem); letter-spacing: -.055em; }
+    .stat span { color: var(--muted); font-size: .53em; letter-spacing: -.045em; }
+    .headline-result p:last-child { margin: .5rem 0 0; max-width: 26ch; color: var(--muted); }
+    .spread { display: grid; grid-template-columns: minmax(145px, .25fr) minmax(0, 1fr); gap: clamp(28px, 5vw, 78px); border-top: 1px solid var(--ink); padding-bottom: 64px; }
+    .rail { align-self: start; position: sticky; top: 1rem; padding-block: 1.65rem; }
+    .rail h2 { margin: 0 0 .7rem; }
+    .rail a { display: block; padding: .28rem 0; color: var(--muted); font-size: .92rem; text-decoration: none; }
+    .rail a:hover { color: var(--green); text-decoration: underline; }
+    article { min-width: 0; }
+    article section { padding: clamp(25px, 4vw, 46px) 0; border-bottom: 1px solid var(--line); scroll-margin-top: 1rem; }
+    article section:last-child { border-bottom: 0; padding-bottom: 0; }
+    main h2 { font-size: clamp(1.95rem, 3.3vw, 3rem); line-height: 1.12; letter-spacing: -.035em; margin: 0 0 1rem; }
+    article p, article li, article dd { max-width: 78ch; }
+    article p { margin: .8rem 0; }
+    strong { font-weight: 680; }
+    code { font-family: "IBM Plex Mono", Consolas, monospace; font-size: .9em; }
+    .table-scroll, .chart-scroll { overflow-x: auto; max-width: 100%; }
+    .table-scroll { margin: 1.25rem 0; }
+    table { border-collapse: collapse; width: 100%; line-height: 1.45; font-size: .96rem; }
+    caption { text-align: left; font-weight: 670; margin-bottom: .4rem; }
+    th, td { text-align: left; padding: .64rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    thead { color: var(--muted); border-block: 1px solid var(--ink); }
+    th:first-child, td:first-child { padding-left: 0; }
+    th:last-child, td:last-child { padding-right: 0; }
+    th[scope="row"] { font-weight: 550; }
+    .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .gap { color: var(--copper); font-weight: 660; }
+    .chart { margin: 1.5rem 0; }
+    .chart figcaption { margin-bottom: .8rem; font-size: .9rem; line-height: 1.45; color: var(--muted); }
+    .chart figcaption strong { display: block; color: var(--ink); font-size: 1.05rem; margin-bottom: .2rem; }
+    .chart-scroll svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: "Segoe UI", system-ui, sans-serif; }
+    details { margin: 1rem 0; border-block: 1px solid var(--line); }
+    details + details { margin-top: -1rem; border-top: 0; }
+    summary { color: var(--green); padding: .75rem .2rem; cursor: pointer; font-weight: 650; }
+    details[open] > summary { margin-bottom: .4rem; }
+    details .chart { margin: .65rem 0 1rem; }
+    dl { margin: 1rem 0; }
+    dt { font-weight: 680; margin-top: .75rem; }
+    dd { margin: .15rem 0 .6rem; }
+    aside.funding { border-left: 3px solid var(--green); padding: .78rem 1rem; margin-top: 1rem; background: var(--wash); }
+    .footer { border-top: 1px solid var(--ink); padding-block: 16px 28px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem 1rem; color: var(--muted); font-size: .875rem; }
+    @media (max-width: 760px) {
+      .hero { grid-template-columns: 1fr; gap: 1.2rem; }
+      .headline-result { display: flex; align-items: center; gap: 1rem; border: 0; padding: 0; }
+      .headline-result p:last-child { margin: 0; }
+      .spread { display: block; padding-bottom: 36px; }
+      .rail { position: static; padding: .7rem 0; border-bottom: 1px solid var(--line); }
+      .rail h2 { margin-bottom: .15rem; }
+      .rail a { display: inline-block; margin-right: .9rem; padding: .2rem 0; }
+      table { font-size: .88rem; }
+    }
+    @media print {
+      :root { background: white; color: black; }
+      .wrap { width: 100%; }
+      .rail, .skip, .footer { display: none; }
+      .spread { display: block; }
+      .hero { padding-block: 12px; }
+      article section { padding-block: 12px; }
+      .chart-scroll svg { min-width: 0; }
+      th, td { padding-block: .28rem; }
+      .chart, tr, h2 { break-inside: avoid; }
+    }
+  </style>
 </head>
 <body>
-<header class="hero">
-  <nav class="report-nav" aria-label="报告导航">
-    <a href="/zh-CN/docs/operations/performance-benchmark">RocketMQ Rust 性能文档</a>
-    <a href="aliyun-overall-results.html">总报告</a>
-    <a href="aliyun-visual-comparison.html">图表</a>
-    <a href="aliyun-three-rounds-comparison.html">三轮对比</a>
-    <a href="aliyun-conclusions.html" aria-current="page">结论</a>
-  </nav>
-  <div class="eyebrow">Benchmark Conclusions · 2026-11-28 · 阿里云 ECS · main 8bed52240</div>
-  <h1>阿里云测试结论：RocketMQ Rust 对 Java 5.5.0</h1>
-  <p>基于 2026-11-26 至 2026-11-28 在阿里云上的三个阶段、三轮测试（以 2026-11-28 用 main <code>8bed52240</code> 发布镜像的全量复测为准）。详细数据见<a href="aliyun-overall-results.html">总报告</a>、<a href="aliyun-three-rounds-comparison.html">三轮对比</a>与<a href="aliyun-visual-comparison.html">图表版</a>。</p>
-  <div class="score-strip">
-<div class="score"><strong>23 / 26</strong><span>场景 Rust 吞吐不低于 Java（第 3 轮）</span></div>
-<div class="score"><strong>1.27–2.20×</strong><span>Proxy 吞吐</span></div>
-<div class="score"><strong>6.5 ms</strong><span>Proxy 1 × 256 p99（第 1 轮 40.6）</span></div>
-<div class="score"><strong>4.5% → 0</strong><span>三副本写入失败</span></div>
-<div class="score"><strong>0.92–0.94</strong><span>仍落后：Java 客户端单连接、三副本异步</span></div>
+  <a class="skip" href="#findings">Skip to findings</a>
+  <div class="wrap">
+    <header class="masthead">
+      <a class="brand" href="https://rocketmqrust.com/">RocketMQ Rust</a>
+      <a href="aliyun-conclusions.zh-CN.html" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+    </header>
+    <main>
+      <div class="hero">
+        <div>
+          <p class="meta">Alibaba Cloud ECS <time datetime="2026-11-28">November 28, 2026</time></p>
+          <h1>RocketMQ Rust vs. Apache RocketMQ 5.5.0</h1>
+          <p class="deck">The gRPC Proxy saw the largest throughput gain. Synchronous sends and LitePull reads also favored Rust. Java led in three high-concurrency Broker workloads.</p>
+        </div>
+        <div class="headline-result">
+          <p class="stat" aria-label="23 out of 26">23<span> / 26</span></p>
+          <p>workloads where Rust matched or exceeded Java throughput in the final retest.</p>
+        </div>
+      </div>
+      <div class="spread">
+        <nav class="rail" aria-label="Report sections">
+          <h2>In this report</h2>
+          <a href="#findings">Throughput and latency</a>
+          <a href="#gaps">Where Java led</a>
+          <a href="#method">Test machines and conditions</a>
+          <a href="#implications">Deployment implications</a>
+        </nav>
+        <article aria-label="Benchmark conclusions">
+          <section id="findings">
+            <h2>Throughput and latency</h2>
+            <p>With 32 gRPC connections and four requests in flight per connection, the Rust Proxy delivered <strong>2.20× the throughput</strong> of the Java Proxy and used <strong>62% less Proxy CPU time per message</strong>. Both Proxies sent to the same Rust Broker.</p>
+            <div class="table-scroll">
+              <table>
+                <caption>Final-round throughput and CPU cost by workload</caption>
+                <thead><tr><th scope="col">Workload</th><th scope="col" class="number">Rust / Java<br>throughput</th><th scope="col">Rust CPU time per message</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">gRPC Proxy, synchronous / 1 × 256</th><td class="number">1.27× / 1.05×</td><td>79% / 34% lower</td></tr>
+                  <tr><th scope="row">gRPC Proxy, 4 × 64 / 32 × 4</th><td class="number">1.46× / 2.20×</td><td>39% / 62% lower</td></tr>
+                  <tr><th scope="row">Single Broker, synchronous sends</th><td class="number">1.46–1.72×</td><td>70–88% lower across 128 B to 64 KiB</td></tr>
+                  <tr><th scope="row">Single Broker, LitePull consumption</th><td class="number">1.34–1.43×</td><td>41–51% lower</td></tr>
+                  <tr><th scope="row">Single Broker, multi-connection async sends (128 B to 4 KiB)</th><td class="number">1.14–1.23×</td><td>Similar in most cases, up to 10% lower</td></tr>
+                  <tr><th scope="row"><code>SYNC_FLUSH</code>, synchronous / async 4 × 64</th><td class="number">1.32× / 1.22×</td><td>43% / 16% lower</td></tr>
+                  <tr><th scope="row">Three replicas, synchronous sends</th><td class="number">1.31×</td><td>32% lower across all three Brokers combined</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>The Rust Proxy recorded lower p50, p99 and p99.9 latency in every tested configuration. With one connection and 256 requests in flight, p99 was <strong>6.47 ms for Rust and 8.21 ms for Java</strong>. At p99.9 the gap widened to 7.71 ms versus 27.2 ms. Synchronous sends and LitePull reads also had lower p99 latency on the single Rust Broker.</p>
+            <figure class="chart">
+  <figcaption><strong>gRPC Proxy tail latency</strong> 99th and 99.9th percentile send latencies in milliseconds. Both Proxies used the same Rust Broker.</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="gRPC Proxy tail latency">
+<svg viewBox="0 0 880 330" width="100%" role="img" aria-label="gRPC Proxy tail latency. 99th and 99.9th percentile send latencies in milliseconds. Both Proxies used the same Rust Broker.">
+  <desc>Proxy 1 × 256 p99 — Rust 6.47 ms, Java 8.21 ms. Proxy 1 × 256 p99.9 — Rust 7.71 ms, Java 27.2 ms. Proxy 4 × 64 p99 — Rust 5.19 ms, Java 10.1 ms. Proxy 4 × 64 p99.9 — Rust 7.19 ms, Java 28.0 ms. Proxy 32 × 4 p99 — Rust 2.85 ms, Java 7.94 ms. Proxy 32 × 4 p99.9 — Rust 4.91 ms, Java 25.6 ms.</desc>
+  <g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="106" y="1" font-size="12" fill="#374d58">Java 5.5.0</text></g>
+  <line x1="250.0" y1="44" x2="250.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="250.0" y="312" font-size="11" fill="#526772" text-anchor="middle">0 ms</text>
+  <line x1="360.0" y1="44" x2="360.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="360.0" y="312" font-size="11" fill="#526772" text-anchor="middle">8 ms</text>
+  <line x1="470.0" y1="44" x2="470.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="470.0" y="312" font-size="11" fill="#526772" text-anchor="middle">16 ms</text>
+  <line x1="580.0" y1="44" x2="580.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="580.0" y="312" font-size="11" fill="#526772" text-anchor="middle">24 ms</text>
+  <line x1="690.0" y1="44" x2="690.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="690.0" y="312" font-size="11" fill="#526772" text-anchor="middle">32 ms</text>
+  <line x1="800.0" y1="44" x2="800.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="800.0" y="312" font-size="11" fill="#526772" text-anchor="middle">40 ms</text>
+  <g class="mark"><title>Proxy 1 × 256 p99 — Rust 6.47 ms, Java 8.21 ms.</title><rect x="250" y="50" width="550" height="34" fill="transparent"></rect><rect x="250" y="53" width="88.9" height="12" rx="4" fill="#08675f"></rect><text x="343.9" y="63" font-size="11" fill="#374d58">6.47</text><rect x="250" y="67" width="112.9" height="12" rx="4" fill="#a24d2a"></rect><text x="367.9" y="77" font-size="11" fill="#374d58">8.21</text></g>
+  <text x="240" y="70.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 1 × 256 p99</text>
+  <g class="mark"><title>Proxy 1 × 256 p99.9 — Rust 7.71 ms, Java 27.2 ms.</title><rect x="250" y="90" width="550" height="34" fill="transparent"></rect><rect x="250" y="93" width="106.1" height="12" rx="4" fill="#08675f"></rect><text x="361.1" y="103" font-size="11" fill="#374d58">7.71</text><rect x="250" y="107" width="373.8" height="12" rx="4" fill="#a24d2a"></rect><text x="628.8" y="117" font-size="11" fill="#374d58">27.2</text></g>
+  <text x="240" y="110.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 1 × 256 p99.9</text>
+  <g class="mark"><title>Proxy 4 × 64 p99 — Rust 5.19 ms, Java 10.1 ms.</title><rect x="250" y="130" width="550" height="34" fill="transparent"></rect><rect x="250" y="133" width="71.3" height="12" rx="4" fill="#08675f"></rect><text x="326.3" y="143" font-size="11" fill="#374d58">5.19</text><rect x="250" y="147" width="139.0" height="12" rx="4" fill="#a24d2a"></rect><text x="394.0" y="157" font-size="11" fill="#374d58">10.1</text></g>
+  <text x="240" y="150.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 4 × 64 p99</text>
+  <g class="mark"><title>Proxy 4 × 64 p99.9 — Rust 7.19 ms, Java 28.0 ms.</title><rect x="250" y="170" width="550" height="34" fill="transparent"></rect><rect x="250" y="173" width="98.9" height="12" rx="4" fill="#08675f"></rect><text x="353.9" y="183" font-size="11" fill="#374d58">7.19</text><rect x="250" y="187" width="385.3" height="12" rx="4" fill="#a24d2a"></rect><text x="640.3" y="197" font-size="11" fill="#374d58">28.0</text></g>
+  <text x="240" y="190.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 4 × 64 p99.9</text>
+  <g class="mark"><title>Proxy 32 × 4 p99 — Rust 2.85 ms, Java 7.94 ms.</title><rect x="250" y="210" width="550" height="34" fill="transparent"></rect><rect x="250" y="213" width="39.2" height="12" rx="4" fill="#08675f"></rect><text x="294.2" y="223" font-size="11" fill="#374d58">2.85</text><rect x="250" y="227" width="109.2" height="12" rx="4" fill="#a24d2a"></rect><text x="364.2" y="237" font-size="11" fill="#374d58">7.94</text></g>
+  <text x="240" y="230.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 32 × 4 p99</text>
+  <g class="mark"><title>Proxy 32 × 4 p99.9 — Rust 4.91 ms, Java 25.6 ms.</title><rect x="250" y="250" width="550" height="34" fill="transparent"></rect><rect x="250" y="253" width="67.5" height="12" rx="4" fill="#08675f"></rect><text x="322.5" y="263" font-size="11" fill="#374d58">4.91</text><rect x="250" y="267" width="352.3" height="12" rx="4" fill="#a24d2a"></rect><text x="607.3" y="277" font-size="11" fill="#374d58">25.6</text></g>
+  <text x="240" y="270.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 32 × 4 p99.9</text>
+  <line x1="250" y1="44" x2="250" y2="296" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
   </div>
-</header>
-<div class="layout">
-  <nav class="toc" aria-label="目录">
-    <div class="toc-title">目录</div>
-<a class="l2" href="#1-总体结论">1. 总体结论</a>
-<a class="l2" href="#2-rust-领先的方面">2. Rust 领先的方面</a>
-<a class="l2" href="#3-rust-仍落后的方面">3. Rust 仍落后的方面</a>
-<a class="l2" href="#4-测试期间发现并修复的问题">4. 测试期间发现并修复的问题</a>
-<a class="l2" href="#5-结论的可信度">5. 结论的可信度</a>
-<a class="l2" href="#6-建议">6. 建议</a>
-  </nav>
-  <main class="article">
-<h2 id="1-总体结论">1. 总体结论</h2>
-<p><strong>RocketMQ Rust 在 26 个对比场景中的 23 个吞吐不低于 Java 5.5.0，Proxy 全面领先，同步发送与消费明显领先；剩下的 3 个落后场景都是 Broker 高并发异步发送，差距 6%–8%，原因是每条消息的 CPU 效率，而不是功能或稳定性问题。</strong> 11 月 28 日全量复测的 26 个场景均为 0 失败。停掉两个从副本后，两种实现都拒绝了写入。</p>
-<figure class="chart"><svg viewBox="0 0 880 736" width="100%" role="img" aria-label="图 1  Rust 比 Java 快多少（吞吐，第 3 轮）：向右为 Rust 更快，向左为 Java 更快" style="max-width:880px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(220,24)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust 更快</text><rect x="127" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="145" y="1" font-size="12" fill="#52514e">Java 更快</text></g><line x1="240.0" y1="46" x2="240.0" y2="702" stroke="#e6e5e1"/><text x="240.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">-20%</text><line x1="320.0" y1="46" x2="320.0" y2="702" stroke="#e6e5e1"/><text x="320.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">0%</text><line x1="420.0" y1="46" x2="420.0" y2="702" stroke="#e6e5e1"/><text x="420.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">+25%</text><line x1="520.0" y1="46" x2="520.0" y2="702" stroke="#e6e5e1"/><text x="520.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">+50%</text><line x1="620.0" y1="46" x2="620.0" y2="702" stroke="#e6e5e1"/><text x="620.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">+75%</text><line x1="720.0" y1="46" x2="720.0" y2="702" stroke="#e6e5e1"/><text x="720.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">+100%</text><line x1="820.0" y1="46" x2="820.0" y2="702" stroke="#e6e5e1"/><text x="820.0" y="718" font-size="11" fill="#8a8984" text-anchor="middle">+125%</text><text x="8" y="66" font-size="13" font-weight="700" fill="#0b0b0b">Proxy</text><g class="mark"><title>Proxy · 32×4：Rust ÷ Java = 2.20（Rust 快 120%）</title><rect x="220" y="76" width="600" height="22" fill="transparent"/><rect x="320.0" y="80.0" width="478.3" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="91.0" font-size="12" fill="#0b0b0b" text-anchor="end">32×4</text><text x="804.3" y="91.0" font-size="12" font-weight="600" fill="#52514e">+120%</text><g class="mark"><title>Proxy · 4×64：Rust ÷ Java = 1.46（Rust 快 46%）</title><rect x="220" y="98" width="600" height="22" fill="transparent"/><rect x="320.0" y="102.0" width="183.1" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="113.0" font-size="12" fill="#0b0b0b" text-anchor="end">4×64</text><text x="509.1" y="113.0" font-size="12" font-weight="600" fill="#52514e">+46%</text><g class="mark"><title>Proxy · 同步：Rust ÷ Java = 1.27（Rust 快 27%）</title><rect x="220" y="120" width="600" height="22" fill="transparent"/><rect x="320.0" y="124.0" width="109.3" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="135.0" font-size="12" fill="#0b0b0b" text-anchor="end">同步</text><text x="435.3" y="135.0" font-size="12" font-weight="600" fill="#52514e">+27%</text><g class="mark"><title>Proxy · 1×256：Rust ÷ Java = 1.05（Rust 快 5%）</title><rect x="220" y="142" width="600" height="22" fill="transparent"/><rect x="320.0" y="146.0" width="18.0" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="157.0" font-size="12" fill="#0b0b0b" text-anchor="end">1×256</text><text x="344.0" y="157.0" font-size="12" font-weight="600" fill="#52514e">+5%</text><text x="8" y="178" font-size="13" font-weight="700" fill="#0b0b0b">单副本</text><g class="mark"><title>单副本 · 1 KiB 同步：Rust ÷ Java = 1.72（Rust 快 72%）</title><rect x="220" y="188" width="600" height="22" fill="transparent"/><rect x="320.0" y="192.0" width="287.4" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="203.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 同步</text><text x="613.4" y="203.0" font-size="12" font-weight="600" fill="#52514e">+72%</text><g class="mark"><title>单副本 · 128 B 同步：Rust ÷ Java = 1.69（Rust 快 69%）</title><rect x="220" y="210" width="600" height="22" fill="transparent"/><rect x="320.0" y="214.0" width="277.4" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="225.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B 同步</text><text x="603.4" y="225.0" font-size="12" font-weight="600" fill="#52514e">+69%</text><g class="mark"><title>单副本 · 4 KiB 同步：Rust ÷ Java = 1.65（Rust 快 65%）</title><rect x="220" y="232" width="600" height="22" fill="transparent"/><rect x="320.0" y="236.0" width="261.7" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="247.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB 同步</text><text x="587.7" y="247.0" font-size="12" font-weight="600" fill="#52514e">+65%</text><g class="mark"><title>单副本 · 64 KiB 同步：Rust ÷ Java = 1.46（Rust 快 46%）</title><rect x="220" y="254" width="600" height="22" fill="transparent"/><rect x="320.0" y="258.0" width="184.2" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="269.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB 同步</text><text x="510.2" y="269.0" font-size="12" font-weight="600" fill="#52514e">+46%</text><g class="mark"><title>单副本 · 64 KiB LitePull：Rust ÷ Java = 1.43（Rust 快 43%）</title><rect x="220" y="276" width="600" height="22" fill="transparent"/><rect x="320.0" y="280.0" width="173.4" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="291.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB LitePull</text><text x="499.4" y="291.0" font-size="12" font-weight="600" fill="#52514e">+43%</text><g class="mark"><title>单副本 · 1 KiB LitePull：Rust ÷ Java = 1.38（Rust 快 38%）</title><rect x="220" y="298" width="600" height="22" fill="transparent"/><rect x="320.0" y="302.0" width="150.9" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="313.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB LitePull</text><text x="476.9" y="313.0" font-size="12" font-weight="600" fill="#52514e">+38%</text><g class="mark"><title>单副本 · 128 B LitePull：Rust ÷ Java = 1.36（Rust 快 36%）</title><rect x="220" y="320" width="600" height="22" fill="transparent"/><rect x="320.0" y="324.0" width="145.1" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="335.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B LitePull</text><text x="471.1" y="335.0" font-size="12" font-weight="600" fill="#52514e">+36%</text><g class="mark"><title>单副本 · 4 KiB LitePull：Rust ÷ Java = 1.34（Rust 快 34%）</title><rect x="220" y="342" width="600" height="22" fill="transparent"/><rect x="320.0" y="346.0" width="137.6" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="357.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB LitePull</text><text x="463.6" y="357.0" font-size="12" font-weight="600" fill="#52514e">+34%</text><g class="mark"><title>单副本 · SYNC_FLUSH 同步：Rust ÷ Java = 1.32（Rust 快 32%）</title><rect x="220" y="364" width="600" height="22" fill="transparent"/><rect x="320.0" y="368.0" width="126.2" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="379.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 同步</text><text x="452.2" y="379.0" font-size="12" font-weight="600" fill="#52514e">+32%</text><g class="mark"><title>单副本 · 1 KiB 异步 4×64：Rust ÷ Java = 1.23（Rust 快 23%）</title><rect x="220" y="386" width="600" height="22" fill="transparent"/><rect x="320.0" y="390.0" width="93.6" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="401.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 4×64</text><text x="419.6" y="401.0" font-size="12" font-weight="600" fill="#52514e">+23%</text><g class="mark"><title>单副本 · Java 客户端 1×1：Rust ÷ Java = 1.23（Rust 快 23%）</title><rect x="220" y="408" width="600" height="22" fill="transparent"/><rect x="320.0" y="412.0" width="93.0" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="423.0" font-size="12" fill="#0b0b0b" text-anchor="end">Java 客户端 1×1</text><text x="419.0" y="423.0" font-size="12" font-weight="600" fill="#52514e">+23%</text><g class="mark"><title>单副本 · SYNC_FLUSH 异步 4×64：Rust ÷ Java = 1.22（Rust 快 22%）</title><rect x="220" y="430" width="600" height="22" fill="transparent"/><rect x="320.0" y="434.0" width="88.8" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="445.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 异步 4×64</text><text x="414.8" y="445.0" font-size="12" font-weight="600" fill="#52514e">+22%</text><g class="mark"><title>单副本 · 1 KiB 异步 16×16：Rust ÷ Java = 1.17（Rust 快 17%）</title><rect x="220" y="452" width="600" height="22" fill="transparent"/><rect x="320.0" y="456.0" width="67.8" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="467.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 16×16</text><text x="393.8" y="467.0" font-size="12" font-weight="600" fill="#52514e">+17%</text><g class="mark"><title>单副本 · 128 B 异步 4×64：Rust ÷ Java = 1.17（Rust 快 17%）</title><rect x="220" y="474" width="600" height="22" fill="transparent"/><rect x="320.0" y="478.0" width="67.0" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="489.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B 异步 4×64</text><text x="393.0" y="489.0" font-size="12" font-weight="600" fill="#52514e">+17%</text><g class="mark"><title>单副本 · 4 KiB 异步 4×64：Rust ÷ Java = 1.14（Rust 快 14%）</title><rect x="220" y="496" width="600" height="22" fill="transparent"/><rect x="320.0" y="500.0" width="54.5" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="511.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB 异步 4×64</text><text x="380.5" y="511.0" font-size="12" font-weight="600" fill="#52514e">+14%</text><g class="mark"><title>单副本 · SYNC_FLUSH 异步 1×256：Rust ÷ Java = 1.04（Rust 快 4%）</title><rect x="220" y="518" width="600" height="22" fill="transparent"/><rect x="320.0" y="522.0" width="16.1" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="533.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 异步 1×256</text><text x="342.1" y="533.0" font-size="12" font-weight="600" fill="#52514e">+4%</text><g class="mark"><title>单副本 · 1 KiB 异步 1×256：Rust ÷ Java = 1.03（Rust 快 3%）</title><rect x="220" y="540" width="600" height="22" fill="transparent"/><rect x="320.0" y="544.0" width="12.5" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="555.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 1×256</text><text x="338.5" y="555.0" font-size="12" font-weight="600" fill="#52514e">+3%</text><g class="mark"><title>单副本 · 64 KiB 异步 4×64：Rust ÷ Java = 1.01（Rust 快 1%）</title><rect x="220" y="562" width="600" height="22" fill="transparent"/><rect x="320.0" y="566.0" width="4.3" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="577.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB 异步 4×64</text><text x="330.3" y="577.0" font-size="12" font-weight="600" fill="#52514e">+1%</text><g class="mark"><title>单副本 · Java 客户端 1×256：Rust ÷ Java = 0.92（Java 快 8%）</title><rect x="220" y="584" width="600" height="22" fill="transparent"/><rect x="287.2" y="588.0" width="32.8" height="14" rx="4" fill="#eb6834"/></g><text x="210" y="599.0" font-size="12" fill="#0b0b0b" text-anchor="end">Java 客户端 1×256</text><text x="281.2" y="599.0" font-size="12" font-weight="600" fill="#52514e" text-anchor="end">−8%</text><text x="8" y="620" font-size="13" font-weight="700" fill="#0b0b0b">三副本</text><g class="mark"><title>三副本 · 同步：Rust ÷ Java = 1.31（Rust 快 31%）</title><rect x="220" y="630" width="600" height="22" fill="transparent"/><rect x="320.0" y="634.0" width="123.5" height="14" rx="4" fill="#2a78d6"/></g><text x="210" y="645.0" font-size="12" fill="#0b0b0b" text-anchor="end">同步</text><text x="449.5" y="645.0" font-size="12" font-weight="600" fill="#52514e">+31%</text><g class="mark"><title>三副本 · 异步 4×64：Rust ÷ Java = 0.94（Java 快 6%）</title><rect x="220" y="652" width="600" height="22" fill="transparent"/><rect x="296.3" y="656.0" width="23.7" height="14" rx="4" fill="#eb6834"/></g><text x="210" y="667.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 4×64</text><text x="290.3" y="667.0" font-size="12" font-weight="600" fill="#52514e" text-anchor="end">−6%</text><g class="mark"><title>三副本 · 异步 1×256：Rust ÷ Java = 0.93（Java 快 7%）</title><rect x="220" y="674" width="600" height="22" fill="transparent"/><rect x="292.9" y="678.0" width="27.1" height="14" rx="4" fill="#eb6834"/></g><text x="210" y="689.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 1×256</text><text x="286.9" y="689.0" font-size="12" font-weight="600" fill="#52514e" text-anchor="end">−7%</text><line x1="320.0" y1="46" x2="320.0" y2="702" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 1  Rust 比 Java 快多少（吞吐，第 3 轮）：向右为 Rust 更快，向左为 Java 更快</figcaption></figure>
-
-<p><strong>图中场景名的含义</strong></p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>名称</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>同步</td>
-<td>同步发送：客户端每次只发 1 条，收到 Broker（或 Proxy）的响应后再发下一条，即 1 条在途</td>
-</tr>
-<tr>
-<td>异步 1×256</td>
-<td>1 个客户端连接，连接上同时保持 256 条已发出、尚未收到响应的消息（在途数）</td>
-</tr>
-<tr>
-<td>异步 4×64</td>
-<td>4 个客户端连接（4 个独立客户端进程），每个连接 64 条在途，共 256 条</td>
-</tr>
-<tr>
-<td>异步 16×16</td>
-<td>16 个连接，每个连接 16 条在途，共 256 条</td>
-</tr>
-<tr>
-<td>32×4（Proxy）</td>
-<td>32 个 gRPC 连接（客户端），每个连接 4 条在途，共 128 条</td>
-</tr>
-<tr>
-<td>1×256、4×64（Proxy）</td>
-<td>与上面相同，只是客户端经 gRPC 连到 Proxy，由 Proxy 转发给 Broker</td>
-</tr>
-<tr>
-<td>128 B / 1 KiB / 4 KiB / 64 KiB</td>
-<td>每条消息的消息体大小；未标大小的场景为 1 KiB</td>
-</tr>
-<tr>
-<td>LitePull</td>
-<td>消费：用 LitePull 消费者从 Broker 拉取已写入的消息，测每秒消费的条数</td>
-</tr>
-<tr>
-<td><code>SYNC_FLUSH</code></td>
-<td>Broker 同步刷盘：消息写到磁盘（fsync）后才响应；其余场景为异步刷盘（<code>ASYNC_FLUSH</code>，写入页缓存即响应）</td>
-</tr>
-<tr>
-<td>Java 客户端 1×256 / 1×1</td>
-<td>不用 Rust 压测程序，改用 Apache RocketMQ 5.5.0 自带的 Java 压测 Producer：1 个 Producer（1 条连接），256 个 / 1 个线程同步发送</td>
-</tr>
-<tr>
-<td>单副本</td>
-<td>1 个 Broker，没有副本</td>
-</tr>
-<tr>
-<td>三副本</td>
-<td>Controller 模式下 3 个 Broker 组成一组（1 个 master + 2 个 slave），每条消息至少写到 2 个副本（master 与 1 个 slave）才算成功</td>
-</tr>
-<tr>
-<td>Proxy</td>
-<td>客户端经 gRPC 连到 Proxy，Proxy 再用 Remoting 协议转发给后端 Broker；对比的是 Rust Proxy 与 Java Proxy，后端都是同一个 Rust Broker</td>
-</tr>
-</tbody>
-</table></div>
-<p>在途数越多，压力越大，越考验 Broker 的并发处理能力；同样的在途总数分到多条连接上（4×64、16×16），比集中在一条连接上（1×256）更接近多个应用同时发送的真实情况。</p>
-<h2 id="2-rust-领先的方面">2. Rust 领先的方面</h2>
-<figure class="chart"><svg viewBox="0 0 880 758" width="100%" role="img" aria-label="图 2  Rust 领先的场景：吞吐高多少、每条消息 CPU 少多少（第 3 轮）" style="max-width:880px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(250,24)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">吞吐：Rust 比 Java 高</text><rect x="244" y="-9" width="12" height="12" rx="3" fill="#1baf7a"/><text x="262" y="1" font-size="12" fill="#52514e">每条消息 CPU：Rust 比 Java 少</text></g><line x1="250.0" y1="46" x2="250.0" y2="724" stroke="#e6e5e1"/><text x="250.0" y="740" font-size="11" fill="#8a8984" text-anchor="middle">0%</text><line x1="360.0" y1="46" x2="360.0" y2="724" stroke="#e6e5e1"/><text x="360.0" y="740" font-size="11" fill="#8a8984" text-anchor="middle">25%</text><line x1="470.0" y1="46" x2="470.0" y2="724" stroke="#e6e5e1"/><text x="470.0" y="740" font-size="11" fill="#8a8984" text-anchor="middle">50%</text><line x1="580.0" y1="46" x2="580.0" y2="724" stroke="#e6e5e1"/><text x="580.0" y="740" font-size="11" fill="#8a8984" text-anchor="middle">75%</text><line x1="690.0" y1="46" x2="690.0" y2="724" stroke="#e6e5e1"/><text x="690.0" y="740" font-size="11" fill="#8a8984" text-anchor="middle">100%</text><line x1="800.0" y1="46" x2="800.0" y2="724" stroke="#e6e5e1"/><text x="800.0" y="740" font-size="11" fill="#8a8984" text-anchor="middle">125%</text><text x="8" y="66" font-size="13" font-weight="700" fill="#0b0b0b">Proxy</text><g class="mark"><title>Proxy · 32 连接 × 4：吞吐高 120%，每条 CPU 少 62%</title><rect x="250" y="74" width="550" height="34" fill="transparent"/><rect x="250" y="78" width="526.1" height="13" rx="4" fill="#2a78d6"/><text x="782.1" y="89" font-size="11" font-weight="600" fill="#52514e">+120%</text><rect x="250" y="93" width="274.4" height="13" rx="4" fill="#1baf7a"/><text x="530.4" y="104" font-size="11" font-weight="600" fill="#52514e">少 62%</text></g><text x="240" y="94.0" font-size="12" fill="#0b0b0b" text-anchor="end">32 连接 × 4</text><g class="mark"><title>Proxy · 4 连接 × 64：吞吐高 46%，每条 CPU 少 39%</title><rect x="250" y="114" width="550" height="34" fill="transparent"/><rect x="250" y="118" width="201.5" height="13" rx="4" fill="#2a78d6"/><text x="457.5" y="129" font-size="11" font-weight="600" fill="#52514e">+46%</text><rect x="250" y="133" width="173.6" height="13" rx="4" fill="#1baf7a"/><text x="429.6" y="144" font-size="11" font-weight="600" fill="#52514e">少 39%</text></g><text x="240" y="134.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 连接 × 64</text><g class="mark"><title>Proxy · 同步：吞吐高 27%，每条 CPU 少 79%</title><rect x="250" y="154" width="550" height="34" fill="transparent"/><rect x="250" y="158" width="120.3" height="13" rx="4" fill="#2a78d6"/><text x="376.3" y="169" font-size="11" font-weight="600" fill="#52514e">+27%</text><rect x="250" y="173" width="347.2" height="13" rx="4" fill="#1baf7a"/><text x="603.2" y="184" font-size="11" font-weight="600" fill="#52514e">少 79%</text></g><text x="240" y="174.0" font-size="12" fill="#0b0b0b" text-anchor="end">同步</text><g class="mark"><title>Proxy · 1 连接 × 256：吞吐高 5%，每条 CPU 少 34%</title><rect x="250" y="194" width="550" height="34" fill="transparent"/><rect x="250" y="198" width="19.8" height="13" rx="4" fill="#2a78d6"/><text x="275.8" y="209" font-size="11" font-weight="600" fill="#52514e">+5%</text><rect x="250" y="213" width="149.6" height="13" rx="4" fill="#1baf7a"/><text x="405.6" y="224" font-size="11" font-weight="600" fill="#52514e">少 34%</text></g><text x="240" y="214.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 连接 × 256</text><text x="8" y="248" font-size="13" font-weight="700" fill="#0b0b0b">单副本</text><g class="mark"><title>单副本 · 1 KiB 同步：吞吐高 72%，每条 CPU 少 70%</title><rect x="250" y="256" width="550" height="34" fill="transparent"/><rect x="250" y="260" width="316.2" height="13" rx="4" fill="#2a78d6"/><text x="572.2" y="271" font-size="11" font-weight="600" fill="#52514e">+72%</text><rect x="250" y="275" width="308.3" height="13" rx="4" fill="#1baf7a"/><text x="564.3" y="286" font-size="11" font-weight="600" fill="#52514e">少 70%</text></g><text x="240" y="276.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 同步</text><g class="mark"><title>单副本 · 128 B 同步：吞吐高 69%，每条 CPU 少 71%</title><rect x="250" y="296" width="550" height="34" fill="transparent"/><rect x="250" y="300" width="305.2" height="13" rx="4" fill="#2a78d6"/><text x="561.2" y="311" font-size="11" font-weight="600" fill="#52514e">+69%</text><rect x="250" y="315" width="311.7" height="13" rx="4" fill="#1baf7a"/><text x="567.7" y="326" font-size="11" font-weight="600" fill="#52514e">少 71%</text></g><text x="240" y="316.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B 同步</text><g class="mark"><title>单副本 · 4 KiB 同步：吞吐高 65%，每条 CPU 少 73%</title><rect x="250" y="336" width="550" height="34" fill="transparent"/><rect x="250" y="340" width="287.9" height="13" rx="4" fill="#2a78d6"/><text x="543.9" y="351" font-size="11" font-weight="600" fill="#52514e">+65%</text><rect x="250" y="355" width="320.8" height="13" rx="4" fill="#1baf7a"/><text x="576.8" y="366" font-size="11" font-weight="600" fill="#52514e">少 73%</text></g><text x="240" y="356.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB 同步</text><g class="mark"><title>单副本 · 64 KiB 同步：吞吐高 46%，每条 CPU 少 88%</title><rect x="250" y="376" width="550" height="34" fill="transparent"/><rect x="250" y="380" width="202.6" height="13" rx="4" fill="#2a78d6"/><text x="458.6" y="391" font-size="11" font-weight="600" fill="#52514e">+46%</text><rect x="250" y="395" width="385.7" height="13" rx="4" fill="#1baf7a"/><text x="641.7" y="406" font-size="11" font-weight="600" fill="#52514e">少 88%</text></g><text x="240" y="396.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB 同步</text><g class="mark"><title>单副本 · SYNC_FLUSH 同步：吞吐高 32%，每条 CPU 少 43%</title><rect x="250" y="416" width="550" height="34" fill="transparent"/><rect x="250" y="420" width="138.8" height="13" rx="4" fill="#2a78d6"/><text x="394.8" y="431" font-size="11" font-weight="600" fill="#52514e">+32%</text><rect x="250" y="435" width="189.1" height="13" rx="4" fill="#1baf7a"/><text x="445.1" y="446" font-size="11" font-weight="600" fill="#52514e">少 43%</text></g><text x="240" y="436.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 同步</text><g class="mark"><title>单副本 · 1 KiB LitePull：吞吐高 38%，每条 CPU 少 41%</title><rect x="250" y="456" width="550" height="34" fill="transparent"/><rect x="250" y="460" width="166.0" height="13" rx="4" fill="#2a78d6"/><text x="422.0" y="471" font-size="11" font-weight="600" fill="#52514e">+38%</text><rect x="250" y="475" width="181.0" height="13" rx="4" fill="#1baf7a"/><text x="437.0" y="486" font-size="11" font-weight="600" fill="#52514e">少 41%</text></g><text x="240" y="476.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB LitePull</text><g class="mark"><title>单副本 · 64 KiB LitePull：吞吐高 43%，每条 CPU 少 50%</title><rect x="250" y="496" width="550" height="34" fill="transparent"/><rect x="250" y="500" width="190.7" height="13" rx="4" fill="#2a78d6"/><text x="446.7" y="511" font-size="11" font-weight="600" fill="#52514e">+43%</text><rect x="250" y="515" width="221.9" height="13" rx="4" fill="#1baf7a"/><text x="477.9" y="526" font-size="11" font-weight="600" fill="#52514e">少 50%</text></g><text x="240" y="516.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB LitePull</text><g class="mark"><title>单副本 · 1 KiB 异步 4×64：吞吐高 23%，每条 CPU 少 10%</title><rect x="250" y="536" width="550" height="34" fill="transparent"/><rect x="250" y="540" width="102.9" height="13" rx="4" fill="#2a78d6"/><text x="358.9" y="551" font-size="11" font-weight="600" fill="#52514e">+23%</text><rect x="250" y="555" width="42.7" height="13" rx="4" fill="#1baf7a"/><text x="298.7" y="566" font-size="11" font-weight="600" fill="#52514e">少 10%</text></g><text x="240" y="556.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 4×64</text><g class="mark"><title>单副本 · SYNC_FLUSH 异步 4×64：吞吐高 22%，每条 CPU 少 16%</title><rect x="250" y="576" width="550" height="34" fill="transparent"/><rect x="250" y="580" width="97.7" height="13" rx="4" fill="#2a78d6"/><text x="353.7" y="591" font-size="11" font-weight="600" fill="#52514e">+22%</text><rect x="250" y="595" width="68.2" height="13" rx="4" fill="#1baf7a"/><text x="324.2" y="606" font-size="11" font-weight="600" fill="#52514e">少 16%</text></g><text x="240" y="596.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 异步 4×64</text><g class="mark"><title>单副本 · 1 KiB 异步 16×16：吞吐高 17%，每条 CPU 少 7%</title><rect x="250" y="616" width="550" height="34" fill="transparent"/><rect x="250" y="620" width="74.6" height="13" rx="4" fill="#2a78d6"/><text x="330.6" y="631" font-size="11" font-weight="600" fill="#52514e">+17%</text><rect x="250" y="635" width="31.0" height="13" rx="4" fill="#1baf7a"/><text x="287.0" y="646" font-size="11" font-weight="600" fill="#52514e">少 7%</text></g><text x="240" y="636.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 16×16</text><text x="8" y="670" font-size="13" font-weight="700" fill="#0b0b0b">三副本</text><g class="mark"><title>三副本 · 同步（三个 Broker 合计 CPU）：吞吐高 31%，每条 CPU 少 32%</title><rect x="250" y="678" width="550" height="34" fill="transparent"/><rect x="250" y="682" width="135.8" height="13" rx="4" fill="#2a78d6"/><text x="391.8" y="693" font-size="11" font-weight="600" fill="#52514e">+31%</text><rect x="250" y="697" width="141.2" height="13" rx="4" fill="#1baf7a"/><text x="397.2" y="708" font-size="11" font-weight="600" fill="#52514e">少 32%</text></g><text x="240" y="698.0" font-size="12" fill="#0b0b0b" text-anchor="end">同步（三个 Broker 合计 CPU）</text><line x1="250" y1="46" x2="250" y2="724" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 2  Rust 领先的场景：吞吐高多少、每条消息 CPU 少多少（第 3 轮）</figcaption></figure>
-
-<figure class="chart"><svg viewBox="0 0 880 330" width="100%" role="img" aria-label="图 3  Proxy 尾延迟（毫秒，越低越好；第 3 轮）" style="max-width:880px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="106" y="1" font-size="12" fill="#52514e">Java 5.5.0</text></g><line x1="250.0" y1="44" x2="250.0" y2="296" stroke="#e6e5e1"/><text x="250.0" y="312" font-size="11" fill="#8a8984" text-anchor="middle">0 ms</text><line x1="360.0" y1="44" x2="360.0" y2="296" stroke="#e6e5e1"/><text x="360.0" y="312" font-size="11" fill="#8a8984" text-anchor="middle">8 ms</text><line x1="470.0" y1="44" x2="470.0" y2="296" stroke="#e6e5e1"/><text x="470.0" y="312" font-size="11" fill="#8a8984" text-anchor="middle">16 ms</text><line x1="580.0" y1="44" x2="580.0" y2="296" stroke="#e6e5e1"/><text x="580.0" y="312" font-size="11" fill="#8a8984" text-anchor="middle">24 ms</text><line x1="690.0" y1="44" x2="690.0" y2="296" stroke="#e6e5e1"/><text x="690.0" y="312" font-size="11" fill="#8a8984" text-anchor="middle">32 ms</text><line x1="800.0" y1="44" x2="800.0" y2="296" stroke="#e6e5e1"/><text x="800.0" y="312" font-size="11" fill="#8a8984" text-anchor="middle">40 ms</text><g class="mark"><title>Proxy 1×256 p99：Rust 6.47，Java 5.5.0 8.21</title><rect x="250" y="50" width="550" height="34" fill="transparent"/><rect x="250" y="53" width="88.9" height="12" rx="4" fill="#2a78d6"/><text x="343.9" y="63" font-size="11" fill="#52514e">6.47</text><rect x="250" y="67" width="112.9" height="12" rx="4" fill="#eb6834"/><text x="367.9" y="77" font-size="11" fill="#52514e">8.21</text></g><text x="240" y="70.0" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 1×256 p99</text><g class="mark"><title>Proxy 1×256 p999：Rust 7.71，Java 5.5.0 27.2</title><rect x="250" y="90" width="550" height="34" fill="transparent"/><rect x="250" y="93" width="106.1" height="12" rx="4" fill="#2a78d6"/><text x="361.1" y="103" font-size="11" fill="#52514e">7.71</text><rect x="250" y="107" width="373.8" height="12" rx="4" fill="#eb6834"/><text x="628.8" y="117" font-size="11" fill="#52514e">27.2</text></g><text x="240" y="110.0" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 1×256 p999</text><g class="mark"><title>Proxy 4×64 p99：Rust 5.19，Java 5.5.0 10.1</title><rect x="250" y="130" width="550" height="34" fill="transparent"/><rect x="250" y="133" width="71.3" height="12" rx="4" fill="#2a78d6"/><text x="326.3" y="143" font-size="11" fill="#52514e">5.19</text><rect x="250" y="147" width="139.0" height="12" rx="4" fill="#eb6834"/><text x="394.0" y="157" font-size="11" fill="#52514e">10.1</text></g><text x="240" y="150.0" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 4×64 p99</text><g class="mark"><title>Proxy 4×64 p999：Rust 7.19，Java 5.5.0 28.0</title><rect x="250" y="170" width="550" height="34" fill="transparent"/><rect x="250" y="173" width="98.9" height="12" rx="4" fill="#2a78d6"/><text x="353.9" y="183" font-size="11" fill="#52514e">7.19</text><rect x="250" y="187" width="385.3" height="12" rx="4" fill="#eb6834"/><text x="640.3" y="197" font-size="11" fill="#52514e">28.0</text></g><text x="240" y="190.0" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 4×64 p999</text><g class="mark"><title>Proxy 32×4 p99：Rust 2.85，Java 5.5.0 7.94</title><rect x="250" y="210" width="550" height="34" fill="transparent"/><rect x="250" y="213" width="39.2" height="12" rx="4" fill="#2a78d6"/><text x="294.2" y="223" font-size="11" fill="#52514e">2.85</text><rect x="250" y="227" width="109.2" height="12" rx="4" fill="#eb6834"/><text x="364.2" y="237" font-size="11" fill="#52514e">7.94</text></g><text x="240" y="230.0" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 32×4 p99</text><g class="mark"><title>Proxy 32×4 p999：Rust 4.91，Java 5.5.0 25.6</title><rect x="250" y="250" width="550" height="34" fill="transparent"/><rect x="250" y="253" width="67.5" height="12" rx="4" fill="#2a78d6"/><text x="322.5" y="263" font-size="11" fill="#52514e">4.91</text><rect x="250" y="267" width="352.3" height="12" rx="4" fill="#eb6834"/><text x="607.3" y="277" font-size="11" fill="#52514e">25.6</text></g><text x="240" y="270.0" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 32×4 p999</text><line x1="250" y1="44" x2="250" y2="296" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 3  Proxy 尾延迟（毫秒，越低越好；第 3 轮）</figcaption></figure><figure class="chart"><svg viewBox="0 0 880 210" width="100%" role="img" aria-label="图 4  单副本同步发送与消费的 p99（毫秒，越低越好；第 3 轮）" style="max-width:880px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="106" y="1" font-size="12" fill="#52514e">Java 5.5.0</text></g><line x1="250.0" y1="44" x2="250.0" y2="176" stroke="#e6e5e1"/><text x="250.0" y="192" font-size="11" fill="#8a8984" text-anchor="middle">0 ms</text><line x1="360.0" y1="44" x2="360.0" y2="176" stroke="#e6e5e1"/><text x="360.0" y="192" font-size="11" fill="#8a8984" text-anchor="middle">0.16 ms</text><line x1="470.0" y1="44" x2="470.0" y2="176" stroke="#e6e5e1"/><text x="470.0" y="192" font-size="11" fill="#8a8984" text-anchor="middle">0.32 ms</text><line x1="580.0" y1="44" x2="580.0" y2="176" stroke="#e6e5e1"/><text x="580.0" y="192" font-size="11" fill="#8a8984" text-anchor="middle">0.48 ms</text><line x1="690.0" y1="44" x2="690.0" y2="176" stroke="#e6e5e1"/><text x="690.0" y="192" font-size="11" fill="#8a8984" text-anchor="middle">0.64 ms</text><line x1="800.0" y1="44" x2="800.0" y2="176" stroke="#e6e5e1"/><text x="800.0" y="192" font-size="11" fill="#8a8984" text-anchor="middle">0.8 ms</text><g class="mark"><title>单副本 1 KiB 同步 p99：Rust 0.20，Java 5.5.0 0.36</title><rect x="250" y="50" width="550" height="34" fill="transparent"/><rect x="250" y="53" width="136.3" height="12" rx="4" fill="#2a78d6"/><text x="391.3" y="63" font-size="11" fill="#52514e">0.20</text><rect x="250" y="67" width="249.9" height="12" rx="4" fill="#eb6834"/><text x="504.9" y="77" font-size="11" fill="#52514e">0.36</text></g><text x="240" y="70.0" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 1 KiB 同步 p99</text><g class="mark"><title>单副本 64 KiB 同步 p99：Rust 0.38，Java 5.5.0 0.67</title><rect x="250" y="90" width="550" height="34" fill="transparent"/><rect x="250" y="93" width="260.2" height="12" rx="4" fill="#2a78d6"/><text x="515.2" y="103" font-size="11" fill="#52514e">0.38</text><rect x="250" y="107" width="461.0" height="12" rx="4" fill="#eb6834"/><text x="716.0" y="117" font-size="11" fill="#52514e">0.67</text></g><text x="240" y="110.0" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 64 KiB 同步 p99</text><g class="mark"><title>单副本 1 KiB LitePull p99：Rust 0.26，Java 5.5.0 0.36</title><rect x="250" y="130" width="550" height="34" fill="transparent"/><rect x="250" y="133" width="180.5" height="12" rx="4" fill="#2a78d6"/><text x="435.5" y="143" font-size="11" fill="#52514e">0.26</text><rect x="250" y="147" width="250.8" height="12" rx="4" fill="#eb6834"/><text x="505.8" y="157" font-size="11" fill="#52514e">0.36</text></g><text x="240" y="150.0" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 1 KiB LitePull p99</text><line x1="250" y1="44" x2="250" y2="176" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 4  单副本同步发送与消费的 p99（毫秒，越低越好；第 3 轮）</figcaption></figure>
-
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>方面</th>
-<th>第 3 轮 Rust ÷ Java</th>
-<th>每条消息 CPU（Rust 相对 Java）</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Proxy 多连接（4 × 64 / 32 × 4）</td>
-<td><strong>1.46 / 2.20</strong></td>
-<td>少 39% / 62%</td>
-</tr>
-<tr>
-<td>Proxy 同步 / 单连接 × 256</td>
-<td><strong>1.27 / 1.05</strong></td>
-<td>少 79% / 34%</td>
-</tr>
-<tr>
-<td>Broker 同步发送（128 B – 64 KiB）</td>
-<td><strong>1.46–1.72</strong></td>
-<td>少 70%–88%</td>
-</tr>
-<tr>
-<td>Broker LitePull 消费</td>
-<td><strong>1.34–1.43</strong></td>
-<td>少 41%–51%</td>
-</tr>
-<tr>
-<td>Broker 异步多连接（Rust 客户端）</td>
-<td><strong>1.14–1.23</strong></td>
-<td>持平到少 10%</td>
-</tr>
-<tr>
-<td><code>SYNC_FLUSH</code> 同步 / 异步 4 × 64</td>
-<td><strong>1.32 / 1.22</strong></td>
-<td>少 43% / 16%</td>
-</tr>
-<tr>
-<td>三副本同步发送</td>
-<td><strong>1.31</strong></td>
-<td>少 32%（三个 Broker 合计）</td>
-</tr>
-</tbody>
-</table></div>
-<ul>
-<li><strong>延迟</strong>：Proxy 各形态的 p50、p99、p999 都低于 Java（单连接 × 256：p99 6.5 对 8.2 ms，p999 7.7 对 27.2 ms）；Broker 同步发送与 LitePull 的 p99 都低于 Java。</li>
-<li><strong>资源</strong>：同等吞吐下 Rust 进程用的 CPU 普遍更少，Proxy 与同步路径尤其明显。</li>
-</ul>
-<h2 id="3-rust-仍落后的方面">3. Rust 仍落后的方面</h2>
-<figure class="chart"><svg viewBox="0 0 880 250" width="100%" role="img" aria-label="图 5  三副本 · master 每条消息的用户态周期与指令（千）" style="max-width:880px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="106" y="1" font-size="12" fill="#52514e">Java 5.5.0</text></g><line x1="250.0" y1="44" x2="250.0" y2="216" stroke="#e6e5e1"/><text x="250.0" y="232" font-size="11" fill="#8a8984" text-anchor="middle">0k</text><line x1="360.0" y1="44" x2="360.0" y2="216" stroke="#e6e5e1"/><text x="360.0" y="232" font-size="11" fill="#8a8984" text-anchor="middle">60k</text><line x1="470.0" y1="44" x2="470.0" y2="216" stroke="#e6e5e1"/><text x="470.0" y="232" font-size="11" fill="#8a8984" text-anchor="middle">120k</text><line x1="580.0" y1="44" x2="580.0" y2="216" stroke="#e6e5e1"/><text x="580.0" y="232" font-size="11" fill="#8a8984" text-anchor="middle">180k</text><line x1="690.0" y1="44" x2="690.0" y2="216" stroke="#e6e5e1"/><text x="690.0" y="232" font-size="11" fill="#8a8984" text-anchor="middle">240k</text><line x1="800.0" y1="44" x2="800.0" y2="216" stroke="#e6e5e1"/><text x="800.0" y="232" font-size="11" fill="#8a8984" text-anchor="middle">300k</text><g class="mark"><title>异步 1×256 · 用户态周期：Rust 235k，Java 5.5.0 125k</title><rect x="250" y="50" width="550" height="34" fill="transparent"/><rect x="250" y="53" width="430.0" height="12" rx="4" fill="#2a78d6"/><text x="685.0" y="63" font-size="11" fill="#52514e">235k</text><rect x="250" y="67" width="229.0" height="12" rx="4" fill="#eb6834"/><text x="484.0" y="77" font-size="11" fill="#52514e">125k</text></g><text x="240" y="70.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 1×256 · 用户态周期</text><g class="mark"><title>异步 4×64 · 用户态周期：Rust 242k，Java 5.5.0 118k</title><rect x="250" y="90" width="550" height="34" fill="transparent"/><rect x="250" y="93" width="443.9" height="12" rx="4" fill="#2a78d6"/><text x="698.9" y="103" font-size="11" fill="#52514e">242k</text><rect x="250" y="107" width="216.0" height="12" rx="4" fill="#eb6834"/><text x="471.0" y="117" font-size="11" fill="#52514e">118k</text></g><text x="240" y="110.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 4×64 · 用户态周期</text><g class="mark"><title>异步 1×256 · 用户态指令：Rust 104k，Java 5.5.0 140k</title><rect x="250" y="130" width="550" height="34" fill="transparent"/><rect x="250" y="133" width="190.8" height="12" rx="4" fill="#2a78d6"/><text x="445.8" y="143" font-size="11" fill="#52514e">104k</text><rect x="250" y="147" width="256.4" height="12" rx="4" fill="#eb6834"/><text x="511.4" y="157" font-size="11" fill="#52514e">140k</text></g><text x="240" y="150.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 1×256 · 用户态指令</text><g class="mark"><title>异步 4×64 · 用户态指令：Rust 105k，Java 5.5.0 139k</title><rect x="250" y="170" width="550" height="34" fill="transparent"/><rect x="250" y="173" width="192.7" height="12" rx="4" fill="#2a78d6"/><text x="447.7" y="183" font-size="11" fill="#52514e">105k</text><rect x="250" y="187" width="255.4" height="12" rx="4" fill="#eb6834"/><text x="510.4" y="197" font-size="11" fill="#52514e">139k</text></g><text x="240" y="190.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 4×64 · 用户态指令</text><line x1="250" y1="44" x2="250" y2="216" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 5  三副本 · master 每条消息的用户态周期与指令（千）</figcaption></figure>
-
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>场景</th>
-<th style="text-align: right;">Rust ÷ Java</th>
-<th>Broker 每条 CPU，Rust / Java</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Java 自带压测程序，单连接 × 256</td>
-<td style="text-align: right;">0.92</td>
-<td>66 / 49 µs</td>
-</tr>
-<tr>
-<td>三副本异步，单连接 × 256</td>
-<td style="text-align: right;">0.93</td>
-<td>101 / 86 µs（master）</td>
-</tr>
-<tr>
-<td>三副本异步，4 连接 × 64</td>
-<td style="text-align: right;">0.94</td>
-<td>101 / 91 µs（master）</td>
-</tr>
-</tbody>
-</table></div>
-<ul>
-<li><strong>共同原因</strong>：Rust Broker 每条消息执行的指令比 Java 少约 25%，但用户态周期约为 Java 的两倍（IPC 约 0.45 对 1.2）。时间花在跨核的任务交接、唤醒与共享计数上，在服务器 CPU 上代价更高。</li>
-<li><strong>不是复制路径的问题</strong>：针对复制路径的两项优化（#13143、#13174）在本机能测出收益，但云上的比例没变；剩余差距在 Broker 通用的每消息处理开销。</li>
-<li><strong>延迟</strong>：Broker 异步多连接时 Rust 的 p99 比 Java 高 1–2 ms。</li>
-<li>Java 客户端单连接 × 256 的结果在两次复测之间波动较大（1.02 与 0.92），需要在同一批实例上多测几轮才能定论。</li>
-</ul>
-<h2 id="4-测试期间发现并修复的问题">4. 测试期间发现并修复的问题</h2>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>问题</th>
-<th>修复</th>
-<th>结果</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>准入速率上限按容量设置，三副本异步 4 连接 4.5% 写入失败，Rust 客户端单连接卡在 68.5k</td>
-<td>#13122、#13125</td>
-<td>失败归零，单连接 +37%</td>
-</tr>
-<tr>
-<td>Java 客户端单连接只有 Java 的 0.80</td>
-<td>#13074、#13113</td>
-<td>提高到 0.92–1.02</td>
-</tr>
-<tr>
-<td>Proxy 单连接 × 256 的 p99 40.6 ms</td>
-<td>#13167（压测客户端请求乱序）、#13135（Proxy 发送不再经过每连接 lane）</td>
-<td>p99 6.5 ms，Proxy CPU -5% 至 -11%</td>
-</tr>
-<tr>
-<td>三副本确认路径的开销随在途数增长</td>
-<td>#13143、#13174</td>
-<td>本机指令 -17%、吞吐 +4%；云上比例未变</td>
-</tr>
-</tbody>
-</table></div>
-<h2 id="5-结论的可信度">5. 结论的可信度</h2>
-<ul>
-<li>每个场景 Rust 与 Java 在同一批机器上交替测试，2–4 次取均值；三轮用三批不同实例，结论基于 Rust ÷ Java 的比例，三轮方向一致。</li>
-<li>测试机型统一为 Intel Xeon 6982P-C（<code>ecs.i5.2xlarge</code> / <code>ecs.hfc9i</code>），Broker 使用本地 NVMe；未在 AMD 或 ARM 上测试。</li>
-<li>第 3 轮 Proxy 机在另一个可用区（往返多约 0.3 ms），影响 Proxy 延迟与同步吞吐的绝对值，不影响 Rust 与 Java 的对比。</li>
-<li>64 KiB 异步受内网带宽限制，两边相同，不能用于比较 Broker。</li>
-</ul>
-<h2 id="6-建议">6. 建议</h2>
-<ol>
-<li><strong>可以在 Proxy、同步发送、消费为主的场景优先采用 Rust</strong>：吞吐更高、延迟更低、CPU 更省。</li>
-<li><strong>Broker 高并发异步与三副本场景</strong>：Rust 吞吐为 Java 的 0.92–0.94，已无失败与功能问题；对 CPU 余量敏感的部署应按约 10% 的额外 CPU 规划。</li>
-<li><strong>下一步优化方向</strong>：降低 Broker 每条消息的跨核同步开销（请求任务交接、唤醒、共享原子计数），目标是三副本异步与单连接高并发达到 1.0 以上。</li>
-<li><strong>补充验证</strong>：在同一批实例上多轮复测 Java 客户端单连接 × 256；增加长时间稳定性测试与故障切换测试。</li>
-</ol>
-  </main>
-</div>
-<footer class="doc-footer">本次测试使用的阿里云 ECS 服务器由维护者个人自费租用。 &middot; <a href="https://github.com/mxsm/rocketmq-rust/issues/13229">1.1.0 发布跟踪</a></footer>
+</figure>
+            <details open><summary>Compare throughput for all 26 workloads</summary>
+              <figure class="chart">
+  <figcaption><strong>Throughput across all 26 workloads</strong> Percentage difference from Java in the final round. The vertical line at zero marks equal throughput.</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="Throughput across all 26 workloads">
+<svg viewBox="0 0 880 736" width="100%" role="img" aria-label="Throughput across all 26 workloads. Percentage difference from Java in the final round. The vertical line at zero marks equal throughput.">
+  <desc>Proxy · 32 × 4 — Rust throughput was 2.20× Java throughput. Proxy · 4 × 64 — Rust throughput was 1.46× Java throughput. Proxy · Sync — Rust throughput was 1.27× Java throughput. Proxy · 1 × 256 — Rust throughput was 1.05× Java throughput. Single-replica Broker · 1 KiB Sync — Rust throughput was 1.72× Java throughput. Single-replica Broker · 128 B Sync — Rust throughput was 1.69× Java throughput. Single-replica Broker · 4 KiB Sync — Rust throughput was 1.65× Java throughput. Single-replica Broker · 64 KiB Sync — Rust throughput was 1.46× Java throughput. Single-replica Broker · 64 KiB LitePull — Rust throughput was 1.43× Java throughput. Single-replica Broker · 1 KiB LitePull — Rust throughput was 1.38× Java throughput. Single-replica Broker · 128 B LitePull — Rust throughput was 1.36× Java throughput. Single-replica Broker · 4 KiB LitePull — Rust throughput was 1.34× Java throughput. Single-replica Broker · SYNC_FLUSH Sync — Rust throughput was 1.32× Java throughput. Single-replica Broker · 1 KiB Async 4 × 64 — Rust throughput was 1.23× Java throughput. Single-replica Broker · Java producer · 1 thread — Rust throughput was 1.23× Java throughput. Single-replica Broker · SYNC_FLUSH Async 4 × 64 — Rust throughput was 1.22× Java throughput. Single-replica Broker · 1 KiB Async 16 × 16 — Rust throughput was 1.17× Java throughput. Single-replica Broker · 128 B Async 4 × 64 — Rust throughput was 1.17× Java throughput. Single-replica Broker · 4 KiB Async 4 × 64 — Rust throughput was 1.14× Java throughput. Single-replica Broker · SYNC_FLUSH Async 1 × 256 — Rust throughput was 1.04× Java throughput. Single-replica Broker · 1 KiB Async 1 × 256 — Rust throughput was 1.03× Java throughput. Single-replica Broker · 64 KiB Async 4 × 64 — Rust throughput was 1.01× Java throughput. Single-replica Broker · Java producer · 256 threads — Rust throughput was 0.92× Java throughput. Three-replica Broker · Sync — Rust throughput was 1.31× Java throughput. Three-replica Broker · Async 4 × 64 — Rust throughput was 0.94× Java throughput. Three-replica Broker · Async 1 × 256 — Rust throughput was 0.93× Java throughput.</desc>
+  <g transform="translate(220,24)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Higher Rust throughput</text><rect x="190" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="208" y="1" font-size="12" fill="#374d58">Lower Rust throughput</text></g>
+  <line x1="240.0" y1="46" x2="240.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="240.0" y="718" font-size="11" fill="#526772" text-anchor="middle">-20%</text>
+  <line x1="320.0" y1="46" x2="320.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="320.0" y="718" font-size="11" fill="#526772" text-anchor="middle">0% (parity)</text>
+  <line x1="420.0" y1="46" x2="420.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="420.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+25%</text>
+  <line x1="520.0" y1="46" x2="520.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="520.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+50%</text>
+  <line x1="620.0" y1="46" x2="620.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="620.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+75%</text>
+  <line x1="720.0" y1="46" x2="720.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="720.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+100%</text>
+  <line x1="820.0" y1="46" x2="820.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="820.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+125%</text>
+  <text x="8" y="66" font-size="13" font-weight="700" fill="#182f3b">Proxy</text>
+  <g class="mark"><title>Proxy · 32 × 4 — Rust throughput was 2.20× Java throughput.</title><rect x="220" y="76" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="80.0" width="478.3" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="91.0" font-size="12" fill="#182f3b" text-anchor="end">32 × 4</text>
+  <text x="804.3" y="91.0" font-size="12" font-weight="600" fill="#374d58">+120%</text>
+  <g class="mark"><title>Proxy · 4 × 64 — Rust throughput was 1.46× Java throughput.</title><rect x="220" y="98" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="102.0" width="183.1" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="113.0" font-size="12" fill="#182f3b" text-anchor="end">4 × 64</text>
+  <text x="509.1" y="113.0" font-size="12" font-weight="600" fill="#374d58">+46%</text>
+  <g class="mark"><title>Proxy · Sync — Rust throughput was 1.27× Java throughput.</title><rect x="220" y="120" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="124.0" width="109.3" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="135.0" font-size="12" fill="#182f3b" text-anchor="end">Sync</text>
+  <text x="435.3" y="135.0" font-size="12" font-weight="600" fill="#374d58">+27%</text>
+  <g class="mark"><title>Proxy · 1 × 256 — Rust throughput was 1.05× Java throughput.</title><rect x="220" y="142" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="146.0" width="18.0" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="157.0" font-size="12" fill="#182f3b" text-anchor="end">1 × 256</text>
+  <text x="344.0" y="157.0" font-size="12" font-weight="600" fill="#374d58">+5%</text>
+  <text x="8" y="178" font-size="13" font-weight="700" fill="#182f3b">Single-replica Broker</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Sync — Rust throughput was 1.72× Java throughput.</title><rect x="220" y="188" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="192.0" width="287.4" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="203.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Sync</text>
+  <text x="613.4" y="203.0" font-size="12" font-weight="600" fill="#374d58">+72%</text>
+  <g class="mark"><title>Single-replica Broker · 128 B Sync — Rust throughput was 1.69× Java throughput.</title><rect x="220" y="210" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="214.0" width="277.4" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="225.0" font-size="12" fill="#182f3b" text-anchor="end">128 B Sync</text>
+  <text x="603.4" y="225.0" font-size="12" font-weight="600" fill="#374d58">+69%</text>
+  <g class="mark"><title>Single-replica Broker · 4 KiB Sync — Rust throughput was 1.65× Java throughput.</title><rect x="220" y="232" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="236.0" width="261.7" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="247.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB Sync</text>
+  <text x="587.7" y="247.0" font-size="12" font-weight="600" fill="#374d58">+65%</text>
+  <g class="mark"><title>Single-replica Broker · 64 KiB Sync — Rust throughput was 1.46× Java throughput.</title><rect x="220" y="254" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="258.0" width="184.2" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="269.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB Sync</text>
+  <text x="510.2" y="269.0" font-size="12" font-weight="600" fill="#374d58">+46%</text>
+  <g class="mark"><title>Single-replica Broker · 64 KiB LitePull — Rust throughput was 1.43× Java throughput.</title><rect x="220" y="276" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="280.0" width="173.4" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="291.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB LitePull</text>
+  <text x="499.4" y="291.0" font-size="12" font-weight="600" fill="#374d58">+43%</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB LitePull — Rust throughput was 1.38× Java throughput.</title><rect x="220" y="298" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="302.0" width="150.9" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="313.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB LitePull</text>
+  <text x="476.9" y="313.0" font-size="12" font-weight="600" fill="#374d58">+38%</text>
+  <g class="mark"><title>Single-replica Broker · 128 B LitePull — Rust throughput was 1.36× Java throughput.</title><rect x="220" y="320" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="324.0" width="145.1" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="335.0" font-size="12" fill="#182f3b" text-anchor="end">128 B LitePull</text>
+  <text x="471.1" y="335.0" font-size="12" font-weight="600" fill="#374d58">+36%</text>
+  <g class="mark"><title>Single-replica Broker · 4 KiB LitePull — Rust throughput was 1.34× Java throughput.</title><rect x="220" y="342" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="346.0" width="137.6" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="357.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB LitePull</text>
+  <text x="463.6" y="357.0" font-size="12" font-weight="600" fill="#374d58">+34%</text>
+  <g class="mark"><title>Single-replica Broker · SYNC_FLUSH Sync — Rust throughput was 1.32× Java throughput.</title><rect x="220" y="364" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="368.0" width="126.2" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="379.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH Sync</text>
+  <text x="452.2" y="379.0" font-size="12" font-weight="600" fill="#374d58">+32%</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Async 4 × 64 — Rust throughput was 1.23× Java throughput.</title><rect x="220" y="386" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="390.0" width="93.6" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="401.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Async 4 × 64</text>
+  <text x="419.6" y="401.0" font-size="12" font-weight="600" fill="#374d58">+23%</text>
+  <g class="mark"><title>Single-replica Broker · Java producer · 1 thread — Rust throughput was 1.23× Java throughput.</title><rect x="220" y="408" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="412.0" width="93.0" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="423.0" font-size="12" fill="#182f3b" text-anchor="end">Java producer · 1 thread</text>
+  <text x="419.0" y="423.0" font-size="12" font-weight="600" fill="#374d58">+23%</text>
+  <g class="mark"><title>Single-replica Broker · SYNC_FLUSH Async 4 × 64 — Rust throughput was 1.22× Java throughput.</title><rect x="220" y="430" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="434.0" width="88.8" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="445.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH Async 4 × 64</text>
+  <text x="414.8" y="445.0" font-size="12" font-weight="600" fill="#374d58">+22%</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Async 16 × 16 — Rust throughput was 1.17× Java throughput.</title><rect x="220" y="452" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="456.0" width="67.8" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="467.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Async 16 × 16</text>
+  <text x="393.8" y="467.0" font-size="12" font-weight="600" fill="#374d58">+17%</text>
+  <g class="mark"><title>Single-replica Broker · 128 B Async 4 × 64 — Rust throughput was 1.17× Java throughput.</title><rect x="220" y="474" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="478.0" width="67.0" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="489.0" font-size="12" fill="#182f3b" text-anchor="end">128 B Async 4 × 64</text>
+  <text x="393.0" y="489.0" font-size="12" font-weight="600" fill="#374d58">+17%</text>
+  <g class="mark"><title>Single-replica Broker · 4 KiB Async 4 × 64 — Rust throughput was 1.14× Java throughput.</title><rect x="220" y="496" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="500.0" width="54.5" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="511.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB Async 4 × 64</text>
+  <text x="380.5" y="511.0" font-size="12" font-weight="600" fill="#374d58">+14%</text>
+  <g class="mark"><title>Single-replica Broker · SYNC_FLUSH Async 1 × 256 — Rust throughput was 1.04× Java throughput.</title><rect x="220" y="518" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="522.0" width="16.1" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="533.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH Async 1 × 256</text>
+  <text x="342.1" y="533.0" font-size="12" font-weight="600" fill="#374d58">+4%</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Async 1 × 256 — Rust throughput was 1.03× Java throughput.</title><rect x="220" y="540" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="544.0" width="12.5" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="555.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Async 1 × 256</text>
+  <text x="338.5" y="555.0" font-size="12" font-weight="600" fill="#374d58">+3%</text>
+  <g class="mark"><title>Single-replica Broker · 64 KiB Async 4 × 64 — Rust throughput was 1.01× Java throughput.</title><rect x="220" y="562" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="566.0" width="4.3" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="577.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB Async 4 × 64</text>
+  <text x="330.3" y="577.0" font-size="12" font-weight="600" fill="#374d58">+1%</text>
+  <g class="mark"><title>Single-replica Broker · Java producer · 256 threads — Rust throughput was 0.92× Java throughput.</title><rect x="220" y="584" width="600" height="22" fill="transparent"></rect><rect x="287.2" y="588.0" width="32.8" height="14" rx="4" fill="#a24d2a"></rect></g>
+  <text x="210" y="599.0" font-size="12" fill="#182f3b" text-anchor="end">Java producer · 256 threads</text>
+  <text x="281.2" y="599.0" font-size="12" font-weight="600" fill="#374d58" text-anchor="end">−8%</text>
+  <text x="8" y="620" font-size="13" font-weight="700" fill="#182f3b">Three-replica Broker</text>
+  <g class="mark"><title>Three-replica Broker · Sync — Rust throughput was 1.31× Java throughput.</title><rect x="220" y="630" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="634.0" width="123.5" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="645.0" font-size="12" fill="#182f3b" text-anchor="end">Sync</text>
+  <text x="449.5" y="645.0" font-size="12" font-weight="600" fill="#374d58">+31%</text>
+  <g class="mark"><title>Three-replica Broker · Async 4 × 64 — Rust throughput was 0.94× Java throughput.</title><rect x="220" y="652" width="600" height="22" fill="transparent"></rect><rect x="296.3" y="656.0" width="23.7" height="14" rx="4" fill="#a24d2a"></rect></g>
+  <text x="210" y="667.0" font-size="12" fill="#182f3b" text-anchor="end">Async 4 × 64</text>
+  <text x="290.3" y="667.0" font-size="12" font-weight="600" fill="#374d58" text-anchor="end">−6%</text>
+  <g class="mark"><title>Three-replica Broker · Async 1 × 256 — Rust throughput was 0.93× Java throughput.</title><rect x="220" y="674" width="600" height="22" fill="transparent"></rect><rect x="292.9" y="678.0" width="27.1" height="14" rx="4" fill="#a24d2a"></rect></g>
+  <text x="210" y="689.0" font-size="12" fill="#182f3b" text-anchor="end">Async 1 × 256</text>
+  <text x="286.9" y="689.0" font-size="12" font-weight="600" fill="#374d58" text-anchor="end">−7%</text>
+  <line x1="320.0" y1="46" x2="320.0" y2="702" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+            <details open><summary>Compare throughput gains and CPU savings</summary>
+              <figure class="chart">
+  <figcaption><strong>Throughput and CPU time per message</strong> Selected workloads where Rust delivered higher throughput. Both series use Java as the baseline. The replicated synchronous result combines CPU time on all three Brokers.</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="Throughput and CPU time per message">
+<svg viewBox="0 0 880 758" width="100%" role="img" aria-label="Throughput and CPU time per message. Selected workloads where Rust delivered higher throughput. Both series use Java as the baseline. The replicated synchronous result combines CPU time on all three Brokers.">
+  <desc>Proxy · 32 × 4 — Rust delivered 120% more messages per second and used 62% less CPU time per message. Proxy · 4 × 64 — Rust delivered 46% more messages per second and used 39% less CPU time per message. Proxy · Sync — Rust delivered 27% more messages per second and used 79% less CPU time per message. Proxy · 1 × 256 — Rust delivered 5% more messages per second and used 34% less CPU time per message. Single-replica Broker · 1 KiB Sync — Rust delivered 72% more messages per second and used 70% less CPU time per message. Single-replica Broker · 128 B Sync — Rust delivered 69% more messages per second and used 71% less CPU time per message. Single-replica Broker · 4 KiB Sync — Rust delivered 65% more messages per second and used 73% less CPU time per message. Single-replica Broker · 64 KiB Sync — Rust delivered 46% more messages per second and used 88% less CPU time per message. Single-replica Broker · SYNC_FLUSH Sync — Rust delivered 32% more messages per second and used 43% less CPU time per message. Single-replica Broker · 1 KiB LitePull — Rust delivered 38% more messages per second and used 41% less CPU time per message. Single-replica Broker · 64 KiB LitePull — Rust delivered 43% more messages per second and used 50% less CPU time per message. Single-replica Broker · 1 KiB Async 4 × 64 — Rust delivered 23% more messages per second and used 10% less CPU time per message. Single-replica Broker · SYNC_FLUSH Async 4 × 64 — Rust delivered 22% more messages per second and used 16% less CPU time per message. Single-replica Broker · 1 KiB Async 16 × 16 — Rust delivered 17% more messages per second and used 7% less CPU time per message. Three-replica Broker · Sync send (cluster CPU) — Rust delivered 31% more messages per second and used 32% less CPU time per message.</desc>
+  <g transform="translate(250,24)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust throughput gain</text><rect x="244" y="-9" width="12" height="12" rx="3" fill="#485f83"></rect><text x="262" y="1" font-size="12" fill="#374d58">Rust CPU time saved per message</text></g>
+  <line x1="250.0" y1="46" x2="250.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="250.0" y="740" font-size="11" fill="#526772" text-anchor="middle">0%</text>
+  <line x1="360.0" y1="46" x2="360.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="360.0" y="740" font-size="11" fill="#526772" text-anchor="middle">25%</text>
+  <line x1="470.0" y1="46" x2="470.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="470.0" y="740" font-size="11" fill="#526772" text-anchor="middle">50%</text>
+  <line x1="580.0" y1="46" x2="580.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="580.0" y="740" font-size="11" fill="#526772" text-anchor="middle">75%</text>
+  <line x1="690.0" y1="46" x2="690.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="690.0" y="740" font-size="11" fill="#526772" text-anchor="middle">100%</text>
+  <line x1="800.0" y1="46" x2="800.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="800.0" y="740" font-size="11" fill="#526772" text-anchor="middle">125%</text>
+  <text x="8" y="66" font-size="13" font-weight="700" fill="#182f3b">Proxy</text>
+  <g class="mark"><title>Proxy · 32 × 4 — Rust delivered 120% more messages per second and used 62% less CPU time per message.</title><rect x="250" y="74" width="550" height="34" fill="transparent"></rect><rect x="250" y="78" width="526.1" height="13" rx="4" fill="#08675f"></rect><text x="782.1" y="89" font-size="11" font-weight="600" fill="#374d58">+120%</text><rect x="250" y="93" width="274.4" height="13" rx="4" fill="#485f83"></rect><text x="530.4" y="104" font-size="11" font-weight="600" fill="#374d58">−62%</text></g>
+  <text x="240" y="94.0" font-size="12" fill="#182f3b" text-anchor="end">32 × 4</text>
+  <g class="mark"><title>Proxy · 4 × 64 — Rust delivered 46% more messages per second and used 39% less CPU time per message.</title><rect x="250" y="114" width="550" height="34" fill="transparent"></rect><rect x="250" y="118" width="201.5" height="13" rx="4" fill="#08675f"></rect><text x="457.5" y="129" font-size="11" font-weight="600" fill="#374d58">+46%</text><rect x="250" y="133" width="173.6" height="13" rx="4" fill="#485f83"></rect><text x="429.6" y="144" font-size="11" font-weight="600" fill="#374d58">−39%</text></g>
+  <text x="240" y="134.0" font-size="12" fill="#182f3b" text-anchor="end">4 × 64</text>
+  <g class="mark"><title>Proxy · Sync — Rust delivered 27% more messages per second and used 79% less CPU time per message.</title><rect x="250" y="154" width="550" height="34" fill="transparent"></rect><rect x="250" y="158" width="120.3" height="13" rx="4" fill="#08675f"></rect><text x="376.3" y="169" font-size="11" font-weight="600" fill="#374d58">+27%</text><rect x="250" y="173" width="347.2" height="13" rx="4" fill="#485f83"></rect><text x="603.2" y="184" font-size="11" font-weight="600" fill="#374d58">−79%</text></g>
+  <text x="240" y="174.0" font-size="12" fill="#182f3b" text-anchor="end">Sync</text>
+  <g class="mark"><title>Proxy · 1 × 256 — Rust delivered 5% more messages per second and used 34% less CPU time per message.</title><rect x="250" y="194" width="550" height="34" fill="transparent"></rect><rect x="250" y="198" width="19.8" height="13" rx="4" fill="#08675f"></rect><text x="275.8" y="209" font-size="11" font-weight="600" fill="#374d58">+5%</text><rect x="250" y="213" width="149.6" height="13" rx="4" fill="#485f83"></rect><text x="405.6" y="224" font-size="11" font-weight="600" fill="#374d58">−34%</text></g>
+  <text x="240" y="214.0" font-size="12" fill="#182f3b" text-anchor="end">1 × 256</text>
+  <text x="8" y="248" font-size="13" font-weight="700" fill="#182f3b">Single-replica Broker</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Sync — Rust delivered 72% more messages per second and used 70% less CPU time per message.</title><rect x="250" y="256" width="550" height="34" fill="transparent"></rect><rect x="250" y="260" width="316.2" height="13" rx="4" fill="#08675f"></rect><text x="572.2" y="271" font-size="11" font-weight="600" fill="#374d58">+72%</text><rect x="250" y="275" width="308.3" height="13" rx="4" fill="#485f83"></rect><text x="564.3" y="286" font-size="11" font-weight="600" fill="#374d58">−70%</text></g>
+  <text x="240" y="276.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Sync</text>
+  <g class="mark"><title>Single-replica Broker · 128 B Sync — Rust delivered 69% more messages per second and used 71% less CPU time per message.</title><rect x="250" y="296" width="550" height="34" fill="transparent"></rect><rect x="250" y="300" width="305.2" height="13" rx="4" fill="#08675f"></rect><text x="561.2" y="311" font-size="11" font-weight="600" fill="#374d58">+69%</text><rect x="250" y="315" width="311.7" height="13" rx="4" fill="#485f83"></rect><text x="567.7" y="326" font-size="11" font-weight="600" fill="#374d58">−71%</text></g>
+  <text x="240" y="316.0" font-size="12" fill="#182f3b" text-anchor="end">128 B Sync</text>
+  <g class="mark"><title>Single-replica Broker · 4 KiB Sync — Rust delivered 65% more messages per second and used 73% less CPU time per message.</title><rect x="250" y="336" width="550" height="34" fill="transparent"></rect><rect x="250" y="340" width="287.9" height="13" rx="4" fill="#08675f"></rect><text x="543.9" y="351" font-size="11" font-weight="600" fill="#374d58">+65%</text><rect x="250" y="355" width="320.8" height="13" rx="4" fill="#485f83"></rect><text x="576.8" y="366" font-size="11" font-weight="600" fill="#374d58">−73%</text></g>
+  <text x="240" y="356.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB Sync</text>
+  <g class="mark"><title>Single-replica Broker · 64 KiB Sync — Rust delivered 46% more messages per second and used 88% less CPU time per message.</title><rect x="250" y="376" width="550" height="34" fill="transparent"></rect><rect x="250" y="380" width="202.6" height="13" rx="4" fill="#08675f"></rect><text x="458.6" y="391" font-size="11" font-weight="600" fill="#374d58">+46%</text><rect x="250" y="395" width="385.7" height="13" rx="4" fill="#485f83"></rect><text x="641.7" y="406" font-size="11" font-weight="600" fill="#374d58">−88%</text></g>
+  <text x="240" y="396.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB Sync</text>
+  <g class="mark"><title>Single-replica Broker · SYNC_FLUSH Sync — Rust delivered 32% more messages per second and used 43% less CPU time per message.</title><rect x="250" y="416" width="550" height="34" fill="transparent"></rect><rect x="250" y="420" width="138.8" height="13" rx="4" fill="#08675f"></rect><text x="394.8" y="431" font-size="11" font-weight="600" fill="#374d58">+32%</text><rect x="250" y="435" width="189.1" height="13" rx="4" fill="#485f83"></rect><text x="445.1" y="446" font-size="11" font-weight="600" fill="#374d58">−43%</text></g>
+  <text x="240" y="436.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH Sync</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB LitePull — Rust delivered 38% more messages per second and used 41% less CPU time per message.</title><rect x="250" y="456" width="550" height="34" fill="transparent"></rect><rect x="250" y="460" width="166.0" height="13" rx="4" fill="#08675f"></rect><text x="422.0" y="471" font-size="11" font-weight="600" fill="#374d58">+38%</text><rect x="250" y="475" width="181.0" height="13" rx="4" fill="#485f83"></rect><text x="437.0" y="486" font-size="11" font-weight="600" fill="#374d58">−41%</text></g>
+  <text x="240" y="476.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB LitePull</text>
+  <g class="mark"><title>Single-replica Broker · 64 KiB LitePull — Rust delivered 43% more messages per second and used 50% less CPU time per message.</title><rect x="250" y="496" width="550" height="34" fill="transparent"></rect><rect x="250" y="500" width="190.7" height="13" rx="4" fill="#08675f"></rect><text x="446.7" y="511" font-size="11" font-weight="600" fill="#374d58">+43%</text><rect x="250" y="515" width="221.9" height="13" rx="4" fill="#485f83"></rect><text x="477.9" y="526" font-size="11" font-weight="600" fill="#374d58">−50%</text></g>
+  <text x="240" y="516.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB LitePull</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Async 4 × 64 — Rust delivered 23% more messages per second and used 10% less CPU time per message.</title><rect x="250" y="536" width="550" height="34" fill="transparent"></rect><rect x="250" y="540" width="102.9" height="13" rx="4" fill="#08675f"></rect><text x="358.9" y="551" font-size="11" font-weight="600" fill="#374d58">+23%</text><rect x="250" y="555" width="42.7" height="13" rx="4" fill="#485f83"></rect><text x="298.7" y="566" font-size="11" font-weight="600" fill="#374d58">−10%</text></g>
+  <text x="240" y="556.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Async 4 × 64</text>
+  <g class="mark"><title>Single-replica Broker · SYNC_FLUSH Async 4 × 64 — Rust delivered 22% more messages per second and used 16% less CPU time per message.</title><rect x="250" y="576" width="550" height="34" fill="transparent"></rect><rect x="250" y="580" width="97.7" height="13" rx="4" fill="#08675f"></rect><text x="353.7" y="591" font-size="11" font-weight="600" fill="#374d58">+22%</text><rect x="250" y="595" width="68.2" height="13" rx="4" fill="#485f83"></rect><text x="324.2" y="606" font-size="11" font-weight="600" fill="#374d58">−16%</text></g>
+  <text x="240" y="596.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH Async 4 × 64</text>
+  <g class="mark"><title>Single-replica Broker · 1 KiB Async 16 × 16 — Rust delivered 17% more messages per second and used 7% less CPU time per message.</title><rect x="250" y="616" width="550" height="34" fill="transparent"></rect><rect x="250" y="620" width="74.6" height="13" rx="4" fill="#08675f"></rect><text x="330.6" y="631" font-size="11" font-weight="600" fill="#374d58">+17%</text><rect x="250" y="635" width="31.0" height="13" rx="4" fill="#485f83"></rect><text x="287.0" y="646" font-size="11" font-weight="600" fill="#374d58">−7%</text></g>
+  <text x="240" y="636.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Async 16 × 16</text>
+  <text x="8" y="670" font-size="13" font-weight="700" fill="#182f3b">Three-replica Broker</text>
+  <g class="mark"><title>Three-replica Broker · Sync send (cluster CPU) — Rust delivered 31% more messages per second and used 32% less CPU time per message.</title><rect x="250" y="678" width="550" height="34" fill="transparent"></rect><rect x="250" y="682" width="135.8" height="13" rx="4" fill="#08675f"></rect><text x="391.8" y="693" font-size="11" font-weight="600" fill="#374d58">+31%</text><rect x="250" y="697" width="141.2" height="13" rx="4" fill="#485f83"></rect><text x="397.2" y="708" font-size="11" font-weight="600" fill="#374d58">−32%</text></g>
+  <text x="240" y="698.0" font-size="12" fill="#182f3b" text-anchor="end">Sync send (cluster CPU)</text>
+  <line x1="250" y1="46" x2="250" y2="724" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+            <details open><summary>Compare single-Broker p99 latency</summary>
+              <figure class="chart">
+  <figcaption><strong>Single-replica Broker p99 latency</strong> 99th percentile latency in milliseconds for synchronous sends and LitePull consumption.</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="Single-replica Broker p99 latency">
+<svg viewBox="0 0 880 210" width="100%" role="img" aria-label="Single-replica Broker p99 latency. 99th percentile latency in milliseconds for synchronous sends and LitePull consumption.">
+  <desc>1 KiB Sync p99 — Rust 0.20 ms, Java 0.36 ms. 64 KiB Sync p99 — Rust 0.38 ms, Java 0.67 ms. 1 KiB LitePull p99 — Rust 0.26 ms, Java 0.36 ms.</desc>
+  <g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="106" y="1" font-size="12" fill="#374d58">Java 5.5.0</text></g>
+  <line x1="250.0" y1="44" x2="250.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="250.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0 ms</text>
+  <line x1="360.0" y1="44" x2="360.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="360.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.16 ms</text>
+  <line x1="470.0" y1="44" x2="470.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="470.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.32 ms</text>
+  <line x1="580.0" y1="44" x2="580.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="580.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.48 ms</text>
+  <line x1="690.0" y1="44" x2="690.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="690.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.64 ms</text>
+  <line x1="800.0" y1="44" x2="800.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="800.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.8 ms</text>
+  <g class="mark"><title>1 KiB Sync p99 — Rust 0.20 ms, Java 0.36 ms.</title><rect x="250" y="50" width="550" height="34" fill="transparent"></rect><rect x="250" y="53" width="136.3" height="12" rx="4" fill="#08675f"></rect><text x="391.3" y="63" font-size="11" fill="#374d58">0.20</text><rect x="250" y="67" width="249.9" height="12" rx="4" fill="#a24d2a"></rect><text x="504.9" y="77" font-size="11" fill="#374d58">0.36</text></g>
+  <text x="240" y="70.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB Sync p99</text>
+  <g class="mark"><title>64 KiB Sync p99 — Rust 0.38 ms, Java 0.67 ms.</title><rect x="250" y="90" width="550" height="34" fill="transparent"></rect><rect x="250" y="93" width="260.2" height="12" rx="4" fill="#08675f"></rect><text x="515.2" y="103" font-size="11" fill="#374d58">0.38</text><rect x="250" y="107" width="461.0" height="12" rx="4" fill="#a24d2a"></rect><text x="716.0" y="117" font-size="11" fill="#374d58">0.67</text></g>
+  <text x="240" y="110.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB Sync p99</text>
+  <g class="mark"><title>1 KiB LitePull p99 — Rust 0.26 ms, Java 0.36 ms.</title><rect x="250" y="130" width="550" height="34" fill="transparent"></rect><rect x="250" y="133" width="180.5" height="12" rx="4" fill="#08675f"></rect><text x="435.5" y="143" font-size="11" fill="#374d58">0.26</text><rect x="250" y="147" width="250.8" height="12" rx="4" fill="#a24d2a"></rect><text x="505.8" y="157" font-size="11" fill="#374d58">0.36</text></g>
+  <text x="240" y="150.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB LitePull p99</text>
+  <line x1="250" y1="44" x2="250" y2="176" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+          </section>
+          <section id="gaps">
+            <h2>Where Java led</h2>
+            <p>Rust delivered 6–8% less throughput in three workloads. Each used more Broker CPU time per message. The Java producer used one connection with 256 synchronous sender threads. The replicated workloads used asynchronous requests.</p>
+            <div class="table-scroll">
+              <table>
+                <caption>All three workloads below Java throughput</caption>
+                <thead><tr><th scope="col">Workload</th><th scope="col" class="number">Rust / Java<br>throughput</th><th scope="col" class="number">CPU per message<br>Rust / Java</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Single Broker, Java producer, 256 threads</th><td class="number gap">0.92×</td><td class="number">66 / 49 µs</td></tr>
+                  <tr><th scope="row">Three replicas, async 1 × 256</th><td class="number gap">0.93×</td><td class="number">101 / 86 µs on leader</td></tr>
+                  <tr><th scope="row">Three replicas, async 4 × 64</th><td class="number gap">0.94×</td><td class="number">101 / 91 µs on leader</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>In both replicated async workloads, the Rust leader executed about 25% fewer user-mode instructions per message but spent roughly twice as many cycles. Cross-core handoffs, wakeups and shared counters are candidates for investigation. Some multi-connection Broker sends also had p99 latencies about 1–2 ms higher on Rust.</p>
+            <details open><summary>Inspect the three-replica leader’s CPU counters</summary>
+              <figure class="chart">
+  <figcaption><strong>CPU counters on the three-replica leader</strong> Thousands of user-mode cycles and instructions per message during asynchronous sends.</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="CPU counters on the three-replica leader">
+<svg viewBox="0 0 880 250" width="100%" role="img" aria-label="CPU counters on the three-replica leader. Thousands of user-mode cycles and instructions per message during asynchronous sends.">
+  <desc>Async 1 × 256 · user-mode cycles — Rust 235k, Java 125k. Async 4 × 64 · user-mode cycles — Rust 242k, Java 118k. Async 1 × 256 · user-mode instructions — Rust 104k, Java 140k. Async 4 × 64 · user-mode instructions — Rust 105k, Java 139k.</desc>
+  <g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="106" y="1" font-size="12" fill="#374d58">Java 5.5.0</text></g>
+  <line x1="250.0" y1="44" x2="250.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="250.0" y="232" font-size="11" fill="#526772" text-anchor="middle">0k</text>
+  <line x1="360.0" y1="44" x2="360.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="360.0" y="232" font-size="11" fill="#526772" text-anchor="middle">60k</text>
+  <line x1="470.0" y1="44" x2="470.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="470.0" y="232" font-size="11" fill="#526772" text-anchor="middle">120k</text>
+  <line x1="580.0" y1="44" x2="580.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="580.0" y="232" font-size="11" fill="#526772" text-anchor="middle">180k</text>
+  <line x1="690.0" y1="44" x2="690.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="690.0" y="232" font-size="11" fill="#526772" text-anchor="middle">240k</text>
+  <line x1="800.0" y1="44" x2="800.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="800.0" y="232" font-size="11" fill="#526772" text-anchor="middle">300k</text>
+  <g class="mark"><title>Async 1 × 256 · user-mode cycles — Rust 235k, Java 125k.</title><rect x="250" y="50" width="550" height="34" fill="transparent"></rect><rect x="250" y="53" width="430.0" height="12" rx="4" fill="#08675f"></rect><text x="685.0" y="63" font-size="11" fill="#374d58">235k</text><rect x="250" y="67" width="229.0" height="12" rx="4" fill="#a24d2a"></rect><text x="484.0" y="77" font-size="11" fill="#374d58">125k</text></g>
+  <text x="240" y="70.0" font-size="12" fill="#182f3b" text-anchor="end">Async 1 × 256 · user-mode cycles</text>
+  <g class="mark"><title>Async 4 × 64 · user-mode cycles — Rust 242k, Java 118k.</title><rect x="250" y="90" width="550" height="34" fill="transparent"></rect><rect x="250" y="93" width="443.9" height="12" rx="4" fill="#08675f"></rect><text x="698.9" y="103" font-size="11" fill="#374d58">242k</text><rect x="250" y="107" width="216.0" height="12" rx="4" fill="#a24d2a"></rect><text x="471.0" y="117" font-size="11" fill="#374d58">118k</text></g>
+  <text x="240" y="110.0" font-size="12" fill="#182f3b" text-anchor="end">Async 4 × 64 · user-mode cycles</text>
+  <g class="mark"><title>Async 1 × 256 · user-mode instructions — Rust 104k, Java 140k.</title><rect x="250" y="130" width="550" height="34" fill="transparent"></rect><rect x="250" y="133" width="190.8" height="12" rx="4" fill="#08675f"></rect><text x="445.8" y="143" font-size="11" fill="#374d58">104k</text><rect x="250" y="147" width="256.4" height="12" rx="4" fill="#a24d2a"></rect><text x="511.4" y="157" font-size="11" fill="#374d58">140k</text></g>
+  <text x="240" y="150.0" font-size="12" fill="#182f3b" text-anchor="end">Async 1 × 256 · user-mode instructions</text>
+  <g class="mark"><title>Async 4 × 64 · user-mode instructions — Rust 105k, Java 139k.</title><rect x="250" y="170" width="550" height="34" fill="transparent"></rect><rect x="250" y="173" width="192.7" height="12" rx="4" fill="#08675f"></rect><text x="447.7" y="183" font-size="11" fill="#374d58">105k</text><rect x="250" y="187" width="255.4" height="12" rx="4" fill="#a24d2a"></rect><text x="510.4" y="197" font-size="11" fill="#374d58">139k</text></g>
+  <text x="240" y="190.0" font-size="12" fill="#182f3b" text-anchor="end">Async 4 × 64 · user-mode instructions</text>
+  <line x1="250" y1="44" x2="250" y2="216" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+          </section>
+          <section id="method">
+            <h2>Test machines and conditions</h2>
+            <p>All hosts ran Ubuntu 24.04 (Linux 6.8) on Intel Xeon 6982P-C processors in the same Alibaba Cloud VPC in Beijing.</p>
+            <div class="table-scroll">
+              <table>
+                <caption>Alibaba Cloud ECS machines (resources per host)</caption>
+                <thead><tr><th scope="col">Host</th><th scope="col">ECS instance type</th><th scope="col" class="number">vCPUs</th><th scope="col" class="number">Reported RAM</th><th scope="col">Role</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">L</th><td><code>ecs.hfc9i.4xlarge</code></td><td class="number">16</td><td class="number">30 GiB</td><td>Load generator and NameServer. Also ran all three Controller processes in the replication tests.</td></tr>
+                  <tr><th scope="row">B, B2, B3</th><td><code>ecs.i5.2xlarge</code></td><td class="number">8</td><td class="number">61 GiB</td><td>One Broker per host, with the message store on local NVMe. The single-Broker test recorded a 1,788 GiB ext4 volume mounted at <code>/data</code>.</td></tr>
+                  <tr><th scope="row">P</th><td><code>ecs.hfc9i.2xlarge</code></td><td class="number">8</td><td class="number">14 GiB</td><td>Dedicated gRPC Proxy host for the Rust and Java Proxy runs.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>The single-Broker tests used two machines (L and B). Proxy tests used three (L, P and B). Three-replica tests used four (L, B, B2 and B3).</p>
+            <p>Three rounds ran on Alibaba Cloud ECS from November 26 to 28, 2026. The final round compared a release-image build of RocketMQ Rust from <code>main</code> with Apache RocketMQ 5.5.0 (Java). Rust and Java alternated on the same instances within each round. Reported values are means of two to four measurements per scenario. Each round used fresh instances. <a href="https://github.com/mxsm/rocketmq-rust/commit/8bed5224026ecac8ccec4fd91b8e75e1be9b6376">Tested commit 8bed52240</a></p>
+            <p>In the final round P ran in another availability zone. The round-trip time from L to P was about 0.41 ms, compared with 0.13 ms within one zone. The 64 KiB asynchronous workload reached the network bandwidth limit.</p>
+            <p>All 26 normal workloads recorded zero failures in the final retest. In a separate quorum-loss check, both implementations rejected writes after both followers stopped.</p>
+            <details><summary>How to read the workloads</summary>
+              <dl>
+                <dt>Connections × requests in flight</dt><dd>4 × 64 means four connections with up to 64 outstanding requests each. A synchronous sender waits for one response before sending the next message. The Java-producer tests specify threads per connection separately.</dd>
+                <dt>Payload and storage</dt><dd>The default payload is 1 KiB. LitePull measures consumption of previously stored messages. The default <code>ASYNC_FLUSH</code> allows an acknowledgment after the write reaches the page cache. <code>SYNC_FLUSH</code> waits for the disk flush.</dd>
+                <dt>Broker topology</dt><dd>The single-replica configuration uses one Broker. In Controller mode, the three-replica group requires the leader and at least one follower to acknowledge each write. Both gRPC Proxies forward to the same Rust Broker over Remoting.</dd>
+              </dl>
+            </details>
+            <aside class="funding"><strong>Funding.</strong> The project maintainer paid for the Alibaba Cloud test servers out of pocket.</aside>
+          </section>
+          <section id="implications">
+            <h2>Deployment implications</h2>
+            <p>The measured gains were largest for deployments dominated by Proxy traffic, synchronous sends or LitePull consumption. For high-concurrency asynchronous Broker traffic, size the CPU budget using the client and replication pattern you actually run. The three slower cases used roughly 10–35% more Broker CPU time per message on these instances.</p>
+            <p>The next performance target is to reduce per-request handoffs and shared atomic operations. Repeating the 256-thread Java-client workload on the same instances would help separate runtime variation from instance variation. Longer soak tests and failover tests would provide evidence beyond the short benchmark runs.</p>
+          </section>
+        </article>
+      </div>
+    </main>
+    <footer class="footer">
+      <a href="https://rocketmqrust.com/docs/operations/performance-benchmark">RocketMQ Rust performance documentation</a>
+      <a href="https://github.com/mxsm/rocketmq-rust/issues/13229">v1.1.0 release tracking</a>
+    </footer>
+  </div>
 </body>
 </html>
