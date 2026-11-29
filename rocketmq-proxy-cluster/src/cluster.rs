@@ -1176,7 +1176,7 @@ use cluster_admission::ClusterExecutionPolicy;
 use cluster_execution::run_cluster_lane;
 use cluster_execution::ClusterCommand;
 use cluster_execution::ClusterTaskExecutor;
-use cluster_execution::SendOutcome;
+use cluster_execution::LaneSendReply;
 
 #[derive(Clone)]
 struct CachedValue<T> {
@@ -1447,7 +1447,7 @@ async fn handle_cluster_command(config: &ClusterConfig, state: &mut ClusterWorke
             let _ = reply.send(
                 send_message_inner(config, state, request, client_id, request_id)
                     .await
-                    .map(SendOutcome::Completed),
+                    .map(LaneSendReply::Completed),
             );
         }
         ClusterCommand::RecallMessage {
