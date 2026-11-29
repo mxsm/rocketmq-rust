@@ -173,11 +173,11 @@ async fn expect_success(
     step: &str,
     request: RemotingCommand,
 ) -> Result<()> {
-    let outcome = client
+    let request_result = client
         .invoke_request(Some(namesrv), request, REQUEST_TIMEOUT_MILLIS)
         .await
         .with_context(|| format!("{step} request failed"))?;
-    let response = match outcome {
+    let response = match request_result {
         OutboundRequestResult::Response(response) => response,
         OutboundRequestResult::Rejected(rejection) => {
             bail!("{step} request was rejected: {rejection:?}")
@@ -204,11 +204,11 @@ async fn expect_route(
         GetRouteInfoRequestHeader::new(args.topic.clone(), Some(false)),
     );
     request.make_custom_header_to_net();
-    let outcome = client
+    let request_result = client
         .invoke_request(Some(&args.namesrv), request, REQUEST_TIMEOUT_MILLIS)
         .await
         .with_context(|| format!("{step} request failed"))?;
-    let response = match outcome {
+    let response = match request_result {
         OutboundRequestResult::Response(response) => response,
         OutboundRequestResult::Rejected(rejection) => {
             bail!("{step} request was rejected: {rejection:?}")
