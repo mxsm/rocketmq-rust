@@ -466,6 +466,8 @@ mod transaction;
 mod transport;
 mod transport_error;
 
+#[cfg(feature = "admin-full")]
+pub(crate) use admin::cluster_names_for_topic_route;
 pub use admin::AdminClient;
 pub use consumer::ConsumerClient;
 pub use producer_client::ProducerClient;

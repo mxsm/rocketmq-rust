@@ -2028,6 +2028,46 @@ mod detailed_offset_tests {
         harness.shutdown().await;
     }
 
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn topic_cluster_list_includes_every_routed_cluster() {
+        use crate::admin::TopicAdmin;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+
+        let harness = ProductionAdminHarness::new("topic-cluster-list").await;
+        harness
+            .client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .update_name_server_address_list_sync(harness.broker_addr.as_str());
+        let clusters = ClusterInfo::new(
+            None,
+            Some(HashMap::from([
+                ("east".into(), HashSet::from(["broker-a".into()])),
+                ("west".into(), HashSet::from(["broker-b".into()])),
+                ("unrelated".into(), HashSet::from(["broker-c".into()])),
+            ])),
+        );
+        let route = TopicRouteData {
+            broker_datas: vec![
+                BrokerData::new("east".into(), "broker-a".into(), HashMap::new(), None),
+                BrokerData::new("west".into(), "broker-b".into(), HashMap::new(), None),
+            ],
+            ..Default::default()
+        };
+        harness.ledger.push(
+            RequestCode::GetBrokerClusterInfo,
+            RemotingCommand::create_success_response_command().set_body(clusters.encode().unwrap()),
+        );
+        harness.ledger.push(
+            RequestCode::GetRouteinfoByTopic,
+            RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+        );
+        let clusters = harness.facade.get_topic_cluster_list("orders".into()).await.unwrap();
+        assert_eq!(clusters, HashSet::from(["east".into(), "west".into()]));
+        harness.shutdown().await;
+    }
+
     #[tokio::test]
     async fn production_admin_reads_the_exact_order_topic_value_without_merging() {
         let harness = ProductionAdminHarness::new("order-topic-exact-read-test").await;

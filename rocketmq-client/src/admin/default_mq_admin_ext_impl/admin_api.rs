@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::implementation::mq_client_api_impl::cluster_names_for_topic_route;
+
 use super::broker::*;
 use super::group::*;
 use super::security::*;
@@ -386,21 +388,10 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
             .examine_topic_route_info(topic.clone().into())
             .await?
             .ok_or_else(|| mq_client_err!(format!("Topic route not found for: {topic}")))?;
-        let broker_data = topic_route_data
-            .broker_datas
-            .first()
-            .ok_or_else(|| mq_client_err!("Broker datas is empty"))?;
-        let mut cluster_set = HashSet::new();
-        let broker_name = broker_data.broker_name();
-        if let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() {
-            cluster_set.extend(
-                cluster_addr_table
-                    .iter()
-                    .filter(|(cluster_name, broker_names)| broker_names.contains(broker_name))
-                    .map(|(cluster_name, broker_names)| cluster_name.clone()),
-            );
+        if topic_route_data.broker_datas.is_empty() {
+            return Err(mq_client_err!("Broker datas is empty"));
         }
-        Ok(cluster_set)
+        Ok(cluster_names_for_topic_route(&cluster_info, &topic_route_data))
     }
 
     async fn get_all_topic_config(
