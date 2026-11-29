@@ -2,7 +2,7 @@
 
 [English](./QUICKSTART.md) · [完整搭建说明](./README-zh_cn.md) · [写作指南](./DOCUMENTATION-zh-CN.md)
 
-本指南启动文档网站。若要运行 RocketMQ-Rust **1.0.0 开发版**服务并收发消息，请阅读[源码安装](./i18n/zh-CN/docusaurus-plugin-content-docs/current/getting-started/installation.md)和[首条消息教程](./i18n/zh-CN/docusaurus-plugin-content-docs/current/getting-started/quick-start.md)。
+本指南启动文档网站。若要运行 RocketMQ-Rust **1.1.0 开发版**服务并收发消息，请阅读[源码安装](./i18n/zh-CN/docusaurus-plugin-content-docs/current/getting-started/installation.md)和[首条消息教程](./i18n/zh-CN/docusaurus-plugin-content-docs/current/getting-started/quick-start.md)。
 
 ## 安装与预览
 
@@ -51,6 +51,6 @@ npm run serve
 | 界面翻译 | `i18n/zh-CN/code.json` 及插件/主题翻译 JSON |
 | 历史发行公告 | `releases/`，目前为两种语言构建共用的英文文章 |
 
-当前文档集面向 **1.0.0 开发版**，不表示 1.0.0 发行产物已经发布。历史发行文章保留原版本。网站私有 package 的 `0.0.0` 版本不是 RocketMQ-Rust 产品版本。
+当前文档集面向 **1.1.0 开发版**，不表示 1.1.0 发行产物已经发布。历史发行文章保留原版本。网站私有 package 的 `0.0.0` 版本不是 RocketMQ-Rust 产品版本。
 
 发布使用现有[部署工作流](../.github/workflows/deploy.yml)或有意配置的 `npm run deploy`，与本地预览分开。搜索依赖已配置的外部索引，本地构建不能证明索引已更新。目录职责和路由见[项目结构](./PROJECT_STRUCTURE_zh-CN.md)。

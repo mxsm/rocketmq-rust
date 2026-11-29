@@ -12,7 +12,7 @@ on:
         type: boolean
         default: true
       publish_crates:
-        description: Include all 28 workspace crates (core crates and Dashboard common)
+        description: Include the 28 crates selected for crates.io (27 core crates and Dashboard common)
         type: boolean
         default: true
       publish_images:

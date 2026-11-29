@@ -15,7 +15,7 @@ rustup show active-toolchain
 cargo --version
 ```
 
-Run subsequent commands from this repository root unless a different directory is stated. rustup uses the repository's toolchain selection. The root source package version is 1.0.0; consult [GitHub releases](https://github.com/mxsm/rocketmq-rust/releases) before assuming there is a published crate, archive or image with that tag.
+Run subsequent commands from this repository root unless a different directory is stated. rustup uses the repository's toolchain selection. The root source package version is 1.1.0; consult [GitHub releases](https://github.com/mxsm/rocketmq-rust/releases) before assuming there is a published crate, archive or image with that tag.
 
 ## Build only the components you need
 

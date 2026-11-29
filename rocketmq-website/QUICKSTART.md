@@ -2,7 +2,7 @@
 
 [简体中文](./QUICKSTART_zh-CN.md) · [Full setup](./README.md) · [Writing guide](./DOCUMENTATION.md)
 
-This guide starts the documentation website. To run RocketMQ-Rust **1.0.0 development** services and exchange a message, follow [source installation](./docs/getting-started/installation.md) and [the first-message tutorial](./docs/getting-started/quick-start.md).
+This guide starts the documentation website. To run RocketMQ-Rust **1.1.0 development** services and exchange a message, follow [source installation](./docs/getting-started/installation.md) and [the first-message tutorial](./docs/getting-started/quick-start.md).
 
 ## Install and preview
 
@@ -51,6 +51,6 @@ The static build goes to `build/`, including Chinese content under `zh-CN/`. Con
 | UI translations | `i18n/zh-CN/code.json` and plugin/theme translation JSON |
 | Historical release announcements | `releases/`; currently English posts shared by the locale builds |
 
-The current document set is **1.0.0 development**, not an announcement that 1.0.0 artifacts were released. Historical release posts retain their original versions. The website package's private `0.0.0` version is not the RocketMQ-Rust product version.
+The current document set is **1.1.0 development**, not an announcement that 1.1.0 artifacts were released. Historical release posts retain their original versions. The website package's private `0.0.0` version is not the RocketMQ-Rust product version.
 
 Publishing uses the existing [deployment workflow](../.github/workflows/deploy.yml) or an intentionally configured `npm run deploy`; it is separate from local preview. Search uses the configured external index, whose freshness is not established by a local build. See [project structure](./PROJECT_STRUCTURE.md) for ownership and routing.

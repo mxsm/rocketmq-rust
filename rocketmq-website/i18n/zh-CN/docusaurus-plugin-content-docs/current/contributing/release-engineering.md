@@ -6,26 +6,26 @@ title: "发行工程"
 
 ## 遵循声明的范围
 
-根工作区包含 28 个成员，全部发布到 crates.io。`scripts/core-release-scope.json` 分类了 27 个核心包，全部为注册表发布包。Dashboard common 成员不属于这份核心包清单，但会随工作区一起发布。注册表分类与服务可执行文件数量是不同概念。Dashboard、MCP 和 SRE 是独立产品，应使用各自的源码和部署文档。
+发布工作流从根工作区的 29 个成员中选择 28 个包发布到 crates.io，包括 `scripts/core-release-scope.json` 中标记为 `registry-publish` 的 27 个核心包，以及额外选入的 `rocketmq-dashboard-common`。剩余成员 `rocketmq-dashboard-storage` 设置了 `publish = false`。独立的 Dashboard、MCP 和 SRE 产品各有自己的构建与部署文档。
 
 发行身份为 `RocketMQ Rust Community Distribution`，身份类别是 `unofficial-community`，且 `official_apache_release: false`。发行说明和下载内容应一致使用该身份。采用 Apache 2.0 许可证，不代表产物是 Apache 项目的官方发行版。
 
 ## 使用 Cargo 打包注册表 crate
 
-仓库不再单独维护候选准备、压缩包或 crate 暂存工具；注册表包直接使用 Cargo 准备。如需检查所有工作区成员能否打包，在仓库根目录运行：
+如需在本地检查工作区的包归档，请在仓库根目录运行以下命令。
 
 ```bash
 cargo package --workspace --locked --no-verify
 ```
 
-其中包括与其他成员一起发布的 Admin CLI、Admin TUI、存储检查工具和 Dashboard common。打包结果检查的是各个包的边界，不是成功执行 `cargo publish`。仅供测试使用的同级 dev-dependency 只声明 path，因此 Cargo 会从发布的 manifest 中去掉它们，发布顺序只取决于普通依赖和构建依赖。
+发布范围包括 Admin CLI、Admin TUI、存储检查工具和 Dashboard common。该命令在本地生成包归档。Cargo 会从发布的 manifest 中去掉仅声明 path 的同级开发依赖，并根据普通依赖和构建依赖确定发布顺序。
 
 ## 同步维护发行与网站文档
 
 1. **选择文档对象。** 确认是源码搭建、注册表包还是独立产品，明确版本和 feature 假设。
 2. **描述实际变化。** 覆盖行为、配置默认值、公共 API、协议/存储兼容性及迁移影响。对应边界复用 [Java 迁移](../migration/java-to-rust.md)、[Rust API 迁移](../migration/rust-api.md)和[升级回滚](../operations/upgrade-rollback.md)。
 3. **区分能力与观察。** 已注册命令、声明目标或矩阵场景属于实现事实。运行或恢复成功需要实际观察及其范围。
-4. **更新两种语言。** 保持页面 ID、命令、配置键、单位和图示语义一致。1.0.0 开发版 表示当前开发文档，不应静默改称已发行版本。
+4. **更新两种语言。** 保持页面 ID、命令、配置键、单位和图示语义一致，并明确标注描述开发中源码的内容。
 5. **产物存在后更新安装链接。** 指向实际产物与说明，再检查相关网站路由和示例。避免推测下载 URL 或笼统声明生产就绪。
 
 文档工作不需要指纹流程、固定工作副本、新审批阶段或额外 CI 门禁。

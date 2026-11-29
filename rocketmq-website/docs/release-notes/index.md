@@ -2,8 +2,10 @@
 title: "Release notes and versions"
 ---
 
-Use the [release history](/releases) for version-specific announcements and [GitHub Releases](https://github.com/mxsm/rocketmq-rust/releases) for available release artifacts. This page preserves the documentation entry; individual release posts belong to the release-history section, not this document's sidebar.
+## Preparing 1.1.0
 
-The current documentation is labeled **1.0.0 development** and describes development source. A source manifest version, an archive candidate and a published release are different states. Match installation instructions, configuration and API documentation to the artifact you actually use.
+Read the [1.1.0 release notes and migration guide](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-doc/en/release/1.1/release-notes.md) before upgrading from 1.0.0.
 
-See [release scope](../overview/release-scope.md) for the community distribution identity, [release engineering](../contributing/release-engineering.md) for package preparation, and [upgrade/rollback](../operations/upgrade-rollback.md) for operational compatibility. This page does not claim a latest published version or replace historical announcements.
+The current documentation covers **1.1.0 development**. Follow [release issue #13229](https://github.com/mxsm/rocketmq-rust/issues/13229) for progress. Read the November 28 Alibaba Cloud benchmark conclusions in <a href="/benchmarks/2026-11-28/aliyun-conclusions.html" hrefLang="en">English</a> or <a href="/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html" hrefLang="zh-CN">Chinese</a>.
+
+For published versions, see the [release history](/releases) and [GitHub Releases](https://github.com/mxsm/rocketmq-rust/releases). See [release scope](../overview/release-scope.md), [release engineering](../contributing/release-engineering.md) and [upgrade and rollback](../operations/upgrade-rollback.md) when planning a deployment.

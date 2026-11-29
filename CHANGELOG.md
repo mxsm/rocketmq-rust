@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The next release targets **1.1.0**. Some stable 1.0.0 Rust APIs have changed.
+See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/release-notes.md) before upgrading.
+
 ### Fixed
 
 - Restore Client library tests when `admin-mutation` is enabled on its own ([#13093](https://github.com/mxsm/rocketmq-rust/issues/13093)).
