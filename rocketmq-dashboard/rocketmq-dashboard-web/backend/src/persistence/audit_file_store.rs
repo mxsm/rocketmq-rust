@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use super::FileDashboardStore;
-use super::FileMutationOutcome;
 use super::OpenOptions;
 use super::PersistenceError;
+use super::StagedFileMutation;
 use super::Utc;
 use crate::model::AuditEvent;
 use crate::persistence::audit_repository::AuditCursor;
@@ -67,7 +67,7 @@ impl FileDashboardStore {
             file.write_all(b"\n").map_err(PersistenceError::Io)?;
             file.flush().map_err(PersistenceError::Io)?;
             file.sync_data().map_err(PersistenceError::Io)?;
-            Ok(FileMutationOutcome {
+            Ok(StagedFileMutation {
                 value: (),
                 finalize: Box::new(|| Ok(())),
                 cleanup: Box::new(|| Ok(())),
@@ -88,7 +88,7 @@ impl FileDashboardStore {
         self.dispatch_file_mutation(write_guard, "dashboard-file-audit-query-recovery", move || {
             recover_audit_tails(&root)?;
             let page = query_audit_events(&root, query)?;
-            Ok(FileMutationOutcome {
+            Ok(StagedFileMutation {
                 value: page,
                 finalize: Box::new(|| Ok(())),
                 cleanup: Box::new(|| Ok(())),
@@ -105,7 +105,7 @@ impl FileDashboardStore {
         let deleted = self
             .dispatch_file_mutation(write_guard, "dashboard-file-audit-cleanup", move || {
                 let deleted = delete_audit_before(&root, cutoff_ms, limit)?;
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: deleted,
                     finalize: Box::new(|| Ok(())),
                     cleanup: Box::new(|| Ok(())),
