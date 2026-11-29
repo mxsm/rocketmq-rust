@@ -24,7 +24,6 @@ use std::collections::HashSet;
 
 use crate::ClientError;
 use cheetah_string::CheetahString;
-use rand::seq::IndexedRandom;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 use rocketmq_model::common::message::message_ext::MessageExt;
@@ -137,11 +136,11 @@ fn applied_offset(broker_name: &str, queue_id: i32, offset: u64) -> ConsumerOffs
     }
 }
 
-fn select_consumer_direct_connection(
+fn select_consumer_direct_client_id(
     consumer_group: &CheetahString,
     consumer_connection: &ConsumerConnection,
     requested_client_id: Option<&CheetahString>,
-) -> crate::ClientResult<(CheetahString, CheetahString)> {
+) -> crate::ClientResult<CheetahString> {
     let requested = requested_client_id.filter(|client_id| !client_id.is_empty());
     let connection = consumer_connection
         .get_connection_set()
@@ -162,10 +161,63 @@ fn select_consumer_direct_connection(
                 .unwrap_or_else(|| format!("NO CONSUMER for consumer group `{consumer_group}`"));
             ClientError::illegal_argument(message)
         })?;
-    Ok((connection.get_client_id(), connection.get_client_addr()))
+    Ok(connection.get_client_id())
 }
 
 impl DefaultMQAdminExtImpl {
+    async fn view_message_with_broker(
+        &self,
+        topic: CheetahString,
+        message_id: &CheetahString,
+    ) -> crate::ClientResult<(CheetahString, MessageExt)> {
+        MessageDecoder::validate_message_id(message_id.as_str())
+            .map_err(|error| crate::ClientError::illegal_argument(format!("Invalid message ID: {error}")))?;
+        let decoded = MessageDecoder::decode_message_id(message_id.as_str())
+            .map_err(|error| crate::ClientError::illegal_argument(format!("Failed to decode message ID: {error}")))?;
+        let broker_addr = CheetahString::from_string(decoded.address.to_string());
+        let message = self
+            .mq_client_api()?
+            .view_message(
+                &broker_addr,
+                ViewMessageRequestHeader {
+                    topic: Some(topic),
+                    offset: decoded.offset,
+                },
+                self.remoting_timeout_millis()?,
+            )
+            .await?;
+        Ok((broker_addr, message))
+    }
+
+    async fn consume_at_broker(
+        &self,
+        broker_addr: &CheetahString,
+        message: &MessageExt,
+        mut header: ConsumeMessageDirectlyResultRequestHeader,
+    ) -> crate::ClientResult<ConsumeMessageDirectlyResult> {
+        let timeout = self.remoting_timeout_millis()?;
+        let connection = self
+            .mq_client_api()?
+            .get_consumer_connection_list(broker_addr.as_str(), header.consumer_group.clone(), timeout)
+            .await?;
+        if connection.get_connection_set().is_empty() {
+            return Err(mq_client_err!(
+                ResponseCode::ConsumerNotOnline,
+                "Not found the consumer group connection"
+            ));
+        }
+        header.client_id = Some(select_consumer_direct_client_id(
+            &header.consumer_group,
+            &connection,
+            header.client_id.as_ref(),
+        )?);
+        header.broker_name = (!message.broker_name().is_empty()).then(|| message.broker_name.clone());
+        // The Broker forwards Request309 over the registered Consumer channel.
+        self.mq_client_api()?
+            .consume_message_directly(broker_addr, header, message, timeout)
+            .await
+    }
+
     async fn mutation_reset_offset_on_broker(
         &self,
         broker_addr: CheetahString,
@@ -1187,49 +1239,15 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
         topic: CheetahString,
         message_id: CheetahString,
     ) -> crate::ClientResult<ConsumeMessageDirectlyResult> {
-        let timeout = self.remoting_timeout_millis()?;
-        let retry_topic = CheetahString::from_string(mix_all::get_retry_topic(consumer_group.as_str()));
-        let selected_addr = self
-            .mq_client_api()?
-            .get_topic_route_info_from_name_server(&retry_topic, timeout)
-            .await?
-            .and_then(|route| {
-                route
-                    .broker_datas
-                    .choose(&mut rand::rng())
-                    .and_then(|broker| broker.select_broker_addr())
-            });
-        let mut connection = ConsumerConnection::new();
-        if let Some(broker_addr) = selected_addr {
-            connection = self
-                .mq_client_api()?
-                .get_consumer_connection_list(broker_addr.as_str(), consumer_group.clone(), timeout)
-                .await?;
-        }
-        if connection.get_connection_set().is_empty() {
-            return Err(mq_client_err!(
-                ResponseCode::ConsumerNotOnline,
-                "Not found the consumer group connection"
-            ));
-        }
-
-        let (resolved_client_id, client_addr) =
-            select_consumer_direct_connection(&consumer_group, &connection, Some(&client_id))?;
-        let message = MQAdminMutationExt::view_message_for_mutation(self, topic.clone(), message_id.clone()).await?;
-        let request_header = ConsumeMessageDirectlyResultRequestHeader {
+        let (broker_addr, message) = self.view_message_with_broker(topic.clone(), &message_id).await?;
+        let header = ConsumeMessageDirectlyResultRequestHeader {
             consumer_group,
-            client_id: Some(resolved_client_id),
+            client_id: Some(client_id),
             msg_id: Some(message_id),
-            broker_name: (!message.broker_name().is_empty()).then(|| message.broker_name.clone()),
             topic: Some(topic),
-            topic_sys_flag: None,
-            group_sys_flag: None,
-            topic_request_header: None,
+            ..Default::default()
         };
-
-        self.mq_client_api()?
-            .consume_message_directly(&client_addr, request_header, &message, timeout)
-            .await
+        self.consume_at_broker(&broker_addr, &message, header).await
     }
 
     async fn clone_consumer_group_offset(
@@ -1436,21 +1454,9 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
         topic: CheetahString,
         message_id: CheetahString,
     ) -> crate::ClientResult<MessageExt> {
-        MessageDecoder::validate_message_id(message_id.as_str())
-            .map_err(|error| crate::ClientError::illegal_argument(format!("Invalid message ID: {error}")))?;
-        let decoded = MessageDecoder::decode_message_id(message_id.as_str())
-            .map_err(|error| crate::ClientError::illegal_argument(format!("Failed to decode message ID: {error}")))?;
-        let broker_addr = CheetahString::from_string(format!("{}:{}", decoded.address.ip(), decoded.address.port()));
-        self.mq_client_api()?
-            .view_message(
-                &broker_addr,
-                ViewMessageRequestHeader {
-                    topic: Some(topic),
-                    offset: decoded.offset,
-                },
-                self.remoting_timeout_millis()?,
-            )
+        self.view_message_with_broker(topic, &message_id)
             .await
+            .map(|(_, message)| message)
     }
 }
 
@@ -1465,34 +1471,14 @@ impl crate::admin::MQAdminResolvedMessageMutationExt for DefaultMQAdminExtImpl {
             client_id,
             message,
         } = request;
-        let timeout = self.remoting_timeout_millis()?;
-        let connection = self
-            .mq_client_api()?
-            .get_consumer_connection_list(broker_addr.as_str(), consumer_group.clone(), timeout)
-            .await?;
-        if connection.get_connection_set().is_empty() {
-            return Err(mq_client_err!(
-                ResponseCode::ConsumerNotOnline,
-                "Not found the consumer group connection"
-            ));
-        }
-        let (resolved_client_id, _) =
-            select_consumer_direct_connection(&consumer_group, &connection, client_id.as_ref())?;
-        // The reported client address is the Consumer's outbound socket. The verified Broker
-        // accepts Request309 and forwards it over that registered channel.
-        let request_header = ConsumeMessageDirectlyResultRequestHeader {
+        let header = ConsumeMessageDirectlyResultRequestHeader {
             consumer_group,
-            client_id: Some(resolved_client_id),
+            client_id,
             msg_id: Some(message.msg_id().clone()),
-            broker_name: (!message.broker_name().is_empty()).then(|| message.broker_name.clone()),
             topic: Some(message.topic().clone()),
-            topic_sys_flag: None,
-            group_sys_flag: None,
-            topic_request_header: None,
+            ..Default::default()
         };
-        self.mq_client_api()?
-            .consume_message_directly(&broker_addr, request_header, &message, timeout)
-            .await
+        self.consume_at_broker(&broker_addr, &message, header).await
     }
 }
 
@@ -1726,6 +1712,77 @@ mod detailed_offset_tests {
 
     fn request_delta(before: &HashMap<i32, usize>, after: &HashMap<i32, usize>, code: RequestCode) -> usize {
         after.get(&code.to_i32()).copied().unwrap_or(0) - before.get(&code.to_i32()).copied().unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn consume_directly_by_id_uses_the_broker_that_served_the_message() {
+        use rocketmq_model::common::message::MessageTrait as _;
+        use rocketmq_model::utils::message_utils::build_message_id_cheetah;
+        use rocketmq_protocol::protocol::body::{cm_result::CMResult, connection::Connection};
+
+        let harness = ProductionAdminHarness::new("consume-directly-by-id").await;
+        let consumer_socket = tokio::net::TcpSocket::new_v4().unwrap();
+        consumer_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut client = Connection::new();
+        client.set_client_id("selected-client".into());
+        client.set_client_addr(consumer_socket.local_addr().unwrap().to_string().into());
+        let mut connection = ConsumerConnection::new();
+        connection.insert_connection(client);
+
+        let mut message = MessageExt {
+            store_host: consumer_socket.local_addr().unwrap(),
+            commit_log_offset: 7,
+            ..Default::default()
+        };
+        message.set_topic("orders".into());
+        message.set_body(bytes::Bytes::from_static(b"order"));
+        let message_id = build_message_id_cheetah(harness.server.local_addr(), message.commit_log_offset);
+        harness.ledger.push(
+            RequestCode::ViewMessageById,
+            RemotingCommand::create_success_response_command()
+                .set_body(MessageDecoder::encode(&message, false).unwrap()),
+        );
+        harness.ledger.push(
+            RequestCode::GetConsumerConnectionList,
+            RemotingCommand::create_success_response_command().set_body(connection.encode().unwrap()),
+        );
+        harness.ledger.push(
+            RequestCode::ConsumeMessageDirectly,
+            RemotingCommand::create_success_response_command().set_body(
+                ConsumeMessageDirectlyResult::new(false, true, CMResult::CRSuccess, "processed".into(), 1)
+                    .encode()
+                    .unwrap(),
+            ),
+        );
+        let before = harness.ledger.snapshot();
+        let result = harness
+            .facade
+            .consume_directly(
+                "group".into(),
+                "selected-client".into(),
+                "orders".into(),
+                message_id.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.consume_result(), Some(&CMResult::CRSuccess));
+        assert_request_delta(
+            &before,
+            &harness.ledger.snapshot(),
+            &[
+                (RequestCode::ViewMessageById, 1),
+                (RequestCode::GetConsumerConnectionList, 1),
+                (RequestCode::ConsumeMessageDirectly, 1),
+            ],
+        );
+        {
+            let requests = harness.ledger.direct_consumes.lock().unwrap();
+            assert_eq!(requests[0].msg_id.as_ref(), Some(&message_id));
+            assert_eq!(requests[0].client_id.as_deref(), Some("selected-client"));
+            assert_eq!(requests[0].consumer_group.as_str(), "group");
+            assert_eq!(requests[0].topic.as_deref(), Some("orders"));
+        }
+        harness.shutdown().await;
     }
 
     #[tokio::test]
