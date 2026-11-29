@@ -4,6 +4,8 @@ title: "Performance benchmark: RocketMQ Rust and Java 5.5.0"
 
 This page reports how RocketMQ Rust compares with Apache RocketMQ 5.5.0 under the same workloads on the same machine. All figures were measured in November 2026 on one host, with the services and the load generator pinned to separate CPUs. They show relative cost and throughput for the listed workloads, not the capacity of a production deployment; for sizing, see [capacity and performance](capacity-performance.md).
 
+For the multi-host tests run on November 28, 2026, see the <a href="/benchmarks/2026-11-28/aliyun-overall-results.html" lang="en" hrefLang="zh-CN">Alibaba Cloud benchmark report (HTML, in Chinese)</a>. It covers 26 workloads across a single Broker, a gRPC Proxy and a three-replica cluster. The maintainer personally funded the test servers.
+
 ## Summary
 
 | Area | Result |
