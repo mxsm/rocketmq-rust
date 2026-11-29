@@ -4,6 +4,8 @@ title: "性能对标：RocketMQ Rust 与 Java 5.5.0"
 
 本页给出 RocketMQ Rust 与 Apache RocketMQ 5.5.0 在同一台机器、同样负载下的对比。所有数字都在 2026 年 11 月于同一台主机上测得，服务进程与压测客户端绑定在不同的 CPU 上。它们反映所列负载下的相对开销与吞吐，不是生产部署的容量；容量规划见[容量与性能](capacity-performance.md)。
 
+另见 <a href="/benchmarks/2026-11-28/aliyun-overall-results.html">2026 年 11 月 28 日阿里云多机性能测试报告（HTML）</a>。报告包含单副本 Broker、gRPC Proxy 和三副本集群共 26 个场景的实测数据与图表。测试服务器由维护者个人自费租用。
+
 ## 结论
 
 | 方面 | 结果 |

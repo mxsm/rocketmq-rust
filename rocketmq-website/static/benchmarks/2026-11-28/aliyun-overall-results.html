@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="阿里云多机测试总报告：RocketMQ Rust 与 Java 5.5.0 在单副本 Broker、Proxy 与三副本下的吞吐、延迟与 CPU">
+<title>阿里云多机测试总报告：RocketMQ Rust 对 Java 5.5.0（单副本、Proxy、三副本）</title>
+<link rel="stylesheet" href="../aliyun-report.css">
+</head>
+<body>
+<header class="hero">
+  <nav class="report-nav" aria-label="报告导航">
+    <a href="/zh-CN/docs/operations/performance-benchmark">RocketMQ Rust 性能文档</a>
+    <a href="aliyun-overall-results.html" aria-current="page">总报告</a>
+    <a href="aliyun-visual-comparison.html">图表</a>
+    <a href="aliyun-three-rounds-comparison.html">三轮对比</a>
+    <a href="aliyun-conclusions.html">结论</a>
+  </nav>
+  <div class="eyebrow">Benchmark Results · 2026-11-28 · 阿里云 ECS · main 8bed52240</div>
+  <h1>阿里云多机测试总报告：RocketMQ Rust 对 Java 5.5.0（单副本、Proxy、三副本）</h1>
+  <p>本报告汇总 2026-11-26 至 2026-11-28 在阿里云按量付费实例上的三阶段测试，以 2026-11-28 用 main <code>8bed52240</code>（发布镜像方式构建：Broker PGO + BOLT，Proxy PGO）完成的全量复测为准，并与之前各阶段的结果对照。分阶段的环境、方法与问题定位见<a href="../2026-11-26/aliyun-stage1-results.html">第一阶段报告</a>、<a href="../2026-11-27/aliyun-stage2-results.html">第二阶段报告</a>与<a href="../2026-11-27/aliyun-stage3-results.html">第三阶段报告</a>。</p>
+  <div class="score-strip">
+<div class="score"><strong>23 / 26</strong><span>场景 Rust 吞吐不低于 Java</span></div>
+<div class="score"><strong>1.27–2.20×</strong><span>Proxy 四种形态吞吐</span></div>
+<div class="score"><strong>6.5 ms</strong><span>Proxy 1 × 256 p99（Java 8.2，上次 40.6）</span></div>
+<div class="score"><strong>1.31×</strong><span>三副本同步发送</span></div>
+<div class="score"><strong>0</strong><span>全部场景失败数</span></div>
+  </div>
+</header>
+<div class="layout">
+  <nav class="toc" aria-label="目录">
+    <div class="toc-title">目录</div>
+<a class="l2" href="#1-结论">1. 结论</a>
+<a class="l2" href="#2-测试环境与方法">2. 测试环境与方法</a>
+<a class="l2" href="#3-结果">3. 结果</a>
+<a class="l3" href="#31-第一阶段单副本-broker">3.1 第一阶段：单副本 Broker</a>
+<a class="l3" href="#32-第二阶段proxy">3.2 第二阶段：Proxy</a>
+<a class="l3" href="#33-第三阶段三副本controller-模式3-副本-2-同步">3.3 第三阶段：三副本（Controller 模式，3 副本 2 同步）</a>
+<a class="l3" href="#34-每条消息-cpu">3.4 每条消息 CPU</a>
+<a class="l2" href="#4-仍落后的场景">4. 仍落后的场景</a>
+<a class="l2" href="#5-本轮之前合入的相关修复">5. 本轮之前合入的相关修复</a>
+<a class="l2" href="#6-局限">6. 局限</a>
+  </nav>
+  <main class="article">
+<h2 id="1-结论">1. 结论</h2>
+<figure class="chart"><svg viewBox="0 0 860 688" width="100%" role="img" aria-label="图 1  Rust ÷ Java 吞吐（1.0 = 持平；竖线为上次结果）" style="max-width:860px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(230,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">本次 2026-11-28</text><line x1="211" y1="-11" x2="211" y2="5" stroke="#52514e" stroke-width="2.5"/><text x="223" y="1" font-size="12" fill="#52514e">上次</text></g><line x1="230.0" y1="40" x2="230.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="230.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">0.8×</text><line x1="306.0" y1="40" x2="306.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="306.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">1.0×</text><line x1="382.0" y1="40" x2="382.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="382.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">1.2×</text><line x1="458.0" y1="40" x2="458.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="458.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">1.4×</text><line x1="534.0" y1="40" x2="534.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="534.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">1.6×</text><line x1="610.0" y1="40" x2="610.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="610.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">1.8×</text><line x1="686.0" y1="40" x2="686.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="686.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">2.0×</text><line x1="762.0" y1="40" x2="762.0" y2="654" stroke="#e6e5e1" stroke-width="1"/><text x="762.0" y="670" font-size="11" fill="#8a8984" text-anchor="middle">2.2×</text><text x="8" y="61" font-size="11" font-weight="600" fill="#52514e">单副本</text><g class="mark"><title>单副本 · 1 KiB 同步：本次 1.72×，上次 1.97×</title><rect x="230" y="46" width="570" height="22" fill="transparent"/><rect x="306.0" y="51.0" width="273.6" height="12" rx="4" fill="#2a78d6"/><line x1="674.6" y1="49.0" x2="674.6" y2="65.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="61.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 同步</text><text x="585.6" y="61.0" font-size="11" fill="#52514e" text-anchor="start">1.72</text><g class="mark"><title>单副本 · 1 KiB 异步 1×256：本次 1.03×，上次 1.00×</title><rect x="230" y="68" width="570" height="22" fill="transparent"/><rect x="306.0" y="73.0" width="11.4" height="12" rx="4" fill="#2a78d6"/><line x1="306.0" y1="71.0" x2="306.0" y2="87.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="83.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 1×256</text><text x="323.4" y="83.0" font-size="11" fill="#52514e" text-anchor="start">1.03</text><g class="mark"><title>单副本 · 1 KiB 异步 4×64：本次 1.23×，上次 1.20×</title><rect x="230" y="90" width="570" height="22" fill="transparent"/><rect x="306.0" y="95.0" width="87.4" height="12" rx="4" fill="#2a78d6"/><line x1="382.0" y1="93.0" x2="382.0" y2="109.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="105.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 4×64</text><text x="399.4" y="105.0" font-size="11" fill="#52514e" text-anchor="start">1.23</text><g class="mark"><title>单副本 · 1 KiB 异步 16×16：本次 1.17×，上次 1.16×</title><rect x="230" y="112" width="570" height="22" fill="transparent"/><rect x="306.0" y="117.0" width="64.6" height="12" rx="4" fill="#2a78d6"/><line x1="366.8" y1="115.0" x2="366.8" y2="131.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="127.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB 异步 16×16</text><text x="376.6" y="127.0" font-size="11" fill="#52514e" text-anchor="start">1.17</text><g class="mark"><title>单副本 · 1 KiB LitePull：本次 1.38×，上次 1.47×</title><rect x="230" y="134" width="570" height="22" fill="transparent"/><rect x="306.0" y="139.0" width="144.4" height="12" rx="4" fill="#2a78d6"/><line x1="484.6" y1="137.0" x2="484.6" y2="153.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="149.0" font-size="12" fill="#0b0b0b" text-anchor="end">1 KiB LitePull</text><text x="490.6" y="149.0" font-size="11" fill="#52514e" text-anchor="start">1.38</text><g class="mark"><title>单副本 · 128 B 同步：本次 1.69×，上次 2.00×</title><rect x="230" y="156" width="570" height="22" fill="transparent"/><rect x="306.0" y="161.0" width="262.2" height="12" rx="4" fill="#2a78d6"/><line x1="686.0" y1="159.0" x2="686.0" y2="175.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="171.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B 同步</text><text x="574.2" y="171.0" font-size="11" fill="#52514e" text-anchor="start">1.69</text><g class="mark"><title>单副本 · 128 B 异步 4×64：本次 1.17×，上次 1.07×</title><rect x="230" y="178" width="570" height="22" fill="transparent"/><rect x="306.0" y="183.0" width="64.6" height="12" rx="4" fill="#2a78d6"/><line x1="332.6" y1="181.0" x2="332.6" y2="197.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="193.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B 异步 4×64</text><text x="376.6" y="193.0" font-size="11" fill="#52514e" text-anchor="start">1.17</text><g class="mark"><title>单副本 · 128 B LitePull：本次 1.36×，上次 1.46×</title><rect x="230" y="200" width="570" height="22" fill="transparent"/><rect x="306.0" y="205.0" width="136.8" height="12" rx="4" fill="#2a78d6"/><line x1="480.8" y1="203.0" x2="480.8" y2="219.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="215.0" font-size="12" fill="#0b0b0b" text-anchor="end">128 B LitePull</text><text x="486.8" y="215.0" font-size="11" fill="#52514e" text-anchor="start">1.36</text><g class="mark"><title>单副本 · 4 KiB 同步：本次 1.65×，上次 1.79×</title><rect x="230" y="222" width="570" height="22" fill="transparent"/><rect x="306.0" y="227.0" width="247.0" height="12" rx="4" fill="#2a78d6"/><line x1="606.2" y1="225.0" x2="606.2" y2="241.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="237.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB 同步</text><text x="559.0" y="237.0" font-size="11" fill="#52514e" text-anchor="start">1.65</text><g class="mark"><title>单副本 · 4 KiB 异步 4×64：本次 1.14×，上次 1.09×</title><rect x="230" y="244" width="570" height="22" fill="transparent"/><rect x="306.0" y="249.0" width="53.2" height="12" rx="4" fill="#2a78d6"/><line x1="340.2" y1="247.0" x2="340.2" y2="263.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="259.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB 异步 4×64</text><text x="365.2" y="259.0" font-size="11" fill="#52514e" text-anchor="start">1.14</text><g class="mark"><title>单副本 · 4 KiB LitePull：本次 1.34×，上次 1.41×</title><rect x="230" y="266" width="570" height="22" fill="transparent"/><rect x="306.0" y="271.0" width="129.2" height="12" rx="4" fill="#2a78d6"/><line x1="461.8" y1="269.0" x2="461.8" y2="285.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="281.0" font-size="12" fill="#0b0b0b" text-anchor="end">4 KiB LitePull</text><text x="467.8" y="281.0" font-size="11" fill="#52514e" text-anchor="start">1.34</text><g class="mark"><title>单副本 · 64 KiB 同步：本次 1.46×，上次 1.51×</title><rect x="230" y="288" width="570" height="22" fill="transparent"/><rect x="306.0" y="293.0" width="174.8" height="12" rx="4" fill="#2a78d6"/><line x1="499.8" y1="291.0" x2="499.8" y2="307.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="303.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB 同步</text><text x="505.8" y="303.0" font-size="11" fill="#52514e" text-anchor="start">1.46</text><g class="mark"><title>单副本 · 64 KiB 异步 4×64：本次 1.01×，上次 1.01×</title><rect x="230" y="310" width="570" height="22" fill="transparent"/><rect x="306.0" y="315.0" width="3.8" height="12" rx="4" fill="#2a78d6"/><line x1="309.8" y1="313.0" x2="309.8" y2="329.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="325.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB 异步 4×64</text><text x="315.8" y="325.0" font-size="11" fill="#52514e" text-anchor="start">1.01</text><g class="mark"><title>单副本 · 64 KiB LitePull：本次 1.43×，上次 1.58×</title><rect x="230" y="332" width="570" height="22" fill="transparent"/><rect x="306.0" y="337.0" width="163.4" height="12" rx="4" fill="#2a78d6"/><line x1="526.4" y1="335.0" x2="526.4" y2="351.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="347.0" font-size="12" fill="#0b0b0b" text-anchor="end">64 KiB LitePull</text><text x="475.4" y="347.0" font-size="11" fill="#52514e" text-anchor="start">1.43</text><g class="mark"><title>单副本 · SYNC_FLUSH 同步：本次 1.32×，上次 1.29×</title><rect x="230" y="354" width="570" height="22" fill="transparent"/><rect x="306.0" y="359.0" width="121.6" height="12" rx="4" fill="#2a78d6"/><line x1="416.2" y1="357.0" x2="416.2" y2="373.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="369.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 同步</text><text x="433.6" y="369.0" font-size="11" fill="#52514e" text-anchor="start">1.32</text><g class="mark"><title>单副本 · SYNC_FLUSH 异步 1×256：本次 1.04×，上次 1.00×</title><rect x="230" y="376" width="570" height="22" fill="transparent"/><rect x="306.0" y="381.0" width="15.2" height="12" rx="4" fill="#2a78d6"/><line x1="306.0" y1="379.0" x2="306.0" y2="395.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="391.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 异步 1×256</text><text x="327.2" y="391.0" font-size="11" fill="#52514e" text-anchor="start">1.04</text><g class="mark"><title>单副本 · SYNC_FLUSH 异步 4×64：本次 1.22×，上次 1.22×</title><rect x="230" y="398" width="570" height="22" fill="transparent"/><rect x="306.0" y="403.0" width="83.6" height="12" rx="4" fill="#2a78d6"/><line x1="389.6" y1="401.0" x2="389.6" y2="417.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="413.0" font-size="12" fill="#0b0b0b" text-anchor="end">SYNC_FLUSH 异步 4×64</text><text x="395.6" y="413.0" font-size="11" fill="#52514e" text-anchor="start">1.22</text><g class="mark"><title>单副本 · Java 客户端 1×256：本次 0.92×，上次 1.02×</title><rect x="230" y="420" width="570" height="22" fill="transparent"/><rect x="275.6" y="425.0" width="30.4" height="12" rx="4" fill="#2a78d6"/><line x1="313.6" y1="423.0" x2="313.6" y2="439.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="435.0" font-size="12" fill="#0b0b0b" text-anchor="end">Java 客户端 1×256</text><text x="269.6" y="435.0" font-size="11" fill="#52514e" text-anchor="end">0.92</text><g class="mark"><title>单副本 · Java 客户端 1×1：本次 1.23×，上次 1.25×</title><rect x="230" y="442" width="570" height="22" fill="transparent"/><rect x="306.0" y="447.0" width="87.4" height="12" rx="4" fill="#2a78d6"/><line x1="401.0" y1="445.0" x2="401.0" y2="461.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="457.0" font-size="12" fill="#0b0b0b" text-anchor="end">Java 客户端 1×1</text><text x="407.0" y="457.0" font-size="11" fill="#52514e" text-anchor="start">1.23</text><text x="8" y="489" font-size="11" font-weight="600" fill="#52514e">Proxy</text><g class="mark"><title>Proxy · 同步：本次 1.27×，上次 1.51×</title><rect x="230" y="474" width="570" height="22" fill="transparent"/><rect x="306.0" y="479.0" width="102.6" height="12" rx="4" fill="#2a78d6"/><line x1="499.8" y1="477.0" x2="499.8" y2="493.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="489.0" font-size="12" fill="#0b0b0b" text-anchor="end">同步</text><text x="414.6" y="489.0" font-size="11" fill="#52514e" text-anchor="start">1.27</text><g class="mark"><title>Proxy · 1×256：本次 1.05×，上次 1.01×</title><rect x="230" y="496" width="570" height="22" fill="transparent"/><rect x="306.0" y="501.0" width="19.0" height="12" rx="4" fill="#2a78d6"/><line x1="309.8" y1="499.0" x2="309.8" y2="515.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="511.0" font-size="12" fill="#0b0b0b" text-anchor="end">1×256</text><text x="331.0" y="511.0" font-size="11" fill="#52514e" text-anchor="start">1.05</text><g class="mark"><title>Proxy · 4×64：本次 1.46×，上次 0.97×</title><rect x="230" y="518" width="570" height="22" fill="transparent"/><rect x="306.0" y="523.0" width="174.8" height="12" rx="4" fill="#2a78d6"/><line x1="294.6" y1="521.0" x2="294.6" y2="537.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="533.0" font-size="12" fill="#0b0b0b" text-anchor="end">4×64</text><text x="486.8" y="533.0" font-size="11" fill="#52514e" text-anchor="start">1.46</text><g class="mark"><title>Proxy · 32×4：本次 2.20×，上次 1.70×</title><rect x="230" y="540" width="570" height="22" fill="transparent"/><rect x="306.0" y="545.0" width="456.0" height="12" rx="4" fill="#2a78d6"/><line x1="572.0" y1="543.0" x2="572.0" y2="559.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="555.0" font-size="12" fill="#0b0b0b" text-anchor="end">32×4</text><text x="768.0" y="555.0" font-size="11" fill="#52514e" text-anchor="start">2.20</text><text x="8" y="587" font-size="11" font-weight="600" fill="#52514e">三副本</text><g class="mark"><title>三副本 · 同步：本次 1.31×，上次 1.28×</title><rect x="230" y="572" width="570" height="22" fill="transparent"/><rect x="306.0" y="577.0" width="117.8" height="12" rx="4" fill="#2a78d6"/><line x1="412.4" y1="575.0" x2="412.4" y2="591.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="587.0" font-size="12" fill="#0b0b0b" text-anchor="end">同步</text><text x="429.8" y="587.0" font-size="11" fill="#52514e" text-anchor="start">1.31</text><g class="mark"><title>三副本 · 异步 1×256：本次 0.93×，上次 1.00×</title><rect x="230" y="594" width="570" height="22" fill="transparent"/><rect x="279.4" y="599.0" width="26.6" height="12" rx="4" fill="#2a78d6"/><line x1="306.0" y1="597.0" x2="306.0" y2="613.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="609.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 1×256</text><text x="273.4" y="609.0" font-size="11" fill="#52514e" text-anchor="end">0.93</text><g class="mark"><title>三副本 · 异步 4×64：本次 0.94×，上次 0.92×</title><rect x="230" y="616" width="570" height="22" fill="transparent"/><rect x="283.2" y="621.0" width="22.8" height="12" rx="4" fill="#2a78d6"/><line x1="275.6" y1="619.0" x2="275.6" y2="635.0" stroke="#52514e" stroke-width="2.5"/></g><text x="220" y="631.0" font-size="12" fill="#0b0b0b" text-anchor="end">异步 4×64</text><text x="269.6" y="631.0" font-size="11" fill="#52514e" text-anchor="end">0.94</text><line x1="306.0" y1="40" x2="306.0" y2="654" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 1  Rust ÷ Java 吞吐（1.0 = 持平；竖线为上次结果）</figcaption></figure>
+
+<ul>
+<li><strong>26 个对比场景中 23 个 Rust 吞吐不低于 Java</strong>，其中同步发送 1.27–1.72 倍、LitePull 1.34–1.43 倍、Proxy 多连接 1.46–2.20 倍。所有场景 0 失败。</li>
+<li><strong>Proxy</strong>：四种形态吞吐都高于 Java，Proxy 每条消息 CPU 只有 Java 的 21%–66%；单连接 × 256 的 p99 从之前的 40.6 ms 降到 <strong>6.5 ms</strong>（Java 8.2 ms），原因是压测客户端自身的请求乱序，已修复。</li>
+<li><strong>单副本 Broker</strong>：Rust 客户端下每种负载都不低于 Java（1.01–1.72 倍），同步与 LitePull 每条 CPU 只有 Java 的 30%–60%。</li>
+<li><strong>仍落后的 3 个场景</strong>：Java 自带压测程序单连接 × 256（0.92），三副本异步 1 × 256（0.93）与 4 × 64（0.94）。三者都是 Rust Broker 每条消息 CPU 高于 Java（多 10%–35%）：Rust 执行的指令更少，但 IPC 只有 Java 的一半左右，周期耗在跨核同步上。</li>
+<li><strong>延迟</strong>：Proxy 各形态 Rust 的 p99 都更低；Broker 异步多连接 Rust 的 p99 比 Java 高 1–2 ms；同步发送 Rust 的 p99 都更低。</li>
+</ul>
+<h2 id="2-测试环境与方法">2. 测试环境与方法</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>区域</td>
+<td>阿里云华北 2（北京），由维护者个人自费按量租用，同一 VPC</td>
+</tr>
+<tr>
+<td>压测机 L</td>
+<td><code>ecs.hfc9i.4xlarge</code>（16 vCPU，Intel Xeon 6982P-C）：NameServer、Controller 与压测客户端</td>
+</tr>
+<tr>
+<td>Broker 机 B / B2 / B3</td>
+<td><code>ecs.i5.2xlarge</code>（8 vCPU，Xeon 6982P-C，本地 NVMe 挂在 <code>/data</code>，fsync 约 68 µs）</td>
+</tr>
+<tr>
+<td>Proxy 机 P</td>
+<td><code>ecs.hfc9i.2xlarge</code>（8 vCPU）；复测时因库存在同地域另一可用区，L→P 往返约 0.41 ms（同区约 0.13 ms）</td>
+</tr>
+<tr>
+<td>系统</td>
+<td>Ubuntu 24.04，Linux 6.8</td>
+</tr>
+<tr>
+<td>Rust</td>
+<td>main <code>8bed52240</code>，发布镜像方式构建（Broker PGO + BOLT，Proxy PGO）</td>
+</tr>
+<tr>
+<td>Java</td>
+<td>Apache RocketMQ 5.5.0，JDK 8，默认配置</td>
+</tr>
+<tr>
+<td>客户端</td>
+<td>Rust <code>client-production-benchmark</code>（Broker）、<code>grpc_send_benchmark</code>（Proxy，含 #13167 修复）、Java 5.5.0 自带压测 Producer（交叉验证）</td>
+</tr>
+<tr>
+<td>轮次</td>
+<td>每个场景 Rust 与 Java 交替，两轮或以上，表中为均值</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="3-结果">3. 结果</h2>
+<h3 id="31-第一阶段单副本-broker">3.1 第一阶段：单副本 Broker</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>负载（Rust 客户端）</th>
+<th style="text-align: right;">上次 Rust ÷ Java</th>
+<th style="text-align: right;">本次 Rust ÷ Java</th>
+<th>本次吞吐 Rust / Java</th>
+<th>Broker 每条 CPU，Rust / Java</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 KiB 同步</td>
+<td style="text-align: right;">1.97</td>
+<td style="text-align: right;"><strong>1.72</strong></td>
+<td>5,720 / 3,328</td>
+<td>71 / 237 µs</td>
+</tr>
+<tr>
+<td>1 KiB 异步 1 × 256</td>
+<td style="text-align: right;">1.00</td>
+<td style="text-align: right;"><strong>1.03</strong></td>
+<td>89.8k / 87.1k</td>
+<td>69 / 65 µs</td>
+</tr>
+<tr>
+<td>1 KiB 异步 4 × 64</td>
+<td style="text-align: right;">1.20</td>
+<td style="text-align: right;"><strong>1.23</strong></td>
+<td>98.3k / 79.6k</td>
+<td>73 / 81 µs</td>
+</tr>
+<tr>
+<td>1 KiB 异步 16 × 16</td>
+<td style="text-align: right;">1.16</td>
+<td style="text-align: right;"><strong>1.17</strong></td>
+<td>94.1k / 80.5k</td>
+<td>78 / 84 µs</td>
+</tr>
+<tr>
+<td>1 KiB LitePull</td>
+<td style="text-align: right;">1.47</td>
+<td style="text-align: right;"><strong>1.38</strong></td>
+<td>129.1k / 93.7k</td>
+<td>12 / 20 µs</td>
+</tr>
+<tr>
+<td>128 B 同步</td>
+<td style="text-align: right;">2.00</td>
+<td style="text-align: right;"><strong>1.69</strong></td>
+<td>5,769 / 3,406</td>
+<td>69 / 235 µs</td>
+</tr>
+<tr>
+<td>128 B 异步 4 × 64</td>
+<td style="text-align: right;">1.07</td>
+<td style="text-align: right;"><strong>1.17</strong></td>
+<td>117.3k / 100.5k</td>
+<td>64 / 64 µs</td>
+</tr>
+<tr>
+<td>128 B LitePull</td>
+<td style="text-align: right;">1.46</td>
+<td style="text-align: right;"><strong>1.36</strong></td>
+<td>140.4k / 103.0k</td>
+<td>10 / 18 µs</td>
+</tr>
+<tr>
+<td>4 KiB 同步</td>
+<td style="text-align: right;">1.79</td>
+<td style="text-align: right;"><strong>1.65</strong></td>
+<td>4,956 / 2,996</td>
+<td>69 / 254 µs</td>
+</tr>
+<tr>
+<td>4 KiB 异步 4 × 64</td>
+<td style="text-align: right;">1.09</td>
+<td style="text-align: right;"><strong>1.14</strong></td>
+<td>119.5k / 105.2k</td>
+<td>63 / 62 µs</td>
+</tr>
+<tr>
+<td>4 KiB LitePull</td>
+<td style="text-align: right;">1.41</td>
+<td style="text-align: right;"><strong>1.34</strong></td>
+<td>87.4k / 65.1k</td>
+<td>21 / 39 µs</td>
+</tr>
+<tr>
+<td>64 KiB 同步</td>
+<td style="text-align: right;">1.51</td>
+<td style="text-align: right;"><strong>1.46</strong></td>
+<td>2,902 / 1,988</td>
+<td>74 / 596 µs</td>
+</tr>
+<tr>
+<td>64 KiB 异步 4 × 64（到网络上限）</td>
+<td style="text-align: right;">1.01</td>
+<td style="text-align: right;"><strong>1.01</strong></td>
+<td>47.2k / 46.7k</td>
+<td>71 / 121 µs</td>
+</tr>
+<tr>
+<td>64 KiB LitePull</td>
+<td style="text-align: right;">1.58</td>
+<td style="text-align: right;"><strong>1.43</strong></td>
+<td>8,986 / 6,269</td>
+<td>205 / 415 µs</td>
+</tr>
+<tr>
+<td><code>SYNC_FLUSH</code> 1 KiB 同步</td>
+<td style="text-align: right;">1.29</td>
+<td style="text-align: right;"><strong>1.32</strong></td>
+<td>3,306 / 2,513</td>
+<td>192 / 336 µs</td>
+</tr>
+<tr>
+<td><code>SYNC_FLUSH</code> 1 KiB 异步 1 × 256</td>
+<td style="text-align: right;">1.00</td>
+<td style="text-align: right;"><strong>1.04</strong></td>
+<td>76.6k / 73.6k</td>
+<td>76 / 72 µs</td>
+</tr>
+<tr>
+<td><code>SYNC_FLUSH</code> 1 KiB 异步 4 × 64</td>
+<td style="text-align: right;">1.22</td>
+<td style="text-align: right;"><strong>1.22</strong></td>
+<td>80.6k / 66.0k</td>
+<td>76 / 89 µs</td>
+</tr>
+</tbody>
+</table></div>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>负载（Java 5.5.0 自带压测 Producer，单连接）</th>
+<th style="text-align: right;">上次</th>
+<th style="text-align: right;">本次</th>
+<th>本次吞吐 Rust / Java</th>
+<th>Broker 每条 CPU，Rust / Java</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 连接 × 256 线程</td>
+<td style="text-align: right;">1.02</td>
+<td style="text-align: right;"><strong>0.92</strong></td>
+<td>98.4k / 107.2k</td>
+<td>66 / 49 µs</td>
+</tr>
+<tr>
+<td>1 连接 × 1 线程</td>
+<td style="text-align: right;">1.25</td>
+<td style="text-align: right;"><strong>1.23</strong></td>
+<td>6,227 / 5,052</td>
+<td>49 / 83 µs</td>
+</tr>
+</tbody>
+</table></div>
+<p>“上次”为 2026-11-26 的第一阶段（<code>837d9fefc</code>）；Java 客户端一行为 2026-11-27 的复测（<code>4fa8a7326</code>）。同步与 LitePull 的比例低于上次，是因为两边的绝对吞吐都下降了（换了一对实例，同步对网络时延敏感），每条 CPU 与上次一致。</p>
+<h3 id="32-第二阶段proxy">3.2 第二阶段：Proxy</h3>
+<figure class="chart"><svg viewBox="0 0 860 330" width="100%" role="img" aria-label="图 2  Proxy 1 连接 × 256 延迟（上次为修复压测客户端之前）" style="max-width:860px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(60,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust Proxy</text><rect x="166" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="184" y="1" font-size="12" fill="#52514e">Java Proxy</text></g><line x1="60" y1="284.0" x2="840" y2="284.0" stroke="#e6e5e1"/><text x="52" y="288.0" font-size="11" fill="#8a8984" text-anchor="end">0 ms</text><line x1="60" y1="231.1" x2="840" y2="231.1" stroke="#e6e5e1"/><text x="52" y="235.1" font-size="11" fill="#8a8984" text-anchor="end">10 ms</text><line x1="60" y1="178.2" x2="840" y2="178.2" stroke="#e6e5e1"/><text x="52" y="182.2" font-size="11" fill="#8a8984" text-anchor="end">20 ms</text><line x1="60" y1="125.3" x2="840" y2="125.3" stroke="#e6e5e1"/><text x="52" y="129.3" font-size="11" fill="#8a8984" text-anchor="end">30 ms</text><line x1="60" y1="72.4" x2="840" y2="72.4" stroke="#e6e5e1"/><text x="52" y="76.4" font-size="11" fill="#8a8984" text-anchor="end">40 ms</text><g class="mark"><title>1×256 上次 p99：Rust 40.6 ms，Java 17.9 ms</title><rect x="60.0" y="46" width="195.0" height="238" fill="transparent"/><rect x="127.5" y="69.3" width="28" height="214.7" rx="4" fill="#2a78d6"/><text x="141.5" y="64.3" font-size="11" fill="#52514e" text-anchor="middle">40.6</text><rect x="159.5" y="189.3" width="28" height="94.7" rx="4" fill="#eb6834"/><text x="173.5" y="184.3" font-size="11" fill="#52514e" text-anchor="middle">17.9</text></g><text x="157.5" y="308" font-size="12" fill="#0b0b0b" text-anchor="middle">上次 p99</text><g class="mark"><title>1×256 本次 p50：Rust 3.22 ms，Java 4.28 ms</title><rect x="255.0" y="46" width="195.0" height="238" fill="transparent"/><rect x="322.5" y="267.0" width="28" height="17.0" rx="4" fill="#2a78d6"/><text x="336.5" y="262.0" font-size="11" fill="#52514e" text-anchor="middle">3.22</text><rect x="354.5" y="261.4" width="28" height="22.6" rx="4" fill="#eb6834"/><text x="368.5" y="256.4" font-size="11" fill="#52514e" text-anchor="middle">4.28</text></g><text x="352.5" y="308" font-size="12" fill="#0b0b0b" text-anchor="middle">本次 p50</text><g class="mark"><title>1×256 本次 p99：Rust 6.47 ms，Java 8.21 ms</title><rect x="450.0" y="46" width="195.0" height="238" fill="transparent"/><rect x="517.5" y="249.8" width="28" height="34.2" rx="4" fill="#2a78d6"/><text x="531.5" y="244.8" font-size="11" fill="#52514e" text-anchor="middle">6.47</text><rect x="549.5" y="240.6" width="28" height="43.4" rx="4" fill="#eb6834"/><text x="563.5" y="235.6" font-size="11" fill="#52514e" text-anchor="middle">8.21</text></g><text x="547.5" y="308" font-size="12" fill="#0b0b0b" text-anchor="middle">本次 p99</text><g class="mark"><title>1×256 本次 p999：Rust 7.7 ms，Java 27.2 ms</title><rect x="645.0" y="46" width="195.0" height="238" fill="transparent"/><rect x="712.5" y="243.3" width="28" height="40.7" rx="4" fill="#2a78d6"/><text x="726.5" y="238.3" font-size="11" fill="#52514e" text-anchor="middle">7.7</text><rect x="744.5" y="140.1" width="28" height="143.9" rx="4" fill="#eb6834"/><text x="758.5" y="135.1" font-size="11" fill="#52514e" text-anchor="middle">27.2</text></g><text x="742.5" y="308" font-size="12" fill="#0b0b0b" text-anchor="middle">本次 p999</text><line x1="60" y1="284" x2="840" y2="284" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 2  Proxy 1 连接 × 256 延迟（上次为修复压测客户端之前）</figcaption></figure>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>形态（后端为同一个 Rust Broker）</th>
+<th style="text-align: right;">上次 Rust ÷ Java</th>
+<th style="text-align: right;">本次 Rust ÷ Java</th>
+<th>本次吞吐 Rust / Java</th>
+<th>p99 Rust / Java</th>
+<th>Proxy 每条 CPU，Rust / Java</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>同步，1 条在途</td>
+<td style="text-align: right;">1.51</td>
+<td style="text-align: right;"><strong>1.27</strong></td>
+<td>1,158 / 909</td>
+<td>1.23 / 1.44 ms</td>
+<td>98 / 462 µs</td>
+</tr>
+<tr>
+<td>1 连接 × 256</td>
+<td style="text-align: right;">1.01</td>
+<td style="text-align: right;"><strong>1.05</strong></td>
+<td>49.3k / 47.2k</td>
+<td><strong>6.47</strong> / 8.21 ms（上次 40.6 / 17.9 ms）</td>
+<td>95 / 143 µs</td>
+</tr>
+<tr>
+<td>4 连接 × 64</td>
+<td style="text-align: right;">0.97</td>
+<td style="text-align: right;"><strong>1.46</strong></td>
+<td>94.4k / 64.7k</td>
+<td>5.19 / 10.11 ms</td>
+<td>70 / 115 µs</td>
+</tr>
+<tr>
+<td>32 连接 × 4</td>
+<td style="text-align: right;">1.70</td>
+<td style="text-align: right;"><strong>2.20</strong></td>
+<td>82.5k / 37.6k</td>
+<td>2.85 / 7.94 ms</td>
+<td>75 / 200 µs</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>1 × 256 的 p999：Rust 7.7 ms，Java 27.2 ms。全 Java 栈与“Java Proxy + Rust Broker”结果几乎相同，差异来自 Proxy 本身。</li>
+<li>上次 4 × 64 两边都停在约 72k，是压测客户端的问题；客户端修复后 Rust Proxy 达到 94.4k，Java Proxy 为 64.7k。</li>
+<li>本次 Proxy 机在另一个可用区，同步吞吐的绝对值低于上次（两边同样受影响）。</li>
+</ul>
+<h3 id="33-第三阶段三副本controller-模式3-副本-2-同步">3.3 第三阶段：三副本（Controller 模式，3 副本 2 同步）</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>负载（1 KiB，<code>ASYNC_FLUSH</code>）</th>
+<th style="text-align: right;">上次 Rust ÷ Java</th>
+<th style="text-align: right;">本次 Rust ÷ Java</th>
+<th>本次吞吐 Rust / Java</th>
+<th>master 每条 CPU，Rust / Java</th>
+<th>p99 Rust / Java</th>
+<th>失败数（上次 → 本次）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>同步，1 条在途</td>
+<td style="text-align: right;">1.28</td>
+<td style="text-align: right;"><strong>1.31</strong></td>
+<td>2,979 / 2,276</td>
+<td>312 / 473 µs</td>
+<td>0.40 / 0.54 ms</td>
+<td>0 → 0</td>
+</tr>
+<tr>
+<td>异步，1 连接 × 256</td>
+<td style="text-align: right;">1.00</td>
+<td style="text-align: right;">0.93</td>
+<td>67.2k / 72.1k</td>
+<td>101 / 86 µs</td>
+<td>8.0 / 6.3 ms</td>
+<td>35 → 0</td>
+</tr>
+<tr>
+<td>异步，4 连接 × 64</td>
+<td style="text-align: right;">0.92</td>
+<td style="text-align: right;">0.94</td>
+<td>70.2k / 74.6k</td>
+<td>101 / 91 µs</td>
+<td>7.7 / 6.7 ms</td>
+<td>178,118 → 0</td>
+</tr>
+</tbody>
+</table></div>
+<p>停掉两个 slave 后，两种实现都拒绝写入（各两组）。</p>
+<h3 id="34-每条消息-cpu">3.4 每条消息 CPU</h3>
+<figure class="chart"><svg viewBox="0 0 860 426" width="100%" role="img" aria-label="图 3  每条消息 CPU（Broker 或 Proxy 进程，越低越好）" style="max-width:860px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(230,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="106" y="1" font-size="12" fill="#52514e">Java 5.5.0</text></g><line x1="230.0" y1="40" x2="230.0" y2="392" stroke="#e6e5e1" stroke-width="1"/><text x="230.0" y="408" font-size="11" fill="#8a8984" text-anchor="middle">0 µs</text><line x1="342.0" y1="40" x2="342.0" y2="392" stroke="#e6e5e1" stroke-width="1"/><text x="342.0" y="408" font-size="11" fill="#8a8984" text-anchor="middle">100 µs</text><line x1="454.0" y1="40" x2="454.0" y2="392" stroke="#e6e5e1" stroke-width="1"/><text x="454.0" y="408" font-size="11" fill="#8a8984" text-anchor="middle">200 µs</text><line x1="566.0" y1="40" x2="566.0" y2="392" stroke="#e6e5e1" stroke-width="1"/><text x="566.0" y="408" font-size="11" fill="#8a8984" text-anchor="middle">300 µs</text><line x1="678.0" y1="40" x2="678.0" y2="392" stroke="#e6e5e1" stroke-width="1"/><text x="678.0" y="408" font-size="11" fill="#8a8984" text-anchor="middle">400 µs</text><line x1="790.0" y1="40" x2="790.0" y2="392" stroke="#e6e5e1" stroke-width="1"/><text x="790.0" y="408" font-size="11" fill="#8a8984" text-anchor="middle">500 µs</text><g class="mark"><title>单副本 1 KiB 同步：Rust 71 µs，Java 237 µs</title><rect x="230" y="46" width="560" height="30" fill="transparent"/><rect x="230" y="49" width="79.5" height="12" rx="4" fill="#2a78d6"/><text x="314.5" y="59" font-size="11" fill="#52514e">71</text><rect x="230" y="63" width="265.4" height="12" rx="4" fill="#eb6834"/><text x="500.4" y="73" font-size="11" fill="#52514e">237</text></g><text x="220" y="64" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 1 KiB 同步</text><g class="mark"><title>单副本 1 KiB 异步 4×64：Rust 73 µs，Java 81 µs</title><rect x="230" y="80" width="560" height="30" fill="transparent"/><rect x="230" y="83" width="81.8" height="12" rx="4" fill="#2a78d6"/><text x="316.8" y="93" font-size="11" fill="#52514e">73</text><rect x="230" y="97" width="90.7" height="12" rx="4" fill="#eb6834"/><text x="325.7" y="107" font-size="11" fill="#52514e">81</text></g><text x="220" y="98" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 1 KiB 异步 4×64</text><g class="mark"><title>单副本 1 KiB LitePull：Rust 12 µs，Java 20 µs</title><rect x="230" y="114" width="560" height="30" fill="transparent"/><rect x="230" y="117" width="13.4" height="12" rx="4" fill="#2a78d6"/><text x="248.4" y="127" font-size="11" fill="#52514e">12</text><rect x="230" y="131" width="22.4" height="12" rx="4" fill="#eb6834"/><text x="257.4" y="141" font-size="11" fill="#52514e">20</text></g><text x="220" y="132" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 1 KiB LitePull</text><g class="mark"><title>单副本 Java 客户端 1×256：Rust 66 µs，Java 49 µs</title><rect x="230" y="148" width="560" height="30" fill="transparent"/><rect x="230" y="151" width="73.9" height="12" rx="4" fill="#2a78d6"/><text x="308.9" y="161" font-size="11" fill="#52514e">66</text><rect x="230" y="165" width="54.9" height="12" rx="4" fill="#eb6834"/><text x="289.9" y="175" font-size="11" fill="#52514e">49</text></g><text x="220" y="166" font-size="12" fill="#0b0b0b" text-anchor="end">单副本 Java 客户端 1×256</text><g class="mark"><title>Proxy 同步：Rust 98 µs，Java 462 µs</title><rect x="230" y="182" width="560" height="30" fill="transparent"/><rect x="230" y="185" width="109.8" height="12" rx="4" fill="#2a78d6"/><text x="344.8" y="195" font-size="11" fill="#52514e">98</text><rect x="230" y="199" width="517.4" height="12" rx="4" fill="#eb6834"/><text x="752.4" y="209" font-size="11" fill="#52514e">462</text></g><text x="220" y="200" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 同步</text><g class="mark"><title>Proxy 1×256：Rust 95 µs，Java 143 µs</title><rect x="230" y="216" width="560" height="30" fill="transparent"/><rect x="230" y="219" width="106.4" height="12" rx="4" fill="#2a78d6"/><text x="341.4" y="229" font-size="11" fill="#52514e">95</text><rect x="230" y="233" width="160.2" height="12" rx="4" fill="#eb6834"/><text x="395.2" y="243" font-size="11" fill="#52514e">143</text></g><text x="220" y="234" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 1×256</text><g class="mark"><title>Proxy 4×64：Rust 70 µs，Java 115 µs</title><rect x="230" y="250" width="560" height="30" fill="transparent"/><rect x="230" y="253" width="78.4" height="12" rx="4" fill="#2a78d6"/><text x="313.4" y="263" font-size="11" fill="#52514e">70</text><rect x="230" y="267" width="128.8" height="12" rx="4" fill="#eb6834"/><text x="363.8" y="277" font-size="11" fill="#52514e">115</text></g><text x="220" y="268" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 4×64</text><g class="mark"><title>Proxy 32×4：Rust 75 µs，Java 200 µs</title><rect x="230" y="284" width="560" height="30" fill="transparent"/><rect x="230" y="287" width="84.0" height="12" rx="4" fill="#2a78d6"/><text x="319.0" y="297" font-size="11" fill="#52514e">75</text><rect x="230" y="301" width="224.0" height="12" rx="4" fill="#eb6834"/><text x="459.0" y="311" font-size="11" fill="#52514e">200</text></g><text x="220" y="302" font-size="12" fill="#0b0b0b" text-anchor="end">Proxy 32×4</text><g class="mark"><title>三副本 master 同步：Rust 312 µs，Java 473 µs</title><rect x="230" y="318" width="560" height="30" fill="transparent"/><rect x="230" y="321" width="349.4" height="12" rx="4" fill="#2a78d6"/><text x="584.4" y="331" font-size="11" fill="#52514e">312</text><rect x="230" y="335" width="529.8" height="12" rx="4" fill="#eb6834"/><text x="764.8" y="345" font-size="11" fill="#52514e">473</text></g><text x="220" y="336" font-size="12" fill="#0b0b0b" text-anchor="end">三副本 master 同步</text><g class="mark"><title>三副本 master 异步 4×64：Rust 101 µs，Java 91 µs</title><rect x="230" y="352" width="560" height="30" fill="transparent"/><rect x="230" y="355" width="113.1" height="12" rx="4" fill="#2a78d6"/><text x="348.1" y="365" font-size="11" fill="#52514e">101</text><rect x="230" y="369" width="101.9" height="12" rx="4" fill="#eb6834"/><text x="336.9" y="379" font-size="11" fill="#52514e">91</text></g><text x="220" y="370" font-size="12" fill="#0b0b0b" text-anchor="end">三副本 master 异步 4×64</text><line x1="230" y1="40" x2="230" y2="392" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 3  每条消息 CPU（Broker 或 Proxy 进程，越低越好）</figcaption></figure>
+
+<p>Rust 在同步发送、LitePull 与 Proxy 上每条 CPU 显著更低；在 Broker 异步大并发（Java 客户端单连接、三副本 master）上更高。</p>
+<h2 id="4-仍落后的场景">4. 仍落后的场景</h2>
+<figure class="chart"><svg viewBox="0 0 860 188" width="100%" role="img" aria-label="图 4  仍落后的场景：吞吐（千条/秒）" style="max-width:860px;font-family:inherit;background:#fcfcfb;border-radius:10px"><g transform="translate(230,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#2a78d6"/><text x="18" y="1" font-size="12" fill="#52514e">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#eb6834"/><text x="106" y="1" font-size="12" fill="#52514e">Java 5.5.0</text></g><line x1="230.0" y1="40" x2="230.0" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="230.0" y="170" font-size="11" fill="#8a8984" text-anchor="middle">0k</text><line x1="323.3" y1="40" x2="323.3" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="323.3" y="170" font-size="11" fill="#8a8984" text-anchor="middle">20k</text><line x1="416.7" y1="40" x2="416.7" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="416.7" y="170" font-size="11" fill="#8a8984" text-anchor="middle">40k</text><line x1="510.0" y1="40" x2="510.0" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="510.0" y="170" font-size="11" fill="#8a8984" text-anchor="middle">60k</text><line x1="603.3" y1="40" x2="603.3" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="603.3" y="170" font-size="11" fill="#8a8984" text-anchor="middle">80k</text><line x1="696.7" y1="40" x2="696.7" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="696.7" y="170" font-size="11" fill="#8a8984" text-anchor="middle">100k</text><line x1="790.0" y1="40" x2="790.0" y2="154" stroke="#e6e5e1" stroke-width="1"/><text x="790.0" y="170" font-size="11" fill="#8a8984" text-anchor="middle">120k</text><g class="mark"><title>Java 客户端单连接 × 256：Rust 98.4k，Java 107.2k</title><rect x="230" y="46" width="560" height="30" fill="transparent"/><rect x="230" y="49" width="459.2" height="12" rx="4" fill="#2a78d6"/><text x="694.2" y="59" font-size="11" fill="#52514e">98.4</text><rect x="230" y="63" width="500.3" height="12" rx="4" fill="#eb6834"/><text x="735.3" y="73" font-size="11" fill="#52514e">107.2</text></g><text x="220" y="64" font-size="12" fill="#0b0b0b" text-anchor="end">Java 客户端单连接 × 256</text><g class="mark"><title>三副本异步 1×256：Rust 67.2k，Java 72.1k</title><rect x="230" y="80" width="560" height="30" fill="transparent"/><rect x="230" y="83" width="313.6" height="12" rx="4" fill="#2a78d6"/><text x="548.6" y="93" font-size="11" fill="#52514e">67.2</text><rect x="230" y="97" width="336.5" height="12" rx="4" fill="#eb6834"/><text x="571.5" y="107" font-size="11" fill="#52514e">72.1</text></g><text x="220" y="98" font-size="12" fill="#0b0b0b" text-anchor="end">三副本异步 1×256</text><g class="mark"><title>三副本异步 4×64：Rust 70.2k，Java 74.6k</title><rect x="230" y="114" width="560" height="30" fill="transparent"/><rect x="230" y="117" width="327.6" height="12" rx="4" fill="#2a78d6"/><text x="562.6" y="127" font-size="11" fill="#52514e">70.2</text><rect x="230" y="131" width="348.1" height="12" rx="4" fill="#eb6834"/><text x="583.1" y="141" font-size="11" fill="#52514e">74.6</text></g><text x="220" y="132" font-size="12" fill="#0b0b0b" text-anchor="end">三副本异步 4×64</text><line x1="230" y1="40" x2="230" y2="154" stroke="#0b0b0b" stroke-width="1.5"/></svg><figcaption>图 4  仍落后的场景：吞吐（千条/秒）</figcaption></figure>
+
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th style="text-align: right;">Rust ÷ Java</th>
+<th>Broker 每条 CPU，Rust / Java</th>
+<th>用户态周期 / 指令（每条，Rust 对 Java）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Java 客户端单连接 × 256</td>
+<td style="text-align: right;">0.92</td>
+<td>66 / 49 µs</td>
+<td>—</td>
+</tr>
+<tr>
+<td>三副本异步 1 × 256</td>
+<td style="text-align: right;">0.93</td>
+<td>101 / 86 µs（master）</td>
+<td>235k / 104k 对 125k / 140k</td>
+</tr>
+<tr>
+<td>三副本异步 4 × 64</td>
+<td style="text-align: right;">0.94</td>
+<td>101 / 91 µs（master）</td>
+<td>242k / 105k 对 118k / 139k</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li>三处都是 Broker 每条消息的 CPU 决定吞吐：Rust 每条执行的指令比 Java 少约 25%，但用户态周期约为 Java 的两倍（IPC 约 0.45 对 1.2），时间花在跨核的任务交接、唤醒与共享计数上。</li>
+<li>本轮之前合入的复制路径改动（#13143 按 offset 有序结算 ACK 等待，#13174 HA 批次零拷贝发送）在本机可测出收益（指令 -17%、4 × 64 吞吐 +4%），但在云上 8 核 master 上没有改变这一比例。</li>
+<li>下一步不在复制路径，而在 Broker 通用的每消息开销：减少每个请求的跨核交接与共享原子操作。</li>
+</ul>
+<h2 id="5-本轮之前合入的相关修复">5. 本轮之前合入的相关修复</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>PR</th>
+<th>内容</th>
+<th>影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/mxsm/rocketmq-rust/pull/13074" target="_blank" rel="noopener">#13074</a>、<a href="https://github.com/mxsm/rocketmq-rust/pull/13113" target="_blank" rel="noopener">#13113</a></td>
+<td>发送只读取限流启用的存储健康状态；CommitLog 空闲时在请求任务里追加</td>
+<td>Java 客户端单连接从 0.80 提高</td>
+</tr>
+<tr>
+<td><a href="https://github.com/mxsm/rocketmq-rust/pull/13122" target="_blank" rel="noopener">#13122</a>、<a href="https://github.com/mxsm/rocketmq-rust/pull/13125" target="_blank" rel="noopener">#13125</a></td>
+<td>去掉按容量设置的准入速率上限（HA 等待队列、客户端请求表等 10 处）</td>
+<td>三副本写入失败归零，Rust 客户端单连接 +37%</td>
+</tr>
+<tr>
+<td><a href="https://github.com/mxsm/rocketmq-rust/pull/13135" target="_blank" rel="noopener">#13135</a></td>
+<td>Proxy 稳定状态的普通发送不再经过每连接 lane 任务</td>
+<td>Proxy 每条 CPU -5% 至 -11%</td>
+</tr>
+<tr>
+<td><a href="https://github.com/mxsm/rocketmq-rust/pull/13143" target="_blank" rel="noopener">#13143</a>、<a href="https://github.com/mxsm/rocketmq-rust/pull/13174" target="_blank" rel="noopener">#13174</a></td>
+<td>HA 确认等待按 offset 有序结算；HA 批次零拷贝发送</td>
+<td>本机三副本指令 -17%、吞吐 +4%</td>
+</tr>
+<tr>
+<td><a href="https://github.com/mxsm/rocketmq-rust/pull/13167" target="_blank" rel="noopener">#13167</a></td>
+<td>gRPC 压测客户端按启动顺序提交请求</td>
+<td>Proxy 1 × 256 的 p99 测量恢复正常</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="6-局限">6. 局限</h2>
+<ul>
+<li>每个场景 2–4 次测量，Rust 与 Java 交替；不同批实例之间吞吐有几个百分点的差异，Java 客户端单连接 × 256 两次复测分别为 1.02 与 0.92。</li>
+<li>本次 Proxy 机与其他机器不在同一可用区，Proxy 的延迟与同步吞吐绝对值不能与上次直接比较。</li>
+<li>64 KiB 异步受内网带宽限制；Broker 侧的 Rust 客户端单连接测量受客户端本身影响。</li>
+<li>只在 Intel Xeon 6982P-C 上测试；虚拟机中没有 <code>perf c2c</code>，跨核开销只能从 IPC 与采样间接判断。</li>
+</ul>
+  </main>
+</div>
+<footer class="doc-footer">本次测试使用的阿里云 ECS 服务器由维护者个人自费租用。 &middot; <a href="https://github.com/mxsm/rocketmq-rust/issues/13229">1.1.0 发布跟踪</a></footer>
+</body>
+</html>
