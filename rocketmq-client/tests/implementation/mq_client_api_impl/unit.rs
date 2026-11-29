@@ -37,6 +37,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
+use rocketmq_model::common::config::TopicConfig;
 #[cfg(feature = "admin-mutation")]
 use rocketmq_model::common::lite::LiteSubscriptionAction;
 use rocketmq_protocol::protocol::command_custom_header::CommandCustomHeader;
