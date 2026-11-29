@@ -571,25 +571,7 @@ impl MQAdminReadExt for DefaultMQAdminExt {
         producer_group: CheetahString,
         topic: CheetahString,
     ) -> crate::ClientResult<ProducerConnection> {
-        let timeout = self.inner().remoting_timeout_millis()?;
-        let route = self
-            .inner()
-            .mq_client_api()?
-            .get_topic_route_info_from_name_server(&topic, timeout)
-            .await?;
-        let mut result = ProducerConnection::new();
-        if let Some(broker_addr) = route.and_then(|route| {
-            route
-                .broker_datas
-                .choose(&mut rand::rng())
-                .and_then(BrokerDataExt::select_broker_addr)
-        }) {
-            result = self
-                .inner()
-                .mq_client_api()?
-                .get_producer_connection_list(broker_addr.as_str(), producer_group, timeout)
-                .await?;
-        }
+        let result = self.observe_producer_connection_info(producer_group, topic).await?;
         if result.connection_set().is_empty() {
             return Err(crate::mq_client_err!("Not found the producer group connection"));
         }
