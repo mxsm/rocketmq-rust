@@ -150,14 +150,14 @@ impl NamesrvHarness {
     async fn request(&self, request: RemotingCommand) -> anyhow::Result<RemotingCommand> {
         let request_code = request.code();
         let request_opaque = request.opaque();
-        let outcome = self
+        let request_result = self
             .client
             .invoke_request(Some(&self.addr), request, REQUEST_TIMEOUT_MILLIS)
             .await
             .with_context(|| {
                 format!("execute NameServer integration request (code={request_code}, opaque={request_opaque})")
             })?;
-        match outcome {
+        match request_result {
             OutboundRequestResult::Response(response) => Ok(response),
             OutboundRequestResult::Rejected(rejection) => {
                 bail!("NameServer integration request was rejected: {rejection:?}")
