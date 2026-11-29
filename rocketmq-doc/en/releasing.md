@@ -20,7 +20,7 @@ Set the following repository **Secrets**:
 
 | Secret | Purpose |
 | --- | --- |
-| `CARGO_REGISTRY_TOKEN` | crates.io API token with permission to publish the core crates, including creating new crate names on the first release |
+| `CARGO_REGISTRY_TOKEN` | crates.io API token with permission to publish the selected workspace crates, including creating new crate names on the first release |
 | `DOCKERHUB_TOKEN` | Docker Hub personal access token with Read, Write, Delete permission for all selected repositories; tag cleanup requires Delete |
 
 Set the following repository **Variables**:
@@ -43,26 +43,26 @@ intentionally stops on that response rather than assuming its tags are absent.
 Secret and variable presence is checked before any selected crate or image is
 uploaded.
 
-## Release 1.0.0
+## Release a stable version
 
 1. Merge the release tooling and intended release source into `main`. Keep all
-   selected workspace crate versions at `1.0.0` and commit their lockfiles.
-2. Create and push `v1.0.0` pointing to that source commit. The workflow requires
+   selected crate versions aligned with the root workspace version and commit their lockfiles.
+2. Create and push the release tag pointing to that source commit. The workflow requires
    an existing stable `vX.Y.Z` tag reachable from `main`, with a version matching
    the root workspace manifest. The tagged source must include the release tools.
 3. In **Actions → Release crates and Docker Hub images → Run workflow**, select
-   `main`, enter `v1.0.0`, and leave `dry_run` enabled. Keep both publication
+   `main`, enter the release tag, and leave `dry_run` enabled. Keep both publication
    selections enabled and `image_group=all` to validate the full release.
 4. Inspect the crate verification records, image SBOMs, and vulnerability scans
    in the workflow artifacts. Resolve build or CRITICAL vulnerability failures.
 5. Run the same workflow with `dry_run` disabled to publish.
 
-The crates job uses the repository toolchain and publishes all 28 root workspace
-members: the 27 `registry-publish` entries in `scripts/core-release-scope.json`
-plus `rocketmq-dashboard-common`. Dashboard common retains its separate core
-architecture classification; the publication helper explicitly includes it as
-an additional workspace package. Dashboard, MCP, and SRE standalone projects
-are built into images and remain outside this crates.io publication list.
+The root workspace has 29 members. The crates job uses the repository toolchain
+and selects 28 packages for crates.io, comprising the 27 `registry-publish` entries
+in `scripts/core-release-scope.json` and the additional `rocketmq-dashboard-common`
+package. The remaining workspace member, `rocketmq-dashboard-storage`, sets
+`publish = false`. Standalone Dashboard, MCP, and SRE products have separate
+container images.
 Cargo verifies package archives and publishes missing crates in dependency
 order with `--locked`; archive verification is never disabled.
 

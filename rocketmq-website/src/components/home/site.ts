@@ -3,7 +3,7 @@
 /** Latest published release. Bump together with the workspace version when a release ships. */
 export const VERSION = '1.0.0';
 /** Members of the root Cargo workspace (`[workspace].members` in the repository manifest). */
-export const WORKSPACE_CRATES = 28;
+export const WORKSPACE_CRATES = 29;
 
 export const GITHUB_REPO = 'mxsm/rocketmq-rust';
 export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;

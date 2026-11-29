@@ -70,7 +70,7 @@ const config: Config = {
                     editLocalizedFiles: true,
                     versions: {
                         current: {
-                            label: '1.0.0 (development)',
+                            label: '1.1.0 (development)',
                             badge: false,
                         },
                     },

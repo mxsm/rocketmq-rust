@@ -6,7 +6,7 @@ Use this map to find the owner of a behavior before editing it. Cargo packages, 
 
 ## Workspace membership and release scope
 
-The current root `Cargo.toml` lists **28 workspace members**. `scripts/core-release-scope.json` lists **27 core packages**. The difference is `rocketmq-dashboard-common`, which belongs to the root workspace but is outside that core-release package list.
+The root `Cargo.toml` lists **29 workspace members**. The release workflow selects the **27 core packages** in `scripts/core-release-scope.json` plus `rocketmq-dashboard-common`, for a total of **28 crates.io packages**. The remaining member, `rocketmq-dashboard-storage`, sets `publish = false`.
 
 Workspace membership selects Cargo's build graph. Core-release classification describes packaging intent such as registry publication, binary-only or internal use. Neither count proves that all packages have already been published at the source version.
 
@@ -35,6 +35,7 @@ Folder and package names can differ. The `rocketmq-client` directory contains pa
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-cli`, `rocketmq-admin-tui` under the same parent | Command-line and terminal administration | Tool invocation and operator-facing errors |
 | `rocketmq-tools/rocketmq-store-inspect` | Explicit storage inspection operations | Offline access and data-format scope |
 | `rocketmq-dashboard/rocketmq-dashboard-common` | Shared Dashboard domain models and logic | Shared library, not the UI or backend executable |
+| `rocketmq-dashboard/rocketmq-dashboard-storage` | Native Dashboard persistence contracts and optional SQL engines | Workspace-only library |
 
 These rows group related members; they are not a claim that all grouped crates share the same features or release classification.
 

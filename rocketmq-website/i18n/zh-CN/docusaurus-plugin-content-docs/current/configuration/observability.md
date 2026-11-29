@@ -95,7 +95,7 @@ path = "/metrics"
 
 ## 配置文件格式
 
-1.0.0 Broker 可执行程序通过 `--config-format toml|properties` 接受规范 TOML 或 Java properties，不加载 YAML。请将上述 TOML 配置段与 [Broker 配置](./broker-config.md)配套使用。共享 Rust 数据结构的 YAML 表达，包括旧 `broker_observability.yaml` 示例，不能直接传给当前 Broker 启动器。
+1.1.0 Broker 可执行程序通过 `--config-format toml|properties` 接受规范 TOML 或 Java properties，不加载 YAML。请将上述 TOML 配置段与 [Broker 配置](./broker-config.md)配套使用。共享 Rust 数据结构的 YAML 表达，包括旧 `broker_observability.yaml` 示例，不能直接传给当前 Broker 启动器。
 
 Kubernetes values、Collector 和 Prometheus 配置各自使用对应工具的 YAML 格式，不能与 Broker 服务文件互换。完整本地集成流程见[监控指南](../operations/monitoring.md)。
 

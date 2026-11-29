@@ -2,8 +2,10 @@
 title: "发行说明与版本"
 ---
 
-各版本公告见[发行历史](/releases)，可用发行产物见 [GitHub Releases](https://github.com/mxsm/rocketmq-rust/releases)。本页保留文档入口；单个版本文章位于发行历史栏目，不在本文档侧边栏中。
+## 1.1.0 发布准备
 
-当前文档标记为 **1.0.0 开发版**，描述开发源码。源码清单版本、压缩包候选和已发布版本是不同状态。安装说明、配置和 API 文档应与实际使用产物匹配。
+从 1.0.0 升级前，请先阅读 [1.1.0 发布说明与迁移指南（英文）](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-doc/en/release/1.1/release-notes.md)。
 
-社区分发身份见[发行范围](../overview/release-scope.md)，包准备见[发行工程](../contributing/release-engineering.md)，运维兼容性见[升级回滚](../operations/upgrade-rollback.md)。本页不声明最新已发布版本，也不替代历史公告。
+当前文档面向 **1.1.0 开发版**。发布进展见 [Issue #13229](https://github.com/mxsm/rocketmq-rust/issues/13229)。11 月 28 日的阿里云多机性能测试结论提供<a href="/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html" hrefLang="zh-CN">中文版</a>和<a href="/benchmarks/2026-11-28/aliyun-conclusions.html" hrefLang="en">英文版</a>。
+
+已发布版本见[发行历史](/releases)和 [GitHub Releases](https://github.com/mxsm/rocketmq-rust/releases)。部署前可查阅[发行范围](../overview/release-scope.md)、[发行工程](../contributing/release-engineering.md)和[升级回滚](../operations/upgrade-rollback.md)。

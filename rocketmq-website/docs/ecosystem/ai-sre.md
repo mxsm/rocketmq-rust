@@ -59,7 +59,7 @@ Rules and typed contracts remain authoritative. Unsafe, denied or unavailable mo
 
 ## Supervised execution is implemented but individually enabled
 
-In the 1.0.0 development source tree, Control Plane code persists plans, policy/Critic evaluation, human approval and execution coordination. The Execution Agent's startup registry conditionally registers typed handlers. Availability depends on startup configuration and the registered handlers; the product remains a separately versioned workspace.
+In the 1.1.0 development source tree, Control Plane code persists plans, policy/Critic evaluation, human approval and execution coordination. The Execution Agent's startup registry conditionally registers typed handlers. Availability depends on startup configuration and the registered handlers; the product remains a separately versioned workspace.
 
 All Agent action switches default to false. Supported configured handler families are:
 
