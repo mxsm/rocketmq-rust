@@ -505,11 +505,11 @@ pub(crate) mod network {
 
         async fn invoke(&self, client_index: usize, request: RemotingCommand) -> Result<RemotingCommand> {
             let request = request.set_opaque(self.next_opaque.fetch_add(1, Ordering::Relaxed));
-            let outcome = self.clients[client_index % self.clients.len()]
+            let request_result = self.clients[client_index % self.clients.len()]
                 .invoke_request(Some(&self.endpoint), request, REQUEST_TIMEOUT_MILLIS)
                 .await
                 .context("execute route benchmark request")?;
-            match outcome {
+            match request_result {
                 OutboundRequestResult::Response(response) => Ok(response),
                 OutboundRequestResult::Rejected(rejection) => {
                     bail!("route benchmark request was rejected: {rejection:?}")
