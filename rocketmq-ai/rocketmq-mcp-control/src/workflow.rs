@@ -41,7 +41,7 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum MutationOutcome {
+pub enum MutationCompletion {
     DryRunCompleted,
     Completed,
 }
@@ -50,7 +50,7 @@ pub enum MutationOutcome {
 #[serde(deny_unknown_fields)]
 pub struct MutationResult {
     pub schema_version: &'static str,
-    pub outcome: MutationOutcome,
+    pub outcome: MutationCompletion,
     pub dry_run: bool,
 }
 
@@ -190,7 +190,7 @@ async fn persist_terminal(
     result: &Result<MutationResult, ControlError>,
 ) -> Result<(), ControlError> {
     let (audit_result, error_code) = match result {
-        Ok(result) if result.outcome == MutationOutcome::DryRunCompleted => (AuditResult::Planned, None),
+        Ok(result) if result.outcome == MutationCompletion::DryRunCompleted => (AuditResult::Planned, None),
         Ok(_) => (AuditResult::Applied, None),
         Err(error) if error.code() == crate::error::ControlErrorCode::PreconditionConflict => {
             (AuditResult::Conflict, Some(error.code()))
@@ -211,7 +211,7 @@ async fn run_steps(
     session: &mut dyn MutationAdminSession,
     authorized: &AuthorizedMutation,
     arguments: &MutationArguments,
-) -> Result<MutationOutcome, ControlError> {
+) -> Result<MutationCompletion, ControlError> {
     session
         .preflight(authorized, arguments)
         .await
@@ -221,14 +221,14 @@ async fn run_steps(
         .await
         .map_err(map_session_error)?;
     if arguments.dry_run {
-        return Ok(MutationOutcome::DryRunCompleted);
+        return Ok(MutationCompletion::DryRunCompleted);
     }
     session
         .execute(authorized, arguments)
         .await
         .map_err(map_session_error)?;
     session.verify(authorized, arguments).await.map_err(map_session_error)?;
-    Ok(MutationOutcome::Completed)
+    Ok(MutationCompletion::Completed)
 }
 
 const fn map_session_error(error: SessionError) -> ControlError {
@@ -563,7 +563,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(result.outcome, MutationOutcome::Completed);
+        assert_eq!(result.outcome, MutationCompletion::Completed);
         assert_eq!(counters.opens.load(Ordering::SeqCst), 1);
         assert_eq!(counters.acquired.load(Ordering::SeqCst), 1);
         assert_eq!(counters.preflight.load(Ordering::SeqCst), 1);
@@ -590,7 +590,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(result.outcome, MutationOutcome::DryRunCompleted);
+        assert_eq!(result.outcome, MutationCompletion::DryRunCompleted);
         assert_eq!(counters.preflight.load(Ordering::SeqCst), 1);
         assert_eq!(counters.dry_run.load(Ordering::SeqCst), 1);
         assert_eq!(counters.execute.load(Ordering::SeqCst), 0);

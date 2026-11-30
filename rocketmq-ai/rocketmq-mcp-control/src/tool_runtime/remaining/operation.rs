@@ -136,7 +136,7 @@ impl OperationBoundMutationAdmin for MutationAdminSession {
 }
 
 /// What one call planned or did to its single target, before it is shaped for a Tool.
-struct Outcome<S> {
+struct TargetOperationResult<S> {
     before: Option<S>,
     after: Option<S>,
     applied: bool,
@@ -146,7 +146,7 @@ struct Outcome<S> {
     retryable: bool,
 }
 
-impl<S> Outcome<S> {
+impl<S> TargetOperationResult<S> {
     /// A dry run: what the plan read, and whether executing it would change the target.
     fn planned<O>(planned: Planned<O>, state: impl Fn(O) -> S) -> Self {
         Self {
@@ -205,7 +205,7 @@ pub(crate) async fn run_proxy_drain<B: OperationBoundMutationAdmin>(
     {
         // What a dry run reports for the state just read. It ends here, before any write.
         let planned = || {
-            let outcome = Outcome::planned(B::planned_proxy_drain(&plan), drain_state);
+            let outcome = TargetOperationResult::planned(B::planned_proxy_drain(&plan), drain_state);
             drain_response(operation, &args, requested, outcome, true)
         };
         if args.dry_run {
@@ -213,7 +213,7 @@ pub(crate) async fn run_proxy_drain<B: OperationBoundMutationAdmin>(
         }
         binding.admit(|| MutationToolResponse::ProxyDrain(planned()))?;
     }
-    let outcome = Outcome::executed(backend.execute_proxy_drain(&plan).await?, drain_state);
+    let outcome = TargetOperationResult::executed(backend.execute_proxy_drain(&plan).await?, drain_state);
     Ok(drain_response(operation, &args, requested, outcome, false))
 }
 
@@ -222,7 +222,7 @@ fn drain_response(
     operation: tools::ProxyDrainOperation,
     args: &tools::ProxyDrainArgs,
     requested: tools::ProxyDrainAction,
-    outcome: Outcome<tools::ProxyDrainState>,
+    outcome: TargetOperationResult<tools::ProxyDrainState>,
     dry_run: bool,
 ) -> tools::ProxyDrainToolResponse {
     let status = outcome.status(dry_run);
@@ -324,7 +324,7 @@ async fn run_log_filter<B: OperationBoundMutationAdmin>(
     {
         // What a dry run reports for the state just read. It ends here, before any write.
         let planned = || {
-            let outcome = Outcome::planned(B::planned_log_filter(&plan), filter_state);
+            let outcome = TargetOperationResult::planned(B::planned_log_filter(&plan), filter_state);
             filter_response(&call, outcome, true)
         };
         if call.dry_run {
@@ -332,14 +332,14 @@ async fn run_log_filter<B: OperationBoundMutationAdmin>(
         }
         binding.admit(|| MutationToolResponse::BrokerLogFilter(planned()))?;
     }
-    let outcome = Outcome::executed(backend.execute_log_filter(&plan).await?, filter_state);
+    let outcome = TargetOperationResult::executed(backend.execute_log_filter(&plan).await?, filter_state);
     Ok(filter_response(&call, outcome, false))
 }
 
 /// Shapes what one call planned or did to its Broker as the response of its Tool.
 fn filter_response(
     call: &LogFilterCall<'_>,
-    outcome: Outcome<tools::BrokerLogFilterState>,
+    outcome: TargetOperationResult<tools::BrokerLogFilterState>,
     dry_run: bool,
 ) -> tools::BrokerLogFilterToolResponse {
     let status = outcome.status(dry_run);
