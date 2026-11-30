@@ -599,7 +599,7 @@ impl TopicConfigFieldsPatch {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct TopicConfigEditOutcome {
-    pub outcome: TopicPartialOutcome,
+    pub outcome: TopicMutationReport,
     /// Only version-conflicted targets with a complete new state can be
     /// explicitly rebased. Applied or unknown targets cannot be replayed.
     pub conflicts: Vec<TopicConfigTargetView>,
@@ -678,7 +678,7 @@ impl fmt::Debug for TopicTargetOutcome {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct TopicPartialOutcome {
+pub struct TopicMutationReport {
     pub topic: TopicIdentity,
     pub kind: TopicMutationKind,
     pub guarantee: TopicMutationGuarantee,
@@ -686,7 +686,7 @@ pub struct TopicPartialOutcome {
     pub reload_failed: bool,
 }
 
-impl TopicPartialOutcome {
+impl TopicMutationReport {
     #[must_use]
     pub fn applied_count(&self) -> usize {
         self.targets.iter().filter(|target| target.applied).count()
@@ -706,10 +706,10 @@ impl TopicPartialOutcome {
     }
 }
 
-impl fmt::Debug for TopicPartialOutcome {
+impl fmt::Debug for TopicMutationReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("TopicPartialOutcome")
+            .debug_struct("TopicMutationReport")
             .field("kind", &self.kind)
             .field("guarantee", &self.guarantee)
             .field("target_count", &self.targets.len())
@@ -822,7 +822,7 @@ mod tests {
 
     #[test]
     fn partial_outcome_never_claims_atomic_success() {
-        let outcome = TopicPartialOutcome {
+        let outcome = TopicMutationReport {
             topic: TopicIdentity::parse("orders").expect("identity"),
             kind: TopicMutationKind::Create,
             guarantee: TopicMutationGuarantee::PreflightBestEffort,
@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn applied_broker_with_an_unconfirmed_stage_is_still_an_incomplete_outcome() {
-        let outcome = TopicPartialOutcome {
+        let outcome = TopicMutationReport {
             topic: TopicIdentity::parse("orders").unwrap(),
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,

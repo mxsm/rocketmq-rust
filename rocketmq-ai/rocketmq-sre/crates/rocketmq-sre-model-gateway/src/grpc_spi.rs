@@ -33,9 +33,9 @@ use crate::ProviderCapabilities;
 use crate::ProviderError;
 use crate::ProviderFailure;
 use crate::ProviderHealth;
+use crate::ProviderOperationFailure;
 use crate::ProviderOperationalFailure as OperationalFailure;
 use crate::ProviderRejection;
-use crate::ProviderStatusOutcome;
 use crate::SpiHealth;
 use crate::current_unix_ms;
 
@@ -110,12 +110,12 @@ impl GrpcSpiClientTlsConfig {
         self
     }
 
-    fn validate(&self) -> Result<(), ProviderStatusOutcome> {
+    fn validate(&self) -> Result<(), ProviderOperationFailure> {
         if self.ca_certificate_pem.is_empty()
             || self.client_certificate_pem.is_empty()
             || self.client_private_key_pem.is_empty()
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
         }
         if self.server_domain_name.trim().is_empty()
             || self.server_domain_name.chars().count() > 253
@@ -128,14 +128,14 @@ impl GrpcSpiClientTlsConfig {
             || self.gateway_identity.chars().any(char::is_control)
             || self.expected_adapter_identity.chars().any(char::is_control)
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
         }
         if self.connect_timeout.is_zero()
             || self.request_timeout.is_zero()
             || self.max_payload_bytes == 0
             || self.max_payload_bytes > MAX_PAYLOAD_BYTES
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(())
     }
@@ -180,7 +180,7 @@ impl GrpcProviderSpiClient {
     ///
     /// Returns a stable redacted transport, mTLS, handshake, identity, version,
     /// credential-owner, or capability error.
-    pub async fn connect(endpoint: &str, config: GrpcSpiClientTlsConfig) -> Result<Self, ProviderStatusOutcome> {
+    pub async fn connect(endpoint: &str, config: GrpcSpiClientTlsConfig) -> Result<Self, ProviderOperationFailure> {
         config.validate()?;
         let _ = rustls::crypto::ring::default_provider().install_default();
         let endpoint = normalize_grpc_endpoint(endpoint)?;
@@ -217,15 +217,17 @@ impl GrpcProviderSpiClient {
             Err(status) => return Err(map_handshake_status(status)),
         };
         if response.wire_version != crate::PROVIDER_SPI_WIRE_VERSION {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::UnsupportedWireVersion,
             ));
         }
         if response.adapter_identity != config.expected_adapter_identity {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
         }
         if response.credential_owner != "adapter" {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::AuthorizationFailed));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::AuthorizationFailed,
+            ));
         }
         if response.adapter_identity.chars().count() > MAX_IDENTITY_CHARS
             || response.adapter_identity.chars().any(char::is_control)
@@ -284,7 +286,7 @@ impl GrpcProviderSpiClient {
         &mut self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         context.ensure_active()?;
         ensure_request_correlation(context, request)?;
         let payload = encode_json(request, self.max_payload_bytes)?;
@@ -306,14 +308,14 @@ impl GrpcProviderSpiClient {
         &mut self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<GrpcProviderSpiStream, ProviderStatusOutcome> {
+    ) -> Result<GrpcProviderSpiStream, ProviderOperationFailure> {
         context.ensure_active()?;
         ensure_request_correlation(context, request)?;
         if context.stream_bounds.channel_capacity == 0
             || context.stream_bounds.max_events == 0
             || context.stream_bounds.max_bytes == 0
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
         }
         let payload = encode_json(request, self.max_payload_bytes)?;
         let stream = match self.client.invoke_stream(self.invoke_request(context, payload)).await {
@@ -338,13 +340,13 @@ impl GrpcProviderSpiClient {
         &mut self,
         invocation_id: impl Into<String>,
         correlation_id: CorrelationId,
-    ) -> Result<(), ProviderStatusOutcome> {
+    ) -> Result<(), ProviderOperationFailure> {
         let invocation_id = invocation_id.into();
         if invocation_id.is_empty()
             || invocation_id.chars().count() > MAX_IDENTITY_CHARS
             || invocation_id.chars().any(char::is_control)
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
         }
         match self
             .client
@@ -365,7 +367,7 @@ impl GrpcProviderSpiClient {
     /// # Errors
     ///
     /// Returns a stable transport, protocol, or adapter error.
-    pub async fn health(&mut self) -> Result<SpiHealth, ProviderStatusOutcome> {
+    pub async fn health(&mut self) -> Result<SpiHealth, ProviderOperationFailure> {
         let response = match self.client.health(wire::HealthRequest {}).await {
             Ok(response) => response.into_inner(),
             Err(status) => return Err(map_status(status)),
@@ -421,7 +423,7 @@ impl GrpcProviderSpiStream {
     ///
     /// Fails closed on gRPC status, adapter error, invalid JSON, or cumulative
     /// event/byte overflow.
-    pub async fn message(&mut self) -> Result<Option<ModelStreamEvent>, ProviderStatusOutcome> {
+    pub async fn message(&mut self) -> Result<Option<ModelStreamEvent>, ProviderOperationFailure> {
         let event = match self.inner.message().await {
             Ok(event) => event,
             Err(status) => return Err(map_status(status)),
@@ -476,14 +478,14 @@ where
         .max_encoding_message_size(max_payload_bytes)
 }
 
-fn normalize_grpc_endpoint(endpoint: &str) -> Result<String, ProviderStatusOutcome> {
+fn normalize_grpc_endpoint(endpoint: &str) -> Result<String, ProviderOperationFailure> {
     if let Some(rest) = endpoint.strip_prefix("grpcs://") {
         return Ok(format!("https://{rest}"));
     }
     if endpoint.starts_with("https://") {
         return Ok(endpoint.to_owned());
     }
-    Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed))
+    Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed))
 }
 
 fn remaining_timeout(deadline_unix_ms: Option<u64>, configured: Duration) -> Duration {
@@ -521,18 +523,18 @@ where
 fn decode_invoke_response(
     response: wire::InvokeResponse,
     max_bytes: usize,
-) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
     if let Some(error) = response.error {
         return Err(decode_wire_error(error));
     }
     decode_json(&response.canonical_response_json, max_bytes).map_err(Into::into)
 }
 
-fn decode_wire_error(error: wire::ProviderError) -> ProviderStatusOutcome {
+fn decode_wire_error(error: wire::ProviderError) -> ProviderOperationFailure {
     let code = parse_error_code(&error.code).unwrap_or(ProviderFailure::ProtocolError);
     match OperationalFailure::try_from(code) {
         Ok(failure) => ProviderError::from_remote(failure, error.retryable).into(),
-        Err(rejection) => ProviderStatusOutcome::rejected(rejection),
+        Err(rejection) => ProviderOperationFailure::rejected(rejection),
     }
 }
 
@@ -554,13 +556,13 @@ fn parse_health(value: &str) -> Result<ProviderHealth, ProviderError> {
     }
 }
 
-fn map_status(status: tonic::Status) -> ProviderStatusOutcome {
+fn map_status(status: tonic::Status) -> ProviderOperationFailure {
     match status.code() {
-        Code::Unauthenticated => ProviderStatusOutcome::rejected(ProviderRejection::AuthenticationFailed),
-        Code::PermissionDenied => ProviderStatusOutcome::rejected(ProviderRejection::AuthorizationFailed),
-        Code::Cancelled => ProviderStatusOutcome::rejected(ProviderRejection::Cancelled),
+        Code::Unauthenticated => ProviderOperationFailure::rejected(ProviderRejection::AuthenticationFailed),
+        Code::PermissionDenied => ProviderOperationFailure::rejected(ProviderRejection::AuthorizationFailed),
+        Code::Cancelled => ProviderOperationFailure::rejected(ProviderRejection::Cancelled),
         Code::InvalidArgument | Code::FailedPrecondition | Code::OutOfRange => {
-            ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest)
+            ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest)
         }
         Code::DeadlineExceeded => ProviderError::from_source(OperationalFailure::Timeout, status).into(),
         Code::ResourceExhausted => ProviderError::from_source(OperationalFailure::RateLimited, status).into(),
@@ -569,7 +571,7 @@ fn map_status(status: tonic::Status) -> ProviderStatusOutcome {
     }
 }
 
-fn map_handshake_status(status: tonic::Status) -> ProviderStatusOutcome {
+fn map_handshake_status(status: tonic::Status) -> ProviderOperationFailure {
     match status.code() {
         Code::Unknown | Code::Internal | Code::Unavailable => {
             ProviderError::from_source(OperationalFailure::TransportFailed, status).into()
@@ -581,9 +583,9 @@ fn map_handshake_status(status: tonic::Status) -> ProviderStatusOutcome {
 fn ensure_request_correlation(
     context: &InvocationContext,
     request: &CanonicalModelRequest,
-) -> Result<(), ProviderStatusOutcome> {
+) -> Result<(), ProviderOperationFailure> {
     if context.correlation_id != request.correlation_id {
-        return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+        return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
     }
     Ok(())
 }

@@ -20,8 +20,8 @@ mod repository;
 mod service;
 mod smoke_repository;
 
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderRejection;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 
 use crate::ControlPlaneRequestFailure;
 
@@ -73,10 +73,10 @@ pub(crate) fn provider_rejection_failure(rejection: ProviderRejection) -> Contro
     }
 }
 
-pub(crate) fn provider_configuration_failure(outcome: ProviderStatusOutcome) -> ControlPlaneRequestFailure {
+pub(crate) fn provider_configuration_failure(outcome: ProviderOperationFailure) -> ControlPlaneRequestFailure {
     match outcome {
-        ProviderStatusOutcome::Rejected { rejection, .. } => provider_rejection_failure(rejection),
-        ProviderStatusOutcome::Operational(source) => ControlPlaneRequestFailure::configuration_source(source),
+        ProviderOperationFailure::Rejected { rejection, .. } => provider_rejection_failure(rejection),
+        ProviderOperationFailure::Operational(source) => ControlPlaneRequestFailure::configuration_source(source),
     }
 }
 

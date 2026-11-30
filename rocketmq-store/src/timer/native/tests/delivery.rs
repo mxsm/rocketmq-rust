@@ -29,8 +29,8 @@ use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use super::super::delivery::NativeCommitLogRead;
 use super::super::delivery::NativeCommitLogReader;
 use super::super::delivery::NativeDeliveryReport;
+use super::super::delivery::NativeTimerWriteDisposition;
 use super::super::delivery::NativeTimerWriter;
-use super::super::delivery::NativeWriteOutcome;
 use super::*;
 
 /// The stored timer message of timer `cq_offset`.
@@ -114,11 +114,11 @@ impl NativeTimerWriter for Writer {
         message: MessageExtBrokerInner,
         _epoch: u64,
         _due_ms: i64,
-    ) -> impl Future<Output = NativeWriteOutcome> + Send {
+    ) -> impl Future<Output = NativeTimerWriteDisposition> + Send {
         let outcome = if self.stays.lock().contains(&unique_key(&message)) {
-            NativeWriteOutcome::Stays
+            NativeTimerWriteDisposition::Stays
         } else {
-            NativeWriteOutcome::Written
+            NativeTimerWriteDisposition::Written
         };
         self.written.lock().push(message);
         let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;

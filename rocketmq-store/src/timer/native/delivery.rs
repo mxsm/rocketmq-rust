@@ -59,12 +59,12 @@ pub(crate) enum NativeCommitLogRead {
 pub(crate) trait NativeTimerWriter {
     /// Writes `message` of the timer due at `due_ms` for delivery epoch `epoch`, and says what
     /// the write means for its timer: a write for an epoch that is no longer current must stay.
-    async fn write(&self, message: MessageExtBrokerInner, epoch: u64, due_ms: i64) -> NativeWriteOutcome;
+    async fn write(&self, message: MessageExtBrokerInner, epoch: u64, due_ms: i64) -> NativeTimerWriteDisposition;
 }
 
 /// What a delivery write means for its timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NativeWriteOutcome {
+pub(crate) enum NativeTimerWriteDisposition {
     /// The message reached its topic.
     Written,
     /// The timer leaves without its message, as `timerSkipUnknownError` or
@@ -92,7 +92,7 @@ pub(crate) enum NativeSettled {
 
 /// What became of a due timer of a written batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NativeOutcome {
+pub(crate) enum NativeTimerDisposition {
     Written,
     Dropped,
     Settled(NativeSettled),
@@ -100,12 +100,12 @@ pub(crate) enum NativeOutcome {
     Stays,
 }
 
-impl From<NativeWriteOutcome> for NativeOutcome {
-    fn from(outcome: NativeWriteOutcome) -> Self {
+impl From<NativeTimerWriteDisposition> for NativeTimerDisposition {
+    fn from(outcome: NativeTimerWriteDisposition) -> Self {
         match outcome {
-            NativeWriteOutcome::Written => Self::Written,
-            NativeWriteOutcome::Dropped => Self::Dropped,
-            NativeWriteOutcome::Stays => Self::Stays,
+            NativeTimerWriteDisposition::Written => Self::Written,
+            NativeTimerWriteDisposition::Dropped => Self::Dropped,
+            NativeTimerWriteDisposition::Stays => Self::Stays,
         }
     }
 }
@@ -146,7 +146,7 @@ pub(crate) struct NativeDueBatch {
 /// The outcome of each timer of a written batch, in the lane's order.
 pub(crate) struct NativeWrittenBatch {
     lane: u16,
-    outcomes: Vec<(NativeIndexEntry, NativeOutcome)>,
+    outcomes: Vec<(NativeIndexEntry, NativeTimerDisposition)>,
 }
 
 /// What [`NativeTimerEngine::settle`] did.
@@ -219,16 +219,18 @@ impl NativeTimerEngine {
         let mut stays = None;
         for (entry, outcome) in outcomes.by_ref() {
             match outcome {
-                NativeOutcome::Written => report.written += 1,
-                NativeOutcome::Settled(NativeSettled::Landed) => {
+                NativeTimerDisposition::Written => report.written += 1,
+                NativeTimerDisposition::Settled(NativeSettled::Landed) => {
                     self.landed.lock().remove(&entry.cq_offset);
                     report.written += 1;
                 }
-                NativeOutcome::Dropped => report.dropped += 1,
-                NativeOutcome::Settled(NativeSettled::Recalled) => report.recalled += 1,
-                NativeOutcome::Settled(NativeSettled::CleanedUp) => report.cleaned_up += 1,
-                NativeOutcome::Settled(NativeSettled::Unreadable | NativeSettled::Unroutable) => report.skipped += 1,
-                NativeOutcome::Stays => {
+                NativeTimerDisposition::Dropped => report.dropped += 1,
+                NativeTimerDisposition::Settled(NativeSettled::Recalled) => report.recalled += 1,
+                NativeTimerDisposition::Settled(NativeSettled::CleanedUp) => report.cleaned_up += 1,
+                NativeTimerDisposition::Settled(NativeSettled::Unreadable | NativeSettled::Unroutable) => {
+                    report.skipped += 1
+                }
+                NativeTimerDisposition::Stays => {
                     stays = Some(entry);
                     break;
                 }
@@ -241,7 +243,7 @@ impl NativeTimerEngine {
         if let Some(first) = stays {
             let mut requeued = vec![first];
             for (entry, outcome) in outcomes {
-                if outcome == NativeOutcome::Written {
+                if outcome == NativeTimerDisposition::Written {
                     self.landed.lock().insert(entry.cq_offset);
                 }
                 requeued.push(entry);
@@ -365,23 +367,23 @@ impl NativeDueBatch {
                     NativeDelivery::Write { entry, message } => {
                         entries.push(entry);
                         let due_ms = entry.due_ms;
-                        Either::Left(writer.write(message, epoch, due_ms).map(NativeOutcome::from))
+                        Either::Left(writer.write(message, epoch, due_ms).map(NativeTimerDisposition::from))
                     }
                     NativeDelivery::Settled { entry, reason } => {
                         entries.push(entry);
-                        Either::Right(ready(NativeOutcome::Settled(reason)))
+                        Either::Right(ready(NativeTimerDisposition::Settled(reason)))
                     }
                 });
             }
             let Some(outcome) = in_flight.next().await else {
                 break;
             };
-            stopped |= outcome == NativeOutcome::Stays;
+            stopped |= outcome == NativeTimerDisposition::Stays;
             outcomes.push(outcome);
         }
         for delivery in deliveries {
             entries.push(*delivery.entry());
-            outcomes.push(NativeOutcome::Stays);
+            outcomes.push(NativeTimerDisposition::Stays);
         }
         NativeWrittenBatch {
             lane: self.lane,

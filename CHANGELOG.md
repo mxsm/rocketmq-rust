@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The next release targets **1.1.0**. Some stable 1.0.0 Rust APIs have changed.
+### Fixed
+
+- **fix(model):** Rust producers now write Java-compatible LZ4 message frames. Rust readers accept both these frames and legacy Rust size-prefixed blocks ([#13258](https://github.com/mxsm/rocketmq-rust/issues/13258)).
+  - Upgrade every Rust reader before enabling the new LZ4 writer, or use Zlib throughout the rollout. Keep frame-capable readers in place for as long as stored frames may be replayed.
+  - The default LZ4 body limit is 64 MiB before compression and after decompression. For larger messages, set `ROCKETMQ_LZ4_MAX_BODY_BYTES` on readers and writers before startup.
+
+### Changed
+
+- Advance the shared Cargo workspace and its internal dependency requirements to `1.2.0` for development.
+- **refactor(client):** Share the NameServer read and write paths for ordered-topic updates across Admin capabilities ([#13265](https://github.com/mxsm/rocketmq-rust/issues/13265)).
+
+## [1.1.0] - 2026-11-30
+
+Version 1.1.0 includes source-breaking changes to stable 1.0.0 Rust APIs.
 See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/release-notes.md) before upgrading.
 
 ### Fixed
@@ -447,7 +460,8 @@ See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/re
 
 - **perf(ArcMut):** Add the `#[inline]` attribute to the `mut_from_ref`, `downgrade`, and `get_inner` methods for `ArcMut`, improving performance ([#2876](https://github.com/mxsm/rocketmq-rust/pull/2876))
 
-[Unreleased]: https://github.com/mxsm/rocketmq-rust/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/mxsm/rocketmq-rust/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/mxsm/rocketmq-rust/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/mxsm/rocketmq-rust/compare/v0.9.0...v1.0.0
 [0.8.0]: https://github.com/mxsm/rocketmq-rust/compare/v0.7.0...v0.8.0
 [0.5.0]: https://github.com/mxsm/rocketmq-rust/compare/v0.4.0...v0.5.0

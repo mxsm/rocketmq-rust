@@ -1,7 +1,7 @@
 /** Project facts and links shared by the homepage sections. */
 
-/** Latest published release. Bump together with the workspace version when a release ships. */
-export const VERSION = '1.0.0';
+/** Latest published release shown on the homepage. */
+export const VERSION = '1.1.0';
 /** Members of the root Cargo workspace (`[workspace].members` in the repository manifest). */
 export const WORKSPACE_CRATES = 29;
 

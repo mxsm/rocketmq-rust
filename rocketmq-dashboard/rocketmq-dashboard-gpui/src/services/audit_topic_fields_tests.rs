@@ -43,7 +43,7 @@ fn command(patch: TopicConfigFieldsPatch) -> TopicFieldsPatchCommand {
 
 fn edited(states: &[(bool, Option<TopicFailureCode>)]) -> TopicConfigEditOutcome {
     TopicConfigEditOutcome {
-        outcome: TopicPartialOutcome {
+        outcome: TopicMutationReport {
             topic: TopicIdentity::parse("orders").unwrap(),
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,

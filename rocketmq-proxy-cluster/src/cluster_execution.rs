@@ -186,7 +186,7 @@ pub(super) enum ClusterCommand {
         request: SendMessageRequest,
         client_id: Option<String>,
         request_id: String,
-        reply: oneshot::Sender<ProxyResult<SendOutcome>>,
+        reply: oneshot::Sender<ProxyResult<LaneSendReply>>,
     },
     RecallMessage {
         request: RecallMessageRequest,
@@ -258,7 +258,7 @@ pub(super) enum ClusterCommand {
 }
 
 /// The reply a lane gives to a send command.
-pub(super) enum SendOutcome {
+pub(super) enum LaneSendReply {
     /// The lane sent the messages itself.
     Completed(Vec<SendMessageResultEntry>),
     /// The lane prepared the producer; the requesting task sends the messages.
@@ -287,7 +287,7 @@ struct DetachableSend {
     request: SendMessageRequest,
     client_id: Option<String>,
     request_id: String,
-    reply: oneshot::Sender<ProxyResult<SendOutcome>>,
+    reply: oneshot::Sender<ProxyResult<LaneSendReply>>,
 }
 
 /// Returns whether a send must wait for its lane's order.
@@ -592,8 +592,8 @@ impl ClusterTaskExecutor {
             },
             |outcome| async move {
                 Ok(match outcome {
-                    SendOutcome::Completed(entries) => entries,
-                    SendOutcome::Dispatched(send) => send.run().await,
+                    LaneSendReply::Completed(entries) => entries,
+                    LaneSendReply::Dispatched(send) => send.run().await,
                 })
             },
         )
@@ -1146,10 +1146,10 @@ async fn dispatch_send(
     let producer_group = build_proxy_producer_group(config, client_id.as_deref(), request_id.as_str());
     let timeout = effective_send_timeout_ms(config, request.timeout);
     let outcome = match prepare_send(config, state, request, client_id, request_id).await {
-        SendStep::Finished(entries) => SendOutcome::Completed(entries),
+        SendStep::Finished(entries) => LaneSendReply::Completed(entries),
         SendStep::Ready(send) => {
             publish_send_fast_path(fast_paths, state, producer_group, timeout, sends);
-            SendOutcome::Dispatched(DispatchedSend {
+            LaneSendReply::Dispatched(DispatchedSend {
                 send,
                 _inflight: inflight,
                 _active: active,

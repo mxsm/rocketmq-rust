@@ -31,7 +31,7 @@ use gpui_component::{
 };
 use rocketmq_dashboard_common::{
     CapabilityAvailability, ConsumerCategory, ConsumerConnectionFilter, ConsumerConnectionState,
-    ConsumerGroupObservation, ConsumerIdentity, ConsumerObservation, ConsumerObservationState, ConsumerPartialOutcome,
+    ConsumerGroupObservation, ConsumerIdentity, ConsumerMutationReport, ConsumerObservation, ConsumerObservationState,
     ConsumerSortKey,
 };
 
@@ -205,7 +205,7 @@ pub struct ConsumersView {
     mutation_task: Option<Task<()>>,
     mutation_epoch: u64,
     mutation_status: Option<String>,
-    mutation_outcome: Option<ConsumerPartialOutcome>,
+    mutation_outcome: Option<ConsumerMutationReport>,
     mutation_replay_blocked: bool,
     pending_route: Option<(String, ConsumerTab)>,
     suppress_sheet_closed: bool,
@@ -810,7 +810,7 @@ impl Render for ConsumersView {
     }
 }
 
-fn render_consumer_outcome(outcome: &ConsumerPartialOutcome, cx: &gpui::App) -> impl IntoElement {
+fn render_consumer_outcome(outcome: &ConsumerMutationReport, cx: &gpui::App) -> impl IntoElement {
     let cleanup = outcome.counts().cleanup_steps;
     div()
         .p_3()

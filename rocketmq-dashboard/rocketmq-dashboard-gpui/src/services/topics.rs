@@ -25,7 +25,7 @@ use std::{fmt, future::Future, sync::Arc};
 
 use rocketmq_dashboard_common::{
     AuditAcceptedOperation, AuditAction, OperationResource, TopicConfigView, TopicConsumersView, TopicIdentity,
-    TopicInventory, TopicMessageType, TopicPartialOutcome, TopicPermission, TopicRouteView, TopicStatsView,
+    TopicInventory, TopicMessageType, TopicMutationReport, TopicPermission, TopicRouteView, TopicStatsView,
     TopicTargetIdentity,
 };
 
@@ -158,15 +158,15 @@ pub(crate) enum TopicCacheInvalidation {
 }
 
 pub(crate) enum TopicMutationResult {
-    Rejected(TopicPartialOutcome),
+    Rejected(TopicMutationReport),
     Applied {
-        outcome: TopicPartialOutcome,
+        outcome: TopicMutationReport,
         inventory: Option<TopicInventory>,
         consumers: Option<TopicConsumersView>,
         invalidations: Vec<TopicCacheInvalidation>,
     },
     AppliedReloadFailed {
-        outcome: TopicPartialOutcome,
+        outcome: TopicMutationReport,
         invalidations: Vec<TopicCacheInvalidation>,
         error: UiError,
     },
@@ -250,28 +250,28 @@ pub(crate) trait TopicBackend: Send + Sync {
         &self,
         scope: TopicRequestScope,
         command: TopicCreateCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>>;
     fn delete(
         &self,
         scope: TopicRequestScope,
         command: TopicDeleteCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>>;
     fn delete_broker(
         &self,
         scope: TopicRequestScope,
         command: TopicDeleteBrokerCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>>;
     fn send(&self, scope: TopicRequestScope, command: TopicSendCommand) -> ServiceFuture<'_, Result<(), UiError>>;
     fn reset(
         &self,
         scope: TopicRequestScope,
         command: TopicOffsetCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>>;
     fn skip(
         &self,
         scope: TopicRequestScope,
         command: TopicOffsetCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>>;
 }
 
 pub(super) struct RealTopicBackend {
@@ -373,7 +373,7 @@ impl TopicBackend for RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicCreateCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .create_topic(
@@ -397,7 +397,7 @@ impl TopicBackend for RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicDeleteCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .delete_topic(
@@ -416,7 +416,7 @@ impl TopicBackend for RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicDeleteBrokerCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .delete_topic_from_broker(
@@ -454,7 +454,7 @@ impl TopicBackend for RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicOffsetCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .reset_topic_offset(scope.revision, offset_request(command))
@@ -467,7 +467,7 @@ impl TopicBackend for RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicOffsetCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .skip_topic_accumulated(scope.revision, offset_request(command))
@@ -674,7 +674,7 @@ impl AppServices {
     ) -> Result<TopicMutationResult, UiError>
     where
         F: FnOnce(Arc<dyn TopicBackend>) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<TopicPartialOutcome, UiError>> + Send + 'static,
+        Fut: Future<Output = Result<TopicMutationReport, UiError>> + Send + 'static,
     {
         self.run_mutation(name, operation, async move {
             let outcome = mutate(Arc::clone(&backend)).await?;

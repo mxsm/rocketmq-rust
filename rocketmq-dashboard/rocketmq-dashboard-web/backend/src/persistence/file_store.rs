@@ -154,7 +154,7 @@ enum FileMutationDispatch<T> {
 
 /// A successfully staged mutation. Both finalization and rollback stay with
 /// the runtime-owned mutation task rather than the request future.
-struct FileMutationOutcome<T> {
+struct StagedFileMutation<T> {
     value: T,
     /// Makes staged snapshots durable as a committed aggregate.
     finalize: Box<dyn FnOnce() -> Result<(), PersistenceError> + Send>,
@@ -390,7 +390,7 @@ impl FileDashboardStore {
                 None,
             )?;
             mutation_blocker.wait_after_mutation();
-            Ok(FileMutationOutcome {
+            Ok(StagedFileMutation {
                 value: (),
                 finalize: Box::new({
                     let prepared = prepared.clone();
@@ -505,7 +505,7 @@ impl FileDashboardStore {
                     None,
                 )?;
                 mutation_blocker.wait_after_mutation();
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: revision,
                     finalize: Box::new({
                         let prepared = prepared.clone();
@@ -568,7 +568,7 @@ impl FileDashboardStore {
                 let prepared = prepare_transaction_writes_with_audit(&root, &writes, audit_append.clone())?;
                 append_snapshot_audit(&root, &audit_append, &encoded)?;
                 mutation_blocker.wait_after_mutation();
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: (),
                     finalize: Box::new({
                         let prepared = prepared.clone();
@@ -628,7 +628,7 @@ impl FileDashboardStore {
             move || {
                 let prepared = prepare_transaction_writes(&root, &writes, fail_after_writes)?;
                 mutation_blocker.wait_after_mutation();
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: (),
                     finalize: Box::new({
                         let prepared = prepared.clone();
@@ -684,7 +684,7 @@ impl FileDashboardStore {
             file.flush().map_err(PersistenceError::Io)?;
             file.sync_data().map_err(PersistenceError::Io)?;
             mutation_blocker.wait_after_mutation();
-            Ok(FileMutationOutcome {
+            Ok(StagedFileMutation {
                 value: (),
                 finalize: Box::new(|| Ok(())),
                 cleanup: Box::new(|| Ok(())),
@@ -772,7 +772,7 @@ impl FileDashboardStore {
     ) -> Result<T, PersistenceError>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<FileMutationOutcome<T>, PersistenceError> + Send + 'static,
+        F: FnOnce() -> Result<StagedFileMutation<T>, PersistenceError> + Send + 'static,
     {
         let (sender, receiver) = oneshot::channel();
         let store = self.clone();
@@ -791,7 +791,7 @@ impl FileDashboardStore {
     async fn execute_file_mutation<T, F>(&self, name: &'static str, operation: F) -> Result<T, PersistenceError>
     where
         T: Send + 'static,
-        F: FnOnce() -> Result<FileMutationOutcome<T>, PersistenceError> + Send + 'static,
+        F: FnOnce() -> Result<StagedFileMutation<T>, PersistenceError> + Send + 'static,
     {
         match self.run_blocking_mutation(name, operation).await {
             FileMutationDispatch::Completed(Ok(outcome)) => self.finalize_file_mutation(outcome).await,
@@ -842,11 +842,11 @@ impl FileDashboardStore {
     /// Turns a prepared marker into a committed aggregate before exposing its
     /// value. Cleanup is intentionally non-fatal: a committed marker tells a
     /// later opener to retain the snapshots and finish removing metadata.
-    async fn finalize_file_mutation<T>(&self, outcome: FileMutationOutcome<T>) -> Result<T, PersistenceError>
+    async fn finalize_file_mutation<T>(&self, outcome: StagedFileMutation<T>) -> Result<T, PersistenceError>
     where
         T: Send + 'static,
     {
-        let FileMutationOutcome {
+        let StagedFileMutation {
             value,
             finalize,
             cleanup,
@@ -2197,7 +2197,7 @@ mod tests {
             let cleanup_blocker = store.mutation_blocker.clone();
             let (result, ()) = tokio::join!(
                 mutation_store.dispatch_file_mutation(write_guard, "committed-cleanup-test", move || {
-                    Ok(FileMutationOutcome {
+                    Ok(StagedFileMutation {
                         value: (),
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(move || {

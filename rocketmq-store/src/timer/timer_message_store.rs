@@ -223,7 +223,7 @@ struct PrepareClock {
 }
 
 /// What a delivery write means for its slot entry.
-enum WriteOutcome {
+enum SlotEntryDisposition {
     /// The message reached its topic.
     Written,
     /// The timer leaves the slot without a write, as `timerSkipUnknownError` or
@@ -233,7 +233,7 @@ enum WriteOutcome {
     Stays,
 }
 
-impl WriteOutcome {
+impl SlotEntryDisposition {
     fn slot_entry_done(self, counted_topic: Option<CheetahString>) -> Option<SlotEntryDone> {
         match self {
             Self::Written => Some(SlotEntryDone {
@@ -3118,19 +3118,19 @@ impl TimerMessageStore {
 
     /// Decides what a write result means for its slot entry, applying `timerSkipUnknownError` to
     /// terminal Store responses and `timerEnableRetryUntilSuccess` to transient ones.
-    fn accept_delivery_result(&self, source_offset: i64, result: &PutMessageResult) -> WriteOutcome {
+    fn accept_delivery_result(&self, source_offset: i64, result: &PutMessageResult) -> SlotEntryDisposition {
         let status = result.put_message_status();
         match classify_delivery_status(status) {
             TimerWorkResult::Complete if result.is_ok() => {
                 if !self.message_store_config.timer_enable_retry_until_success {
                     self.write_failures.lock().remove(&source_offset);
                 }
-                WriteOutcome::Written
+                SlotEntryDisposition::Written
             }
             TimerWorkResult::Complete | TimerWorkResult::Retry(_) => {
                 if self.message_store_config.timer_enable_retry_until_success {
                     warn!("timer delivery will retry after a transient Store response");
-                    return WriteOutcome::Stays;
+                    return SlotEntryDisposition::Stays;
                 }
                 let attempts = {
                     let mut failures = self.write_failures.lock();
@@ -3144,24 +3144,24 @@ impl TimerMessageStore {
                 };
                 if attempts < TIMER_WRITE_ATTEMPTS {
                     warn!(attempts, "timer delivery will retry after a transient Store response");
-                    return WriteOutcome::Stays;
+                    return SlotEntryDisposition::Stays;
                 }
                 error!(
                     source_offset,
                     attempts, "drop a timer whose delivery write kept failing; timerEnableRetryUntilSuccess is off"
                 );
-                WriteOutcome::Dropped
+                SlotEntryDisposition::Dropped
             }
             TimerWorkResult::Quarantine(reason) => {
                 self.quarantine_source(source_offset, reason);
                 if self.message_store_config.timer_skip_unknown_error {
                     warn!("skip a timer whose delivery the Store rejected; timerSkipUnknownError is on");
-                    return WriteOutcome::Dropped;
+                    return SlotEntryDisposition::Dropped;
                 }
                 warn!("timer delivery is quarantined after a terminal Store response");
-                WriteOutcome::Stays
+                SlotEntryDisposition::Stays
             }
-            TimerWorkResult::Cancelled | TimerWorkResult::StaleGeneration => WriteOutcome::Stays,
+            TimerWorkResult::Cancelled | TimerWorkResult::StaleGeneration => SlotEntryDisposition::Stays,
         }
     }
 
@@ -3812,6 +3812,7 @@ mod tests {
     use super::PersistenceStage;
     use super::PutMessageStatus;
     use super::Slot;
+    use super::SlotEntryDisposition;
     use super::TimerCheckpoint;
     use super::TimerCheckpointSnapshot;
     use super::TimerClock;
@@ -3820,7 +3821,6 @@ mod tests {
     use super::TimerMessageStore;
     use super::TimerSourceRead;
     use super::TimerWheel;
-    use super::WriteOutcome;
     use super::DAY_SECS;
     use super::EMPTY_TIMER_LOG_POS;
     use super::MAGIC_DEFAULT;
@@ -5908,12 +5908,12 @@ mod tests {
         let fail_closed = store_with(false, true);
         assert!(matches!(
             fail_closed.accept_delivery_result(1, &rejected),
-            WriteOutcome::Stays
+            SlotEntryDisposition::Stays
         ));
         for _ in 0..5 {
             assert!(matches!(
                 fail_closed.accept_delivery_result(2, &busy),
-                WriteOutcome::Stays
+                SlotEntryDisposition::Stays
             ));
         }
         assert_eq!(fail_closed.quarantine_count(), 1);
@@ -5921,23 +5921,29 @@ mod tests {
         let skipping = store_with(true, true);
         assert!(matches!(
             skipping.accept_delivery_result(1, &rejected),
-            WriteOutcome::Dropped
+            SlotEntryDisposition::Dropped
         ));
 
         // Java's default: the third failed write drops the timer.
         let bounded = store_with(false, false);
         for expected_drop in [false, false, true] {
             let outcome = bounded.accept_delivery_result(2, &busy);
-            assert_eq!(matches!(outcome, WriteOutcome::Dropped), expected_drop);
+            assert_eq!(matches!(outcome, SlotEntryDisposition::Dropped), expected_drop);
         }
         // A write that lands starts the count again.
-        assert!(matches!(bounded.accept_delivery_result(3, &busy), WriteOutcome::Stays));
+        assert!(matches!(
+            bounded.accept_delivery_result(3, &busy),
+            SlotEntryDisposition::Stays
+        ));
         assert!(matches!(
             bounded.accept_delivery_result(3, &written),
-            WriteOutcome::Written
+            SlotEntryDisposition::Written
         ));
         for _ in 0..2 {
-            assert!(matches!(bounded.accept_delivery_result(3, &busy), WriteOutcome::Stays));
+            assert!(matches!(
+                bounded.accept_delivery_result(3, &busy),
+                SlotEntryDisposition::Stays
+            ));
         }
     }
 

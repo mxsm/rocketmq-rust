@@ -126,7 +126,7 @@ impl GpuiAdminProvider {
                 });
             }
             Ok(TopicConfigEditOutcome {
-                outcome: TopicPartialOutcome {
+                outcome: TopicMutationReport {
                     topic: request.topic,
                     kind: TopicMutationKind::Edit,
                     guarantee: if report.order_reconciled.is_some() {

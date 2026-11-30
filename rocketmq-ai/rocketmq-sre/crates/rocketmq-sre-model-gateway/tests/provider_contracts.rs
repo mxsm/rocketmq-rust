@@ -40,6 +40,7 @@ use rocketmq_sre_model_gateway::ProviderError;
 use rocketmq_sre_model_gateway::ProviderFailure;
 use rocketmq_sre_model_gateway::ProviderFallbackDecision;
 use rocketmq_sre_model_gateway::ProviderHealth;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderOperationalFailure;
 use rocketmq_sre_model_gateway::ProviderProfile;
 use rocketmq_sre_model_gateway::ProviderProfileManifest;
@@ -48,7 +49,6 @@ use rocketmq_sre_model_gateway::ProviderRejection;
 use rocketmq_sre_model_gateway::ProviderRouter;
 use rocketmq_sre_model_gateway::ProviderSpi;
 use rocketmq_sre_model_gateway::ProviderSpiClient;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::ResponseFormat;
 use rocketmq_sre_model_gateway::RoutingPolicy;
 use rocketmq_sre_model_gateway::RoutingRequirements;
@@ -73,7 +73,7 @@ use serde_json::Value;
 struct TestSecrets;
 
 impl SecretProvider for TestSecrets {
-    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure> {
         Ok(SecretMaterial::new(
             format!("credential-for-{:?}", reference.kind()),
             "version:test-v1",
@@ -81,13 +81,13 @@ impl SecretProvider for TestSecrets {
         ))
     }
 
-    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure> {
         self.resolve(reference)
     }
 }
 
 struct MockTransport {
-    responses: Mutex<VecDeque<Result<TransportResponse, ProviderStatusOutcome>>>,
+    responses: Mutex<VecDeque<Result<TransportResponse, ProviderOperationFailure>>>,
     requests: Mutex<Vec<TransportRequest>>,
 }
 
@@ -120,7 +120,7 @@ impl MockTransport {
 }
 
 impl ModelTransport for MockTransport {
-    fn invoke(&self, request: TransportRequest) -> Result<TransportResponse, ProviderStatusOutcome> {
+    fn invoke(&self, request: TransportRequest) -> Result<TransportResponse, ProviderOperationFailure> {
         self.requests.lock().expect("request lock").push(request);
         self.responses
             .lock()
@@ -495,7 +495,7 @@ fn router_does_not_fallback_on_policy_denial() {
     let fallback_profile = profile("deepseek");
     let primary = Arc::new(ScriptedProvider::new(
         primary_profile.clone(),
-        Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied)),
+        Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied)),
     ));
     let fallback = Arc::new(ScriptedProvider::new(
         fallback_profile.clone(),
@@ -644,11 +644,11 @@ fn profile_manifest_registers_only_existing_readable_contract_fixtures() {
 
 struct ScriptedProvider {
     profile: ProviderProfile,
-    result: Mutex<Result<CanonicalModelResponse, ProviderStatusOutcome>>,
+    result: Mutex<Result<CanonicalModelResponse, ProviderOperationFailure>>,
 }
 
 impl ScriptedProvider {
-    fn new(profile: ProviderProfile, result: Result<CanonicalModelResponse, ProviderStatusOutcome>) -> Self {
+    fn new(profile: ProviderProfile, result: Result<CanonicalModelResponse, ProviderOperationFailure>) -> Self {
         Self {
             profile,
             result: Mutex::new(result),
@@ -673,7 +673,7 @@ impl ChatModelProvider for ScriptedProvider {
         &self,
         _context: &InvocationContext,
         _request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         self.result.lock().expect("script lock").clone()
     }
 }
@@ -688,7 +688,7 @@ struct MockSpi {
 }
 
 impl ProviderSpi for MockSpi {
-    fn handshake(&self, request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderStatusOutcome> {
+    fn handshake(&self, request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderOperationFailure> {
         Ok(SpiHandshakeResponse {
             wire_version: request.wire_version.clone(),
             adapter_identity: "spiffe://sre/provider/example".to_owned(),
@@ -698,14 +698,14 @@ impl ProviderSpi for MockSpi {
         })
     }
 
-    fn invoke(&self, _request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    fn invoke(&self, _request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         Ok(success_response("spi", "example-model"))
     }
 
     fn invoke_stream(
         &self,
         request: &SpiStreamRequest,
-    ) -> Result<rocketmq_sre_model_gateway::BoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<rocketmq_sre_model_gateway::BoundedModelStream, ProviderOperationFailure> {
         let cancellation = rocketmq_sre_model_gateway::CancellationToken::default();
         let (sink, stream) = rocketmq_sre_model_gateway::BoundedModelStream::channel(request.bounds, cancellation)?;
         let outcome = sink.try_send(rocketmq_sre_model_gateway::ModelStreamEvent::Finish {
@@ -715,12 +715,12 @@ impl ProviderSpi for MockSpi {
         Ok(stream)
     }
 
-    fn cancel(&self, _request: &SpiCancelRequest) -> Result<(), ProviderStatusOutcome> {
+    fn cancel(&self, _request: &SpiCancelRequest) -> Result<(), ProviderOperationFailure> {
         *self.cancelled.lock().expect("cancel lock") = true;
         Ok(())
     }
 
-    fn health(&self) -> Result<SpiHealth, ProviderStatusOutcome> {
+    fn health(&self) -> Result<SpiHealth, ProviderOperationFailure> {
         Ok(SpiHealth {
             status: ProviderHealth::Healthy,
             credential_version_fingerprint: Some("version:adapter-v1".to_owned()),
@@ -793,7 +793,7 @@ fn provider_spi_enforces_version_mtls_health_and_cancel_contracts() {
 struct VersionMismatchSpi;
 
 impl ProviderSpi for VersionMismatchSpi {
-    fn handshake(&self, _request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderStatusOutcome> {
+    fn handshake(&self, _request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderOperationFailure> {
         Ok(SpiHandshakeResponse {
             wire_version: "rocketmq-sre.provider-spi.v999".to_owned(),
             adapter_identity: "spiffe://sre/provider/example".to_owned(),
@@ -803,22 +803,22 @@ impl ProviderSpi for VersionMismatchSpi {
         })
     }
 
-    fn invoke(&self, _request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    fn invoke(&self, _request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         Err(ProviderError::from_operational_failure(ProviderOperationalFailure::ServiceUnavailable).into())
     }
 
     fn invoke_stream(
         &self,
         _request: &SpiStreamRequest,
-    ) -> Result<rocketmq_sre_model_gateway::BoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<rocketmq_sre_model_gateway::BoundedModelStream, ProviderOperationFailure> {
         Err(ProviderError::from_operational_failure(ProviderOperationalFailure::ServiceUnavailable).into())
     }
 
-    fn cancel(&self, _request: &SpiCancelRequest) -> Result<(), ProviderStatusOutcome> {
+    fn cancel(&self, _request: &SpiCancelRequest) -> Result<(), ProviderOperationFailure> {
         Err(ProviderError::from_operational_failure(ProviderOperationalFailure::ServiceUnavailable).into())
     }
 
-    fn health(&self) -> Result<SpiHealth, ProviderStatusOutcome> {
+    fn health(&self) -> Result<SpiHealth, ProviderOperationFailure> {
         Err(ProviderError::from_operational_failure(ProviderOperationalFailure::ServiceUnavailable).into())
     }
 }

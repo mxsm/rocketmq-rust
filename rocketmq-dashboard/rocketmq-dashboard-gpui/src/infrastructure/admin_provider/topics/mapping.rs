@@ -261,7 +261,7 @@ pub(super) fn sanitize_batch_outcome(
     topic: TopicIdentity,
     kind: TopicMutationKind,
     response: TopicBatchMutationReport,
-) -> TopicPartialOutcome {
+) -> TopicMutationReport {
     let mut targets = response
         .targets
         .into_iter()
@@ -284,7 +284,7 @@ pub(super) fn sanitize_batch_outcome(
             retryable: true,
         });
     }
-    TopicPartialOutcome {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
@@ -296,7 +296,7 @@ pub(super) fn sanitize_batch_outcome(
 pub(super) fn sanitize_delete_outcome(
     topic: TopicIdentity,
     response: rocketmq_admin_core::core::topic::TopicBatchDeleteReport,
-) -> TopicPartialOutcome {
+) -> TopicMutationReport {
     sanitize_batch_outcome(
         topic,
         TopicMutationKind::DeleteTopic,
@@ -312,7 +312,7 @@ pub(super) fn rejected_outcome(
     kind: TopicMutationKind,
     targets: &[TopicTargetIdentity],
     failure: TopicFailureCode,
-) -> TopicPartialOutcome {
+) -> TopicMutationReport {
     rejected_names(
         topic,
         kind,
@@ -329,8 +329,8 @@ pub(super) fn rejected_names(
     kind: TopicMutationKind,
     targets: &[String],
     failure: TopicFailureCode,
-) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+) -> TopicMutationReport {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
@@ -353,8 +353,8 @@ pub(super) fn single_mutation_outcome(
     kind: TopicMutationKind,
     target: String,
     _response: TopicMutationSummary,
-) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+) -> TopicMutationReport {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
@@ -373,8 +373,8 @@ pub(super) fn sanitize_offset_outcome(
     topic: TopicIdentity,
     kind: TopicMutationKind,
     response: TopicOffsetMutationReport,
-) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+) -> TopicMutationReport {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,

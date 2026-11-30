@@ -19,9 +19,9 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::error::map_provider_status;
 use crate::ir::CanonicalEmbeddingRequest;
 use crate::ir::CanonicalEmbeddingResponse;
@@ -65,14 +65,14 @@ impl ProtocolAdapter {
         profile: ProviderProfile,
         transport: Arc<dyn ModelTransport>,
         secrets: Arc<dyn SecretProvider>,
-    ) -> Result<Self, ProviderStatusOutcome> {
+    ) -> Result<Self, ProviderOperationFailure> {
         profile.validate()?;
         if profile
             .credential_ref
             .as_ref()
             .is_some_and(|reference| matches!(reference.kind(), SecretReferenceKind::Adapter))
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(Self {
             profile,
@@ -86,7 +86,7 @@ impl ProtocolAdapter {
         context: &InvocationContext,
         path: String,
         body: Value,
-    ) -> Result<TransportRequest, ProviderStatusOutcome> {
+    ) -> Result<TransportRequest, ProviderOperationFailure> {
         let credential = self
             .profile
             .credential_ref
@@ -109,7 +109,7 @@ impl ProtocolAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         let credential = self
             .profile
             .credential_ref
@@ -125,7 +125,7 @@ impl ProtocolAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<BoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<BoundedModelStream, ProviderOperationFailure> {
         context.ensure_active()?;
         let mut stream_request = request.clone();
         stream_request.stream = true;
@@ -151,7 +151,7 @@ impl ProtocolAdapter {
                 bedrock_request(&stream_request),
             ),
             ProviderFamily::ProviderSpi => {
-                return Err(ProviderStatusOutcome::rejected(
+                return Err(ProviderOperationFailure::rejected(
                     ProviderRejection::CapabilityUnsupported,
                 ));
             }
@@ -165,7 +165,7 @@ impl ProtocolAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalEmbeddingRequest,
-    ) -> Result<CanonicalEmbeddingResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalEmbeddingResponse, ProviderOperationFailure> {
         context.ensure_active()?;
         if !self
             .profile
@@ -173,7 +173,7 @@ impl ProtocolAdapter {
             .supported
             .contains(&crate::profile::ProviderCapability::Embeddings)
         {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ));
         }
@@ -216,7 +216,7 @@ impl ProtocolAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalRerankRequest,
-    ) -> Result<CanonicalRerankResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalRerankResponse, ProviderOperationFailure> {
         context.ensure_active()?;
         if !self
             .profile
@@ -224,7 +224,7 @@ impl ProtocolAdapter {
             .supported
             .contains(&crate::profile::ProviderCapability::Rerank)
         {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ));
         }
@@ -295,9 +295,11 @@ macro_rules! define_chat_adapter {
                 profile: ProviderProfile,
                 transport: Arc<dyn ModelTransport>,
                 secrets: Arc<dyn SecretProvider>,
-            ) -> Result<Self, ProviderStatusOutcome> {
+            ) -> Result<Self, ProviderOperationFailure> {
                 if !matches!(profile.provider_family, $family) {
-                    return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+                    return Err(ProviderOperationFailure::rejected(
+                        ProviderRejection::ProfileInvalid,
+                    ));
                 }
                 Ok(Self {
                     inner: ProtocolAdapter::new(profile, transport, secrets)?,
@@ -322,7 +324,7 @@ macro_rules! define_chat_adapter {
                 &self,
                 context: &InvocationContext,
                 request: &CanonicalModelRequest,
-            ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+            ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
                 self.inner.invoke_chat(context, request)
             }
 
@@ -330,7 +332,7 @@ macro_rules! define_chat_adapter {
                 &self,
                 context: &InvocationContext,
                 request: &CanonicalModelRequest,
-            ) -> Result<BoundedModelStream, ProviderStatusOutcome> {
+            ) -> Result<BoundedModelStream, ProviderOperationFailure> {
                 self.inner.invoke_chat_stream(context, request)
             }
         }
@@ -351,7 +353,7 @@ impl EmbeddingProvider for OpenAiCompatibleAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalEmbeddingRequest,
-    ) -> Result<CanonicalEmbeddingResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalEmbeddingResponse, ProviderOperationFailure> {
         self.inner.invoke_embedding(context, request)
     }
 }
@@ -365,7 +367,7 @@ impl RerankProvider for OpenAiCompatibleAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalRerankRequest,
-    ) -> Result<CanonicalRerankResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalRerankResponse, ProviderOperationFailure> {
         self.inner.invoke_rerank(context, request)
     }
 }
@@ -380,13 +382,13 @@ pub fn adapter_for_profile(
     profile: ProviderProfile,
     transport: Arc<dyn ModelTransport>,
     secrets: Arc<dyn SecretProvider>,
-) -> Result<Arc<dyn ChatModelProvider>, ProviderStatusOutcome> {
+) -> Result<Arc<dyn ChatModelProvider>, ProviderOperationFailure> {
     match profile.provider_family {
         ProviderFamily::OpenAiCompatible => Ok(Arc::new(OpenAiCompatibleAdapter::new(profile, transport, secrets)?)),
         ProviderFamily::Anthropic => Ok(Arc::new(AnthropicMessagesAdapter::new(profile, transport, secrets)?)),
         ProviderFamily::Gemini => Ok(Arc::new(GeminiNativeAdapter::new(profile, transport, secrets)?)),
         ProviderFamily::Bedrock => Ok(Arc::new(BedrockConverseAdapter::new(profile, transport, secrets)?)),
-        ProviderFamily::ProviderSpi => Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid)),
+        ProviderFamily::ProviderSpi => Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid)),
     }
 }
 
@@ -395,7 +397,7 @@ pub(crate) fn build_chat_transport_request(
     context: &InvocationContext,
     request: &CanonicalModelRequest,
     credential: Option<crate::secret::SecretMaterial>,
-) -> Result<TransportRequest, ProviderStatusOutcome> {
+) -> Result<TransportRequest, ProviderOperationFailure> {
     context.ensure_active()?;
     profile.capabilities.ensure_request_supported(request)?;
     let (path, body) = match profile.provider_family {
@@ -410,7 +412,7 @@ pub(crate) fn build_chat_transport_request(
             bedrock_request(request),
         ),
         ProviderFamily::ProviderSpi => {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ));
         }
@@ -431,7 +433,7 @@ pub(crate) fn parse_chat_transport_response(
     profile: &ProviderProfile,
     response: TransportResponse,
     max_response_bytes: usize,
-) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
     ensure_response_bound(&response, max_response_bytes)?;
     if !(200..300).contains(&response.status) {
         return Err(map_provider_status(response.status));
@@ -444,7 +446,7 @@ pub(crate) fn parse_chat_transport_response(
         ProviderFamily::Anthropic => parse_anthropic_response(profile, response.body).map_err(Into::into),
         ProviderFamily::Gemini => parse_gemini_response(profile, response.body).map_err(Into::into),
         ProviderFamily::Bedrock => parse_bedrock_response(profile, response.body).map_err(Into::into),
-        ProviderFamily::ProviderSpi => Err(ProviderStatusOutcome::rejected(
+        ProviderFamily::ProviderSpi => Err(ProviderOperationFailure::rejected(
             ProviderRejection::CapabilityUnsupported,
         )),
     }
