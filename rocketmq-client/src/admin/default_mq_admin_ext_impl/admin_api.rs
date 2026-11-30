@@ -958,35 +958,8 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         topic: CheetahString,
         msg_id: CheetahString,
     ) -> crate::ClientResult<ConsumeMessageDirectlyResult> {
-        let message =
-            ConsumerAdmin::query_message(self, CheetahString::default(), topic.clone(), msg_id.clone()).await?;
-        // The owning Broker resolves this physical offset and forwards the
-        // request over its existing consumer connection. A client's outbound
-        // socket is not an RPC listener; retrying another Broker could consume
-        // a different message at the same offset.
-        let broker_addr = CheetahString::from(message.store_host().to_string());
-        let consumer_connection = self
-            .examine_consumer_connection_info(consumer_group.clone(), Some(broker_addr.clone()))
-            .await?;
-        let (resolved_client_id, _) =
-            select_consumer_direct_connection(&consumer_group, &consumer_connection, Some(&client_id))?;
-        let request_header = ConsumeMessageDirectlyResultRequestHeader {
-            consumer_group,
-            client_id: Some(resolved_client_id),
-            msg_id: Some(msg_id),
-            broker_name: (!message.broker_name().is_empty()).then(|| message.broker_name.clone()),
-            topic: Some(topic),
-            topic_sys_flag: None,
-            group_sys_flag: None,
-            topic_request_header: None,
-        };
-
-        self.client_instance
-            .as_ref()
-            .ok_or(crate::ClientError::not_started())?
-            .get_mq_client_api_impl()?
-            .consume_message_directly(&broker_addr, request_header, &message, self.remoting_timeout_millis()?)
-            .await
+        self.client_instance.as_ref().ok_or(crate::ClientError::not_started())?;
+        crate::admin::MQAdminMutationExt::consume_directly(self, consumer_group, client_id, topic, msg_id).await
     }
 
     async fn consume_message_directly_ext(

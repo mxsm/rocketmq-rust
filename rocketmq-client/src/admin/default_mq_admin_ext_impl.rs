@@ -164,8 +164,6 @@ use rocketmq_protocol::protocol::body::topic_info_wrapper::TopicConfigSerializeW
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::body::user_info::UserInfo;
 #[cfg(feature = "admin-full")]
-use rocketmq_protocol::protocol::header::consume_message_directly_result_request_header::ConsumeMessageDirectlyResultRequestHeader;
-#[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::header::delete_topic_request_header::DeleteTopicRequestHeader;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::header::elect_master_response_header::ElectMasterResponseHeader;

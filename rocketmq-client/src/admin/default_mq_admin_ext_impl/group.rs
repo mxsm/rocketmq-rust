@@ -254,35 +254,6 @@ impl DefaultMQAdminExtImpl {
     }
 }
 
-pub(super) fn select_consumer_direct_connection(
-    consumer_group: &CheetahString,
-    consumer_connection: &ConsumerConnection,
-    requested_client_id: Option<&CheetahString>,
-) -> crate::ClientResult<(CheetahString, CheetahString)> {
-    let requested = requested_client_id.filter(|client_id| !client_id.is_empty());
-    let connection = consumer_connection
-        .get_connection_set()
-        .iter()
-        .find(|connection| {
-            requested
-                .map(|client_id| connection.get_client_id() == *client_id)
-                .unwrap_or_else(|| !connection.get_client_id().is_empty())
-        })
-        .ok_or_else(|| {
-            let message = requested
-                .map(|client_id| {
-                    format!(
-                        "Client `{}` was not found in consumer group `{}`",
-                        client_id, consumer_group
-                    )
-                })
-                .unwrap_or_else(|| format!("NO CONSUMER for consumer group `{}`", consumer_group));
-            crate::ClientError::illegal_argument(message)
-        })?;
-
-    Ok((connection.get_client_id(), connection.get_client_addr()))
-}
-
 #[allow(deprecated)]
 pub(super) fn build_message_track(consumer_group: &str) -> MessageTrack {
     MessageTrack {
