@@ -185,17 +185,17 @@ pub(crate) enum DiagnosticQualificationSource {
 }
 
 impl DiagnosticQualificationFailure {
-    pub(crate) fn into_boundary<T>(self) -> Result<crate::EvalOutcome<T>, crate::EvalError> {
+    pub(crate) fn into_boundary<T>(self) -> Result<crate::EvalCompletion<T>, crate::EvalError> {
         match self {
             Self::InvalidManifest(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::InvalidQualificationManifest,
                 ))
             }
             Self::InvalidFixture(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::InvalidEvidenceFixture,
                 ))
             }
@@ -205,14 +205,14 @@ impl DiagnosticQualificationFailure {
                         DiagnosticQualificationSource::FixtureContract(source),
                     ))
                 } else {
-                    Ok(crate::EvalOutcome::Rejected(
+                    Ok(crate::EvalCompletion::Rejected(
                         crate::EvalRejection::InvalidEvidenceFixture,
                     ))
                 }
             }
             Self::Assertion(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::QualificationAssertion,
                 ))
             }
@@ -222,7 +222,7 @@ impl DiagnosticQualificationFailure {
                         DiagnosticQualificationSource::AssertionContract(source),
                     ))
                 } else {
-                    Ok(crate::EvalOutcome::Rejected(
+                    Ok(crate::EvalCompletion::Rejected(
                         crate::EvalRejection::QualificationAssertion,
                     ))
                 }
@@ -296,7 +296,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            crate::EvalOutcome::Rejected(crate::EvalRejection::InvalidEvidenceFixture)
+            crate::EvalCompletion::Rejected(crate::EvalRejection::InvalidEvidenceFixture)
         );
     }
 

@@ -15,15 +15,15 @@
 use std::path::PathBuf;
 
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
-use rocketmq_sre_eval::EvalOutcome;
+use rocketmq_sre_eval::EvalCompletion;
 use rocketmq_sre_eval::assertions::assert_phase2_quality;
 use rocketmq_sre_eval::phase2::run_phase2_dataset;
 use rocketmq_sre_eval::replay::load_dataset;
 
-fn completed<T>(outcome: EvalOutcome<T>) -> T {
+fn completed<T>(outcome: EvalCompletion<T>) -> T {
     match outcome {
-        EvalOutcome::Completed(value) => value,
-        EvalOutcome::Rejected(rejection) => panic!("evaluation rejected: {}", rejection.code()),
+        EvalCompletion::Completed(value) => value,
+        EvalCompletion::Rejected(rejection) => panic!("evaluation rejected: {}", rejection.code()),
     }
 }
 

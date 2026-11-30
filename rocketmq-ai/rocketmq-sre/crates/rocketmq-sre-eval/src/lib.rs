@@ -257,12 +257,12 @@ impl EvalRejection {
 /// Evaluation completion that separates expected rejections from operational
 /// [`EvalError`] failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EvalOutcome<T> {
+pub enum EvalCompletion<T> {
     Completed(T),
     Rejected(EvalRejection),
 }
 
-impl<T> EvalOutcome<T> {
+impl<T> EvalCompletion<T> {
     /// Returns the completed value, if the evaluation was accepted.
     #[must_use]
     pub fn completed(self) -> Option<T> {

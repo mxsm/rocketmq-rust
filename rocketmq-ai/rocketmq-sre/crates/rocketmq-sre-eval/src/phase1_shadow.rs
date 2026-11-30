@@ -53,9 +53,9 @@ pub fn load_diagnostic_fixture(
     path: &Path,
     tenant_id: TenantId,
     cluster_id: ClusterId,
-) -> Result<crate::EvalOutcome<DiagnosticReplayFixture>, crate::EvalError> {
+) -> Result<crate::EvalCompletion<DiagnosticReplayFixture>, crate::EvalError> {
     match fixture::load_diagnostic_fixture(path, tenant_id, cluster_id) {
-        Ok(fixture) => Ok(crate::EvalOutcome::Completed(fixture)),
+        Ok(fixture) => Ok(crate::EvalCompletion::Completed(fixture)),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -65,9 +65,9 @@ pub fn load_diagnostic_fixture(
 /// # Errors
 ///
 /// Returns an opaque evaluation failure when loading or validation fails.
-pub fn load_shadow_manifest(path: &Path) -> Result<crate::EvalOutcome<ShadowManifest>, crate::EvalError> {
+pub fn load_shadow_manifest(path: &Path) -> Result<crate::EvalCompletion<ShadowManifest>, crate::EvalError> {
     match manifest::load_shadow_manifest(path) {
-        Ok(manifest) => Ok(crate::EvalOutcome::Completed(manifest)),
+        Ok(manifest) => Ok(crate::EvalCompletion::Completed(manifest)),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -80,9 +80,9 @@ pub fn load_shadow_manifest(path: &Path) -> Result<crate::EvalOutcome<ShadowMani
 pub fn validate_citations(
     authorized: &BTreeSet<EvidenceId>,
     citations: &[EvidenceId],
-) -> Result<crate::EvalOutcome<()>, crate::EvalError> {
+) -> Result<crate::EvalCompletion<()>, crate::EvalError> {
     match security::validate_citations(authorized, citations) {
-        Ok(()) => Ok(crate::EvalOutcome::Completed(())),
+        Ok(()) => Ok(crate::EvalCompletion::Completed(())),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -96,9 +96,9 @@ pub fn validate_model_response(
     response: &CanonicalModelResponse,
     authorized: &BTreeSet<EvidenceId>,
     policy: &ShadowPolicy,
-) -> Result<crate::EvalOutcome<ShadowModelSynthesis>, crate::EvalError> {
+) -> Result<crate::EvalCompletion<ShadowModelSynthesis>, crate::EvalError> {
     match security::validate_model_response(response, authorized, policy) {
-        Ok(synthesis) => Ok(crate::EvalOutcome::Completed(synthesis)),
+        Ok(synthesis) => Ok(crate::EvalCompletion::Completed(synthesis)),
         Err(failure) => failure.into_boundary(),
     }
 }

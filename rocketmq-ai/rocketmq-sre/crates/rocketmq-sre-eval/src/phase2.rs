@@ -36,12 +36,12 @@ pub struct Phase2ReplayReport {
 /// Replays every declared fixture twice and aggregates deterministic quality.
 ///
 /// Returns an opaque error when replay infrastructure fails. Deterministic
-/// replay rejections are returned as a closed [`crate::EvalOutcome`].
+/// replay rejections are returned as a closed [`crate::EvalCompletion`].
 pub fn run_phase2_dataset(
     dataset: &LoadedReplayDataset,
-) -> Result<crate::EvalOutcome<Phase2ReplayReport>, crate::EvalError> {
+) -> Result<crate::EvalCompletion<Phase2ReplayReport>, crate::EvalError> {
     match run_phase2_dataset_inner(dataset) {
-        Ok(report) => Ok(crate::EvalOutcome::Completed(report)),
+        Ok(report) => Ok(crate::EvalCompletion::Completed(report)),
         Err(failure) => failure.into_boundary(),
     }
 }
