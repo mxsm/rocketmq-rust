@@ -27,7 +27,7 @@ use rocketmq_admin_core::core::topic::{
 use rocketmq_dashboard_common::{
     TopicCategory, TopicCompleteness, TopicConfigField, TopicConfigTargetView, TopicConfigView, TopicConsumerView,
     TopicConsumersView, TopicFailureCode, TopicFailureStage, TopicIdentity, TopicInventory, TopicInventoryItem,
-    TopicMessageType, TopicMutationGuarantee, TopicMutationKind, TopicPartialOutcome, TopicPermission,
+    TopicMessageType, TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicPermission,
     TopicQueueOffsetView, TopicRouteBrokerView, TopicRouteQueueView, TopicRouteView, TopicStatsView,
     TopicTargetFailure, TopicTargetIdentity, TopicTargetOutcome,
 };
@@ -232,7 +232,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         request: SafeTopicCreateRequest,
-    ) -> Result<TopicPartialOutcome, ProviderFailure> {
+    ) -> Result<TopicMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-topic-create", move |cancellation| async move {
             let preflight = {
@@ -295,7 +295,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         request: SafeTopicDeleteRequest,
-    ) -> Result<TopicPartialOutcome, ProviderFailure> {
+    ) -> Result<TopicMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-topic-delete", move |cancellation| async move {
             let preflight = {
@@ -337,7 +337,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         request: SafeTopicDeleteBrokerRequest,
-    ) -> Result<TopicPartialOutcome, ProviderFailure> {
+    ) -> Result<TopicMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-topic-delete-broker", move |cancellation| async move {
             let preflight = {
@@ -417,7 +417,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         request: SafeTopicOffsetRequest,
-    ) -> Result<TopicPartialOutcome, ProviderFailure> {
+    ) -> Result<TopicMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-topic-reset-offset", move |cancellation| async move {
             let timestamp = request.timestamp.ok_or_else(invalid_request)?;
@@ -460,7 +460,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         request: SafeTopicOffsetRequest,
-    ) -> Result<TopicPartialOutcome, ProviderFailure> {
+    ) -> Result<TopicMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-topic-skip-accumulated", move |cancellation| async move {
             if request.timestamp.is_some() {

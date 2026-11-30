@@ -27,7 +27,7 @@ use std::fmt;
 use gpui::{AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
 use gpui_component::{input::InputState, radio::Radio};
 use rocketmq_dashboard_common::{
-    TopicConfigFieldsPatch, TopicFailureCode, TopicFailureStage, TopicIdentity, TopicMessageType, TopicPartialOutcome,
+    TopicConfigFieldsPatch, TopicFailureCode, TopicFailureStage, TopicIdentity, TopicMessageType, TopicMutationReport,
     TopicPermission, TopicTargetIdentity,
 };
 
@@ -979,7 +979,7 @@ mod tests {
                     submitted_patch: command.patch,
                     result: TopicFieldsPatchResult {
                         edit: TopicConfigEditOutcome {
-                            outcome: TopicPartialOutcome {
+                            outcome: TopicMutationReport {
                                 topic: command.topic,
                                 kind: TopicMutationKind::Edit,
                                 guarantee: TopicMutationGuarantee::VersionCas,
@@ -1064,7 +1064,7 @@ mod tests {
     #[test]
     fn partial_and_applied_reload_failed_results_cannot_replay_the_same_command() {
         let topic = TopicIdentity::parse("orders").expect("topic");
-        let outcome = TopicPartialOutcome {
+        let outcome = TopicMutationReport {
             topic: topic.clone(),
             kind: rocketmq_dashboard_common::TopicMutationKind::DeleteTopic,
             guarantee: rocketmq_dashboard_common::TopicMutationGuarantee::PreflightBestEffort,
@@ -1119,7 +1119,7 @@ mod tests {
                 },
             ),
         ] {
-            let outcome = TopicPartialOutcome {
+            let outcome = TopicMutationReport {
                 topic: TopicIdentity::parse("orders").expect("topic"),
                 kind,
                 guarantee: rocketmq_dashboard_common::TopicMutationGuarantee::PreflightBestEffort,

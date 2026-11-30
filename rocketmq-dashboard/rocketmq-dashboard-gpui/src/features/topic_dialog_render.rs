@@ -333,7 +333,7 @@ impl Render for TopicDialogForm {
     }
 }
 
-pub(super) fn format_outcome(prefix: &str, outcome: &TopicPartialOutcome) -> String {
+pub(super) fn format_outcome(prefix: &str, outcome: &TopicMutationReport) -> String {
     let targets = outcome
         .targets
         .iter()

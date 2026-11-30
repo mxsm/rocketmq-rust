@@ -133,7 +133,7 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
         draw(&root, cx);
     }
     fake.queue_fields(Ok(TopicConfigEditOutcome {
-        outcome: TopicPartialOutcome {
+        outcome: TopicMutationReport {
             topic: topic(),
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,
