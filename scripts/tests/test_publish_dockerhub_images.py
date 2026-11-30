@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import publish_dockerhub_images as release
+import publish_ghcr_images as mirror
 
 
 COMMIT = "a" * 40
@@ -64,8 +65,8 @@ class DockerHubReleaseTests(unittest.TestCase):
         (self.root / "docker/release-images.json").write_text(json.dumps(self.policy))
 
     def write_bundles(self, predicate, *, digest=DIGEST, repository=REPOSITORY,
-                      commit=COMMIT, name="namesrv"):
-        prefix = self.root / "sign"
+                      commit=COMMIT, name="namesrv", prefix=None):
+        prefix = prefix or self.root / "sign"
         signature = {"_type": "https://in-toto.io/Statement/v1",
                      "predicateType": "https://sigstore.dev/cosign/sign/v1", "predicate": {},
                      "subject": [{"digest": {"sha256": digest.removeprefix("sha256:")},
@@ -130,6 +131,39 @@ class DockerHubReleaseTests(unittest.TestCase):
         qualify.assert_called_once_with(f"{REPOSITORY}@{DIGEST}", self.root / "out/namesrv", remote=True)
         promote.assert_called_once_with(REPOSITORY, DIGEST, "1.0.0", COMMIT, "namesrv")
         self.assertEqual(result["images"][0]["digest"], DIGEST)
+
+    def test_mirror_reuses_the_newly_signed_scan_when_publishing_into_the_same_directory(self):
+        self.policy["groups"]["core"] = self.policy["groups"]["core"][:1]
+        self.write_policy()
+        output = self.root / "out"
+        mirrored = self.root / "mirrored"
+        versions = iter((1, 2, 3))  # Local build, registry digest, then a rescan of the same digest.
+
+        def qualify(reference, prefix, *, remote):
+            version = next(versions)
+            sbom = prefix.with_suffix(".cdx.json")
+            sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "components": [], "version": version}))
+            prefix.with_suffix(".trivy.json").write_text(json.dumps({
+                "SchemaVersion": 2, "ArtifactType": "container_image", "ArtifactName": reference,
+                "Results": [{"Target": f"scan-{version}"}]}))
+            return sbom
+
+        def sign(reference, sbom, commit, name, prefix):
+            self.write_bundles(json.loads(sbom.read_text()), commit=commit, name=name, prefix=prefix)
+
+        with patch.object(release, "ROOT", self.root), patch.object(release, "run", return_value=COMMIT), \
+             patch.object(release, "existing_release", side_effect=[None, state()]), patch.object(release, "build"), \
+             patch.object(release, "inspect", return_value=state()), patch.object(release, "promote"), \
+             patch.object(release, "qualify", side_effect=qualify), patch.object(release, "sign", side_effect=sign):
+            for version in (2, 3):
+                with self.subTest(version=version):
+                    release.execute("core", "1.0.0", COMMIT, "example", True, output)
+                    evidence = mirror.publication_evidence(output, "1.0.0", COMMIT, "namesrv", REPOSITORY, DIGEST)
+                    mirror.verify_source(REPOSITORY, DIGEST, COMMIT, "namesrv", mirrored, evidence=evidence)
+                    mirror.reuse_scan(f"{REPOSITORY}@{DIGEST}", evidence.scans, mirrored)
+                    self.assertEqual(version, json.loads(mirrored.with_suffix(".cdx.json").read_text())["version"])
+                    findings = json.loads(mirrored.with_suffix(".trivy.json").read_text())
+                    self.assertEqual([{"Target": f"scan-{version}"}], findings["Results"])
 
     def test_only_explicit_manifest_absence_is_missing(self):
         reference = f"{REPOSITORY}:1.0.0"

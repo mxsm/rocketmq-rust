@@ -346,6 +346,10 @@ def execute(group: str, version: str, commit: str, namespace: str, publish: bool
         if state:
             reference = f"{repository}@{state['digest']}"
             sbom = qualify(reference, prefix, remote=True)
+            # GHCR prefers the registry-prefixed pair left by a first push. This rescan supersedes it.
+            registry_prefix = output / f"{name}-registry"
+            for suffix in (".cdx.json", ".trivy.json"):
+                registry_prefix.with_suffix(suffix).unlink(missing_ok=True)
         else:
             build(image, local, version, commit, policy["platform"])
             sbom = qualify(local, prefix, remote=False)
