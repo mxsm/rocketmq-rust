@@ -27,7 +27,7 @@ case-sensitive ASCII lease keys. PostgreSQL and MySQL lock the ownership and doc
 
 History keeps the captured environment identity, bounds retained series and observations globally, and
 requires a fenced collection lease checked in the commit transaction. Lease acquisition and expiry use the
-database clock in SQL mode. `HistoryAppendOutcome` distinguishes an actually retained submitted sample from
+database clock in SQL mode. `HistorySampleRetentionStatus` distinguishes an actually retained submitted sample from
 an empty, invalid or fully evicted sample. A real write can succeed without retaining a submitted observation.
 `HistoryAppendReport` records that distinction explicitly, and `HistoryReadReport` distinguishes missing,
 existing and actually migrated file data. Legacy observations with no environment use a separate unassigned

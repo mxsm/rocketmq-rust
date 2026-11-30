@@ -21,7 +21,7 @@ use super::{
 use rocketmq_dashboard_common::{
     EnvironmentHistoryPoint, EnvironmentId, HistoryMetricKind, HistoryPoint, HistoryRetention, filter_history_range,
 };
-pub use rocketmq_dashboard_storage::HistoryAppendOutcome;
+pub use rocketmq_dashboard_storage::HistorySampleRetentionStatus;
 #[cfg(test)]
 use rocketmq_dashboard_storage::{HISTORY_SCHEMA_VERSION, HistoryDocument};
 use rocketmq_dashboard_storage::{HistoryReadOrigin, HistoryWriteOutcome, StorageEngine, StorageIoOperation};
@@ -263,7 +263,7 @@ impl HistoryStore {
         &self,
         sample: Vec<HistoryPoint>,
         retention: HistoryRetention,
-    ) -> Result<HistoryAppendOutcome, ConfigStoreFailure> {
+    ) -> Result<HistorySampleRetentionStatus, ConfigStoreFailure> {
         self.append_observations(None, sample, retention).await
     }
 
@@ -273,7 +273,7 @@ impl HistoryStore {
         environment_id: EnvironmentId,
         sample: Vec<HistoryPoint>,
         retention: HistoryRetention,
-    ) -> Result<HistoryAppendOutcome, ConfigStoreFailure> {
+    ) -> Result<HistorySampleRetentionStatus, ConfigStoreFailure> {
         self.append_observations(Some(environment_id), sample, retention).await
     }
 
@@ -283,10 +283,10 @@ impl HistoryStore {
         environment: Option<EnvironmentId>,
         sample: Vec<HistoryPoint>,
         retention: HistoryRetention,
-    ) -> Result<HistoryAppendOutcome, ConfigStoreFailure> {
+    ) -> Result<HistorySampleRetentionStatus, ConfigStoreFailure> {
         let sample = valid_sample(sample);
         if sample.is_empty() {
-            return Ok(HistoryAppendOutcome::NotRetained);
+            return Ok(HistorySampleRetentionStatus::NotRetained);
         }
         let lease = self
             .collection_lease(environment, std::time::Duration::from_secs(120))
@@ -300,10 +300,10 @@ impl HistoryStore {
         lease: HistoryCollectionLease,
         sample: Vec<HistoryPoint>,
         retention: HistoryRetention,
-    ) -> Result<HistoryAppendOutcome, ConfigStoreFailure> {
+    ) -> Result<HistorySampleRetentionStatus, ConfigStoreFailure> {
         let sample = valid_sample(sample);
         if sample.is_empty() {
-            return Ok(HistoryAppendOutcome::NotRetained);
+            return Ok(HistorySampleRetentionStatus::NotRetained);
         }
         let _guard = self.gate.lock().await;
         let store = self.owner.native_storage().await?;

@@ -25,7 +25,7 @@ use crate::state::UiError;
 use super::{
     config_store::ConfigStoreFailure,
     history_health::{CollectionAttempt, CollectionSide},
-    history_store::{HistoryAppendOutcome, HistoryCollectionLease, HistoryStore},
+    history_store::{HistoryCollectionLease, HistorySampleRetentionStatus, HistoryStore},
 };
 
 /// Boxed sampling operation implemented by the Dashboard service boundary.
@@ -310,8 +310,8 @@ async fn persist_captured(
                 epoch_ms(),
                 failed_resources,
                 match result {
-                    Ok(HistoryAppendOutcome::Retained) => CollectionAttempt::Persisted,
-                    Ok(HistoryAppendOutcome::NotRetained) => CollectionAttempt::NotRetained,
+                    Ok(HistorySampleRetentionStatus::Retained) => CollectionAttempt::Persisted,
+                    Ok(HistorySampleRetentionStatus::NotRetained) => CollectionAttempt::NotRetained,
                     Err(_) => CollectionAttempt::PersistenceFailed,
                 },
             );

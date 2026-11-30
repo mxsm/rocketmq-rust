@@ -27,7 +27,7 @@ const MAX_SERIES_IDENTITY_BYTES: usize = 1_024;
 
 /// Whether at least one submitted observation remains after retention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HistoryAppendOutcome {
+pub enum HistorySampleRetentionStatus {
     Retained,
     NotRetained,
 }
@@ -41,7 +41,7 @@ pub enum HistoryWriteOutcome {
 /// A retained observation and a successful physical write are separate facts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryAppendReport {
-    pub outcome: HistoryAppendOutcome,
+    pub outcome: HistorySampleRetentionStatus,
     pub write: HistoryWriteOutcome,
 }
 
@@ -94,10 +94,10 @@ impl HistoryDocument {
         &mut self,
         sample: Vec<EnvironmentHistoryPoint>,
         retention: HistoryRetention,
-    ) -> HistoryAppendOutcome {
+    ) -> HistorySampleRetentionStatus {
         let sample: Vec<_> = sample.into_iter().filter(valid_point).collect();
         if sample.is_empty() {
-            return HistoryAppendOutcome::NotRetained;
+            return HistorySampleRetentionStatus::NotRetained;
         }
         let retention = HistoryRetention {
             max_points_per_series: retention.max_points_per_series.min(crate::HISTORY_MAX_POINTS_CAP),
@@ -115,9 +115,9 @@ impl HistoryDocument {
             .iter()
             .any(|retained| submitted.contains(&observation_identity(retained)))
         {
-            HistoryAppendOutcome::Retained
+            HistorySampleRetentionStatus::Retained
         } else {
-            HistoryAppendOutcome::NotRetained
+            HistorySampleRetentionStatus::NotRetained
         }
     }
 }
