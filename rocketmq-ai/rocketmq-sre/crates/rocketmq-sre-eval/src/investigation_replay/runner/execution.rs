@@ -15,14 +15,14 @@
 use super::super::validation::exact_pack;
 use super::*;
 
-struct KnownOutcome {
+struct ReplayStepCompletion {
     outcome: InvestigationStepOutcome,
     failure: Option<InvestigationStepFailure>,
     ids: Vec<EvidenceId>,
     cost: InvestigationBudgetCost,
 }
 
-impl KnownOutcome {
+impl ReplayStepCompletion {
     fn succeeded(ids: Vec<EvidenceId>, cost: InvestigationBudgetCost) -> Self {
         Self {
             outcome: InvestigationStepOutcome::Succeeded,
@@ -92,7 +92,7 @@ impl State {
                 if new_id {
                     self.evidence.push(*snapshot);
                 }
-                KnownOutcome::succeeded(
+                ReplayStepCompletion::succeeded(
                     vec![id],
                     InvestigationBudgetCost {
                         read_queries: 1,
@@ -102,7 +102,7 @@ impl State {
                     },
                 )
             }
-            ReplayReadOutcome::RetryableUnavailable {} => KnownOutcome::failed(
+            ReplayReadOutcome::RetryableUnavailable {} => ReplayStepCompletion::failed(
                 InvestigationStepFailure::SourceUnavailable,
                 InvestigationBudgetCost {
                     read_queries: 1,
@@ -110,7 +110,7 @@ impl State {
                     ..Default::default()
                 },
             ),
-            ReplayReadOutcome::Rejected {} => KnownOutcome::failed(
+            ReplayReadOutcome::Rejected {} => ReplayStepCompletion::failed(
                 InvestigationStepFailure::SourceRejected,
                 InvestigationBudgetCost {
                     read_queries: 1,
@@ -160,7 +160,7 @@ impl State {
                 self.settle_known(
                     case,
                     &admission,
-                    KnownOutcome::failed(
+                    ReplayStepCompletion::failed(
                         InvestigationStepFailure::EvidenceInsufficient,
                         InvestigationBudgetCost::default(),
                     ),
@@ -205,7 +205,7 @@ impl State {
                 self.settle_known(
                     case,
                     &admission,
-                    KnownOutcome::failed(
+                    ReplayStepCompletion::failed(
                         InvestigationStepFailure::EvidenceInsufficient,
                         InvestigationBudgetCost::default(),
                     ),
@@ -217,7 +217,7 @@ impl State {
         self.settle_known(
             case,
             &admission,
-            KnownOutcome::succeeded(
+            ReplayStepCompletion::succeeded(
                 evidence_ids.clone(),
                 InvestigationBudgetCost {
                     output_bytes: bytes,
@@ -246,7 +246,7 @@ impl State {
             ReplayModel::NoEligibleProvider => self.settle_known(
                 case,
                 &admission,
-                KnownOutcome::failed(
+                ReplayStepCompletion::failed(
                     InvestigationStepFailure::ModelUnavailable,
                     InvestigationBudgetCost::default(),
                 ),
@@ -256,7 +256,7 @@ impl State {
                 self.settle_known(
                     case,
                     &admission,
-                    KnownOutcome::failed(
+                    ReplayStepCompletion::failed(
                         InvestigationStepFailure::ModelUnavailable,
                         InvestigationBudgetCost {
                             model_calls: 1,
@@ -276,7 +276,7 @@ impl State {
         &mut self,
         case: &InvestigationReplayCase,
         admission: &InvestigationStepAdmission,
-        report: KnownOutcome,
+        report: ReplayStepCompletion,
     ) -> Result<(), InvestigationReplayRejection> {
         let result = InvestigationStepResult {
             schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
