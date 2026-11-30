@@ -73,12 +73,12 @@ impl ClientMetadata {
             }
         }
 
-        {
-            let mq_end_points = ClientMetadata::topic_route_data2endpoints_for_static_topic(topic, &topic_route_data);
-            if let Some(mq_end_points) = mq_end_points.filter(|endpoints| !endpoints.is_empty()) {
-                let mut write_guard = self.topic_end_points_table.write();
-                write_guard.insert(topic.clone(), mq_end_points);
-            }
+        let endpoints = Self::topic_route_data2endpoints_for_static_topic(topic, &topic_route_data);
+        let mut table = self.topic_end_points_table.write();
+        if let Some(endpoints) = endpoints.filter(|endpoints| !endpoints.is_empty()) {
+            table.insert(topic.clone(), endpoints);
+        } else {
+            table.remove(topic);
         }
     }
 
@@ -345,6 +345,32 @@ mod tests {
             Some(&CheetahString::from_static_str(
                 mix_all::LOGICAL_QUEUE_MOCK_BROKER_NAME_NOT_EXIST
             ))
+        );
+    }
+
+    #[test]
+    fn route_refresh_drops_static_endpoints_when_a_topic_becomes_ordinary() {
+        let metadata = ClientMetadata::new();
+        let topic = CheetahString::from_static_str("StaticTopic");
+        let route = TopicRouteData {
+            topic_queue_mapping_by_broker: Some(HashMap::from([(
+                "BrokerA".into(),
+                static_mapping_info(Some("scope"), Some("BrokerA"), 1, Some(&[0])),
+            )])),
+            ..Default::default()
+        };
+        let logical_queue = MessageQueue::from_parts(&topic, TopicQueueMappingUtils::get_mock_broker_name("scope"), 0);
+        metadata.fresh_topic_route(&topic, Some(route));
+        assert_eq!(
+            metadata.get_broker_name_from_message_queue(&logical_queue).as_deref(),
+            Some("BrokerA")
+        );
+
+        metadata.fresh_topic_route(&topic, Some(TopicRouteData::default()));
+        let physical_queue = MessageQueue::from_parts(&topic, "BrokerB", 0);
+        assert_eq!(
+            metadata.get_broker_name_from_message_queue(&physical_queue).as_deref(),
+            Some("BrokerB")
         );
     }
 

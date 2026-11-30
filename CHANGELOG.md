@@ -41,6 +41,7 @@ See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/re
 - **fix(admin-core):** Count only readable offsets when `consumeMessage` pulls across queues, preserving the requested count after an empty queue ([#12985](https://github.com/mxsm/rocketmq-rust/issues/12985)).
 - **fix(admin-cli):** Parse local timestamps with milliseconds in message inspection commands and reject invalid print bounds ([#12811](https://github.com/mxsm/rocketmq-rust/issues/12811)).
 - **fix(admin-cli):** Interpret formatted `resetOffsetByTimeOld` timestamps in local time and reject ambiguous or nonexistent local times ([#12822](https://github.com/mxsm/rocketmq-rust/issues/12822)).
+- **fix(client):** Stop resolving queues through retired static-topic mappings after a route refresh ([#13264](https://github.com/mxsm/rocketmq-rust/issues/13264)).
 - **fix(ci):** Bind an ephemeral listener and wait for Proxy lifecycle readiness in the ACL watcher shutdown test to avoid mistaking another listener for the test runtime ([#12404](https://github.com/mxsm/rocketmq-rust/issues/12404)).
 - **fix(ci):** Subscribe before saving peer configuration in the GPUI notification test to avoid missing updates from background polling ([#12293](https://github.com/mxsm/rocketmq-rust/issues/12293)).
 - **fix(ci):** Set the MCP query error-boundary test recursion limit to prevent compilation failures in query and control CI ([#12285](https://github.com/mxsm/rocketmq-rust/issues/12285)).
