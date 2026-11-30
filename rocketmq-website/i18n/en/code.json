@@ -39,10 +39,10 @@
     "message": "Get Started"
   },
   "homepage.announcement.title": {
-    "message": "RocketMQ-Rust 1.1.0 is in development"
+    "message": "RocketMQ-Rust 1.2.0 is in development"
   },
   "homepage.announcement.link": {
-    "message": "Follow release preparation →"
+    "message": "Read the 1.1.0 release notes →"
   },
   "homepage.arch.step.register.title": {
     "message": "Register"

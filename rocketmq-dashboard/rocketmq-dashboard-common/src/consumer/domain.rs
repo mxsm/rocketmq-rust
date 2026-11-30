@@ -800,7 +800,7 @@ impl fmt::Debug for ConsumerTargetOutcome {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct ConsumerPartialOutcome {
+pub struct ConsumerMutationReport {
     pub group: ConsumerIdentity,
     pub kind: ConsumerMutationKind,
     pub guarantee: ConsumerMutationGuarantee,
@@ -808,7 +808,7 @@ pub struct ConsumerPartialOutcome {
     pub reload_failed: bool,
 }
 
-impl ConsumerPartialOutcome {
+impl ConsumerMutationReport {
     #[must_use]
     pub fn counts(&self) -> ConsumerMutationCounts {
         let mut counts = ConsumerMutationCounts::default();
@@ -871,10 +871,10 @@ impl ConsumerPartialOutcome {
     }
 }
 
-impl fmt::Debug for ConsumerPartialOutcome {
+impl fmt::Debug for ConsumerMutationReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ConsumerPartialOutcome")
+            .debug_struct("ConsumerMutationReport")
             .field("kind", &self.kind)
             .field("guarantee", &self.guarantee)
             .field("target_count", &self.target_count())
@@ -1336,7 +1336,7 @@ mod tests {
             failure,
             retryable: !applied,
         };
-        let mut outcome = ConsumerPartialOutcome {
+        let mut outcome = ConsumerMutationReport {
             group: ConsumerIdentity::parse("orders").unwrap(),
             kind: ConsumerMutationKind::Delete,
             guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
@@ -1385,7 +1385,7 @@ mod tests {
     #[test]
     fn unknown_acl_and_partial_mutation_fail_closed() {
         assert!(!ConsumerAclClassification::Unknown.permits_mutation());
-        let outcome = ConsumerPartialOutcome {
+        let outcome = ConsumerMutationReport {
             group: ConsumerIdentity::parse("orders").expect("group"),
             kind: ConsumerMutationKind::Delete,
             guarantee: ConsumerMutationGuarantee::PreflightBestEffort,

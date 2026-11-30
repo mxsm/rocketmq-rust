@@ -26,9 +26,9 @@ use url::Host;
 use url::Url;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::secret::SecretMaterial;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -52,7 +52,7 @@ pub(crate) fn sign_bedrock_request(
     body: &[u8],
     credential: &SecretMaterial,
     now: DateTime<Utc>,
-) -> Result<RequestBuilder, ProviderStatusOutcome> {
+) -> Result<RequestBuilder, ProviderOperationFailure> {
     let material: AwsCredentialMaterial = serde_json::from_str(credential.expose_to_transport()).map_err(|source| {
         ProviderError::from_operational_source(ProviderOperationalFailure::SecretUnavailable, source)
     })?;
@@ -61,7 +61,7 @@ pub(crate) fn sign_bedrock_request(
         .region
         .as_deref()
         .or_else(|| region_from_bedrock_host(url))
-        .ok_or_else(|| ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid))?;
+        .ok_or_else(|| ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid))?;
 
     let date = now.format("%Y%m%d").to_string();
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
@@ -109,7 +109,7 @@ pub(crate) fn sign_bedrock_request(
     Ok(builder)
 }
 
-fn validate_material(material: &AwsCredentialMaterial) -> Result<(), ProviderStatusOutcome> {
+fn validate_material(material: &AwsCredentialMaterial) -> Result<(), ProviderOperationFailure> {
     let required = [&material.access_key_id, &material.secret_access_key];
     if required
         .iter()
@@ -123,7 +123,9 @@ fn validate_material(material: &AwsCredentialMaterial) -> Result<(), ProviderSta
             .as_ref()
             .is_some_and(|value| value.is_empty() || value.chars().any(char::is_control))
     {
-        return Err(ProviderStatusOutcome::rejected(ProviderRejection::AuthenticationFailed));
+        return Err(ProviderOperationFailure::rejected(
+            ProviderRejection::AuthenticationFailed,
+        ));
     }
     Ok(())
 }
@@ -136,13 +138,13 @@ fn region_from_bedrock_host(url: &Url) -> Option<&str> {
         .filter(|region| !region.is_empty())
 }
 
-fn canonical_host(url: &Url) -> Result<String, ProviderStatusOutcome> {
+fn canonical_host(url: &Url) -> Result<String, ProviderOperationFailure> {
     let host = match url.host() {
         Some(Host::Domain(domain)) => domain.to_owned(),
         Some(Host::Ipv4(address)) => address.to_string(),
         Some(Host::Ipv6(address)) => format!("[{address}]"),
         None => {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
     };
     Ok(url.port().map_or(host.clone(), |port| format!("{host}:{port}")))

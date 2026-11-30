@@ -82,7 +82,7 @@ let secrets = ExternalSecretManagerProvider::new(
     "rocketmq-sre/models",
     Duration::from_secs(30),
 );
-# Ok::<(), rocketmq_sre_model_gateway::ProviderStatusOutcome>(())
+# Ok::<(), rocketmq_sre_model_gateway::ProviderOperationFailure>(())
 ```
 
 For the reference

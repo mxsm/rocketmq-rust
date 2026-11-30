@@ -1482,10 +1482,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
-name = "lz4_flex"
-version = "0.14.0"
+name = "lz4rip"
+version = "0.12.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
+checksum = "f5171a47617c570b915a34594a8a5a9d5a22728b9736bf26b17c3856cdf43502"
+dependencies = [
+ "lz4rip-core",
+ "lz4rip-decode",
+ "lz4rip-encode",
+ "twox-hash",
+]
+
+[[package]]
+name = "lz4rip-core"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bdf793dbc6411593ff9ee1213413edcbf6c7e838eb56b3410645c248ed7f15b"
+
+[[package]]
+name = "lz4rip-decode"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37ef7230f21f333e1e2818aa3839b84582ad2a79473d18e5c9b2148e84e937f9"
+dependencies = [
+ "lz4rip-core",
+]
+
+[[package]]
+name = "lz4rip-encode"
+version = "0.10.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71f71e99a1578e7d8a2688b9bc67b039c5a74947eaeca04621b4232b3dd75094"
+dependencies = [
+ "lz4rip-core",
+]
 
 [[package]]
 name = "maplit"
@@ -2284,7 +2314,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rocketmq-auth"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -2317,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-broker"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2357,7 +2387,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-controller"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2400,11 +2430,11 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-error"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "rocketmq-filter"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ahash",
  "cheetah-string",
@@ -2416,7 +2446,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-macros"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -2426,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-model"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "byteorder",
@@ -2438,7 +2468,7 @@ dependencies = [
  "flate2",
  "itoa",
  "local-ip-address",
- "lz4_flex",
+ "lz4rip",
  "md-5",
  "rocketmq-error",
  "serde",
@@ -2452,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-observability"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cheetah-string",
  "chrono",
@@ -2475,7 +2505,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-protocol"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bitvec",
  "bytemuck",
@@ -2485,7 +2515,6 @@ dependencies = [
  "chrono",
  "flate2",
  "itoa",
- "lz4_flex",
  "memchr",
  "rand",
  "rocketmq-error",
@@ -2500,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-runtime"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "config",
@@ -2536,7 +2565,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-security-api"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cheetah-string",
  "rocketmq-error",
@@ -2547,7 +2576,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2586,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store-api"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "hex",
@@ -2600,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store-local"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -2628,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-transport"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -3386,6 +3415,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typeid"

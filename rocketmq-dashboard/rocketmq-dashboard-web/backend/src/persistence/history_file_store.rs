@@ -122,7 +122,7 @@ impl FileDashboardStore {
             replace_history_file(&path, records.into_values().collect(), &replace_failpoint)?;
             #[cfg(not(test))]
             replace_history_file(&path, records.into_values().collect())?;
-            Ok(FileMutationOutcome {
+            Ok(StagedFileMutation {
                 value: (),
                 finalize: Box::new(|| Ok(())),
                 cleanup: Box::new(|| Ok(())),
@@ -201,7 +201,7 @@ impl FileDashboardStore {
             .dispatch_file_mutation(write_guard, "dashboard-file-storage-retain-history", move || {
                 let directory = history_directory(&root, &environment_id);
                 if !directory.exists() {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value: HistoryRetentionResult {
                             deleted: 0,
                             has_more: false,
@@ -247,7 +247,7 @@ impl FileDashboardStore {
                     }
                     moved.push((path, staged));
                 }
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: HistoryRetentionResult { deleted, has_more },
                     finalize: Box::new(|| Ok(())),
                     cleanup: Box::new(move || {

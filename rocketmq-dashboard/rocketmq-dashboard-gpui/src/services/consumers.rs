@@ -23,8 +23,8 @@ use std::{future::Future, sync::Arc};
 use rocketmq_dashboard_common::{
     AuditAction, AuditConsumerField, ConsumerClients, ConsumerConfigPatchCommand, ConsumerConfigPatchOutcome,
     ConsumerConfiguration, ConsumerCreateCommand, ConsumerDeleteCommand, ConsumerDiagnosticPayload,
-    ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerObservation, ConsumerObservationState,
-    ConsumerPartialOutcome, ConsumerProgress, OperationResource, ProducerConnectionQuery, ProducerConnections,
+    ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation,
+    ConsumerObservationState, ConsumerProgress, OperationResource, ProducerConnectionQuery, ProducerConnections,
     ProducerInventory,
 };
 
@@ -51,14 +51,14 @@ pub enum ConsumerCacheInvalidation {
 }
 
 pub enum ConsumerMutationResult {
-    Rejected(ConsumerPartialOutcome),
+    Rejected(ConsumerMutationReport),
     Applied {
-        outcome: ConsumerPartialOutcome,
+        outcome: ConsumerMutationReport,
         inventory: ConsumerInventory,
         invalidations: Vec<ConsumerCacheInvalidation>,
     },
     AppliedReloadFailed {
-        outcome: ConsumerPartialOutcome,
+        outcome: ConsumerMutationReport,
         invalidations: Vec<ConsumerCacheInvalidation>,
         error: UiError,
     },
@@ -124,7 +124,7 @@ pub(crate) trait ConsumerAndProducerAdmin: Send + Sync {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerCreateCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<ConsumerMutationReport, UiError>>;
     fn patch_configuration(
         &self,
         scope: ConsumerRequestScope,
@@ -134,7 +134,7 @@ pub(crate) trait ConsumerAndProducerAdmin: Send + Sync {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerDeleteCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerPartialOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<ConsumerMutationReport, UiError>>;
 }
 
 pub(super) struct RealConsumerBackend {
@@ -251,7 +251,7 @@ impl ConsumerAndProducerAdmin for RealConsumerBackend {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerCreateCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<ConsumerMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .create_consumer_group(scope.revision, command)
@@ -277,7 +277,7 @@ impl ConsumerAndProducerAdmin for RealConsumerBackend {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerDeleteCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<ConsumerMutationReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .delete_consumer_group(scope.revision, command)
@@ -679,8 +679,8 @@ mod tests {
         ConsumerTargetIdentity::parse("cluster-a", "broker-a", "10.0.0.1:10911").expect("target")
     }
 
-    fn outcome(kind: ConsumerMutationKind) -> rocketmq_dashboard_common::ConsumerPartialOutcome {
-        rocketmq_dashboard_common::ConsumerPartialOutcome {
+    fn outcome(kind: ConsumerMutationKind) -> rocketmq_dashboard_common::ConsumerMutationReport {
+        rocketmq_dashboard_common::ConsumerMutationReport {
             group: group(),
             kind,
             guarantee: ConsumerMutationGuarantee::PreflightBestEffort,

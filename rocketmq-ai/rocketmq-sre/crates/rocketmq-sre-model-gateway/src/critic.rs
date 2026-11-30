@@ -14,9 +14,9 @@
 
 use crate::DataClass;
 use crate::ProviderCapability;
+use crate::ProviderOperationFailure;
 use crate::ProviderProfile;
 use crate::ProviderRejection;
-use crate::ProviderStatusOutcome;
 
 const MAX_MODEL_FAMILY_CHARS: usize = 128;
 
@@ -30,10 +30,10 @@ const MAX_MODEL_FAMILY_CHARS: usize = 128;
 ///
 /// Returns [`ProviderRejection::ProfileInvalid`] when the family is empty,
 /// contains control characters, or exceeds the bounded identity length.
-pub fn normalize_model_family(value: &str) -> Result<String, ProviderStatusOutcome> {
+pub fn normalize_model_family(value: &str) -> Result<String, ProviderOperationFailure> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > MAX_MODEL_FAMILY_CHARS || value.chars().any(char::is_control) {
-        return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+        return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
     }
 
     let mut normalized = String::with_capacity(value.len());
@@ -50,7 +50,7 @@ pub fn normalize_model_family(value: &str) -> Result<String, ProviderStatusOutco
         }
     }
     if normalized.is_empty() {
-        return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+        return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
     }
     Ok(normalized)
 }
@@ -69,7 +69,7 @@ pub fn heterogeneous_critic_profiles<'a>(
     primary_model_family: &str,
     profiles: &'a [ProviderProfile],
     data_class: DataClass,
-) -> Result<Vec<&'a ProviderProfile>, ProviderStatusOutcome> {
+) -> Result<Vec<&'a ProviderProfile>, ProviderOperationFailure> {
     let primary = normalize_model_family(primary_model_family)?;
     let mut candidates = Vec::new();
     for profile in profiles {

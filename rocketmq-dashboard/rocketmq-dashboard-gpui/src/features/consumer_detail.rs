@@ -32,7 +32,7 @@ use gpui_component::{
 };
 use rocketmq_dashboard_common::{
     CONSUMER_DIAGNOSTIC_MAX_BYTES, ConsumerCapabilities, ConsumerConfigPatchCommand, ConsumerDiagnosticKind,
-    ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerObservation, ConsumerPartialOutcome,
+    ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation,
     ConsumerTargetIdentity,
 };
 
@@ -69,7 +69,7 @@ pub struct ConsumerDetail {
     edit_draft: Option<ConsumerConfigPatchCommand>,
     mutation_epoch: u64,
     mutation_status: Option<String>,
-    mutation_outcome: Option<ConsumerPartialOutcome>,
+    mutation_outcome: Option<ConsumerMutationReport>,
     mutation_replay_blocked: bool,
     offset_dialog: Option<Entity<TopicDialogForm>>,
     mutation_dialog: Option<Entity<crate::features::consumer_dialogs::ConsumerDialogForm>>,
@@ -542,7 +542,7 @@ impl Render for ConsumerDetail {
     }
 }
 
-fn render_consumer_outcome(outcome: &ConsumerPartialOutcome, cx: &gpui::App) -> impl IntoElement {
+fn render_consumer_outcome(outcome: &ConsumerMutationReport, cx: &gpui::App) -> impl IntoElement {
     let cleanup = outcome.counts().cleanup_steps;
     div()
         .p_2()

@@ -14,6 +14,7 @@
 
 use std::io::Read;
 use std::io::Write;
+use std::sync::LazyLock;
 
 use bytes::Buf;
 use bytes::Bytes;
@@ -22,6 +23,7 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use lz4rip::frame::BlockMode;
 use lz4rip::frame::FrameDecoder;
+use lz4rip::frame::FrameDecoderOptions;
 use lz4rip::frame::FrameEncoder;
 use lz4rip::frame::FrameInfo;
 use rocketmq_error::Result;
@@ -30,9 +32,16 @@ use crate::common::sys_flag::message_sys_flag::MessageSysFlag;
 
 /// Magic number that starts an LZ4 frame, as it appears on the wire.
 const LZ4_FRAME_MAGIC: [u8; 4] = [0x04, 0x22, 0x4D, 0x18];
+const LZ4_MAX_BODY_BYTES_ENV: &str = "ROCKETMQ_LZ4_MAX_BODY_BYTES";
+const DEFAULT_LZ4_MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Copy, Clone)]
 pub enum CompressionType {
+    /// Java-compatible LZ4 frames, with read support for legacy rocketmq-rust blocks.
+    ///
+    /// The default uncompressed body limit is 64 MiB. For larger messages, set
+    /// `ROCKETMQ_LZ4_MAX_BODY_BYTES` to the desired byte limit before starting readers
+    /// and writers. The process reads the setting on first LZ4 use.
     LZ4,
     Zstd,
     Zlib,
@@ -86,19 +95,7 @@ impl CompressionType {
 
     pub fn try_compression(&self, data: &[u8]) -> Result<Bytes> {
         match self {
-            CompressionType::LZ4 => {
-                // Java RocketMQ reads and writes LZ4 frames (lz4-java
-                // `LZ4FrameOutputStream`), which must use independent blocks.
-                let frame_info = FrameInfo::new().block_mode(BlockMode::Independent);
-                let mut encoder = FrameEncoder::with_frame_info(frame_info, Vec::new());
-                encoder
-                    .write_all(data)
-                    .map_err(|error| crate::error::serialization_source("encode", "compression", error))?;
-                let compressed = encoder
-                    .finish()
-                    .map_err(|error| crate::error::serialization_source("encode", "compression", error))?;
-                Ok(Bytes::from(compressed))
-            }
+            CompressionType::LZ4 => compress_lz4(data, lz4_max_body_bytes()?),
             CompressionType::Zstd => {
                 let compressed = zstd::encode_all(data.reader(), 5)
                     .map_err(|error| crate::error::serialization_source("encode", "compression", error))?;
@@ -123,16 +120,7 @@ impl CompressionType {
 
     pub fn try_decompression(&self, data: &[u8]) -> Result<Bytes> {
         match self {
-            CompressionType::LZ4 => {
-                if !data.starts_with(&LZ4_FRAME_MAGIC) {
-                    return decompress_size_prepended_lz4(data).map(Bytes::from);
-                }
-                let mut decompressed = Vec::new();
-                FrameDecoder::new(data)
-                    .read_to_end(&mut decompressed)
-                    .map_err(|error| crate::error::serialization_source("decode", "compression", error))?;
-                Ok(Bytes::from(decompressed))
-            }
+            CompressionType::LZ4 => decompress_lz4(data, lz4_max_body_bytes()?),
             CompressionType::Zstd => {
                 let compressed = zstd::decode_all(data.reader())
                     .map_err(|error| crate::error::serialization_source("decode", "compression", error))?;
@@ -150,13 +138,68 @@ impl CompressionType {
     }
 }
 
-/// Decodes an LZ4 body written by earlier rocketmq-rust versions: the
-/// uncompressed size as a little-endian `u32`, then one raw LZ4 block.
-fn decompress_size_prepended_lz4(data: &[u8]) -> Result<Vec<u8>> {
-    let (size, block) = data
+fn lz4_max_body_bytes() -> Result<usize> {
+    static LIMIT: LazyLock<Option<usize>> = LazyLock::new(|| match std::env::var(LZ4_MAX_BODY_BYTES_ENV) {
+        Ok(value) => value
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0 && n <= isize::MAX as usize),
+        Err(std::env::VarError::NotPresent) => Some(DEFAULT_LZ4_MAX_BODY_BYTES),
+        Err(std::env::VarError::NotUnicode(_)) => None,
+    });
+    (*LIMIT).ok_or_else(|| crate::error::invalid_configuration(LZ4_MAX_BODY_BYTES_ENV))
+}
+
+fn check_lz4_body_size(operation: &'static str, size: usize, limit: usize) -> Result<()> {
+    if size > limit {
+        let error = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("LZ4 body size {size} exceeds the {limit}-byte limit"),
+        );
+        return Err(crate::error::serialization_source(operation, "compression", error));
+    }
+    Ok(())
+}
+
+fn compress_lz4(data: &[u8], limit: usize) -> Result<Bytes> {
+    check_lz4_body_size("encode", data.len(), limit)?;
+    // Java RocketMQ's LZ4FrameInputStream requires independent blocks.
+    let frame_info = FrameInfo::new().block_mode(BlockMode::Independent);
+    let mut encoder = FrameEncoder::with_frame_info(frame_info, Vec::new());
+    encoder
+        .write_all(data)
+        .map_err(|error| crate::error::serialization_source("encode", "compression", error))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|error| crate::error::serialization_source("encode", "compression", error))?;
+    Ok(Bytes::from(compressed))
+}
+
+fn decompress_lz4(data: &[u8], limit: usize) -> Result<Bytes> {
+    let (prefix, block) = data
         .split_first_chunk::<4>()
         .ok_or_else(|| crate::error::serialization_decode_failed("compression", "lz4 body without size"))?;
-    let size = u32::from_le_bytes(*size) as usize;
+    let size = u32::from_le_bytes(*prefix) as usize;
+    if prefix == &LZ4_FRAME_MAGIC {
+        let options = FrameDecoderOptions {
+            max_output: Some(limit),
+            ..Default::default()
+        };
+        let mut decompressed = Vec::new();
+        match FrameDecoder::with_options(data, options).read_to_end(&mut decompressed) {
+            Ok(_) => return Ok(Bytes::from(decompressed)),
+            Err(error) => {
+                // A legacy size can equal the frame magic. Verify that exact block size
+                // without allocation before falling back from a frame error.
+                if size > limit || lz4rip::block::validate_block(block, size).is_err() {
+                    return Err(crate::error::serialization_source("decode", "compression", error));
+                }
+            }
+        }
+    }
+
+    // Earlier rocketmq-rust writers stored a little-endian u32 followed by one raw block.
+    check_lz4_body_size("decode", size, limit)?;
     let decompressed = lz4rip::block::decompress(block, size)
         .map_err(|error| crate::error::serialization_source("decode", "compression", error))?;
     if decompressed.len() != size {
@@ -165,7 +208,7 @@ fn decompress_size_prepended_lz4(data: &[u8]) -> Result<Vec<u8>> {
             "lz4 body shorter than its size",
         ));
     }
-    Ok(decompressed)
+    Ok(Bytes::from(decompressed))
 }
 
 #[cfg(test)]
@@ -287,6 +330,40 @@ mod tests {
             .expect("size-prepended LZ4 body should decompress");
 
         assert_eq!(decompressed, ORDER_JSON.repeat(3));
+    }
+
+    #[test]
+    fn lz4_body_limit_applies_to_writes_and_both_wire_formats() {
+        let body = ORDER_JSON.repeat(3);
+        assert!(compress_lz4(&body, body.len()).is_ok());
+        let error = compress_lz4(&body, body.len() - 1).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
+
+        for compressed in [JAVA_LZ4_BODY, SIZE_PREPENDED_LZ4_BODY] {
+            assert_eq!(decompress_lz4(compressed, body.len()).unwrap(), body);
+            let error = decompress_lz4(compressed, body.len() - 1).unwrap_err();
+            assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
+        }
+    }
+
+    #[test]
+    fn lz4_body_limit_counts_concatenated_frames() {
+        let empty = compress_lz4(b"", 1).unwrap();
+        assert!(decompress_lz4(&empty, 1).unwrap().is_empty());
+
+        let frame = compress_lz4(b"abc", 3).unwrap();
+        let frames = [frame.as_ref(), empty.as_ref(), frame.as_ref()].concat();
+        assert_eq!(decompress_lz4(&frames, 6).unwrap().as_ref(), b"abcabc");
+        let error = decompress_lz4(&frames, 5).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
+    }
+
+    #[test]
+    fn lz4_rejects_truncated_frame_with_large_configured_limit() {
+        let truncated = &JAVA_LZ4_BODY[..JAVA_LZ4_BODY.len() - 1];
+        let limit = u32::from_le_bytes(LZ4_FRAME_MAGIC) as usize;
+        let error = decompress_lz4(truncated, limit).unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
     }
 
     #[test]

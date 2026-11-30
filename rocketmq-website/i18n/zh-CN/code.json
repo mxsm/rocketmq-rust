@@ -39,10 +39,10 @@
     "message": "开始使用"
   },
   "homepage.announcement.title": {
-    "message": "RocketMQ-Rust 1.1.0 正在开发中"
+    "message": "RocketMQ-Rust 1.2.0 正在开发中"
   },
   "homepage.announcement.link": {
-    "message": "查看发布准备进展 →"
+    "message": "阅读 1.1.0 发布说明 →"
   },
   "theme.ErrorPageContent.title": {
     "message": "页面已崩溃。",
@@ -603,10 +603,10 @@
     "description": "The title of the tag list page"
   },
   "docs.development.notice": {
-    "message": "本文档面向 RocketMQ-Rust 1.1.0 开发版。搭建时请使用与源码或实际产物匹配的说明。"
+    "message": "本文档面向 RocketMQ-Rust 1.2.0 开发版。搭建时请使用与源码或实际产物匹配的说明。"
   },
   "docs.development.badge": {
-    "message": "1.1.0 开发版"
+    "message": "1.2.0 开发版"
   },
   "docs.development.dismiss": {
     "message": "关闭开发文档提示"

@@ -19,7 +19,7 @@ use std::{collections::VecDeque, sync::Mutex};
 use rocketmq_dashboard_common::{
     ConsumerClients, ConsumerConfigPatchCommand, ConsumerConfigPatchOutcome, ConsumerConfiguration,
     ConsumerCreateCommand, ConsumerDeleteCommand, ConsumerDiagnosticPayload, ConsumerDiagnosticRequest,
-    ConsumerIdentity, ConsumerInventory, ConsumerObservation, ConsumerPartialOutcome, ConsumerProgress,
+    ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation, ConsumerProgress,
     ProducerConnectionQuery, ProducerConnections, ProducerInventory,
 };
 
@@ -52,9 +52,9 @@ struct Queues {
     diagnostic: VecDeque<Result<ConsumerDiagnosticPayload, UiError>>,
     producer_inventory: VecDeque<Result<ProducerInventory, UiError>>,
     producer_connections: VecDeque<Result<ConsumerObservation<ProducerConnections>, UiError>>,
-    create: VecDeque<Result<ConsumerPartialOutcome, UiError>>,
+    create: VecDeque<Result<ConsumerMutationReport, UiError>>,
     patch: VecDeque<Result<ConsumerConfigPatchOutcome, UiError>>,
-    delete: VecDeque<Result<ConsumerPartialOutcome, UiError>>,
+    delete: VecDeque<Result<ConsumerMutationReport, UiError>>,
 }
 
 #[derive(Default)]
@@ -139,9 +139,9 @@ impl FakeConsumerBackend {
         producer_connections,
         ConsumerObservation<ProducerConnections>
     );
-    queue_method!(queue_create, create, ConsumerPartialOutcome);
+    queue_method!(queue_create, create, ConsumerMutationReport);
     queue_method!(queue_patch, patch, ConsumerConfigPatchOutcome);
-    queue_method!(queue_delete, delete, ConsumerPartialOutcome);
+    queue_method!(queue_delete, delete, ConsumerMutationReport);
 
     pub fn calls(&self) -> ConsumerCalls {
         self.calls.lock().expect("Consumer fake calls").clone()
@@ -279,7 +279,7 @@ impl ConsumerAndProducerAdmin for FakeConsumerBackend {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerCreateCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<ConsumerMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Consumer fake calls")
@@ -332,7 +332,7 @@ impl ConsumerAndProducerAdmin for FakeConsumerBackend {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerDeleteCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<ConsumerMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Consumer fake calls")

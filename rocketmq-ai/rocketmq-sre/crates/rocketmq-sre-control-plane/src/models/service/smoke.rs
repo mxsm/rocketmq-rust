@@ -28,8 +28,8 @@ use rocketmq_sre_model_gateway::ModelMessage;
 use rocketmq_sre_model_gateway::ModelRole;
 use rocketmq_sre_model_gateway::ModelTool;
 use rocketmq_sre_model_gateway::ProviderError;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderOperationalFailure;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::ResponseFormat;
 use rocketmq_sre_model_gateway::ToolChoice;
 use serde_json::Value;
@@ -158,7 +158,7 @@ impl ModelGatewayService {
             .transport
             .clone()
             .ok_or_else(|| {
-                ProviderStatusOutcome::from(provider_error(
+                ProviderOperationFailure::from(provider_error(
                     ProviderOperationalFailure::ServiceUnavailable,
                     "model transport is disabled",
                 ))
@@ -166,10 +166,10 @@ impl ModelGatewayService {
             .and_then(|transport| AsyncBuiltinProviderClient::new(profile.profile.clone(), transport));
         let credential = match self.resolve_credential(&profile.profile).await {
             Ok(credential) => Some(credential),
-            Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+            Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                 return Err(control_plane_provider_rejection(rejection));
             }
-            Err(ProviderStatusOutcome::Operational(error)) => {
+            Err(ProviderOperationFailure::Operational(error)) => {
                 push_provider_failure(&mut failure_codes, "credential", &error);
                 None
             }
@@ -195,10 +195,10 @@ impl ModelGatewayService {
                             failure_codes.push("connectivity.empty_response".to_owned());
                         }
                     }
-                    Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                    Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                         return Err(control_plane_provider_rejection(rejection));
                     }
-                    Err(ProviderStatusOutcome::Operational(error)) => {
+                    Err(ProviderOperationFailure::Operational(error)) => {
                         push_provider_failure(&mut failure_codes, "connectivity", &error);
                     }
                 }
@@ -230,10 +230,10 @@ impl ModelGatewayService {
                             failure_codes.push("evidence_citation.invalid".to_owned());
                         }
                     }
-                    Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                    Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                         return Err(control_plane_provider_rejection(rejection));
                     }
-                    Err(ProviderStatusOutcome::Operational(error)) => {
+                    Err(ProviderOperationFailure::Operational(error)) => {
                         push_provider_failure(&mut failure_codes, "structured_output", &error);
                     }
                 }
@@ -259,18 +259,18 @@ impl ModelGatewayService {
                             failure_codes.push("tool_arguments.invalid".to_owned());
                         }
                     }
-                    Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                    Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                         return Err(control_plane_provider_rejection(rejection));
                     }
-                    Err(ProviderStatusOutcome::Operational(error)) => {
+                    Err(ProviderOperationFailure::Operational(error)) => {
                         push_provider_failure(&mut failure_codes, "tool_arguments", &error);
                     }
                 }
             }
-            (Err(ProviderStatusOutcome::Rejected { rejection, .. }), _) => {
+            (Err(ProviderOperationFailure::Rejected { rejection, .. }), _) => {
                 return Err(control_plane_provider_rejection(rejection));
             }
-            (Err(ProviderStatusOutcome::Operational(error)), _) => {
+            (Err(ProviderOperationFailure::Operational(error)), _) => {
                 push_provider_failure(&mut failure_codes, "profile", &error);
             }
             (Ok(_), None) => {}
@@ -312,7 +312,7 @@ impl ModelGatewayService {
         correlation_id: CorrelationId,
         request: CanonicalModelRequest,
         credential: Option<rocketmq_sre_model_gateway::SecretMaterial>,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         let mut context = InvocationContext::new(correlation_id);
         context.max_response_bytes = 64 * 1024;
         context.deadline_unix_ms = Some(
@@ -432,7 +432,7 @@ mod tests {
     use crate::models::lifecycle::ModelProfileRollbackRequest;
 
     struct QueueTransport {
-        responses: Mutex<VecDeque<Result<TransportResponse, ProviderStatusOutcome>>>,
+        responses: Mutex<VecDeque<Result<TransportResponse, ProviderOperationFailure>>>,
     }
 
     impl QueueTransport {

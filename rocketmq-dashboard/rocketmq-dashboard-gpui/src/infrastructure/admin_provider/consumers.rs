@@ -35,7 +35,7 @@ use rocketmq_dashboard_common::{
     ConsumerConfigPatchOutcome, ConsumerConfigSnapshot, ConsumerConfiguration, ConsumerCreateCommand,
     ConsumerDeleteCommand, ConsumerDiagnosticPayload, ConsumerDiagnosticRequest, ConsumerFailureCode,
     ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory, ConsumerMutationGuarantee,
-    ConsumerMutationKind, ConsumerObservation, ConsumerObservationState, ConsumerPartialOutcome, ConsumerProgress,
+    ConsumerMutationKind, ConsumerMutationReport, ConsumerObservation, ConsumerObservationState, ConsumerProgress,
     ConsumerProgressRow, ConsumerSubscription, ConsumerTargetFailure, ConsumerTargetIdentity, ConsumerTargetOutcome,
     ConsumerUnknownReason, ProducerConnectionQuery, ProducerConnections, ProducerGroupObservation, ProducerIdentity,
     ProducerInventory,
@@ -256,7 +256,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         command: ConsumerCreateCommand,
-    ) -> Result<ConsumerPartialOutcome, ProviderFailure> {
+    ) -> Result<ConsumerMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-consumer-create", move |cancellation| async move {
             let snapshot = this.snapshot_for_revision(revision)?;
@@ -269,7 +269,7 @@ impl GpuiAdminProvider {
                 select_admin(cancellation.clone(), session.consumer_config_presence(&exact)).await?
             };
             if let Some(targets) = create_preflight_rejection(&command.targets, &preflight) {
-                return Ok(ConsumerPartialOutcome {
+                return Ok(ConsumerMutationReport {
                     group: command.group,
                     kind: ConsumerMutationKind::Create,
                     guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
@@ -358,7 +358,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         command: ConsumerDeleteCommand,
-    ) -> Result<ConsumerPartialOutcome, ProviderFailure> {
+    ) -> Result<ConsumerMutationReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-consumer-delete", move |cancellation| async move {
             let snapshot = this.snapshot_for_revision(revision)?;
@@ -384,7 +384,7 @@ impl GpuiAdminProvider {
                 &connections,
                 command.group.as_str(),
             ) {
-                return Ok(ConsumerPartialOutcome {
+                return Ok(ConsumerMutationReport {
                     group: command.group,
                     kind: ConsumerMutationKind::Delete,
                     guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
@@ -724,8 +724,8 @@ fn map_batch_outcome(
     group: ConsumerIdentity,
     kind: ConsumerMutationKind,
     outcome: rocketmq_admin_core::core::consumer::DashboardConsumerBatchResult,
-) -> ConsumerPartialOutcome {
-    ConsumerPartialOutcome {
+) -> ConsumerMutationReport {
+    ConsumerMutationReport {
         group,
         kind,
         guarantee: ConsumerMutationGuarantee::PreflightBestEffort,

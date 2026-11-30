@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 fn audit_consumer_broker_targets_and_cleanup_steps_keep_distinct_terminal_facts_without_replay() {
     use rocketmq_dashboard_common::{
         AuditConsumerCleanupFacts, ConsumerCapabilities, ConsumerFailureCode, ConsumerFailureStage, ConsumerInventory,
-        ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerObservationState, ConsumerPartialOutcome,
+        ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservationState,
         ConsumerTargetOutcome,
     };
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ fn audit_consumer_broker_targets_and_cleanup_steps_keep_distinct_terminal_facts_
             failure,
             retryable: !applied,
         };
-        let mut outcome = ConsumerPartialOutcome {
+        let mut outcome = ConsumerMutationReport {
             group: ConsumerIdentity::parse("orders").unwrap(),
             kind: ConsumerMutationKind::Delete,
             guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
