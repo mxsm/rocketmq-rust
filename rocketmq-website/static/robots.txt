@@ -7,3 +7,4 @@ Allow: /
 
 Sitemap: https://rocketmqrust.com/sitemap.xml
 Sitemap: https://rocketmqrust.com/zh-CN/sitemap.xml
+Sitemap: https://rocketmqrust.com/benchmarks-sitemap.xml
