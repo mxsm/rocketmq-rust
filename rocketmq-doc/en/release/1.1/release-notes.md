@@ -1,6 +1,6 @@
 # RocketMQ Rust 1.1.0 release notes
 
-Draft for the upgrade from 1.0.0. The release target is **1.1.0**, with Rust 1.95.0 as the minimum supported toolchain. This release includes source-breaking changes to stable 1.0.0 APIs. Cargo requirements such as `^1.0` can select 1.1.0 on a dependency update. Rebuild downstream applications with their production feature sets before deploying.
+RocketMQ Rust 1.1.0 was released on November 30, 2026 and requires Rust 1.95.0 or newer. This release includes source-breaking changes to stable 1.0.0 APIs. Cargo requirements such as `^1.0` can select 1.1.0 on a dependency update. Rebuild downstream applications with their production feature sets before deploying. [GitHub release](https://github.com/mxsm/rocketmq-rust/releases/tag/v1.1.0)
 
 ## What changed
 

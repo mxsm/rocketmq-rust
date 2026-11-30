@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The next release targets **1.1.0**. Some stable 1.0.0 Rust APIs have changed.
+### Changed
+
+- Advance the shared Cargo workspace and its internal dependency requirements to `1.2.0` for development.
+- **refactor(client):** Share the NameServer read and write paths for ordered-topic updates across Admin capabilities ([#13265](https://github.com/mxsm/rocketmq-rust/issues/13265)).
+
+## [1.1.0] - 2026-11-30
+
+Version 1.1.0 includes source-breaking changes to stable 1.0.0 Rust APIs.
 See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/release-notes.md) before upgrading.
 
 ### Fixed
@@ -83,7 +90,6 @@ See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/re
 - **refactor(client):** Rename the public `ServiceDetector` trait to `BrokerReachabilityProbe`; `ServiceDetector` stays as a crate-root alias, so existing implementations still compile, and `detect` keeps its timeout and reachability result ([#12622](https://github.com/mxsm/rocketmq-rust/issues/12622)).
 - **docs(proxy-core):** Clarify that ingress captures request metadata before dispatch, including Proxy-handled requests ([#12444](https://github.com/mxsm/rocketmq-rust/issues/12444)).
 - **refactor(model):** Reuse the socket address encoder for message routing, storage metadata, and extended message host bytes ([#12942](https://github.com/mxsm/rocketmq-rust/issues/12942)).
-- **refactor(client):** Share the NameServer read and write paths for ordered-topic updates across Admin capabilities ([#13265](https://github.com/mxsm/rocketmq-rust/issues/13265)).
 - **refactor(store-local):** Rename the advisory compaction threshold evaluation to `evaluate_compaction_pressure` and its result to `CompactionPressure`; thresholds and compaction authority remain unchanged ([#12425](https://github.com/mxsm/rocketmq-rust/issues/12425)).
 - **refactor(namesrv):** Extract embedded Controller configuration into a private module, preserving defaults, overrides, and removed-key rejection ([#12380](https://github.com/mxsm/rocketmq-rust/issues/12380)).
 
@@ -447,7 +453,8 @@ See the [1.1.0 release notes and migration guide](rocketmq-doc/en/release/1.1/re
 
 - **perf(ArcMut):** Add the `#[inline]` attribute to the `mut_from_ref`, `downgrade`, and `get_inner` methods for `ArcMut`, improving performance ([#2876](https://github.com/mxsm/rocketmq-rust/pull/2876))
 
-[Unreleased]: https://github.com/mxsm/rocketmq-rust/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/mxsm/rocketmq-rust/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/mxsm/rocketmq-rust/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/mxsm/rocketmq-rust/compare/v0.9.0...v1.0.0
 [0.8.0]: https://github.com/mxsm/rocketmq-rust/compare/v0.7.0...v0.8.0
 [0.5.0]: https://github.com/mxsm/rocketmq-rust/compare/v0.4.0...v0.5.0

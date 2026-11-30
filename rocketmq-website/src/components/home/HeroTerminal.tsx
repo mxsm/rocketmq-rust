@@ -2,6 +2,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import clsx from 'clsx';
 import {translate} from '@docusaurus/Translate';
 import {useInView, usePrefersReducedMotion} from './motion';
+import {VERSION} from './site';
 import styles from './HeroTerminal.module.css';
 
 type ClusterEvent = 'namesrv' | 'broker' | 'send';
@@ -200,7 +201,7 @@ export default function HeroTerminal(): React.JSX.Element {
               <i />
             </span>
             <span className={styles.barTitle}>rocketmq-rust — zsh</span>
-            <span className={styles.barBadge}>v1.0.0</span>
+            <span className={styles.barBadge}>v{VERSION}</span>
           </div>
 
           <div ref={bodyRef} className={styles.body}>

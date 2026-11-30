@@ -4398,7 +4398,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-admin-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "cheetah-string",
@@ -4425,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-admin-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "cheetah-string",
@@ -4448,7 +4448,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-admin-tui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -4468,7 +4468,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-auth"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -4505,7 +4505,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-broker"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4553,7 +4553,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-client-rust"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -4590,7 +4590,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-controller"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4639,7 +4639,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-dashboard-common"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "rocketmq-error",
@@ -4651,7 +4651,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-dashboard-storage"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "rand 0.10.4",
  "rocketmq-dashboard-common",
@@ -4666,11 +4666,11 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-error"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "rocketmq-filter"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "ahash",
  "cheetah-string",
@@ -4684,7 +4684,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-macros"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -4694,7 +4694,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-model"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "byteorder",
@@ -4721,7 +4721,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-namesrv"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4756,7 +4756,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-observability"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cheetah-string",
  "chrono",
@@ -4791,7 +4791,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-protocol"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bitvec",
  "bytemuck",
@@ -4820,7 +4820,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-proxy"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -4868,7 +4868,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-proxy-cluster"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4896,7 +4896,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-proxy-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "cheetah-string",
@@ -4921,7 +4921,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-proxy-local"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "cheetah-string",
@@ -4943,7 +4943,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-runtime"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "chrono",
  "config",
@@ -4970,7 +4970,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-security-api"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "cheetah-string",
  "rocketmq-error",
@@ -4983,7 +4983,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -5025,7 +5025,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store-api"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "hex",
@@ -5041,7 +5041,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store-inspect"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "cheetah-string",
@@ -5060,7 +5060,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store-local"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",
@@ -5093,7 +5093,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-store-rocksdb"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "rocketmq-error",
@@ -5113,7 +5113,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-tieredstore"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bytes",
  "criterion",
@@ -5136,7 +5136,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-transport"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "arc-swap",
  "bytes",

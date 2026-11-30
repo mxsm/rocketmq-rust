@@ -8,7 +8,7 @@ Use this page to decide which component and configuration belong in your system.
 
 “Implemented” means a concrete source path exists. “Enabled” additionally requires the right build features, runtime settings, credentials, and backend. “Exercised” describes a particular test or deployment scenario. “Released” means a published artifact contains it. These are different claims.
 
-The 1.1.0 core scope follows `scripts/core-release-scope.json`. A test or interoperability result applies to the scenario and profile it exercised; it does not establish the same behavior for a different deployment. This page is not the complete capability catalog for Dashboard and AI products.
+The 1.2.0 core scope follows `scripts/core-release-scope.json`. A test or interoperability result applies to the scenario and profile it exercised; it does not establish the same behavior for a different deployment. This page is not the complete capability catalog for Dashboard and AI products.
 
 ## Core services and clients
 
