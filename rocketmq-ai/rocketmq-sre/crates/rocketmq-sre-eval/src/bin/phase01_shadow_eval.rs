@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 
+use rocketmq_sre_eval::EvalCompletion;
 use rocketmq_sre_eval::EvalError;
-use rocketmq_sre_eval::EvalOutcome;
 use rocketmq_sre_eval::EvalRejection;
 use rocketmq_sre_eval::phase1_shadow::ProviderMode;
 use rocketmq_sre_eval::phase1_shadow::ShadowHarness;
@@ -86,13 +86,13 @@ fn run() -> Result<(), ShadowCommandFailure> {
         return Ok(());
     }
     let harness = match ShadowHarness::load(&arguments.manifest, &arguments.fixtures_root)? {
-        EvalOutcome::Completed(harness) => harness,
-        EvalOutcome::Rejected(rejection) => return Err(ShadowCommandFailure::Rejected(rejection)),
+        EvalCompletion::Completed(harness) => harness,
+        EvalCompletion::Rejected(rejection) => return Err(ShadowCommandFailure::Rejected(rejection)),
     };
     let cluster_id = harness.manifest().cluster_id;
     let summary = match harness.run(arguments.provider_mode, cluster_id)? {
-        EvalOutcome::Completed(summary) => summary,
-        EvalOutcome::Rejected(rejection) => return Err(ShadowCommandFailure::Rejected(rejection)),
+        EvalCompletion::Completed(summary) => summary,
+        EvalCompletion::Rejected(rejection) => return Err(ShadowCommandFailure::Rejected(rejection)),
     };
     if !summary.passed {
         return Err(ShadowCommandFailure::SuiteFailed);

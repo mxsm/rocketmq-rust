@@ -82,9 +82,9 @@ impl ShadowPolicy {
     ///
     /// Returns an opaque evaluation failure for mutation, Executor, or unknown
     /// model tool exposure.
-    pub fn validate(&self) -> Result<crate::EvalOutcome<()>, crate::EvalError> {
+    pub fn validate(&self) -> Result<crate::EvalCompletion<()>, crate::EvalError> {
         match self.validate_inner() {
-            Ok(()) => Ok(crate::EvalOutcome::Completed(())),
+            Ok(()) => Ok(crate::EvalCompletion::Completed(())),
             Err(failure) => failure.into_boundary(),
         }
     }
@@ -138,9 +138,9 @@ impl ShadowManifest {
     ///
     /// Fails closed on schema drift, duplicate packs, incomplete cases, or
     /// unsafe fixture paths.
-    pub fn validate(&self) -> Result<crate::EvalOutcome<()>, crate::EvalError> {
+    pub fn validate(&self) -> Result<crate::EvalCompletion<()>, crate::EvalError> {
         match self.validate_inner() {
-            Ok(()) => Ok(crate::EvalOutcome::Completed(())),
+            Ok(()) => Ok(crate::EvalCompletion::Completed(())),
             Err(failure) => failure.into_boundary(),
         }
     }

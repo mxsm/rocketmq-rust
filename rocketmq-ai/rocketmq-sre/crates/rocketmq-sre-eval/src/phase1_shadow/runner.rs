@@ -95,9 +95,9 @@ impl ShadowHarness {
     /// # Errors
     ///
     /// Returns manifest, policy, path, or registry validation failures.
-    pub fn load(manifest_path: &Path, fixtures_root: &Path) -> Result<crate::EvalOutcome<Self>, crate::EvalError> {
+    pub fn load(manifest_path: &Path, fixtures_root: &Path) -> Result<crate::EvalCompletion<Self>, crate::EvalError> {
         match Self::load_inner(manifest_path, fixtures_root) {
-            Ok(harness) => Ok(crate::EvalOutcome::Completed(harness)),
+            Ok(harness) => Ok(crate::EvalCompletion::Completed(harness)),
             Err(failure) => failure.into_boundary(),
         }
     }
@@ -132,9 +132,9 @@ impl ShadowHarness {
         &self,
         provider_mode: ProviderMode,
         requested_cluster: ClusterId,
-    ) -> Result<crate::EvalOutcome<ShadowSuiteSummary>, crate::EvalError> {
+    ) -> Result<crate::EvalCompletion<ShadowSuiteSummary>, crate::EvalError> {
         match self.run_inner(provider_mode, requested_cluster) {
-            Ok(summary) => Ok(crate::EvalOutcome::Completed(summary)),
+            Ok(summary) => Ok(crate::EvalCompletion::Completed(summary)),
             Err(failure) => failure.into_boundary(),
         }
     }
