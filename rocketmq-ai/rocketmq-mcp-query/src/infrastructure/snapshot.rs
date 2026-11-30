@@ -748,7 +748,7 @@ struct FlightRecord {
     cell: Arc<FlightCell>,
     bytes: usize,
     phase: FlightPhase,
-    outcome: FlightOutcome,
+    outcome: SnapshotLoadState,
 }
 
 enum FlightPhase {
@@ -760,7 +760,7 @@ struct FlightCell {
     completed: Notify,
 }
 
-enum FlightOutcome {
+enum SnapshotLoadState {
     Loading,
     Success(Arc<str>),
     Failure(ToolFailure),
@@ -1133,8 +1133,8 @@ impl SnapshotStore {
             .values_mut()
             .filter_map(|record| match record.phase {
                 FlightPhase::Completed { .. } => {
-                    if matches!(record.outcome, FlightOutcome::Success(_)) {
-                        record.outcome = FlightOutcome::Failure(SnapshotRejection::Invalidated.into());
+                    if matches!(record.outcome, SnapshotLoadState::Success(_)) {
+                        record.outcome = SnapshotLoadState::Failure(SnapshotRejection::Invalidated.into());
                     }
                     Some(record.cell.clone())
                 }
@@ -1479,7 +1479,7 @@ impl SnapshotStore {
                 cell: cell.clone(),
                 bytes,
                 phase: FlightPhase::Loading { participants: 1 },
-                outcome: FlightOutcome::Loading,
+                outcome: SnapshotLoadState::Loading,
             },
         );
         flights.total_bytes = flights.total_bytes.saturating_add(bytes);
@@ -1645,7 +1645,7 @@ impl SnapshotStore {
                 .total_bytes
                 .saturating_sub(old_bytes)
                 .saturating_add(terminal_bytes);
-            record.outcome = FlightOutcome::Success(id.clone());
+            record.outcome = SnapshotLoadState::Success(id.clone());
             notify = Some(record.cell.clone());
         } else {
             remove_flight_record(flights, ticket.id);
@@ -1793,9 +1793,9 @@ impl FlightTicket {
                     return Err(ToolFailure::Rejected(crate::tools::executor::ToolRejection::Cancelled));
                 }
                 match &record.outcome {
-                    FlightOutcome::Loading => None,
-                    FlightOutcome::Failure(error) => Some(Err(error.clone())),
-                    FlightOutcome::Success(id) => {
+                    SnapshotLoadState::Loading => None,
+                    SnapshotLoadState::Failure(error) => Some(Err(error.clone())),
+                    SnapshotLoadState::Success(id) => {
                         let entry = store.snapshots.entries.get(id).ok_or_else(|| {
                             ToolFailure::Operational(crate::tools::executor::ToolExecutionError::Internal(None))
                         })?;
@@ -1939,7 +1939,7 @@ fn transition_failure(state: &mut FlightState, id: u64, error: ToolFailure) -> O
     record.phase = FlightPhase::Completed {
         remaining: participants,
     };
-    record.outcome = FlightOutcome::Failure(error);
+    record.outcome = SnapshotLoadState::Failure(error);
     let cell = record.cell.clone();
     if state.joinable.get(&key) == Some(&id) {
         state.joinable.remove(&key);
@@ -1960,8 +1960,8 @@ fn remove_flight_record(state: &mut FlightState, id: u64) -> Option<FlightRecord
 
 fn release_flight_record(inner: &SnapshotStoreInner, store: &mut StoreState, id: u64) {
     let snapshot_id = store.flights.records.get(&id).and_then(|record| match &record.outcome {
-        FlightOutcome::Success(id) => Some(id.clone()),
-        FlightOutcome::Loading | FlightOutcome::Failure(_) => None,
+        SnapshotLoadState::Success(id) => Some(id.clone()),
+        SnapshotLoadState::Loading | SnapshotLoadState::Failure(_) => None,
     });
     remove_flight_record(&mut store.flights, id);
     if let Some(id) = snapshot_id {
