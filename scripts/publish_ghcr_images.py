@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from typing import NamedTuple
 from urllib.parse import quote
 
 from publish_dockerhub_images import (IDENTITY, ISSUER, ReleaseError, check_identity,
@@ -97,16 +98,21 @@ def verify_sbom_subject(attestations: str, repository: str, digest: str) -> None
     raise ReleaseError("verified source SBOM does not bind the exact repository/digest")
 
 
+class PublicationEvidence(NamedTuple):
+    bundles: Path
+    scans: Path
+
+
 def verify_source(repository: str, digest: str, commit: str, name: str, prefix: Path,
-                  *, evidence_prefix: Path | None = None) -> None:
+                  *, evidence: PublicationEvidence | None = None) -> None:
     reference = registry_reference(f"{repository}@{digest}")
-    if evidence_prefix is not None:
+    if evidence is not None:
         signature, attestation = verify_release_bundles(
-            f"{repository}@{digest}", evidence_prefix.with_suffix(".cdx.json"), commit, name, evidence_prefix,
+            f"{repository}@{digest}", evidence.scans.with_suffix(".cdx.json"), commit, name, evidence.bundles,
         )
         verify_sbom_subject(attestation, repository, digest)
         for kind in ("signature", "attestation"):
-            shutil.copyfile(evidence_prefix.with_suffix(f".{kind}-bundle.json"),
+            shutil.copyfile(evidence.bundles.with_suffix(f".{kind}-bundle.json"),
                             prefix.with_suffix(f".source-{kind}-bundle.json"))
         prefix.with_suffix(".source-signature.json").write_text(signature, encoding="utf-8")
         prefix.with_suffix(".source-attestation.jsonl").write_text(attestation, encoding="utf-8")
@@ -133,7 +139,7 @@ def scan(reference: str, prefix: Path) -> None:
 
 
 def publication_evidence(directory: Path, version: str, commit: str, name: str,
-                         repository: str, digest: str) -> Path:
+                         repository: str, digest: str) -> PublicationEvidence:
     matches = []
     for path in directory.rglob("publication.json"):
         publication = json.loads(path.read_text(encoding="utf-8"))
@@ -150,7 +156,11 @@ def publication_evidence(directory: Path, version: str, commit: str, name: str,
             matches.append(path.parent / name)
     if len(matches) != 1:
         raise ReleaseError(f"expected one complete source publication record for {name}")
-    return matches[0]
+    bundles = matches[0]
+    # A newly pushed image has a second scan of the immutable registry digest.
+    registry = bundles.with_name(f"{name}-registry")
+    scans = registry if any(registry.with_suffix(ext).exists() for ext in (".cdx.json", ".trivy.json")) else bundles
+    return PublicationEvidence(bundles, scans)
 
 
 def reuse_scan(reference: str, evidence_prefix: Path, prefix: Path) -> None:
@@ -229,9 +239,9 @@ def execute(group: str, version: str, commit: str, namespace: str, owner: str,
     for name, source, _, digest, _ in plan:
         print(f"Qualifying {name} {digest}", flush=True)
         if source_evidence is not None:
-            evidence_prefix = publication_evidence(source_evidence, version, commit, name, source, digest)
-            verify_source(source, digest, commit, name, output / name, evidence_prefix=evidence_prefix)
-            reuse_scan(f"{source}@{digest}", evidence_prefix, output / name)
+            evidence = publication_evidence(source_evidence, version, commit, name, source, digest)
+            verify_source(source, digest, commit, name, output / name, evidence=evidence)
+            reuse_scan(f"{source}@{digest}", evidence.scans, output / name)
         else:
             verify_source(source, digest, commit, name, output / name)
             scan(f"{source}@{digest}", output / name)

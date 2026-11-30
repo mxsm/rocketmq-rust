@@ -25,6 +25,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import publish_ghcr_images as release
 from publish_dockerhub_images import labels
+from publish_ghcr_images import verify_source
 
 COMMIT = "a" * 40
 DIGEST = "sha256:" + "b" * 64
@@ -83,12 +84,29 @@ class GhcrReleaseTests(unittest.TestCase):
 
     def test_same_run_evidence_reuses_scans_and_verifies_bundles_before_copy(self):
         directory, _ = self.write_evidence()
+        # New images have both a local build scan and a signed registry scan.
+        # An existing release digest (broker) has only the digest scan.
+        for suffix in (".cdx.json", ".trivy.json"):
+            (directory / f"namesrv{suffix}").rename(directory / f"namesrv-registry{suffix}")
+        (directory / "namesrv.cdx.json").write_text('{"bomFormat":"CycloneDX","serialNumber":"local"}')
+        (directory / "namesrv.trivy.json").write_text('{"ArtifactName":"local-build"}')
+        for image in self.images:
+            for kind in ("signature", "attestation"):
+                (directory / f"{image['name']}.{kind}-bundle.json").write_text("{}")
         self.inspect.side_effect = [state(), state("broker"), state(), state("broker")]
-        result = release.execute("all", "1.0.0", COMMIT, "example", "mxsm", True, self.root,
-                                 source_evidence=directory)
+        self.verify.side_effect = verify_source
+        with patch.object(release, "verify_release_bundles", side_effect=[
+                ("[]", attestation(SOURCE)), ("[]", attestation("docker.io/example/rocketmq-rust-broker"))]) as bundles:
+            result = release.execute("all", "1.0.0", COMMIT, "example", "mxsm", True, self.root,
+                                     source_evidence=directory)
         self.scan.assert_not_called()
-        self.assertEqual(2, self.verify.call_count)
-        self.assertEqual(directory / "namesrv", self.verify.call_args_list[0].kwargs["evidence_prefix"])
+        for image, scan_name, call in zip(self.images, ("namesrv-registry", "broker"), bundles.call_args_list, strict=True):
+            name = image["name"]
+            self.assertEqual(call.args, (f"docker.io/example/{image['repository']}@{DIGEST}",
+                                         directory / f"{scan_name}.cdx.json", COMMIT, name, directory / name))
+            for suffix in (".cdx.json", ".trivy.json"):
+                self.assertEqual((directory / f"{scan_name}{suffix}").read_bytes(),
+                                 (self.root / f"{name}{suffix}").read_bytes())
         self.assertEqual(2, len(self.copies()))
         self.assertTrue(result["complete"])
         self.assertIn("namesrv.trivy.json", result["artifacts"])
