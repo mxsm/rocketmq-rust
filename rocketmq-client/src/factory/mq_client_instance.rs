@@ -4081,6 +4081,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn route_refresh_drops_static_endpoints_when_a_topic_becomes_ordinary() {
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_utils::TopicQueueMappingUtils;
+
+        let instance = test_instance(ClientConfig::default(), "static-route-refresh");
+        let topic = CheetahString::from_static_str("StaticTopic");
+        let broker = CheetahString::from_static_str("broker-a");
+        let mapping = TopicQueueMappingInfo {
+            curr_id_map: Some(HashMap::from([(0, 0)])),
+            ..TopicQueueMappingInfo::new(topic.clone(), 1, broker.clone(), 1)
+        };
+        let mut route = heartbeat_route_with_addr(&broker, "127.0.0.1:10911");
+        route.topic_queue_mapping_by_broker = Some(HashMap::from([(broker.clone(), mapping)]));
+        let logical_broker = TopicQueueMappingUtils::get_mock_broker_name(mix_all::METADATA_SCOPE_GLOBAL);
+        let queue = MessageQueue::from_parts(&topic, logical_broker.clone(), 0);
+        assert_eq!(
+            instance.apply_topic_route_data_if_fresh(&topic, &mut route, 0).await,
+            TopicRouteApplyStatus::Applied
+        );
+        assert_eq!(instance.get_broker_name_from_message_queue(&queue).await, broker);
+
+        route.topic_queue_mapping_by_broker = None;
+        assert_eq!(
+            instance.apply_topic_route_data_if_fresh(&topic, &mut route, 1).await,
+            TopicRouteApplyStatus::Applied
+        );
+        assert_eq!(
+            instance.get_broker_name_from_message_queue(&queue).await,
+            logical_broker
+        );
+    }
+
+    #[tokio::test]
     async fn heartbeat_route_index_updates_on_route_refresh() {
         let client_config = ClientConfig {
             namesrv_addr: None,

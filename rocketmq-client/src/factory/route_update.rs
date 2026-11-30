@@ -204,6 +204,8 @@ impl RouteUpdateCoordinator {
         self.update_broker_route_index(old_route, &plan.route);
         if let Some(endpoints) = &plan.endpoints {
             self.topic_end_points_table.insert(topic.clone(), endpoints.clone());
+        } else {
+            self.topic_end_points_table.remove(topic);
         }
         self.topic_route_table.insert(topic.clone(), plan.route.clone());
         self.refresh_state
