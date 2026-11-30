@@ -54,7 +54,7 @@ use crate::models::ModelGatewayService;
 use crate::observability::CorrelationContext;
 use crate::observability::DiagnosticPackLabel;
 use crate::observability::EvidenceSourceLabel;
-use crate::observability::IncidentOutcome;
+use crate::observability::IncidentMetricEvent;
 use crate::observability::ResultClass;
 use crate::observability::SreObservability;
 use crate::workflow::IncidentView;
@@ -129,14 +129,14 @@ impl OrchestratorService {
         correlation_id: CorrelationId,
     ) -> Result<DiagnosisResponse, ControlPlaneRequestFailure> {
         let correlation = CorrelationContext::from_id(correlation_id);
-        self.observability.record_incident(IncidentOutcome::Started);
+        self.observability.record_incident(IncidentMetricEvent::Started);
         let result = self
             .diagnose_inner(auth, incident_id, correlation_id)
             .instrument(self.observability.incident_run_span(correlation))
             .await;
         self.observability.record_incident(match &result {
             Ok(response) => successful_incident_outcome(response.mode),
-            Err(_) => IncidentOutcome::Failed,
+            Err(_) => IncidentMetricEvent::Failed,
         });
         result
     }
@@ -713,11 +713,11 @@ const fn diagnostic_status_name(status: DiagnosticStatus) -> &'static str {
     }
 }
 
-fn successful_incident_outcome(mode: &str) -> IncidentOutcome {
+fn successful_incident_outcome(mode: &str) -> IncidentMetricEvent {
     if mode == "rules_only" {
-        IncidentOutcome::RulesOnly
+        IncidentMetricEvent::RulesOnly
     } else {
-        IncidentOutcome::Completed
+        IncidentMetricEvent::Completed
     }
 }
 
@@ -893,10 +893,13 @@ mod tests {
 
     #[test]
     fn snake_case_rules_only_mode_is_recorded_as_rules_only() {
-        assert_eq!(successful_incident_outcome("rules_only"), IncidentOutcome::RulesOnly);
+        assert_eq!(
+            successful_incident_outcome("rules_only"),
+            IncidentMetricEvent::RulesOnly
+        );
         assert_eq!(
             successful_incident_outcome("model_assisted"),
-            IncidentOutcome::Completed
+            IncidentMetricEvent::Completed
         );
     }
 }
