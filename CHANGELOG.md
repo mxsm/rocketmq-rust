@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Advance the shared Cargo workspace and its internal dependency requirements to `1.2.0` for development.
+- **refactor(client):** Share the NameServer read and write paths for ordered-topic updates across Admin capabilities ([#13265](https://github.com/mxsm/rocketmq-rust/issues/13265)).
 
 ## [1.1.0] - 2026-11-30
 

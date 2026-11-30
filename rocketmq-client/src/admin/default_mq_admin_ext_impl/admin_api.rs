@@ -257,38 +257,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
         value: CheetahString,
         is_cluster: bool,
     ) -> crate::ClientResult<()> {
-        if is_cluster {
-            return self
-                .mq_client_api()?
-                .put_kvconfig_value(
-                    CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
-                    key,
-                    value,
-                    self.remoting_timeout_millis()?,
-                )
-                .await;
-        }
-
-        let existing = self
-            .mq_client_api()?
-            .get_kvconfig_value(
-                CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
-                key.clone(),
-                self.remoting_timeout_millis()?,
-            )
-            .await?
-            .unwrap_or_default();
-
-        let merged_order_conf = merge_order_conf_entries(existing.as_str(), value.as_str());
-
-        self.mq_client_api()?
-            .put_kvconfig_value(
-                CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
-                key,
-                merged_order_conf.into(),
-                self.remoting_timeout_millis()?,
-            )
-            .await
+        crate::admin::MQAdminMutationExt::upsert_order_topic_config(self, key, value, is_cluster).await
     }
 
     async fn query_topic_consume_by_who(&self, topic: CheetahString) -> crate::ClientResult<GroupList> {
