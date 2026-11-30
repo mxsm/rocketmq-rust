@@ -27,6 +27,11 @@ The documentation describes the development source. When answering questions abo
 - [Diagnose a failed send or an empty consumer](https://rocketmqrust.com/docs/operations/first-diagnosis)
 - [Dashboards, MCP and AI SRE](https://rocketmqrust.com/docs/ecosystem/overview)
 
+## Performance benchmarks
+
+- [Alibaba Cloud benchmark conclusions (2026-11-28)](https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.html): 26 cross-host workloads versus Apache RocketMQ 5.5.0; measured Rust commit `8bed52240` predates the v1.1.0 release commit `1e9fbf3aa`. Maintainer-reported results, not independently reproduced.
+- [阿里云多机性能测试结论（2026-11-28）](https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html): 同一份测试的中文报告，包含吞吐量、CPU 时间、延迟、环境与测试边界。
+
 ## 简体中文
 
 - [项目介绍与文档导航](https://rocketmqrust.com/zh-CN/docs/introduction)
