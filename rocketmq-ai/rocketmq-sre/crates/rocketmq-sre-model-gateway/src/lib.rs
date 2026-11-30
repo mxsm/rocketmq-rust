@@ -139,7 +139,7 @@ pub use stream::AsyncBoundedModelStream;
 pub use stream::BoundedModelStream;
 pub use stream::CancellationToken;
 pub use stream::StreamBounds;
-pub use stream::StreamSendOutcome;
+pub use stream::StreamEnqueueResult;
 pub use stream::StreamSendRejection;
 pub use stream::StreamSink;
 pub use transport::AsyncModelTransport;

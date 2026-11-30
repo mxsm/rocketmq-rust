@@ -118,9 +118,9 @@ pub struct StreamSink {
     cancellation: CancellationToken,
 }
 
-/// Closed result of a bounded stream send that was not an operational failure.
+/// Result of attempting to enqueue an event in the bounded stream channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StreamSendOutcome {
+pub enum StreamEnqueueResult {
     Sent,
     Rejected(StreamSendRejection),
 }
@@ -152,9 +152,9 @@ impl StreamSink {
     ///
     /// Returns an operational failure only when encoding or stream accounting
     /// fails. Cancellation, bounds, and channel pressure are closed outcomes.
-    pub fn try_send(&self, event: ModelStreamEvent) -> Result<StreamSendOutcome, ProviderError> {
+    pub fn try_send(&self, event: ModelStreamEvent) -> Result<StreamEnqueueResult, ProviderError> {
         if self.cancellation.is_cancelled() {
-            return Ok(StreamSendOutcome::Rejected(StreamSendRejection::Cancelled));
+            return Ok(StreamEnqueueResult::Rejected(StreamSendRejection::Cancelled));
         }
         let event_bytes = serde_json::to_vec(&event)
             .map_err(|source| ProviderError::from_source(ProviderOperationalFailure::ProtocolError, source))?;
@@ -169,15 +169,15 @@ impl StreamSink {
                 || usage.bytes.saturating_add(event_bytes.len()) > self.bounds.max_bytes
             {
                 self.cancellation.cancel();
-                return Ok(StreamSendOutcome::Rejected(StreamSendRejection::OutputTooLarge));
+                return Ok(StreamEnqueueResult::Rejected(StreamSendRejection::OutputTooLarge));
             }
             usage.events += 1;
             usage.bytes += event_bytes.len();
         }
         match self.sender.try_send(event) {
-            Ok(()) => Ok(StreamSendOutcome::Sent),
-            Err(TrySendError::Full(_)) => Ok(StreamSendOutcome::Rejected(StreamSendRejection::Backpressure)),
-            Err(TrySendError::Disconnected(_)) => Ok(StreamSendOutcome::Rejected(StreamSendRejection::Disconnected)),
+            Ok(()) => Ok(StreamEnqueueResult::Sent),
+            Err(TrySendError::Full(_)) => Ok(StreamEnqueueResult::Rejected(StreamSendRejection::Backpressure)),
+            Err(TrySendError::Disconnected(_)) => Ok(StreamEnqueueResult::Rejected(StreamSendRejection::Disconnected)),
         }
     }
 }
@@ -372,14 +372,17 @@ mod tests {
                 delta: "first".to_owned(),
             })
             .expect("first event"),
-            StreamSendOutcome::Sent
+            StreamEnqueueResult::Sent
         );
         let outcome = sink
             .try_send(ModelStreamEvent::TextDelta {
                 delta: "second".to_owned(),
             })
             .expect("backpressure is an expected outcome");
-        assert_eq!(outcome, StreamSendOutcome::Rejected(StreamSendRejection::Backpressure));
+        assert_eq!(
+            outcome,
+            StreamEnqueueResult::Rejected(StreamSendRejection::Backpressure)
+        );
         let first = stream
             .recv_timeout(Duration::from_millis(10))
             .expect("first event remains");
@@ -403,14 +406,14 @@ mod tests {
                 reason: crate::ir::FinishReason::Stop,
             })
             .expect("first event"),
-            StreamSendOutcome::Sent
+            StreamEnqueueResult::Sent
         );
         assert_eq!(
             sink.try_send(ModelStreamEvent::Finish {
                 reason: crate::ir::FinishReason::Stop,
             })
             .expect("event bound is an expected outcome"),
-            StreamSendOutcome::Rejected(StreamSendRejection::OutputTooLarge)
+            StreamEnqueueResult::Rejected(StreamSendRejection::OutputTooLarge)
         );
         assert_eq!(
             stream
