@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -135,7 +135,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                     "DEPLOYMENT_IMAGE_FEATURE_DRIFT",
                     "Live image or compiled features differ from the desired deployment",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The body-free desired/live diff reports image or feature drift",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -148,7 +148,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                 "DEPLOYMENT_CONFIG_DRIFT",
                 "Live non-secret configuration differs from the desired deployment",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The desired/live diff reports sanitized configuration drift",
             ));
         }
@@ -160,7 +160,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                     "DEPLOYMENT_SECURITY_DRIFT",
                     "Secret metadata or RBAC policy differs from the desired deployment",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The diff reports metadata or policy drift without exposing Secret values",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -174,7 +174,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                     "DEPLOYMENT_AVAILABILITY_DRIFT",
                     "PDB or replica count differs from the desired availability posture",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The desired/live diff reports availability control drift",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -187,7 +187,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                 "DEPLOYMENT_STORAGE_DRIFT",
                 "PVC configuration differs from the desired durable storage posture",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The desired/live diff reports PVC drift",
             ));
         }
@@ -198,7 +198,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                 "DEPLOYMENT_TOPOLOGY_DRIFT",
                 "Live placement or topology differs from the desired deployment",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The desired/live diff reports topology drift",
             ));
         }
@@ -211,7 +211,7 @@ impl DiagnosticPack for DeploymentDriftV1 {
                     "DEPLOYMENT_IN_SYNC",
                     "Image, features, configuration, security, availability, storage, and topology match",
                     Severity::Info,
-                    FindingOutcome::Healthy,
+                    FindingVerdict::Healthy,
                     "All nine sanitized desired/live drift flags are false",
                 )
                 .map(|finding| finding.with_matched_signals(9)),

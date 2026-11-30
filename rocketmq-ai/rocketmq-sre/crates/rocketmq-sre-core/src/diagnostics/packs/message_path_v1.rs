@@ -18,7 +18,7 @@ use rocketmq_sre_contracts::EvidenceSnapshot;
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -198,7 +198,7 @@ impl DiagnosticPack for MessagePathV1 {
                     reason_code,
                     root_cause,
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The body-free message metadata marks this path stage absent",
                 ));
             }
@@ -210,7 +210,7 @@ impl DiagnosticPack for MessagePathV1 {
                 "MESSAGE_TRANSACTION_STATUS_UNKNOWN",
                 "Transaction status metadata is unavailable or unresolved",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The transaction metadata field is explicitly unknown",
             ));
         }
@@ -223,7 +223,7 @@ impl DiagnosticPack for MessagePathV1 {
                     "MESSAGE_PATH_COMPLETE",
                     "Pseudonymized metadata confirms send, route, store, deliver, and acknowledgement",
                     Severity::Info,
-                    FindingOutcome::Healthy,
+                    FindingVerdict::Healthy,
                     "All five body-free message path stages are present",
                 )
                 .map(|finding| finding.with_matched_signals(5)),

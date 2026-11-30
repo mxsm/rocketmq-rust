@@ -20,7 +20,7 @@ use rocketmq_sre_contracts::{
     InvestigationStepSpec, InvestigationStopReason,
 };
 
-use super::{DiagnosticPackRegistry, DiagnosticReport, FindingOutcome};
+use super::{DiagnosticPackRegistry, DiagnosticReport, FindingVerdict};
 
 mod aggregation;
 mod domain;
@@ -152,9 +152,9 @@ pub fn investigation_findings(report: &DiagnosticReport) -> Vec<rocketmq_sre_con
             reason_code: finding.reason_code.clone(),
             root_cause: finding.root_cause.clone(),
             outcome: match finding.outcome {
-                FindingOutcome::Healthy => rocketmq_sre_contracts::InvestigationDiagnosisStatus::Healthy,
-                FindingOutcome::Fault => rocketmq_sre_contracts::InvestigationDiagnosisStatus::Fault,
-                FindingOutcome::Inconclusive => rocketmq_sre_contracts::InvestigationDiagnosisStatus::Inconclusive,
+                FindingVerdict::Healthy => rocketmq_sre_contracts::InvestigationDiagnosisStatus::Healthy,
+                FindingVerdict::Fault => rocketmq_sre_contracts::InvestigationDiagnosisStatus::Fault,
+                FindingVerdict::Inconclusive => rocketmq_sre_contracts::InvestigationDiagnosisStatus::Inconclusive,
             },
             supporting_evidence_ids: finding
                 .supporting_evidence

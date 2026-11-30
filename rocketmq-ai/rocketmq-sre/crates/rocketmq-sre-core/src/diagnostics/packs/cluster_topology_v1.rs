@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -127,7 +127,7 @@ impl DiagnosticPack for ClusterTopologyV1 {
                 "TOPOLOGY_BROKEN_DEPENDENCY",
                 "One or more topology dependency edges point to an absent or unhealthy asset",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The topology snapshot reports broken dependency edges",
             ));
         }
@@ -138,7 +138,7 @@ impl DiagnosticPack for ClusterTopologyV1 {
                 "TOPOLOGY_ORPHAN_ASSET",
                 "Assets are present without an expected owner or RocketMQ dependency",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The topology snapshot reports orphan assets",
             ));
         }
@@ -149,7 +149,7 @@ impl DiagnosticPack for ClusterTopologyV1 {
                 "TOPOLOGY_CHANGED",
                 "The live RocketMQ dependency graph differs from the previous snapshot",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The topology snapshot marks a versioned graph change",
             ));
         }
@@ -163,7 +163,7 @@ impl DiagnosticPack for ClusterTopologyV1 {
                 "TOPOLOGY_WORKLOAD_UNREADY",
                 "Kubernetes workloads backing topology nodes are not ready",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The Kubernetes snapshot reports unready RocketMQ workloads",
             ));
         }
@@ -177,7 +177,7 @@ impl DiagnosticPack for ClusterTopologyV1 {
                 "TOPOLOGY_CLIENT_DISCONNECTED",
                 "Expected producer or consumer connection edges are absent",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The connection snapshot reports disconnected clients",
             ));
         }
@@ -189,7 +189,7 @@ impl DiagnosticPack for ClusterTopologyV1 {
                 "TOPOLOGY_HEALTHY",
                 "No broken dependency, orphan asset, or topology drift was detected",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete topology snapshot reports no structural anomaly",
             ));
         }

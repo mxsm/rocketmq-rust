@@ -83,9 +83,9 @@ pub enum Severity {
     Critical,
 }
 
-/// Rule outcome used to distinguish healthy conclusions from faults.
+/// The evidence-based verdict for one diagnostic finding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FindingOutcome {
+pub enum FindingVerdict {
     Healthy,
     Fault,
     Inconclusive,
@@ -134,7 +134,7 @@ pub struct RuleMatch {
     pub reason_code: &'static str,
     pub root_cause: String,
     pub severity: Severity,
-    pub outcome: FindingOutcome,
+    pub outcome: FindingVerdict,
     pub supporting_evidence: Vec<RuleEvidence>,
     pub counter_evidence: Vec<RuleEvidence>,
     pub missing_evidence: Vec<String>,
@@ -148,7 +148,7 @@ impl RuleMatch {
         reason_code: &'static str,
         root_cause: impl Into<String>,
         severity: Severity,
-        outcome: FindingOutcome,
+        outcome: FindingVerdict,
     ) -> Self {
         Self {
             reason_code,
@@ -197,7 +197,7 @@ pub struct DiagnosticFinding {
     pub reason_code: String,
     pub root_cause: String,
     pub severity: Severity,
-    pub outcome: FindingOutcome,
+    pub outcome: FindingVerdict,
     pub confidence: ConfidenceScore,
     pub supporting_evidence: Vec<DiagnosticEvidence>,
     pub counter_evidence: Vec<DiagnosticEvidence>,

@@ -27,7 +27,7 @@ use rocketmq_sre_contracts::{
     ClusterId, CorrelationId, CoverageStatus, EvidenceContent, EvidenceExposure, EvidenceQuery, QueryId, TenantId,
     TimeRange,
 };
-use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingOutcome, PackVersion, full_registry};
+use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingVerdict, PackVersion, full_registry};
 use serde_json::json;
 
 use super::CancelSignal;
@@ -202,7 +202,7 @@ fn live_namesrv_route_uses_fixed_peer_reads_and_owned_shutdown() -> TestResult<(
         report
             .findings
             .iter()
-            .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
     );
     assert!(
         report.findings.iter().any(|finding| finding

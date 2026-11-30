@@ -53,7 +53,7 @@ pub use types::DiagnosticReport;
 pub use types::DiagnosticStatus;
 pub use types::EvidenceRequirement;
 pub use types::EvidenceTemporalPolicy;
-pub use types::FindingOutcome;
+pub use types::FindingVerdict;
 pub use types::FollowUpQuery;
 pub use types::PackVersion;
 pub use types::RuleEvidence;

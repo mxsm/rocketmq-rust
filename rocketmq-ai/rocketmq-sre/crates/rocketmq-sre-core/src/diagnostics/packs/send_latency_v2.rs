@@ -27,7 +27,7 @@ pub use observation::{
 };
 
 use super::super::{
-    DiagnosticContext, DiagnosticPack, EvidenceRequirement, FindingOutcome, FollowUpQuery, PackVersion, RuleMatch,
+    DiagnosticContext, DiagnosticPack, EvidenceRequirement, FindingVerdict, FollowUpQuery, PackVersion, RuleMatch,
     Severity,
 };
 use rocketmq_sre_contracts::{
@@ -150,7 +150,7 @@ impl DiagnosticPack for SendLatencyV2 {
             CODES[2],
             "The send path has uncorrelated or unavailable topic-scoped segments",
             Severity::Warning,
-            FindingOutcome::Inconclusive,
+            FindingVerdict::Inconclusive,
         );
         for fact in MISSING {
             incomplete = incomplete.with_missing(fact);
@@ -178,14 +178,14 @@ impl DiagnosticPack for SendLatencyV2 {
                 CODES[0],
                 "The observed Broker Store-submit/result P99 estimate exceeds the operator-declared predicate",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
             )
         } else {
             (
                 CODES[1],
                 "A bounded Broker histogram window is observed; no whole-path conclusion is established",
                 Severity::Info,
-                FindingOutcome::Inconclusive,
+                FindingVerdict::Inconclusive,
             )
         };
         let mut finding = RuleMatch::new(code, text, severity, outcome);

@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -152,7 +152,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                 "TELEMETRY_BUILD_FEATURE_DISABLED",
                 "The required telemetry exporter was not compiled into the component",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime diagnostics view reports the build feature disabled",
             ));
         }
@@ -163,7 +163,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                 "TELEMETRY_EXPORTER_DISABLED",
                 "The telemetry exporter is disabled at runtime",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime diagnostics view reports the exporter disabled",
             ));
         }
@@ -177,7 +177,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                 "TELEMETRY_EXPORT_STALE",
                 "No successful telemetry export has completed in five minutes",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "Last export success age crosses the deterministic freshness threshold",
             ));
         }
@@ -195,7 +195,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                     "TELEMETRY_QUEUE_DROPPING",
                     "Exporter queue pressure is causing telemetry loss",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "Queue depth or dropped item count crosses the Wave A threshold",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -208,7 +208,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                 "TELEMETRY_COLLECTOR_UNAVAILABLE",
                 "The component cannot reach the configured telemetry Collector",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime diagnostics view reports Collector reachability false",
             ));
         }
@@ -219,7 +219,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                 "TELEMETRY_BACKEND_UNAVAILABLE",
                 "The telemetry backend is unavailable behind the Collector",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime diagnostics view reports backend reachability false",
             ));
         }
@@ -231,7 +231,7 @@ impl DiagnosticPack for TelemetryPipelineV1 {
                 "TELEMETRY_PIPELINE_HEALTHY",
                 "Telemetry build features, exporter, queue, Collector, and backend are healthy",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete observability snapshot crosses no deterministic threshold",
             ));
         }

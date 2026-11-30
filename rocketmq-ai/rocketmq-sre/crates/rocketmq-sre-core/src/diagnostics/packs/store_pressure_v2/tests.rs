@@ -166,7 +166,7 @@ fn positive_counters_and_pins_are_context_and_disabled_limits_are_not_health() {
         report
             .findings
             .iter()
-            .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
     );
 }
 
@@ -212,7 +212,7 @@ fn instances_cannot_fill_each_others_absent_fields_and_stale_or_historical_point
         report
             .findings
             .iter()
-            .all(|finding| finding.outcome != FindingOutcome::Fault)
+            .all(|finding| finding.outcome != FindingVerdict::Fault)
     );
     let mut outside = observation();
     outside["observed_at_millis"] = json!(1794657602000_u64);
@@ -249,7 +249,7 @@ fn an_old_instance_cannot_borrow_the_age_of_a_new_query_envelope_and_future_poin
             report
                 .findings
                 .iter()
-                .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+                .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
         );
     }
 }
@@ -270,7 +270,7 @@ fn an_exact_broker_name_and_unique_instance_ids_are_required_even_for_saved_repl
             report
                 .findings
                 .iter()
-                .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+                .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
         );
     }
 }
@@ -290,7 +290,7 @@ fn source_points_keep_submillisecond_window_and_age_boundaries() {
         equal
             .findings
             .iter()
-            .any(|finding| finding.outcome == FindingOutcome::Fault)
+            .any(|finding| finding.outcome == FindingVerdict::Fault)
     );
     evidence.time_range.start = point + Duration::microseconds(500);
     evidence.content_hash = evidence.compute_content_hash().unwrap();
@@ -301,7 +301,7 @@ fn source_points_keep_submillisecond_window_and_age_boundaries() {
         outside
             .findings
             .iter()
-            .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
     );
     evidence.time_range.start = point;
     evidence.content_hash = evidence.compute_content_hash().unwrap();
@@ -311,7 +311,7 @@ fn source_points_keep_submillisecond_window_and_age_boundaries() {
         stale
             .findings
             .iter()
-            .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
     );
 }
 

@@ -38,7 +38,7 @@ use rocketmq_sre_contracts::current_evidence_schema;
 use rocketmq_sre_core::diagnostics::DiagnosticEngine;
 use rocketmq_sre_core::diagnostics::DiagnosticFinding;
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
-use rocketmq_sre_core::diagnostics::FindingOutcome;
+use rocketmq_sre_core::diagnostics::FindingVerdict;
 use rocketmq_sre_core::diagnostics::full_registry;
 use serde::Deserialize;
 use serde::Serialize;
@@ -473,7 +473,7 @@ fn fixed_time_range(observed_at: DateTime<Utc>, fixture_id: &str) -> Result<Time
 fn rank_findings(findings: Vec<DiagnosticFinding>) -> Vec<RankedRootCause> {
     let mut ranked = findings
         .into_iter()
-        .filter(|finding| finding.outcome == FindingOutcome::Fault)
+        .filter(|finding| finding.outcome == FindingVerdict::Fault)
         .map(|finding| RankedRootCause {
             reason_code: finding.reason_code,
             confidence_percent: finding.confidence.percent,

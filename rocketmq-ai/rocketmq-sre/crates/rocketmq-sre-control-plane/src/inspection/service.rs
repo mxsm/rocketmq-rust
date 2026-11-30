@@ -27,7 +27,7 @@ use rocketmq_sre_core::diagnostics::DiagnosticEngine;
 use rocketmq_sre_core::diagnostics::DiagnosticFinding;
 use rocketmq_sre_core::diagnostics::DiagnosticReport;
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
-use rocketmq_sre_core::diagnostics::FindingOutcome;
+use rocketmq_sre_core::diagnostics::FindingVerdict;
 use rocketmq_sre_core::diagnostics::full_registry;
 use serde::Serialize;
 use serde_json::Value;
@@ -393,7 +393,7 @@ fn recommendations_from_report(report: &DiagnosticReport) -> Vec<NewRecommendati
     report
         .findings
         .iter()
-        .filter(|finding| finding.outcome == FindingOutcome::Fault)
+        .filter(|finding| finding.outcome == FindingVerdict::Fault)
         .map(|finding| NewRecommendation {
             severity: severity_name(finding),
             title: finding.root_cause.clone(),

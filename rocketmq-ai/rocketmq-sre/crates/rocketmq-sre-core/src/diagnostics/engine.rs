@@ -28,7 +28,7 @@ use super::DiagnosticPackRegistry;
 use super::DiagnosticReport;
 use super::DiagnosticStatus;
 use super::EvidenceRequirement;
-use super::FindingOutcome;
+use super::FindingVerdict;
 use super::PackVersion;
 use super::RuleEvidence;
 use super::calculate_confidence;
@@ -350,11 +350,11 @@ impl DiagnosticEngine {
 
         let status = if !missing_required.is_empty() {
             DiagnosticStatus::Inconclusive
-        } else if findings.iter().any(|finding| finding.outcome == FindingOutcome::Fault) {
+        } else if findings.iter().any(|finding| finding.outcome == FindingVerdict::Fault) {
             DiagnosticStatus::Fault
         } else if findings
             .iter()
-            .any(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .any(|finding| finding.outcome == FindingVerdict::Inconclusive)
         {
             DiagnosticStatus::Inconclusive
         } else {

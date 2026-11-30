@@ -31,7 +31,7 @@ use rocketmq_sre_core::diagnostics::DiagnosticEngine;
 use rocketmq_sre_core::diagnostics::DiagnosticReport;
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
 use rocketmq_sre_core::diagnostics::EvidenceRequirement;
-use rocketmq_sre_core::diagnostics::FindingOutcome;
+use rocketmq_sre_core::diagnostics::FindingVerdict;
 use rocketmq_sre_core::diagnostics::Severity;
 use rocketmq_sre_core::diagnostics::full_registry;
 use serde::Serialize;
@@ -658,9 +658,9 @@ fn hypotheses_json(report: &DiagnosticReport) -> Value {
                     "id": format!("{}-{}", finding.reason_code, index + 1),
                     "statement": finding.root_cause,
                     "status": match finding.outcome {
-                        FindingOutcome::Fault => HypothesisStatus::Supported,
-                        FindingOutcome::Healthy => HypothesisStatus::Rejected,
-                        FindingOutcome::Inconclusive => HypothesisStatus::Inconclusive,
+                        FindingVerdict::Fault => HypothesisStatus::Supported,
+                        FindingVerdict::Healthy => HypothesisStatus::Rejected,
+                        FindingVerdict::Inconclusive => HypothesisStatus::Inconclusive,
                     },
                     "evidence": evidence,
                     "missing_evidence": finding.missing_evidence,
@@ -721,11 +721,11 @@ fn successful_incident_outcome(mode: &str) -> IncidentOutcome {
     }
 }
 
-const fn finding_outcome_name(outcome: FindingOutcome) -> &'static str {
+const fn finding_outcome_name(outcome: FindingVerdict) -> &'static str {
     match outcome {
-        FindingOutcome::Healthy => "healthy",
-        FindingOutcome::Fault => "fault",
-        FindingOutcome::Inconclusive => "inconclusive",
+        FindingVerdict::Healthy => "healthy",
+        FindingVerdict::Fault => "fault",
+        FindingVerdict::Inconclusive => "inconclusive",
     }
 }
 

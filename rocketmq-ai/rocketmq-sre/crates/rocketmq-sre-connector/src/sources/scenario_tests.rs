@@ -20,7 +20,7 @@
 use chrono::{Duration as ChronoDuration, TimeZone};
 use rocketmq_admin_core::core::broker::QueryBrokerDiagnosticsResult;
 use rocketmq_sre_contracts::{CorrelationId, QueryId, TenantId, TimeRange};
-use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingOutcome, full_registry};
+use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingVerdict, full_registry};
 use serde_json::json;
 
 use super::canonical::{BrokerDiagnosticProfile, CanonicalProjection, MetricDiagnosticProfile, RouteDiagnosticProfile};
@@ -101,7 +101,7 @@ fn inconclusive(pack: &str, samples: &[EvidenceSnapshot]) {
         result
             .findings
             .iter()
-            .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
     );
 }
 
