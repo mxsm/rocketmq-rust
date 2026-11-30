@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **fix(model):** Rust producers now write Java-compatible LZ4 message frames. Rust readers accept both these frames and legacy Rust size-prefixed blocks ([#13258](https://github.com/mxsm/rocketmq-rust/issues/13258)).
   - Upgrade every Rust reader before enabling the new LZ4 writer, or use Zlib throughout the rollout. Keep frame-capable readers in place for as long as stored frames may be replayed.
   - The default LZ4 body limit is 64 MiB before compression and after decompression. For larger messages, set `ROCKETMQ_LZ4_MAX_BODY_BYTES` on readers and writers before startup.
+- **fix(ci):** Use the registry digest scans when mirroring newly published Docker Hub images to GHCR ([#13274](https://github.com/mxsm/rocketmq-rust/issues/13274)).
 
 ### Changed
 
