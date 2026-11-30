@@ -20,6 +20,7 @@ use crate::out_api::pull::decode_pull_response;
 use crate::out_api::pull::process_pull_response;
 use crate::out_api::send::build_send_message_request;
 use crate::out_api::send::process_send_response;
+use crate::out_api::topic_route_lookup::TopicRouteLookups;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dns_lookup::lookup_host;
@@ -123,6 +124,7 @@ pub struct BrokerOuterAPI {
     name_server_address: Option<String>,
     rpc_client: RpcClientImpl,
     client_metadata: Arc<ClientMetadata>,
+    topic_route_lookups: Arc<TopicRouteLookups>,
     command_factory: RemotingCommandFactory,
 }
 
@@ -194,6 +196,7 @@ impl BrokerOuterAPI {
             name_server_address: None,
             rpc_client: RpcClientImpl::new(Arc::clone(&client_metadata), client.transport_client()),
             client_metadata,
+            topic_route_lookups: Arc::default(),
             command_factory,
         }
     }
@@ -644,6 +647,7 @@ impl BrokerOuterAPI {
         timeout_millis: u64,
         allow_topic_not_exist: bool,
     ) -> crate::broker_error::BrokerResult<TopicRouteData> {
+        let lookup = self.topic_route_lookups.begin(topic);
         let header = GetRouteInfoRequestHeader {
             topic: topic.clone(),
             ..Default::default()
@@ -671,9 +675,7 @@ impl BrokerOuterAPI {
             ResponseCode::Success => {
                 if let Some(body) = response.body() {
                     let topic_route_data = TopicRouteData::decode(body)?;
-                    self.client_metadata
-                        .fresh_topic_route(topic, Some(topic_route_data.clone()));
-                    return Ok(topic_route_data);
+                    return Ok(lookup.apply(&self.client_metadata, topic_route_data));
                 }
             }
             _ => {}
@@ -1826,6 +1828,78 @@ mod tests {
     use rocketmq_protocol::protocol::SerializeType;
 
     use super::*;
+
+    #[tokio::test]
+    async fn late_ordinary_route_reply_preserves_the_newer_static_mapping() {
+        use std::time::Duration;
+
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_utils::TopicQueueMappingUtils;
+        use rocketmq_transport::test_support::Connection;
+
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("overlapping-topic-routes");
+        let mut api = BrokerOuterAPI::new(
+            Arc::new(TransportClientConfig::default()),
+            runtime.service_context("broker-outer-api"),
+            TransportTelemetry::noop(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        api.update_name_server_address_list(listener.local_addr().unwrap().to_string().into())
+            .await;
+        api.start().await;
+        let topic = CheetahString::from_static_str("StaticTopic");
+        let broker = CheetahString::from_static_str("broker-a");
+        let mapping = TopicQueueMappingInfo {
+            curr_id_map: Some(HashMap::from([(0, 0)])),
+            ..TopicQueueMappingInfo::new(topic.clone(), 1, broker.clone(), 1)
+        };
+        let static_route = TopicRouteData {
+            topic_queue_mapping_by_broker: Some(HashMap::from([(broker.clone(), mapping)])),
+            ..Default::default()
+        };
+        let queue = MessageQueue::from_parts(
+            &topic,
+            TopicQueueMappingUtils::get_mock_broker_name(mix_all::METADATA_SCOPE_GLOBAL),
+            0,
+        );
+        let reply = |opaque, route: &TopicRouteData| {
+            rocketmq_protocol::RemotingCommand::create_response_command_with_code(ResponseCode::Success)
+                .set_opaque(opaque)
+                .set_body(route.encode().unwrap())
+        };
+        let older = api.get_topic_route_info_from_name_server(&topic, 5000, true);
+        let peer = api.clone();
+        let name_server = async {
+            let mut conn = Connection::new(listener.accept().await.unwrap().0);
+            let first = conn.receive_command().await.unwrap().unwrap();
+            let newer = peer.get_topic_route_info_from_name_server(&topic, 5000, true);
+            let serve_newer = async {
+                let second = conn.receive_command().await.unwrap().unwrap();
+                conn.send_command(reply(second.opaque(), &static_route)).await.unwrap();
+            };
+            let (newer, ()) = tokio::join!(newer, serve_newer);
+            assert_eq!(newer.unwrap(), static_route);
+            assert_eq!(
+                api.client_metadata.get_broker_name_from_message_queue(&queue).as_ref(),
+                Some(&broker)
+            );
+            conn.send_command(reply(first.opaque(), &TopicRouteData::default()))
+                .await
+                .unwrap();
+            conn
+        };
+        let (older, _connection) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(older, name_server) })
+                .await
+                .unwrap();
+        let older = older.unwrap();
+        assert_eq!(
+            api.client_metadata.get_broker_name_from_message_queue(&queue).as_ref(),
+            Some(&broker)
+        );
+        assert_eq!(older, static_route);
+        assert!(api.shutdown_with_report(Duration::from_secs(5)).await.is_healthy());
+    }
 
     #[test]
     fn cloned_outer_api_shares_the_remoting_client() {
