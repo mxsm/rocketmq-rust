@@ -2009,40 +2009,8 @@ impl OffsetAdmin for DefaultMQAdminExtImpl {
         timestamp: u64,
         is_force: bool,
     ) -> crate::ClientResult<HashMap<MessageQueue, u64>> {
-        let timestamp = timestamp_to_java_long("resetOffsetByTimestamp", timestamp)?;
-        let topic_route = self.examine_topic_route_info(topic.clone()).await?;
-        let mut offset_table = HashMap::new();
-        let timeout = self.remoting_timeout_millis()?;
-
-        if let Some(route_data) = topic_route {
-            for broker_data in &route_data.broker_datas {
-                if let Some(expected_cluster) = cluster_name.as_ref() {
-                    if broker_data.cluster() != expected_cluster {
-                        continue;
-                    }
-                }
-                if let Some(master_addr) = broker_data.broker_addrs().get(&mix_all::MASTER_ID) {
-                    let request_header = ResetOffsetRequestHeader {
-                        topic: topic.clone(),
-                        group: group.clone(),
-                        queue_id: -1,
-                        offset: Some(-1),
-                        timestamp,
-                        is_force,
-                        topic_request_header: None,
-                    };
-                    let offsets = self
-                        .mq_client_api()?
-                        .invoke_broker_to_reset_offset(master_addr, request_header, timeout)
-                        .await?;
-                    for (mq, offset) in offsets {
-                        offset_table.insert(mq, java_long_to_u64("resetOffsetByTimestamp", "offset", offset)?);
-                    }
-                }
-            }
-        }
-
-        Ok(offset_table)
+        crate::admin::MQAdminMutationExt::reset_consumer_offset(self, cluster_name, topic, group, timestamp, is_force)
+            .await
     }
 
     async fn reset_offset_new(
