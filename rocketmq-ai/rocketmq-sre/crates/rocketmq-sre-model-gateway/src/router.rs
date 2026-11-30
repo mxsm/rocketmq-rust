@@ -28,9 +28,9 @@ use serde_json::Value;
 
 use crate::error::ProviderError;
 use crate::error::ProviderFailure;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::CanonicalModelRequest;
 use crate::ir::CanonicalModelResponse;
 use crate::ir::ResponseFormat;
@@ -200,16 +200,16 @@ impl ProviderRegistry {
         &mut self,
         profile: ProviderProfile,
         provider: Arc<dyn ChatModelProvider>,
-    ) -> Result<(), ProviderStatusOutcome> {
+    ) -> Result<(), ProviderOperationFailure> {
         profile.validate()?;
         if profile.id != provider.profile_id() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if !provider.capabilities().supports_all(&profile.capabilities.supported) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if self.entries.contains_key(&profile.id) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         self.entries
             .insert(profile.id.clone(), RegisteredProvider { profile, provider });
@@ -225,11 +225,11 @@ impl ProviderRegistry {
         &mut self,
         profile_id: &str,
         health: ProviderHealth,
-    ) -> Result<(), ProviderStatusOutcome> {
+    ) -> Result<(), ProviderOperationFailure> {
         let entry = self
             .entries
             .get_mut(profile_id)
-            .ok_or_else(|| ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid))?;
+            .ok_or_else(|| ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid))?;
         entry.profile.health = health;
         Ok(())
     }
@@ -313,7 +313,7 @@ impl ProviderRouter {
         request: &CanonicalModelRequest,
         requirements: &RoutingRequirements,
         metadata: &InvocationMetadata,
-    ) -> Result<ModelInvocationOutcome, ProviderStatusOutcome> {
+    ) -> Result<ModelInvocationOutcome, ProviderOperationFailure> {
         let mut required = requirements.required_capabilities.clone();
         required.extend(ProviderCapabilitiesForRequest::from_request(request));
         self.ensure_static_eligibility(&required, requirements)?;
@@ -388,7 +388,7 @@ impl ProviderRouter {
                         record,
                     })));
                 }
-                Err(ProviderStatusOutcome::Operational(error))
+                Err(ProviderOperationFailure::Operational(error))
                     if error.fallback_decision() == crate::ProviderFallbackDecision::TryNextProvider =>
                 {
                     fallback_chain.push(FallbackAttempt {
@@ -422,7 +422,7 @@ impl ProviderRouter {
         &self,
         required: &BTreeSet<ProviderCapability>,
         requirements: &RoutingRequirements,
-    ) -> Result<(), ProviderStatusOutcome> {
+    ) -> Result<(), ProviderOperationFailure> {
         if self.registry.entries.is_empty() {
             return Ok(());
         }
@@ -433,7 +433,7 @@ impl ProviderRouter {
             .filter(|entry| entry.profile.capabilities.supports_all(required))
             .collect();
         if capability_matches.is_empty() {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ));
         }
@@ -448,13 +448,15 @@ impl ProviderRouter {
             })
             .collect();
         if residency_matches.is_empty() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::DataResidencyDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::DataResidencyDenied,
+            ));
         }
         if residency_matches
             .iter()
             .all(|entry| !budget_allows(&entry.profile, requirements))
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied));
         }
         Ok(())
     }
@@ -491,12 +493,12 @@ fn rules_only(
     })
 }
 
-fn validate_structured_output(format: &ResponseFormat, content: &str) -> Result<(), ProviderStatusOutcome> {
+fn validate_structured_output(format: &ResponseFormat, content: &str) -> Result<(), ProviderOperationFailure> {
     match format {
         ResponseFormat::Text => Ok(()),
         ResponseFormat::JsonObject => {
             let value: Value = serde_json::from_str(content).map_err(|source| {
-                ProviderStatusOutcome::Operational(ProviderError::from_source(
+                ProviderOperationFailure::Operational(ProviderError::from_source(
                     ProviderOperationalFailure::ProtocolError,
                     source,
                 ))
@@ -505,7 +507,7 @@ fn validate_structured_output(format: &ResponseFormat, content: &str) -> Result<
         }
         ResponseFormat::JsonSchema { schema, .. } => {
             let value: Value = serde_json::from_str(content).map_err(|source| {
-                ProviderStatusOutcome::Operational(ProviderError::from_source(
+                ProviderOperationFailure::Operational(ProviderError::from_source(
                     ProviderOperationalFailure::ProtocolError,
                     source,
                 ))
@@ -515,7 +517,7 @@ fn validate_structured_output(format: &ResponseFormat, content: &str) -> Result<
     }
 }
 
-fn validate_json_schema_node(root: &Value, schema: &Value, value: &Value) -> Result<(), ProviderStatusOutcome> {
+fn validate_json_schema_node(root: &Value, schema: &Value, value: &Value) -> Result<(), ProviderOperationFailure> {
     if let Some(boolean_schema) = schema.as_bool() {
         return if boolean_schema { Ok(()) } else { Err(schema_error()) };
     }
@@ -688,7 +690,11 @@ fn value_matches_type(value: &Value, expected: &str) -> bool {
     }
 }
 
-fn enforce_count_bounds(count: usize, minimum: Option<u64>, maximum: Option<u64>) -> Result<(), ProviderStatusOutcome> {
+fn enforce_count_bounds(
+    count: usize,
+    minimum: Option<u64>,
+    maximum: Option<u64>,
+) -> Result<(), ProviderOperationFailure> {
     let count = count as u64;
     if minimum.is_some_and(|minimum| count < minimum) || maximum.is_some_and(|maximum| count > maximum) {
         Err(schema_error())
@@ -697,8 +703,8 @@ fn enforce_count_bounds(count: usize, minimum: Option<u64>, maximum: Option<u64>
     }
 }
 
-fn schema_error() -> ProviderStatusOutcome {
-    ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed)
+fn schema_error() -> ProviderOperationFailure {
+    ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed)
 }
 
 fn current_unix_ms() -> u64 {

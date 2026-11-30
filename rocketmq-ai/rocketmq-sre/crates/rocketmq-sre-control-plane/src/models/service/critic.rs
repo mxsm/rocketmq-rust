@@ -269,10 +269,10 @@ impl ModelGatewayService {
                     ProviderRejection::SchemaValidationFailed,
                 ));
             }
-            Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+            Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                 return Err(control_plane_provider_rejection(rejection));
             }
-            Err(ProviderStatusOutcome::Operational(error)) => (None, Some(error)),
+            Err(ProviderOperationFailure::Operational(error)) => (None, Some(error)),
         };
         let fallback_ids = attempted.iter().map(|candidate| candidate.id).collect::<Vec<_>>();
         let fallback_chain = attempted

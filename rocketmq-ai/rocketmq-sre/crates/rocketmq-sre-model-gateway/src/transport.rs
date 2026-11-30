@@ -20,8 +20,8 @@ use std::pin::Pin;
 use rocketmq_sre_contracts::CorrelationId;
 use serde_json::Value;
 
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::profile::ProviderDialect;
 use crate::secret::SecretMaterial;
 use crate::stream::AsyncBoundedModelStream;
@@ -89,7 +89,7 @@ pub trait ModelTransport: Send + Sync {
     ///
     /// Expected request refusals are returned as a closed status outcome;
     /// operational failures remain stable, redacted provider errors.
-    fn invoke(&self, request: TransportRequest) -> Result<TransportResponse, ProviderStatusOutcome>;
+    fn invoke(&self, request: TransportRequest) -> Result<TransportResponse, ProviderOperationFailure>;
 
     /// Starts an optional bounded stream.
     ///
@@ -102,8 +102,8 @@ pub trait ModelTransport: Send + Sync {
         _request: TransportRequest,
         _bounds: StreamBounds,
         _cancellation: CancellationToken,
-    ) -> Result<BoundedModelStream, ProviderStatusOutcome> {
-        Err(ProviderStatusOutcome::rejected(
+    ) -> Result<BoundedModelStream, ProviderOperationFailure> {
+        Err(ProviderOperationFailure::rejected(
             ProviderRejection::CapabilityUnsupported,
         ))
     }
@@ -111,11 +111,11 @@ pub trait ModelTransport: Send + Sync {
 
 /// Heap-owned future returned by the object-safe asynchronous transport.
 pub type TransportFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<TransportResponse, ProviderStatusOutcome>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<TransportResponse, ProviderOperationFailure>> + Send + 'a>>;
 
 /// Heap-owned future returned by an object-safe asynchronous stream transport.
 pub type TransportStreamFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<AsyncBoundedModelStream, ProviderStatusOutcome>> + Send + 'a>>;
+    Pin<Box<dyn Future<Output = Result<AsyncBoundedModelStream, ProviderOperationFailure>> + Send + 'a>>;
 
 /// Non-blocking model-provider transport used by production HTTP integrations.
 ///
@@ -136,7 +136,7 @@ pub trait AsyncModelTransport: Send + Sync {
         _cancellation: CancellationToken,
     ) -> TransportStreamFuture<'_> {
         Box::pin(async {
-            Err(ProviderStatusOutcome::rejected(
+            Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ))
         })

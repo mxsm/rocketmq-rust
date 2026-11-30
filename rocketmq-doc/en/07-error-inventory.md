@@ -794,7 +794,7 @@ All module-level runtime causes are private typed leaves promoted once into the 
 | --- | --- | --- | --- | --- |
 | contracts | `SreContractError` | `PublicErrorCode` / `PublicErrorView` are non-Error projections | deterministic contract detail only | implemented by issue #10144 |
 | core | none | closed rejection/outcome types | no operational facade is owned by the pure domain crate | implemented by issue #10144 |
-| model gateway | `ProviderError` | `ProviderStatusOutcome` / `ProviderRejection`; stream outcomes remain closed | only `ProviderOperationalFailure` can construct the facade; typed transport, codec, secret, and cache causes use fixed redacted projections | implemented by issue #10144 |
+| model gateway | `ProviderError` | `ProviderOperationFailure` / `ProviderRejection`; stream outcomes remain closed | only `ProviderOperationalFailure` can construct the facade; typed transport, codec, secret, and cache causes use fixed redacted projections | implemented by issue #10144 |
 | control plane | `ControlPlaneError` | `ControlPlaneRequestFailure` / `ControlPlaneRejection` plus closed service/repository decisions | typed SQL, HTTP, codec, object-store, executor, and I/O causes; fixed HTTP projection | implemented by issue #10144 |
 | connector | `ConnectorError` | `ConnectorAdmissionOutcome` and closed capability decisions | typed HTTP, RMCP, RocketMQ admin, codec, and I/O causes; no Error-to-rejection round trip | implemented by issue #10144 |
 | executor | `ExecutorError` | `ExecutorRequestFailure`, `ExecutorOperationOutcome`, and `ExecutorRejection` | expected authority, agent, verification, precondition, journal, and reconciliation states are produced directly as non-Error results | implemented by issue #10144 |

@@ -31,9 +31,9 @@ use tokio::sync::watch;
 
 use crate::error::ProviderError;
 use crate::error::ProviderFailure;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::ModelStreamEvent;
 
 #[derive(Debug)]
@@ -213,7 +213,7 @@ impl AsyncBoundedModelStream {
         source: Box<dyn AsyncModelStreamSource>,
         bounds: StreamBounds,
         cancellation: CancellationToken,
-    ) -> Result<Self, ProviderStatusOutcome> {
+    ) -> Result<Self, ProviderOperationFailure> {
         validate_bounds(bounds)?;
         Ok(Self {
             source,
@@ -233,7 +233,7 @@ impl AsyncBoundedModelStream {
     ///
     /// Returns a stable cancellation, protocol, transport, or output-bound
     /// error without retaining the rejected event.
-    pub async fn recv(&mut self) -> Result<Option<ModelStreamEvent>, ProviderStatusOutcome> {
+    pub async fn recv(&mut self) -> Result<Option<ModelStreamEvent>, ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
             return Err(cancelled_outcome());
         }
@@ -300,7 +300,7 @@ impl BoundedModelStream {
     pub fn channel(
         bounds: StreamBounds,
         cancellation: CancellationToken,
-    ) -> Result<(StreamSink, Self), ProviderStatusOutcome> {
+    ) -> Result<(StreamSink, Self), ProviderOperationFailure> {
         validate_bounds(bounds)?;
         let (sender, receiver) = sync_channel(bounds.channel_capacity);
         Ok((
@@ -320,7 +320,7 @@ impl BoundedModelStream {
     ///
     /// Returns timeout, cancellation, or service-unavailable when the stream
     /// cannot yield an event.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<ModelStreamEvent, ProviderStatusOutcome> {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<ModelStreamEvent, ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
             return Err(cancelled_outcome());
         }
@@ -340,15 +340,15 @@ impl BoundedModelStream {
     }
 }
 
-fn validate_bounds(bounds: StreamBounds) -> Result<(), ProviderStatusOutcome> {
+fn validate_bounds(bounds: StreamBounds) -> Result<(), ProviderOperationFailure> {
     if bounds.channel_capacity == 0 || bounds.max_events == 0 || bounds.max_bytes == 0 {
-        return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+        return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
     }
     Ok(())
 }
 
-fn cancelled_outcome() -> ProviderStatusOutcome {
-    ProviderStatusOutcome::rejected(ProviderRejection::Cancelled)
+fn cancelled_outcome() -> ProviderOperationFailure {
+    ProviderOperationFailure::rejected(ProviderRejection::Cancelled)
 }
 
 #[cfg(test)]

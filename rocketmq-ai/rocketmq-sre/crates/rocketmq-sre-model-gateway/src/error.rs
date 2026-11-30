@@ -228,9 +228,9 @@ impl Display for ProviderRejection {
     }
 }
 
-/// Result of mapping a provider HTTP-like status at the public boundary.
+/// A provider operation that was rejected or failed during execution.
 #[derive(Clone)]
-pub enum ProviderStatusOutcome {
+pub enum ProviderOperationFailure {
     Rejected {
         rejection: ProviderRejection,
         provider_status: Option<u16>,
@@ -238,7 +238,7 @@ pub enum ProviderStatusOutcome {
     Operational(ProviderError),
 }
 
-impl ProviderStatusOutcome {
+impl ProviderOperationFailure {
     /// Creates a source-free closed rejection without an HTTP-like provider
     /// status, such as a gRPC request refusal.
     #[must_use]
@@ -316,22 +316,22 @@ impl ProviderStatusOutcome {
     }
 }
 
-impl From<ProviderError> for ProviderStatusOutcome {
+impl From<ProviderError> for ProviderOperationFailure {
     fn from(error: ProviderError) -> Self {
         Self::Operational(error)
     }
 }
 
-impl Debug for ProviderStatusOutcome {
+impl Debug for ProviderOperationFailure {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Rejected { .. } => formatter.write_str("ProviderStatusOutcome::Rejected"),
-            Self::Operational(_) => formatter.write_str("ProviderStatusOutcome::Operational"),
+            Self::Rejected { .. } => formatter.write_str("ProviderOperationFailure::Rejected"),
+            Self::Operational(_) => formatter.write_str("ProviderOperationFailure::Operational"),
         }
     }
 }
 
-impl Display for ProviderStatusOutcome {
+impl Display for ProviderOperationFailure {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.message())
     }
@@ -518,32 +518,32 @@ impl Error for ProviderError {
 /// Provider-authored 4xx request refusals stay out of [`ProviderError`]; only
 /// transport, protocol, and service failures are operational errors.
 #[must_use]
-pub fn map_provider_status(status: u16) -> ProviderStatusOutcome {
+pub fn map_provider_status(status: u16) -> ProviderOperationFailure {
     match status {
-        400 | 404 | 409 | 422 => ProviderStatusOutcome::Rejected {
+        400 | 404 | 409 | 422 => ProviderOperationFailure::Rejected {
             rejection: ProviderRejection::InvalidRequest,
             provider_status: Some(status),
         },
-        401 => ProviderStatusOutcome::Rejected {
+        401 => ProviderOperationFailure::Rejected {
             rejection: ProviderRejection::AuthenticationFailed,
             provider_status: Some(status),
         },
-        403 => ProviderStatusOutcome::Rejected {
+        403 => ProviderOperationFailure::Rejected {
             rejection: ProviderRejection::PolicyDenied,
             provider_status: Some(status),
         },
-        408 | 504 => ProviderStatusOutcome::Operational(
+        408 | 504 => ProviderOperationFailure::Operational(
             ProviderError::from_operational_failure(ProviderOperationalFailure::Timeout).with_provider_status(status),
         ),
-        429 => ProviderStatusOutcome::Operational(
+        429 => ProviderOperationFailure::Operational(
             ProviderError::from_operational_failure(ProviderOperationalFailure::RateLimited)
                 .with_provider_status(status),
         ),
-        500..=599 => ProviderStatusOutcome::Operational(
+        500..=599 => ProviderOperationFailure::Operational(
             ProviderError::from_operational_failure(ProviderOperationalFailure::ServiceUnavailable)
                 .with_provider_status(status),
         ),
-        _ => ProviderStatusOutcome::Operational(
+        _ => ProviderOperationFailure::Operational(
             ProviderError::from_operational_failure(ProviderOperationalFailure::ProtocolError)
                 .with_provider_status(status),
         ),
@@ -587,7 +587,7 @@ mod tests {
 
     #[test]
     fn provider_view_preserves_closed_wire_fields() {
-        let ProviderStatusOutcome::Operational(error) = map_provider_status(429) else {
+        let ProviderOperationFailure::Operational(error) = map_provider_status(429) else {
             panic!("rate limiting is operational");
         };
         let view = error.view();
@@ -601,7 +601,7 @@ mod tests {
     fn request_status_refusals_do_not_create_provider_errors() {
         assert!(matches!(
             map_provider_status(403),
-            ProviderStatusOutcome::Rejected {
+            ProviderOperationFailure::Rejected {
                 rejection: ProviderRejection::PolicyDenied,
                 provider_status: Some(403),
             }
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn closed_rejections_never_contain_provider_errors() {
-        let outcome = ProviderStatusOutcome::rejected(ProviderRejection::AuthorizationFailed);
+        let outcome = ProviderOperationFailure::rejected(ProviderRejection::AuthorizationFailed);
         assert_eq!(outcome.rejection(), Some(ProviderRejection::AuthorizationFailed));
         assert_eq!(outcome.provider_status(), None);
         assert!(outcome.operational_error().is_none());

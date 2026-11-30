@@ -35,9 +35,9 @@ use url::Url;
 use crate::adapters::parse_responses_usage;
 use crate::aws_sigv4::sign_bedrock_request;
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure as OperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::error::map_provider_status;
 use crate::ir::FinishReason;
 use crate::ir::ModelStreamEvent;
@@ -75,9 +75,9 @@ impl TlsClientIdentity {
     ///
     /// Returns a profile error for empty input. Certificate parsing is
     /// completed when [`HttpModelTransport`] builds the TLS client.
-    pub fn from_pem(certificate_chain_pem: &[u8], private_key_pem: &[u8]) -> Result<Self, ProviderStatusOutcome> {
+    pub fn from_pem(certificate_chain_pem: &[u8], private_key_pem: &[u8]) -> Result<Self, ProviderOperationFailure> {
         if certificate_chain_pem.is_empty() || private_key_pem.is_empty() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
         }
         let mut combined_pem = Vec::with_capacity(certificate_chain_pem.len() + private_key_pem.len() + 1);
         combined_pem.extend_from_slice(certificate_chain_pem);
@@ -224,15 +224,15 @@ impl HttpTransportConfig {
         self
     }
 
-    fn validate(&self) -> Result<(), ProviderStatusOutcome> {
+    fn validate(&self) -> Result<(), ProviderOperationFailure> {
         if self.connect_timeout.is_zero() || self.request_timeout.is_zero() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if self.max_request_bytes == 0 || self.max_response_bytes == 0 {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if self.tls.only_custom_roots && self.tls.root_certificate_pem_bundles.is_empty() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(())
     }
@@ -276,7 +276,7 @@ impl HttpModelTransport {
     ///
     /// Returns a redacted profile error for invalid bounds, certificates,
     /// client identity, or HTTP client configuration.
-    pub fn new(config: HttpTransportConfig) -> Result<Self, ProviderStatusOutcome> {
+    pub fn new(config: HttpTransportConfig) -> Result<Self, ProviderOperationFailure> {
         config.validate()?;
         let mut builder = Client::builder()
             .redirect(Policy::none())
@@ -293,7 +293,7 @@ impl HttpModelTransport {
             let parsed = Certificate::from_pem_bundle(pem_bundle)
                 .map_err(|source| ProviderError::from_source(OperationalFailure::TransportFailed, source))?;
             if parsed.is_empty() {
-                return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+                return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
             }
             certificates.extend(parsed);
         }
@@ -322,7 +322,7 @@ impl HttpModelTransport {
         })
     }
 
-    async fn invoke_http(&self, request: TransportRequest) -> Result<TransportResponse, ProviderStatusOutcome> {
+    async fn invoke_http(&self, request: TransportRequest) -> Result<TransportResponse, ProviderOperationFailure> {
         let timeout = effective_timeout(request.deadline_unix_ms, self.request_timeout)?;
         let url = self.provider_url(&request.endpoint, &request.path)?;
         let body = serde_json::to_vec(&request.body)
@@ -336,7 +336,7 @@ impl HttpModelTransport {
         }
         let response_bound = request.max_response_bytes.min(self.max_response_bytes);
         if response_bound == 0 {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
         }
 
         validate_credential_expiry(request.credential.as_ref())?;
@@ -361,14 +361,14 @@ impl HttpModelTransport {
         request: TransportRequest,
         bounds: StreamBounds,
         cancellation: CancellationToken,
-    ) -> Result<AsyncBoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<AsyncBoundedModelStream, ProviderOperationFailure> {
         if request.dialect != ProviderDialect::DeepSeekResponses {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ));
         }
         if cancellation.is_cancelled() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::Cancelled));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::Cancelled));
         }
         let timeout = effective_timeout(request.deadline_unix_ms, self.request_timeout)?;
         let url = self.provider_url(&request.endpoint, &request.path)?;
@@ -383,7 +383,7 @@ impl HttpModelTransport {
         }
         let response_bound = request.max_response_bytes.min(self.max_response_bytes);
         if response_bound == 0 {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
         }
         validate_credential_expiry(request.credential.as_ref())?;
         let mut builder = self
@@ -401,7 +401,7 @@ impl HttpModelTransport {
             .map_err(map_reqwest_error)?;
         let status = response.status();
         if status.is_redirection() {
-            return Err(ProviderStatusOutcome::Rejected {
+            return Err(ProviderOperationFailure::Rejected {
                 rejection: ProviderRejection::PolicyDenied,
                 provider_status: Some(status.as_u16()),
             });
@@ -444,7 +444,7 @@ impl HttpModelTransport {
         )
     }
 
-    fn provider_url(&self, endpoint: &str, path: &str) -> Result<Url, ProviderStatusOutcome> {
+    fn provider_url(&self, endpoint: &str, path: &str) -> Result<Url, ProviderOperationFailure> {
         let base = Url::parse(endpoint)
             .map_err(|source| ProviderError::from_source(OperationalFailure::ProtocolError, source))?;
         if !base.username().is_empty()
@@ -460,13 +460,13 @@ impl HttpModelTransport {
             "http" if is_loopback(&base) && self.allow_loopback_http => {}
             "http" if self.allow_insecure_non_loopback_http => {}
             "http" => {
-                return Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied));
+                return Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied));
             }
             _ => return Err(invalid_endpoint()),
         }
         if !path.starts_with('/') || path.starts_with("//") || path.contains('#') || path.chars().any(char::is_control)
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
         }
 
         let full = Url::parse(&format!("{}{}", endpoint.trim_end_matches('/'), path))
@@ -478,7 +478,7 @@ impl HttpModelTransport {
             || full.password().is_some()
             || full.fragment().is_some()
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied));
         }
         let base_path = base.path().trim_end_matches('/');
         if !base_path.is_empty()
@@ -486,7 +486,7 @@ impl HttpModelTransport {
             && full.path() != base_path
             && !full.path().starts_with(&format!("{base_path}/"))
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied));
         }
         Ok(full)
     }
@@ -767,11 +767,11 @@ fn optional_u32(payload: &Value, field: &str) -> u32 {
 async fn receive_bounded_json(
     builder: RequestBuilder,
     max_response_bytes: usize,
-) -> Result<TransportResponse, ProviderStatusOutcome> {
+) -> Result<TransportResponse, ProviderOperationFailure> {
     let mut response = builder.send().await.map_err(map_reqwest_error)?;
     let status = response.status();
     if status.is_redirection() {
-        return Err(ProviderStatusOutcome::Rejected {
+        return Err(ProviderOperationFailure::Rejected {
             rejection: ProviderRejection::PolicyDenied,
             provider_status: Some(status.as_u16()),
         });
@@ -820,12 +820,14 @@ fn apply_provider_auth(
     dialect: ProviderDialect,
     credential: Option<&SecretMaterial>,
     body: &[u8],
-) -> Result<RequestBuilder, ProviderStatusOutcome> {
+) -> Result<RequestBuilder, ProviderOperationFailure> {
     let required = credential_required(dialect);
     let credential = match credential {
         Some(credential) => Some(credential),
         None if required => {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::AuthenticationFailed));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::AuthenticationFailed,
+            ));
         }
         None => None,
     };
@@ -854,7 +856,7 @@ fn apply_provider_auth(
             value.set_sensitive(true);
             Ok(builder.header("authorization", value))
         }
-        ProviderDialect::ProprietarySpi => Err(ProviderStatusOutcome::rejected(
+        ProviderDialect::ProprietarySpi => Err(ProviderOperationFailure::rejected(
             ProviderRejection::CapabilityUnsupported,
         )),
     }
@@ -917,8 +919,8 @@ fn secret_header(value: &str) -> Result<HeaderValue, ProviderError> {
     Ok(header)
 }
 
-fn invalid_endpoint() -> ProviderStatusOutcome {
-    ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid)
+fn invalid_endpoint() -> ProviderOperationFailure {
+    ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid)
 }
 
 fn map_reqwest_error(error: reqwest::Error) -> ProviderError {

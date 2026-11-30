@@ -23,8 +23,8 @@ use object_store::CredentialProvider;
 use object_store::aws::AwsCredential;
 use object_store::aws::AwsCredentialProvider;
 use rocketmq_sre_model_gateway::ExternalSecretManagerProvider;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderRejection;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::SecretProvider;
 use rocketmq_sre_model_gateway::SecretReference;
 use rocketmq_sre_model_gateway::SecretReferenceKind;
@@ -165,13 +165,13 @@ fn secret_reference(name: &'static str) -> Result<SecretReference, ControlPlaneR
     Ok(reference)
 }
 
-fn s3_credential_error(outcome: ProviderStatusOutcome) -> object_store::Error {
+fn s3_credential_error(outcome: ProviderOperationFailure) -> object_store::Error {
     match outcome {
-        ProviderStatusOutcome::Operational(source) => object_store::Error::Generic {
+        ProviderOperationFailure::Operational(source) => object_store::Error::Generic {
             store: "S3",
             source: Box::new(source),
         },
-        ProviderStatusOutcome::Rejected { rejection, .. } => {
+        ProviderOperationFailure::Rejected { rejection, .. } => {
             let source = Box::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
             match rejection {
                 ProviderRejection::AuthenticationFailed => object_store::Error::Unauthenticated {

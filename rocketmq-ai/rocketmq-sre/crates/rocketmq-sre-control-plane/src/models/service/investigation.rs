@@ -168,7 +168,7 @@ impl ModelGatewayService {
         schema: &Value,
         correlation_id: CorrelationId,
         deadline: u64,
-    ) -> Result<(Option<CanonicalModelResponse>, u64), ProviderStatusOutcome> {
+    ) -> Result<(Option<CanonicalModelResponse>, u64), ProviderOperationFailure> {
         let credential = self.resolve_credential(&profile.profile).await?;
         let transport = self.transport.as_ref().ok_or_else(|| {
             provider_error(
