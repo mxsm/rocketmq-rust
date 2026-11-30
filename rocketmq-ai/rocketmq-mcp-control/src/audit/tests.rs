@@ -156,7 +156,12 @@ async fn jsonl_sink_persists_queryable_ordered_bounded_records() {
         .await
         .unwrap();
     audit
-        .terminal(&invocation, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            &invocation,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
 
@@ -197,7 +202,7 @@ async fn jsonl_sink_persists_queryable_ordered_bounded_records() {
             &invocation,
             AuditResult::Conflict,
             Some(ControlErrorCode::PreconditionConflict),
-            &AuditOutcome::default(),
+            &MutationAuditEvidence::default(),
         )
         .await
         .unwrap();
@@ -282,7 +287,7 @@ async fn terminal_records_use_monotonic_duration_and_exact_result_code_pairs() {
             &invocation,
             AuditResult::Partial,
             Some(ControlErrorCode::PartialApply),
-            &AuditOutcome::default(),
+            &MutationAuditEvidence::default(),
         )
         .await
         .unwrap();
@@ -377,7 +382,12 @@ async fn mixed_v1_v2_restart_maps_legacy_codes_without_rewriting_history() {
         .await
         .unwrap();
     audit
-        .terminal(&invocation, AuditResult::Applied, None, &AuditOutcome::default())
+        .terminal(
+            &invocation,
+            AuditResult::Applied,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
     drop(audit);
@@ -682,7 +692,12 @@ async fn concurrent_invocations_keep_global_order_and_stable_links() {
                 .await
                 .unwrap();
             audit
-                .terminal(&invocation, AuditResult::Planned, None, &AuditOutcome::default())
+                .terminal(
+                    &invocation,
+                    AuditResult::Planned,
+                    None,
+                    &MutationAuditEvidence::default(),
+                )
                 .await
                 .unwrap();
         }
@@ -723,11 +738,21 @@ async fn terminal_state_rejects_duplicate_unknown_and_cross_trail_tokens() {
         .await
         .unwrap();
     audit
-        .terminal(&sequential, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            &sequential,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
     assert!(audit
-        .terminal(&sequential, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            &sequential,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default()
+        )
         .await
         .is_err());
 
@@ -741,7 +766,7 @@ async fn terminal_state_rejects_duplicate_unknown_and_cross_trail_tokens() {
         )
         .await
         .unwrap();
-    let outcome = AuditOutcome::default();
+    let outcome = MutationAuditEvidence::default();
     let (first, second) = tokio::join!(
         audit.terminal(&concurrent, AuditResult::Planned, None, &outcome),
         audit.terminal(
@@ -766,11 +791,21 @@ async fn terminal_state_rejects_duplicate_unknown_and_cross_trail_tokens() {
         .await
         .unwrap();
     assert!(other
-        .terminal(&concurrent, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            &concurrent,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default()
+        )
         .await
         .is_err());
     other
-        .terminal(&other_invocation, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            &other_invocation,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
 
@@ -785,7 +820,7 @@ async fn terminal_state_rejects_duplicate_unknown_and_cross_trail_tokens() {
         trail_identity: audit.identity.clone(),
     };
     assert!(audit
-        .terminal(&unknown, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(&unknown, AuditResult::Planned, None, &MutationAuditEvidence::default())
         .await
         .is_err());
     assert_eq!(sink.records().await.unwrap().len(), 4);
@@ -809,7 +844,12 @@ async fn restart_preserves_dangling_start_and_allocates_a_new_invocation() {
         .await
         .unwrap();
     audit
-        .terminal(&completed, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            &completed,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
     let dangling = audit
@@ -832,7 +872,7 @@ async fn restart_preserves_dangling_start_and_allocates_a_new_invocation() {
     assert!(resumed.state.lock().await.invocations.is_empty());
     assert!(completed.id() < dangling.id());
     assert!(resumed
-        .terminal(&dangling, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(&dangling, AuditResult::Planned, None, &MutationAuditEvidence::default())
         .await
         .is_err());
     let next = resumed
@@ -846,7 +886,7 @@ async fn restart_preserves_dangling_start_and_allocates_a_new_invocation() {
         .await
         .unwrap();
     resumed
-        .terminal(&next, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(&next, AuditResult::Planned, None, &MutationAuditEvidence::default())
         .await
         .unwrap();
     assert!(next.id() > dangling.id());
@@ -1100,7 +1140,12 @@ async fn hanging_terminal_transactions_poison_and_leave_no_recoverable_partial_r
         writer.hang_at(stage);
         assert_eq!(
             audit
-                .terminal(&invocation, AuditResult::Planned, None, &AuditOutcome::default())
+                .terminal(
+                    &invocation,
+                    AuditResult::Planned,
+                    None,
+                    &MutationAuditEvidence::default()
+                )
                 .await
                 .unwrap_err()
                 .code(),
@@ -1148,7 +1193,12 @@ async fn dropping_a_hanging_audit_caller_permanently_poisoned_the_transaction() 
         let audit = audit.clone();
         async move {
             audit
-                .terminal(&invocation, AuditResult::Planned, None, &AuditOutcome::default())
+                .terminal(
+                    &invocation,
+                    AuditResult::Planned,
+                    None,
+                    &MutationAuditEvidence::default(),
+                )
                 .await
         }
     });
@@ -1189,7 +1239,12 @@ async fn start_topic(audit: &AuditTrail, dry_run: bool) -> AuditInvocation {
 
 async fn finish_planned(audit: &AuditTrail, invocation: &AuditInvocation) {
     audit
-        .terminal(invocation, AuditResult::Planned, None, &AuditOutcome::default())
+        .terminal(
+            invocation,
+            AuditResult::Planned,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
 }
@@ -1247,7 +1302,7 @@ async fn v3_records_carry_target_and_digests() {
         )
         .await
         .unwrap();
-    let outcome = AuditOutcome {
+    let outcome = MutationAuditEvidence {
         before_digest: Some(sha256_hex(b"before")),
         changed: Some(true),
         target_results: Some(AuditTargetResults {
@@ -1305,9 +1360,9 @@ async fn v3_records_carry_target_and_digests() {
         .unwrap();
     assert_audit_unavailable(refused);
     let pending = start_topic(&audit, false).await;
-    let malformed = AuditOutcome {
+    let malformed = MutationAuditEvidence {
         before_digest: Some("not-a-digest".to_owned()),
-        ..AuditOutcome::default()
+        ..MutationAuditEvidence::default()
     };
     assert!(audit
         .terminal(&pending, AuditResult::Applied, None, &malformed)
@@ -1457,7 +1512,7 @@ async fn sixty_four_broker_targets_fit_within_the_record_bound() {
         .map(|index| format!("{index:02}{}", "b".repeat(125)))
         .collect::<Vec<_>>();
     let inline_names = (0..63).map(|index| format!("broker-{index:06}")).collect::<Vec<_>>();
-    let outcome = AuditOutcome {
+    let outcome = MutationAuditEvidence {
         before_digest: Some(sha256_hex(b"before")),
         changed: Some(true),
         target_results: Some(AuditTargetResults {
@@ -1640,7 +1695,12 @@ async fn unfinished_invocations_survive_rotation_and_restart() {
     let header = read_lines(&path).await.remove(0);
     assert_eq!(header["open_invocations"], serde_json::json!([1, 16]));
     audit
-        .terminal(&long_running, AuditResult::Applied, None, &AuditOutcome::default())
+        .terminal(
+            &long_running,
+            AuditResult::Applied,
+            None,
+            &MutationAuditEvidence::default(),
+        )
         .await
         .unwrap();
     drop(audit);

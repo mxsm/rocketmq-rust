@@ -352,7 +352,7 @@ mod tests {
     fn an_answer_says_only_what_a_record_says() {
         use crate::audit::AuditBrokerSet;
         use crate::audit::AuditTargetResults;
-        use crate::audit::InvocationOutcome;
+        use crate::audit::InvocationCompletionRecord;
 
         let missing = serde_json::to_value(MutationResultToolResponse::new("cluster-a", None)).unwrap();
         assert_eq!(
@@ -392,7 +392,7 @@ mod tests {
         };
         let finished = MutationResultToolResponse::new(
             "cluster-a",
-            Some(recorded(InvocationState::Finished(InvocationOutcome {
+            Some(recorded(InvocationState::Finished(InvocationCompletionRecord {
                 result: AuditResult::Partial,
                 error_code: Some(ControlErrorCode::PartialApply),
                 duration_millis: Some(12),

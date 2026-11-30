@@ -61,12 +61,12 @@ pub enum InvocationState {
     /// An earlier process persisted the `started` record and stopped before the terminal one, so
     /// nothing records whether the cluster changed.
     Interrupted,
-    Finished(InvocationOutcome),
+    Finished(InvocationCompletionRecord),
 }
 
 /// The terminal record of one invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvocationOutcome {
+pub struct InvocationCompletionRecord {
     pub result: AuditResult,
     pub error_code: Option<ControlErrorCode>,
     pub duration_millis: Option<u64>,
@@ -142,7 +142,7 @@ impl ResultIndex {
     /// Remembers the terminal record of an invocation, if the index still holds the invocation.
     pub(super) fn finished(&mut self, record: &AuditRecord) {
         if let Some(entry) = self.entries.get_mut(&record.invocation_id) {
-            entry.invocation.state = InvocationState::Finished(InvocationOutcome {
+            entry.invocation.state = InvocationState::Finished(InvocationCompletionRecord {
                 result: record.result,
                 error_code: record.error_code,
                 duration_millis: record.duration_millis,
@@ -266,7 +266,7 @@ mod tests {
         let finished = index.find("alice", &cluster(), &by_id(1)).unwrap();
         assert_eq!(
             finished.state,
-            InvocationState::Finished(InvocationOutcome {
+            InvocationState::Finished(InvocationCompletionRecord {
                 result: AuditResult::Applied,
                 error_code: None,
                 duration_millis: Some(7),
