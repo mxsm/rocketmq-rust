@@ -1495,6 +1495,7 @@ mod detailed_offset_tests {
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
     use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
+    use rocketmq_protocol::protocol::body::connection::Connection;
     use rocketmq_protocol::protocol::body::supervised_mutation::MessageRequestModeMutationResultBody;
     use rocketmq_protocol::protocol::body::supervised_mutation::MutationPersistenceState;
     use rocketmq_protocol::protocol::body::supervised_mutation::SupervisedMessageRequestMode;
@@ -1714,11 +1715,83 @@ mod detailed_offset_tests {
         after.get(&code.to_i32()).copied().unwrap_or(0) - before.get(&code.to_i32()).copied().unwrap_or(0)
     }
 
+    #[test]
+    fn select_consumer_direct_client_id_uses_requested_client_when_present() {
+        let consumer_group = CheetahString::from("group-a");
+        let requested_client_id = CheetahString::from("client-b");
+        let mut consumer_connection = ConsumerConnection::new();
+        let mut first = Connection::new();
+        first.set_client_id("client-a".into());
+        let mut second = Connection::new();
+        second.set_client_id(requested_client_id.clone());
+        consumer_connection.insert_connection(first);
+        consumer_connection.insert_connection(second);
+
+        let client_id =
+            select_consumer_direct_client_id(&consumer_group, &consumer_connection, Some(&requested_client_id))
+                .expect("requested client should be selected");
+
+        assert_eq!(client_id, requested_client_id);
+    }
+
+    #[test]
+    fn select_consumer_direct_client_id_returns_first_available_client_when_unspecified() {
+        let consumer_group = CheetahString::from("group-a");
+        let mut consumer_connection = ConsumerConnection::new();
+        let mut only = Connection::new();
+        only.set_client_id("client-a".into());
+        consumer_connection.insert_connection(only);
+
+        let client_id =
+            select_consumer_direct_client_id(&consumer_group, &consumer_connection, Some(&CheetahString::default()))
+                .expect("single consumer should be selected");
+
+        assert_eq!(client_id, CheetahString::from("client-a"));
+    }
+
+    #[test]
+    fn select_consumer_direct_client_id_errors_when_group_is_offline() {
+        let consumer_group = CheetahString::from("group-a");
+        let consumer_connection = ConsumerConnection::new();
+
+        let error = select_consumer_direct_client_id(&consumer_group, &consumer_connection, None)
+            .expect_err("offline group should not resolve a client");
+
+        assert!(error.is(&rocketmq_error::CORE_ARGUMENT_INVALID));
+    }
+
     #[tokio::test]
     async fn consume_directly_by_id_uses_the_broker_that_served_the_message() {
+        assert_direct_consume_by_id(async |admin, message_id| {
+            admin
+                .consume_directly("group".into(), "selected-client".into(), "orders".into(), message_id)
+                .await
+        })
+        .await;
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn full_admin_direct_consume_by_id_uses_the_broker_that_served_the_message() {
+        assert_direct_consume_by_id(async |admin, message_id| {
+            crate::admin::ConsumerAdmin::consume_message_directly(
+                admin,
+                "group".into(),
+                "selected-client".into(),
+                "orders".into(),
+                message_id,
+            )
+            .await
+        })
+        .await;
+    }
+
+    async fn assert_direct_consume_by_id(
+        consume: impl AsyncFnOnce(&DefaultMQAdminExt, CheetahString) -> crate::ClientResult<ConsumeMessageDirectlyResult>,
+    ) {
         use rocketmq_model::common::message::MessageTrait as _;
         use rocketmq_model::utils::message_utils::build_message_id_cheetah;
-        use rocketmq_protocol::protocol::body::{cm_result::CMResult, connection::Connection};
+        use rocketmq_protocol::protocol::body::cm_result::CMResult;
 
         let harness = ProductionAdminHarness::new("consume-directly-by-id").await;
         let consumer_socket = tokio::net::TcpSocket::new_v4().unwrap();
@@ -1755,16 +1828,7 @@ mod detailed_offset_tests {
             ),
         );
         let before = harness.ledger.snapshot();
-        let result = harness
-            .facade
-            .consume_directly(
-                "group".into(),
-                "selected-client".into(),
-                "orders".into(),
-                message_id.clone(),
-            )
-            .await
-            .unwrap();
+        let result = consume(&harness.facade, message_id.clone()).await.unwrap();
         assert_eq!(result.consume_result(), Some(&CMResult::CRSuccess));
         assert_request_delta(
             &before,
@@ -1789,7 +1853,7 @@ mod detailed_offset_tests {
     async fn production_resolved_consume_uses_the_verified_broker_and_not_the_consumer_socket() {
         use crate::admin::{MQAdminResolvedMessageMutationExt, ResolvedMessageConsumeRequest};
         use rocketmq_model::common::message::MessageTrait as _;
-        use rocketmq_protocol::protocol::body::{cm_result::CMResult, connection::Connection};
+        use rocketmq_protocol::protocol::body::cm_result::CMResult;
 
         let harness = ProductionAdminHarness::new("resolved-consume-broker-test").await;
         // This bound, non-listening socket models the Consumer's outbound ephemeral address.

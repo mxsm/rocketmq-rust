@@ -594,56 +594,6 @@ fn producer_connection_with_entries_represents_online_group() {
 }
 
 #[test]
-fn select_consumer_direct_connection_uses_requested_client_when_present() {
-    let consumer_group = CheetahString::from("group-a");
-    let requested_client_id = CheetahString::from("client-b");
-    let mut consumer_connection = ConsumerConnection::new();
-    let mut first = Connection::new();
-    first.set_client_id("client-a".into());
-    first.set_client_addr("127.0.0.1:1001".into());
-    let mut second = Connection::new();
-    second.set_client_id(requested_client_id.clone());
-    second.set_client_addr("127.0.0.1:1002".into());
-    consumer_connection.insert_connection(first);
-    consumer_connection.insert_connection(second);
-
-    let (client_id, client_addr) =
-        select_consumer_direct_connection(&consumer_group, &consumer_connection, Some(&requested_client_id))
-            .expect("requested client should be selected");
-
-    assert_eq!(client_id, requested_client_id);
-    assert_eq!(client_addr, CheetahString::from("127.0.0.1:1002"));
-}
-
-#[test]
-fn select_consumer_direct_connection_returns_first_available_client_when_unspecified() {
-    let consumer_group = CheetahString::from("group-a");
-    let mut consumer_connection = ConsumerConnection::new();
-    let mut only = Connection::new();
-    only.set_client_id("client-a".into());
-    only.set_client_addr("127.0.0.1:1001".into());
-    consumer_connection.insert_connection(only);
-
-    let (client_id, client_addr) =
-        select_consumer_direct_connection(&consumer_group, &consumer_connection, Some(&CheetahString::default()))
-            .expect("single consumer should be selected");
-
-    assert_eq!(client_id, CheetahString::from("client-a"));
-    assert_eq!(client_addr, CheetahString::from("127.0.0.1:1001"));
-}
-
-#[test]
-fn select_consumer_direct_connection_errors_when_group_is_offline() {
-    let consumer_group = CheetahString::from("group-a");
-    let consumer_connection = ConsumerConnection::new();
-
-    let error = select_consumer_direct_connection(&consumer_group, &consumer_connection, None)
-        .expect_err("offline group should not resolve a client");
-
-    assert!(error.is(&rocketmq_error::CORE_ARGUMENT_INVALID));
-}
-
-#[test]
 #[allow(deprecated)]
 fn resolve_consumed_track_type_marks_filtered_subscription() {
     let message = MessageBuilder::new()

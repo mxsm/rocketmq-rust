@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(client):** Send full Admin direct-consume requests to the Broker that served the message ID, even when the stored message advertises a different address ([#13277](https://github.com/mxsm/rocketmq-rust/issues/13277)).
 - **fix(client):** Stop resolving queues through retired static-topic mappings after a route refresh ([#13264](https://github.com/mxsm/rocketmq-rust/issues/13264)).
 - **fix(model):** Rust producers now write Java-compatible LZ4 message frames. Rust readers accept both these frames and legacy Rust size-prefixed blocks ([#13258](https://github.com/mxsm/rocketmq-rust/issues/13258)).
   - Upgrade every Rust reader before enabling the new LZ4 writer, or use Zlib throughout the rollout. Keep frame-capable readers in place for as long as stored frames may be replayed.
