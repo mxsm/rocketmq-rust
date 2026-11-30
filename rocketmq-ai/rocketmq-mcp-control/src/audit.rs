@@ -41,13 +41,13 @@ use self::results::ResultIndex;
 pub use self::evidence::digest_canonical_json;
 pub use self::evidence::sha256_hex;
 pub use self::evidence::AuditBrokerSet;
-pub use self::evidence::AuditOutcome;
 pub use self::evidence::AuditSubject;
 pub use self::evidence::AuditTarget;
 pub use self::evidence::AuditTargetResults;
+pub use self::evidence::MutationAuditEvidence;
 pub use self::evidence::MAX_INLINE_BROKER_NAMES_BYTES;
 pub use self::jsonl::JsonlAuditSink;
-pub use self::results::InvocationOutcome;
+pub use self::results::InvocationCompletionRecord;
 pub use self::results::InvocationQuery;
 pub use self::results::InvocationState;
 pub use self::results::RecordedInvocation;
@@ -426,7 +426,7 @@ impl AuditTrail {
         invocation: &AuditInvocation,
         result: AuditResult,
         error_code: Option<ControlErrorCode>,
-        outcome: &AuditOutcome,
+        outcome: &MutationAuditEvidence,
     ) -> Result<(), ControlError> {
         self.ensure_available()?;
         if !Arc::ptr_eq(&self.identity, &invocation.trail_identity) || !outcome.is_valid() {

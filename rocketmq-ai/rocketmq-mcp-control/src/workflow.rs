@@ -25,10 +25,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::audit::AuditContext;
 use crate::audit::AuditInvocation;
-use crate::audit::AuditOutcome;
 use crate::audit::AuditResult;
 use crate::audit::AuditSubject;
 use crate::audit::AuditTrail;
+use crate::audit::MutationAuditEvidence;
 use crate::error::ControlError;
 use crate::guard::AuthorizedMutation;
 use crate::model::MutationArguments;
@@ -198,7 +198,7 @@ async fn persist_terminal(
         Err(error) => (AuditResult::Failed, Some(error.code())),
     };
     // The generic steps report no per-target truth, so the record claims none.
-    match AssertUnwindSafe(audit.terminal(invocation, audit_result, error_code, &AuditOutcome::default()))
+    match AssertUnwindSafe(audit.terminal(invocation, audit_result, error_code, &MutationAuditEvidence::default()))
         .catch_unwind()
         .await
     {

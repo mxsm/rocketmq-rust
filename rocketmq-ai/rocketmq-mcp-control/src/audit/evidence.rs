@@ -274,7 +274,7 @@ pub(super) fn validate_subject(
 /// Every member is absent when the attempt ended without a result, for example after a timeout:
 /// the record then does not claim to know whether a write happened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AuditOutcome {
+pub struct MutationAuditEvidence {
     /// Digest of the state that preflight read before the change.
     pub before_digest: Option<String>,
     /// Whether at least one target was written.
@@ -282,7 +282,7 @@ pub struct AuditOutcome {
     pub target_results: Option<AuditTargetResults>,
 }
 
-impl AuditOutcome {
+impl MutationAuditEvidence {
     pub(super) fn is_valid(&self) -> bool {
         self.before_digest.as_deref().is_none_or(is_digest)
     }

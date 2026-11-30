@@ -30,12 +30,12 @@ use tokio_util::sync::CancellationToken;
 use crate::audit::AuditBrokerSet;
 use crate::audit::AuditContext;
 use crate::audit::AuditInvocationId;
-use crate::audit::AuditOutcome;
 use crate::audit::AuditResult;
 use crate::audit::AuditSubject;
 use crate::audit::AuditTarget;
 use crate::audit::AuditTargetResults;
 use crate::audit::AuditTrail;
+use crate::audit::MutationAuditEvidence;
 use crate::error::ControlError;
 use crate::guard::AuthorizedMutation;
 use crate::model::ClusterName;
@@ -488,7 +488,7 @@ impl ToolRuntime {
                             &invocation,
                             AuditResult::Failed,
                             Some(error.code()),
-                            &AuditOutcome::default(),
+                            &MutationAuditEvidence::default(),
                         )
                         .await
                         .inspect_err(|_| self.signals.audit_failed(AuditStage::Terminal))?;
@@ -574,7 +574,7 @@ impl ToolRuntime {
                     &invocation,
                     AuditResult::Failed,
                     Some(error.code()),
-                    &AuditOutcome::default(),
+                    &MutationAuditEvidence::default(),
                 )
                 .await
                 .inspect_err(|_| self.signals.audit_failed(AuditStage::Terminal))?;
@@ -616,9 +616,9 @@ fn is_settled(result: &Result<MutationToolResponse, ControlError>) -> bool {
 ///
 /// An attempt without a result reports nothing: after a timeout or an adapter error the record
 /// does not claim to know whether a write happened.
-fn audit_outcome(result: &Result<MutationToolResponse, ControlError>) -> AuditOutcome {
+fn audit_outcome(result: &Result<MutationToolResponse, ControlError>) -> MutationAuditEvidence {
     let Ok(Ok(response)) = result.as_ref().map(serde_json::to_value) else {
-        return AuditOutcome::default();
+        return MutationAuditEvidence::default();
     };
     let read = |value: &serde_json::Value| match value {
         serde_json::Value::Null => false,
@@ -627,7 +627,7 @@ fn audit_outcome(result: &Result<MutationToolResponse, ControlError>) -> AuditOu
         _ => true,
     };
     let targets = response.get("targets").and_then(serde_json::Value::as_array);
-    AuditOutcome {
+    MutationAuditEvidence {
         before_digest: response
             .get("before")
             .filter(|before| read(before))
