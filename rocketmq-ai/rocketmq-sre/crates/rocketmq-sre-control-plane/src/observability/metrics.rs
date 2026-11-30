@@ -75,7 +75,7 @@ macro_rules! bounded_label {
 
 bounded_label! {
     /// Finite incident lifecycle outcomes used by the incident counters.
-    pub enum IncidentOutcome {
+    pub enum IncidentMetricEvent {
         Started => "started",
         Completed => "completed",
         Failed => "failed",
@@ -84,7 +84,7 @@ bounded_label! {
     }
 }
 
-impl IncidentOutcome {
+impl IncidentMetricEvent {
     const fn closes_active_run(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::RulesOnly | Self::Cancelled)
     }
@@ -249,7 +249,7 @@ bounded_label! {
 
 /// Injectable metric contract for SRE domain services.
 pub trait SreMetricSink: Send + Sync {
-    fn record_incident(&self, outcome: IncidentOutcome);
+    fn record_incident(&self, outcome: IncidentMetricEvent);
     fn record_evidence_query(&self, source: EvidenceSourceLabel, result: ResultClass, elapsed: Duration);
     fn record_diagnostic(&self, pack: DiagnosticPackLabel, result: ResultClass, elapsed: Duration);
     fn record_model_request(
@@ -269,7 +269,7 @@ pub trait SreMetricSink: Send + Sync {
 /// The collector can be injected now and later bridged to the meter created by
 /// `rocketmq-observability` without changing domain service call sites.
 pub struct SreMetrics {
-    incidents: CounterVec<IncidentOutcome>,
+    incidents: CounterVec<IncidentMetricEvent>,
     incidents_active: AtomicU64,
     evidence_queries: CounterMatrix<EvidenceSourceLabel, ResultClass>,
     evidence_errors: CounterMatrix<EvidenceSourceLabel, ResultClass>,
@@ -419,9 +419,9 @@ impl Default for SreMetrics {
 }
 
 impl SreMetricSink for SreMetrics {
-    fn record_incident(&self, outcome: IncidentOutcome) {
+    fn record_incident(&self, outcome: IncidentMetricEvent) {
         self.incidents.add(outcome, 1);
-        if outcome == IncidentOutcome::Started {
+        if outcome == IncidentMetricEvent::Started {
             self.incidents_active.fetch_add(1, Ordering::Relaxed);
         } else if outcome.closes_active_run() {
             let _ = self
@@ -744,7 +744,7 @@ mod tests {
     fn metrics_have_finite_labels_and_no_sensitive_or_identity_values() {
         let metrics = SreMetrics::new();
         let secret_like = "cluster-a/token=super-secret";
-        metrics.record_incident(IncidentOutcome::Started);
+        metrics.record_incident(IncidentMetricEvent::Started);
         metrics.record_evidence_query(
             EvidenceSourceLabel::from_source_id(secret_like),
             ResultClass::Unauthorized,
@@ -805,10 +805,10 @@ mod tests {
     #[test]
     fn active_incident_gauge_saturates_at_zero() {
         let metrics = SreMetrics::new();
-        metrics.record_incident(IncidentOutcome::Completed);
+        metrics.record_incident(IncidentMetricEvent::Completed);
         assert_eq!(metrics.active_incidents(), 0);
-        metrics.record_incident(IncidentOutcome::Started);
-        metrics.record_incident(IncidentOutcome::RulesOnly);
+        metrics.record_incident(IncidentMetricEvent::Started);
+        metrics.record_incident(IncidentMetricEvent::RulesOnly);
         assert_eq!(metrics.active_incidents(), 0);
     }
 }

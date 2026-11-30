@@ -38,7 +38,7 @@ pub use health::ProviderHealthSample;
 pub use health::SreHealthViewV1;
 pub use metrics::DiagnosticPackLabel;
 pub use metrics::EvidenceSourceLabel;
-pub use metrics::IncidentOutcome;
+pub use metrics::IncidentMetricEvent;
 pub use metrics::ModelPurposeLabel;
 pub use metrics::ModelTokenDirection;
 pub use metrics::ProviderFamilyLabel;

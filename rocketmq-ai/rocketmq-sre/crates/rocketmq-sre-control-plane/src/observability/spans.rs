@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::observability::CorrelationContext;
 use crate::observability::DiagnosticPackLabel;
 use crate::observability::EvidenceSourceLabel;
-use crate::observability::IncidentOutcome;
+use crate::observability::IncidentMetricEvent;
 use crate::observability::ModelPurposeLabel;
 use crate::observability::ModelTokenDirection;
 use crate::observability::ProviderFamilyLabel;
@@ -119,7 +119,7 @@ impl SreObservability {
         )
     }
 
-    pub fn record_incident(&self, outcome: IncidentOutcome) {
+    pub fn record_incident(&self, outcome: IncidentMetricEvent) {
         self.metrics.record_incident(outcome);
     }
 
