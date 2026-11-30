@@ -25,9 +25,9 @@ use cap_std::fs::Dir;
 use cap_std::fs::Metadata;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure as OperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::secret::ExternalSecretClient;
 use crate::secret::ExternalSecretValue;
 
@@ -76,15 +76,19 @@ impl VaultAgentFileSecretClient {
     ///
     /// Returns a redacted error if the configured root is unavailable, is not
     /// a directory, or is itself a symbolic link.
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, ProviderStatusOutcome> {
+    pub fn new(root: impl AsRef<Path>) -> Result<Self, ProviderOperationFailure> {
         let configured_root = root.as_ref();
         let configured_metadata = fs::symlink_metadata(configured_root)
             .map_err(|source| ProviderError::from_source(OperationalFailure::SecretUnavailable, source))?;
         if configured_metadata.file_type().is_symlink() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            ));
         }
         if !configured_metadata.is_dir() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            ));
         }
 
         let canonical_root = configured_root
@@ -108,9 +112,9 @@ impl VaultAgentFileSecretClient {
     ///
     /// Returns [`ProviderRejection::ProfileInvalid`] for zero or an
     /// unreasonably large limit.
-    pub fn with_max_secret_bytes(mut self, max_secret_bytes: u64) -> Result<Self, ProviderStatusOutcome> {
+    pub fn with_max_secret_bytes(mut self, max_secret_bytes: u64) -> Result<Self, ProviderOperationFailure> {
         if !(1..=HARD_MAX_SECRET_BYTES).contains(&max_secret_bytes) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         self.max_secret_bytes = max_secret_bytes;
         Ok(self)
@@ -126,10 +130,13 @@ impl VaultAgentFileSecretClient {
     ///
     /// Returns [`ProviderRejection::ProfileInvalid`] unless the suffix starts
     /// with `.` and contains only ASCII letters, digits, `.`, `_`, or `-`.
-    pub fn with_required_version_sidecar(mut self, suffix: impl Into<String>) -> Result<Self, ProviderStatusOutcome> {
+    pub fn with_required_version_sidecar(
+        mut self,
+        suffix: impl Into<String>,
+    ) -> Result<Self, ProviderOperationFailure> {
         let suffix = suffix.into();
         if !valid_version_suffix(&suffix) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         self.version_source = VaultAgentVersionSource::RequiredSidecar { suffix };
         Ok(self)
@@ -140,7 +147,7 @@ impl VaultAgentFileSecretClient {
         relative_path: &Path,
         max_bytes: u64,
         kind: RenderedFileKind,
-    ) -> Result<(String, Metadata), ProviderStatusOutcome> {
+    ) -> Result<(String, Metadata), ProviderOperationFailure> {
         self.ensure_regular_file_without_symlinks(relative_path, kind)?;
 
         let mut file = self.root.open(relative_path).map_err(|_| kind.unavailable())?;
@@ -173,7 +180,7 @@ impl VaultAgentFileSecretClient {
         &self,
         relative_path: &Path,
         kind: RenderedFileKind,
-    ) -> Result<(), ProviderStatusOutcome> {
+    ) -> Result<(), ProviderOperationFailure> {
         let components = relative_path.components().collect::<Vec<_>>();
         let mut current = PathBuf::new();
         for (index, component) in components.iter().enumerate() {
@@ -190,7 +197,7 @@ impl VaultAgentFileSecretClient {
         Ok(())
     }
 
-    fn metadata_version(metadata: &Metadata) -> Result<String, ProviderStatusOutcome> {
+    fn metadata_version(metadata: &Metadata) -> Result<String, ProviderOperationFailure> {
         let modified = metadata
             .modified()
             .map_err(|_| version_unavailable())?
@@ -205,7 +212,7 @@ impl VaultAgentFileSecretClient {
         ))
     }
 
-    fn sidecar_version(&self, secret_path: &Path, suffix: &str) -> Result<String, ProviderStatusOutcome> {
+    fn sidecar_version(&self, secret_path: &Path, suffix: &str) -> Result<String, ProviderOperationFailure> {
         let file_name = secret_path
             .file_name()
             .and_then(|name| name.to_str())
@@ -237,7 +244,7 @@ impl Debug for VaultAgentFileSecretClient {
 }
 
 impl ExternalSecretClient for VaultAgentFileSecretClient {
-    fn read_secret(&self, locator: &str) -> Result<ExternalSecretValue, ProviderStatusOutcome> {
+    fn read_secret(&self, locator: &str) -> Result<ExternalSecretValue, ProviderOperationFailure> {
         let relative_path = validate_locator(locator)?;
         let (value, metadata) =
             self.read_rendered_file(&relative_path, self.max_secret_bytes, RenderedFileKind::Secret)?;
@@ -268,7 +275,7 @@ enum RenderedFileKind {
 }
 
 impl RenderedFileKind {
-    fn unavailable(self) -> ProviderStatusOutcome {
+    fn unavailable(self) -> ProviderOperationFailure {
         let message = match self {
             Self::Secret => "Vault Agent rendered secret is unavailable",
             Self::Version => "Vault Agent version sidecar is unavailable",
@@ -276,11 +283,11 @@ impl RenderedFileKind {
         ProviderError::new(OperationalFailure::SecretUnavailable, message).into()
     }
 
-    fn access_denied(self) -> ProviderStatusOutcome {
-        ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied)
+    fn access_denied(self) -> ProviderOperationFailure {
+        ProviderOperationFailure::rejected(ProviderRejection::SecretAccessDenied)
     }
 
-    fn output_too_large(self) -> ProviderStatusOutcome {
+    fn output_too_large(self) -> ProviderOperationFailure {
         let message = match self {
             Self::Secret => "Vault Agent rendered secret exceeds the configured limit",
             Self::Version => "Vault Agent version sidecar exceeds the configured limit",
@@ -289,7 +296,7 @@ impl RenderedFileKind {
     }
 }
 
-fn validate_locator(locator: &str) -> Result<PathBuf, ProviderStatusOutcome> {
+fn validate_locator(locator: &str) -> Result<PathBuf, ProviderOperationFailure> {
     if locator.is_empty()
         || locator.len() > MAX_LOCATOR_BYTES
         || locator.starts_with('/')
@@ -326,11 +333,11 @@ fn valid_version_suffix(suffix: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-fn invalid_locator() -> ProviderStatusOutcome {
-    ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied)
+fn invalid_locator() -> ProviderOperationFailure {
+    ProviderOperationFailure::rejected(ProviderRejection::SecretAccessDenied)
 }
 
-fn version_unavailable() -> ProviderStatusOutcome {
+fn version_unavailable() -> ProviderOperationFailure {
     ProviderError::new(
         OperationalFailure::SecretUnavailable,
         "Vault Agent secret version is unavailable",

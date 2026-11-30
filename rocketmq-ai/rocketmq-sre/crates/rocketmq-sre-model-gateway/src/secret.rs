@@ -31,9 +31,9 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure as OperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 
 const MAX_DEV_SECRET_BYTES: u64 = 64 * 1024;
 
@@ -86,12 +86,12 @@ impl SecretReference {
     ///
     /// Returns [`ProviderRejection::ProfileInvalid`] for an unknown scheme,
     /// an empty locator, or an embedded control character.
-    pub fn parse(value: &str) -> Result<Self, ProviderStatusOutcome> {
+    pub fn parse(value: &str) -> Result<Self, ProviderOperationFailure> {
         let (scheme, locator) = value
             .split_once("://")
-            .ok_or_else(|| ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid))?;
+            .ok_or_else(|| ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid))?;
         if locator.is_empty() || locator.chars().any(char::is_control) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         let kind = match scheme {
             "env" => SecretReferenceKind::Environment,
@@ -99,7 +99,7 @@ impl SecretReference {
             "external" => SecretReferenceKind::External,
             "adapter" => SecretReferenceKind::Adapter,
             _ => {
-                return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+                return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
             }
         };
         Ok(Self {
@@ -113,7 +113,7 @@ impl SecretReference {
     /// # Errors
     ///
     /// Returns [`ProviderRejection::ProfileInvalid`] when the locator is empty.
-    pub fn external(locator: impl Into<String>) -> Result<Self, ProviderStatusOutcome> {
+    pub fn external(locator: impl Into<String>) -> Result<Self, ProviderOperationFailure> {
         let locator = locator.into();
         Self::parse(&format!("external://{locator}"))
     }
@@ -212,7 +212,7 @@ pub trait SecretProvider: Send + Sync {
     ///
     /// Returns a redacted [`ProviderError`] when lookup is disabled, denied,
     /// unavailable, or the reference kind is not owned by this provider.
-    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome>;
+    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure>;
 
     /// Forces a refresh after rotation without restarting the gateway.
     ///
@@ -220,7 +220,7 @@ pub trait SecretProvider: Send + Sync {
     ///
     /// Returns a redacted [`ProviderError`] under the same conditions as
     /// [`SecretProvider::resolve`].
-    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome>;
+    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure>;
 }
 
 /// Explicitly enabled development-only environment/file adapter.
@@ -241,11 +241,11 @@ impl DevSecretProvider {
         }
     }
 
-    fn resolve_file(&self, locator: &str) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn resolve_file(&self, locator: &str) -> Result<SecretMaterial, ProviderOperationFailure> {
         let configured_root = self
             .allowed_file_root
             .as_ref()
-            .ok_or_else(|| ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied))?;
+            .ok_or_else(|| ProviderOperationFailure::rejected(ProviderRejection::SecretAccessDenied))?;
         let root = configured_root
             .canonicalize()
             .map_err(|source| ProviderError::from_source(OperationalFailure::SecretUnavailable, source))?;
@@ -253,7 +253,9 @@ impl DevSecretProvider {
             .canonicalize()
             .map_err(|source| ProviderError::from_source(OperationalFailure::SecretUnavailable, source))?;
         if !candidate.starts_with(&root) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            ));
         }
         let metadata = fs::metadata(&candidate)
             .map_err(|source| ProviderError::from_source(OperationalFailure::SecretUnavailable, source))?;
@@ -278,9 +280,11 @@ impl DevSecretProvider {
         ))
     }
 
-    fn resolve_env(&self, locator: &str) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn resolve_env(&self, locator: &str) -> Result<SecretMaterial, ProviderOperationFailure> {
         if !locator.starts_with(&self.allowed_env_prefix) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            ));
         }
         let value = std::env::var(locator)
             .map_err(|source| ProviderError::from_source(OperationalFailure::SecretUnavailable, source))?;
@@ -289,20 +293,22 @@ impl DevSecretProvider {
 }
 
 impl SecretProvider for DevSecretProvider {
-    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure> {
         if !self.enabled {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            ));
         }
         match reference.kind {
             SecretReferenceKind::Environment => self.resolve_env(reference.locator()),
             SecretReferenceKind::File => self.resolve_file(reference.locator()),
-            SecretReferenceKind::External | SecretReferenceKind::Adapter => {
-                Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied))
-            }
+            SecretReferenceKind::External | SecretReferenceKind::Adapter => Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            )),
         }
     }
 
-    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure> {
         self.resolve(reference)
     }
 }
@@ -325,7 +331,7 @@ pub trait ExternalSecretClient: Send + Sync {
     ///
     /// Returns a redacted gateway error. Implementations must not include
     /// secret values in error messages.
-    fn read_secret(&self, locator: &str) -> Result<ExternalSecretValue, ProviderStatusOutcome>;
+    fn read_secret(&self, locator: &str) -> Result<ExternalSecretValue, ProviderOperationFailure>;
 }
 
 struct CachedSecret {
@@ -360,12 +366,12 @@ impl ExternalSecretManagerProvider {
     ///
     /// Returns a redacted access or availability error if the watched
     /// reference is outside this adapter's namespace or cannot be refreshed.
-    pub fn on_watch_event(&self, reference: &SecretReference) -> Result<String, ProviderStatusOutcome> {
+    pub fn on_watch_event(&self, reference: &SecretReference) -> Result<String, ProviderOperationFailure> {
         self.refresh(reference)
             .map(|material| material.version_fingerprint().to_owned())
     }
 
-    fn ensure_owned<'a>(&self, reference: &'a SecretReference) -> Result<&'a str, ProviderStatusOutcome> {
+    fn ensure_owned<'a>(&self, reference: &'a SecretReference) -> Result<&'a str, ProviderOperationFailure> {
         let locator = reference.locator();
         let namespace_owned = if self.allowed_namespace.ends_with('/') {
             locator.starts_with(&self.allowed_namespace)
@@ -376,12 +382,14 @@ impl ExternalSecretManagerProvider {
                     .is_some_and(|remainder| remainder.starts_with('/'))
         };
         if reference.kind != SecretReferenceKind::External || self.allowed_namespace.is_empty() || !namespace_owned {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::SecretAccessDenied));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::SecretAccessDenied,
+            ));
         }
         Ok(locator)
     }
 
-    fn read_and_cache(&self, locator: &str) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn read_and_cache(&self, locator: &str) -> Result<SecretMaterial, ProviderOperationFailure> {
         let value = self.client.read_secret(locator)?;
         let material = SecretMaterial::new(
             value.value,
@@ -404,7 +412,7 @@ impl ExternalSecretManagerProvider {
 }
 
 impl SecretProvider for ExternalSecretManagerProvider {
-    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn resolve(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure> {
         let locator = self.ensure_owned(reference)?;
         {
             let cache = self.cache.lock().map_err(|_| {
@@ -419,7 +427,7 @@ impl SecretProvider for ExternalSecretManagerProvider {
         self.read_and_cache(locator)
     }
 
-    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderStatusOutcome> {
+    fn refresh(&self, reference: &SecretReference) -> Result<SecretMaterial, ProviderOperationFailure> {
         let locator = self.ensure_owned(reference)?;
         self.read_and_cache(locator)
     }
@@ -442,7 +450,7 @@ mod tests {
     }
 
     impl ExternalSecretClient for RotatingClient {
-        fn read_secret(&self, _locator: &str) -> Result<ExternalSecretValue, ProviderStatusOutcome> {
+        fn read_secret(&self, _locator: &str) -> Result<ExternalSecretValue, ProviderOperationFailure> {
             let current = self.current.lock().expect("rotation lock");
             Ok(ExternalSecretValue {
                 value: current.0.to_owned(),

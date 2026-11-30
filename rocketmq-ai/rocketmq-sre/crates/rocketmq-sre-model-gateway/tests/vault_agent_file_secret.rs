@@ -25,7 +25,7 @@ use rocketmq_sre_model_gateway::ExternalSecretClient;
 use rocketmq_sre_model_gateway::ExternalSecretManagerProvider;
 use rocketmq_sre_model_gateway::ExternalSecretValue;
 use rocketmq_sre_model_gateway::ProviderFailure;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::SecretProvider;
 use rocketmq_sre_model_gateway::SecretReference;
 use rocketmq_sre_model_gateway::VaultAgentFileSecretClient;
@@ -218,9 +218,9 @@ fn create_dir_symlink(target: &Path, link: &Path) -> io::Result<()> {
 }
 
 fn expect_read_error(
-    result: Result<ExternalSecretValue, ProviderStatusOutcome>,
+    result: Result<ExternalSecretValue, ProviderOperationFailure>,
     context: &str,
-) -> ProviderStatusOutcome {
+) -> ProviderOperationFailure {
     match result {
         Ok(_) => panic!("{context} unexpectedly returned secret material"),
         Err(error) => error,

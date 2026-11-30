@@ -51,12 +51,12 @@ use rocketmq_sre_model_gateway::ProviderDialect;
 use rocketmq_sre_model_gateway::ProviderError;
 use rocketmq_sre_model_gateway::ProviderFailure;
 use rocketmq_sre_model_gateway::ProviderHealth;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderOperationalFailure;
 use rocketmq_sre_model_gateway::ProviderProfile;
 use rocketmq_sre_model_gateway::ProviderRegistry;
 use rocketmq_sre_model_gateway::ProviderRejection;
 use rocketmq_sre_model_gateway::ProviderRouter;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::ResponseFormat;
 use rocketmq_sre_model_gateway::RoutingPolicy;
 use rocketmq_sre_model_gateway::RoutingRequirements;
@@ -441,10 +441,10 @@ impl ModelGatewayService {
             let attempt_started_at = Utc::now();
             let credential = match self.resolve_credential(&profile.profile).await {
                 Ok(credential) => credential,
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.record_failure(
                         auth,
                         cluster_id,
@@ -499,17 +499,17 @@ impl ModelGatewayService {
 
             let client = match &self.transport {
                 Some(transport) => AsyncBuiltinProviderClient::new(profile.profile.clone(), transport.clone()),
-                None => Err(ProviderStatusOutcome::from(provider_error(
+                None => Err(ProviderOperationFailure::from(provider_error(
                     ProviderOperationalFailure::ServiceUnavailable,
                     "model transport is not configured",
                 ))),
             };
             let client = match client {
                 Ok(client) => client,
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.record_failure(
                         auth,
                         cluster_id,
@@ -582,10 +582,10 @@ impl ModelGatewayService {
                     .await;
                     return Err(control_plane_provider_rejection(ProviderRejection::SafetyRefusal));
                 }
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.record_failure(
                         auth,
                         cluster_id,
@@ -632,7 +632,7 @@ impl ModelGatewayService {
                         DIAGNOSIS_PROMPT_VERSION,
                         attempt_started_at,
                     ),
-                    Err(ProviderStatusOutcome::Rejected {
+                    Err(ProviderOperationFailure::Rejected {
                         rejection: ProviderRejection::SchemaValidationFailed,
                         ..
                     }) if schema_repairs_used == 0 => {
@@ -725,10 +725,10 @@ impl ModelGatewayService {
                                 .await;
                                 return Err(control_plane_provider_rejection(ProviderRejection::SafetyRefusal));
                             }
-                            Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                            Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                                 return Err(control_plane_provider_rejection(rejection));
                             }
-                            Err(ProviderStatusOutcome::Operational(repair_error)) => {
+                            Err(ProviderOperationFailure::Operational(repair_error)) => {
                                 self.record_repair_failure(
                                     auth,
                                     cluster_id,
@@ -773,10 +773,10 @@ impl ModelGatewayService {
                                 DIAGNOSIS_REPAIR_PROMPT_VERSION,
                                 repair_started_at,
                             ),
-                            Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                            Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                                 return Err(control_plane_provider_rejection(rejection));
                             }
-                            Err(ProviderStatusOutcome::Operational(repair_error)) => {
+                            Err(ProviderOperationFailure::Operational(repair_error)) => {
                                 self.record_invalid_response(
                                     auth,
                                     cluster_id,
@@ -802,10 +802,10 @@ impl ModelGatewayService {
                             }
                         }
                     }
-                    Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                    Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                         return Err(control_plane_provider_rejection(rejection));
                     }
-                    Err(ProviderStatusOutcome::Operational(error)) => {
+                    Err(ProviderOperationFailure::Operational(error)) => {
                         self.record_failure(
                             auth,
                             cluster_id,
@@ -947,7 +947,7 @@ impl ModelGatewayService {
     async fn resolve_credential(
         &self,
         profile: &ProviderProfile,
-    ) -> Result<Option<SecretMaterial>, ProviderStatusOutcome> {
+    ) -> Result<Option<SecretMaterial>, ProviderOperationFailure> {
         let Some(reference) = profile.credential_ref.clone() else {
             return Ok(None);
         };
@@ -976,7 +976,7 @@ impl ModelGatewayService {
         context: &InvocationContext,
         request: &CanonicalModelRequest,
         credential: Option<SecretMaterial>,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         let provider = provider_family_label(profile);
         let correlation = crate::observability::CorrelationContext::from_id(context.correlation_id);
         let span = self.observability.model_invoke_span(correlation, provider, purpose);
@@ -1372,7 +1372,7 @@ fn validate_diagnosis_response(
         Box<rocketmq_sre_model_gateway::ModelInvocationResult>,
         StructuredModelDiagnosis,
     ),
-    ProviderStatusOutcome,
+    ProviderOperationFailure,
 > {
     let normalized = normalize_with_router(
         profile,
@@ -1385,9 +1385,9 @@ fn validate_diagnosis_response(
         fallback_attempts,
     )?;
     let diagnosis: StructuredModelDiagnosis = serde_json::from_str(&normalized.response.content)
-        .map_err(|_| ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed))?;
+        .map_err(|_| ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed))?;
     if !diagnosis.validate(allowed_evidence_ids) {
-        return Err(ProviderStatusOutcome::rejected(
+        return Err(ProviderOperationFailure::rejected(
             ProviderRejection::SchemaValidationFailed,
         ));
     }
@@ -1462,7 +1462,7 @@ fn normalize_with_router(
     deadline_unix_ms: u64,
     incident_id: IncidentId,
     fallback_attempts: Vec<FallbackAttempt>,
-) -> Result<Box<rocketmq_sre_model_gateway::ModelInvocationResult>, ProviderStatusOutcome> {
+) -> Result<Box<rocketmq_sre_model_gateway::ModelInvocationResult>, ProviderOperationFailure> {
     let provider = Arc::new(PrecomputedProvider {
         profile_id: profile.profile.id.clone(),
         capabilities: profile.profile.capabilities.clone(),
@@ -1521,7 +1521,7 @@ impl ChatModelProvider for PrecomputedProvider {
         &self,
         _context: &InvocationContext,
         _request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         Ok(self.response.clone())
     }
 }
@@ -1749,7 +1749,7 @@ fn provider_family_label(profile: &ProviderProfile) -> ProviderFamilyLabel {
     }
 }
 
-fn model_result_class(result: &Result<CanonicalModelResponse, ProviderStatusOutcome>) -> ResultClass {
+fn model_result_class(result: &Result<CanonicalModelResponse, ProviderOperationFailure>) -> ResultClass {
     match result {
         Ok(response) => match response.finish_reason {
             FinishReason::Length
@@ -1836,7 +1836,7 @@ mod tests {
     use super::*;
 
     struct ScriptedAsyncTransport {
-        response: Mutex<Option<Result<TransportResponse, ProviderStatusOutcome>>>,
+        response: Mutex<Option<Result<TransportResponse, ProviderOperationFailure>>>,
     }
 
     impl ScriptedAsyncTransport {
@@ -1995,11 +1995,11 @@ mod tests {
             "redacted",
         )));
         assert_eq!(
-            ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied).fallback_decision(),
+            ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied).fallback_decision(),
             rocketmq_sre_model_gateway::ProviderFallbackDecision::DoNotFallback
         );
         assert_eq!(
-            ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed).fallback_decision(),
+            ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed).fallback_decision(),
             rocketmq_sre_model_gateway::ProviderFallbackDecision::DoNotFallback
         );
     }

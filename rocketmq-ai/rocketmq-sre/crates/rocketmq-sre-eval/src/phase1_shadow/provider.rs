@@ -29,10 +29,10 @@ use rocketmq_sre_model_gateway::ModelInvocationOutcome;
 use rocketmq_sre_model_gateway::ProviderCapabilities;
 use rocketmq_sre_model_gateway::ProviderError;
 use rocketmq_sre_model_gateway::ProviderHealth;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderOperationalFailure;
 use rocketmq_sre_model_gateway::ProviderRegistry;
 use rocketmq_sre_model_gateway::ProviderRouter;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::RoutingPolicy;
 use rocketmq_sre_model_gateway::RoutingRequirements;
 use rocketmq_sre_model_gateway::RulesOnlyResult;
@@ -116,7 +116,7 @@ impl ChatModelProvider for ShadowMockProvider {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         context.ensure_active()?;
         self.capabilities.ensure_request_supported(request)?;
         match &self.behavior {
@@ -162,12 +162,12 @@ pub(super) fn invoke_provider(
         });
         match registry.register(profile, provider) {
             Ok(()) => {}
-            Err(ProviderStatusOutcome::Rejected { .. }) => {
+            Err(ProviderOperationFailure::Rejected { .. }) => {
                 return Err(ShadowEvalFailure::InvalidManifest(
                     "shadow provider registration was rejected".to_owned(),
                 ));
             }
-            Err(ProviderStatusOutcome::Operational(source)) => {
+            Err(ProviderOperationFailure::Operational(source)) => {
                 return Err(ShadowEvalFailure::Provider(source));
             }
         }
@@ -185,8 +185,8 @@ pub(super) fn invoke_provider(
     };
     match router.invoke(request, &requirements, &metadata) {
         Ok(outcome) => Ok(outcome),
-        Err(ProviderStatusOutcome::Operational(error)) => Err(ShadowEvalFailure::Provider(error)),
-        Err(rejection @ ProviderStatusOutcome::Rejected { .. }) => {
+        Err(ProviderOperationFailure::Operational(error)) => Err(ShadowEvalFailure::Provider(error)),
+        Err(rejection @ ProviderOperationFailure::Rejected { .. }) => {
             Ok(ModelInvocationOutcome::RulesOnly(RulesOnlyResult {
                 primary_model_invocation_id: None,
                 execution_eligible: false,

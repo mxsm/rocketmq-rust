@@ -19,9 +19,9 @@ use std::sync::Arc;
 use rocketmq_sre_contracts::CorrelationId;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::CanonicalModelRequest;
 use crate::ir::CanonicalModelResponse;
 use crate::profile::ProviderCapabilities;
@@ -104,19 +104,19 @@ pub struct SpiHealth {
 /// credentials or RocketMQ/MCP/executor authority.
 pub trait ProviderSpi: Send + Sync {
     /// Negotiates wire version, capabilities, identity, and credential owner.
-    fn handshake(&self, request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderStatusOutcome>;
+    fn handshake(&self, request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderOperationFailure>;
 
     /// Executes a bounded unary invocation.
-    fn invoke(&self, request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderStatusOutcome>;
+    fn invoke(&self, request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderOperationFailure>;
 
     /// Starts a bounded stream over the process-external transport.
-    fn invoke_stream(&self, request: &SpiStreamRequest) -> Result<BoundedModelStream, ProviderStatusOutcome>;
+    fn invoke_stream(&self, request: &SpiStreamRequest) -> Result<BoundedModelStream, ProviderOperationFailure>;
 
     /// Cancels one invocation.
-    fn cancel(&self, request: &SpiCancelRequest) -> Result<(), ProviderStatusOutcome>;
+    fn cancel(&self, request: &SpiCancelRequest) -> Result<(), ProviderOperationFailure>;
 
     /// Returns current adapter and credential-version health.
-    fn health(&self) -> Result<SpiHealth, ProviderStatusOutcome>;
+    fn health(&self) -> Result<SpiHealth, ProviderOperationFailure>;
 }
 
 /// Fail-closed provider SPI client configuration.
@@ -141,15 +141,15 @@ impl SpiClientConfig {
         }
     }
 
-    fn validate(&self) -> Result<(), ProviderStatusOutcome> {
+    fn validate(&self) -> Result<(), ProviderOperationFailure> {
         if !self.gateway_identity.starts_with("spiffe://")
             || !self.expected_adapter_identity.starts_with("spiffe://")
             || self.gateway_identity == self.expected_adapter_identity
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
         }
         if self.max_payload_bytes == 0 {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(())
     }
@@ -182,7 +182,7 @@ impl ProviderSpiClient {
     ///
     /// Fails closed on version drift, identity mismatch, gateway-owned
     /// credentials, or an invalid payload bound.
-    pub fn connect(adapter: Arc<dyn ProviderSpi>, config: SpiClientConfig) -> Result<Self, ProviderStatusOutcome> {
+    pub fn connect(adapter: Arc<dyn ProviderSpi>, config: SpiClientConfig) -> Result<Self, ProviderOperationFailure> {
         config.validate()?;
         let request = SpiHandshakeRequest {
             wire_version: config.wire_version.clone(),
@@ -192,15 +192,17 @@ impl ProviderSpiClient {
         };
         let handshake = adapter.handshake(&request)?;
         if handshake.wire_version != config.wire_version {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::UnsupportedWireVersion,
             ));
         }
         if handshake.adapter_identity != config.expected_adapter_identity {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::MutualTlsFailed));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::MutualTlsFailed));
         }
         if handshake.credential_owner != CredentialOwner::Adapter {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::AuthorizationFailed));
+            return Err(ProviderOperationFailure::rejected(
+                ProviderRejection::AuthorizationFailed,
+            ));
         }
         Ok(Self {
             adapter,
@@ -231,7 +233,7 @@ impl ProviderSpiClient {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         context.ensure_active()?;
         self.ensure_payload_bound(request)?;
         let response = self.adapter.invoke(&SpiInvokeRequest {
@@ -262,7 +264,7 @@ impl ProviderSpiClient {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<BoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<BoundedModelStream, ProviderOperationFailure> {
         context.ensure_active()?;
         self.ensure_payload_bound(request)?;
         self.adapter.invoke_stream(&SpiStreamRequest {
@@ -283,7 +285,7 @@ impl ProviderSpiClient {
         &self,
         invocation_id: impl Into<String>,
         correlation_id: CorrelationId,
-    ) -> Result<(), ProviderStatusOutcome> {
+    ) -> Result<(), ProviderOperationFailure> {
         self.adapter.cancel(&SpiCancelRequest {
             invocation_id: invocation_id.into(),
             correlation_id,
@@ -295,7 +297,7 @@ impl ProviderSpiClient {
     /// # Errors
     ///
     /// Returns a stable adapter error.
-    pub fn health(&self) -> Result<SpiHealth, ProviderStatusOutcome> {
+    pub fn health(&self) -> Result<SpiHealth, ProviderOperationFailure> {
         self.adapter.health()
     }
 
@@ -326,7 +328,7 @@ impl ProviderSpiChatAdapter {
     ///
     /// Returns a profile error unless the profile uses `provider_spi` and its
     /// declared capabilities are a subset of the negotiated capabilities.
-    pub fn new(profile: ProviderProfile, client: ProviderSpiClient) -> Result<Self, ProviderStatusOutcome> {
+    pub fn new(profile: ProviderProfile, client: ProviderSpiClient) -> Result<Self, ProviderOperationFailure> {
         profile.validate()?;
         if profile.provider_family != ProviderFamily::ProviderSpi
             || profile
@@ -334,10 +336,10 @@ impl ProviderSpiChatAdapter {
                 .as_ref()
                 .is_none_or(|reference| reference.kind() != SecretReferenceKind::Adapter)
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if !client.capabilities().supports_all(&profile.capabilities.supported) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(Self { profile, client })
     }
@@ -362,7 +364,7 @@ impl ChatModelProvider for ProviderSpiChatAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         self.profile.capabilities.ensure_request_supported(request)?;
         self.client.invoke(context, request)
     }
@@ -371,7 +373,7 @@ impl ChatModelProvider for ProviderSpiChatAdapter {
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<BoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<BoundedModelStream, ProviderOperationFailure> {
         self.client.invoke_stream(context, request)
     }
 }
