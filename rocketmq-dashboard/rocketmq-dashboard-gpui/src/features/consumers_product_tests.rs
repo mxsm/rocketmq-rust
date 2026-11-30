@@ -27,12 +27,12 @@ use rocketmq_dashboard_common::{
     ConsumerClients, ConsumerConfigEntries, ConsumerConfigIdentity, ConsumerConfigPatchOutcome, ConsumerConfigSnapshot,
     ConsumerConfiguration, ConsumerConnectionState, ConsumerDiagnosticKind, ConsumerDiagnosticPayload,
     ConsumerFailureCode, ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory,
-    ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerObservation, ConsumerObservationState,
-    ConsumerPartialOutcome, ConsumerProgress, ConsumerProgressRow, ConsumerTargetFailure, ConsumerTargetIdentity,
+    ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservation,
+    ConsumerObservationState, ConsumerProgress, ConsumerProgressRow, ConsumerTargetFailure, ConsumerTargetIdentity,
     ConsumerTargetOutcome, ProducerCapabilities, ProducerConnectionQuery, ProducerConnectionQueryDraft,
     ProducerConnections, ProducerGroupObservation, ProducerIdentity, ProducerInventory, TopicCompleteness,
     TopicConsumerView, TopicConsumersView, TopicIdentity, TopicMutationGuarantee, TopicMutationKind,
-    TopicPartialOutcome, TopicTargetOutcome,
+    TopicMutationReport, TopicTargetOutcome,
 };
 
 use super::{consumer_dialogs::ConsumerNumberField, consumers::ConsumersView, producers::ProducersView};
@@ -175,7 +175,7 @@ fn clients() -> ConsumerObservation<ConsumerClients> {
     })
 }
 
-fn consumer_outcome(kind: ConsumerMutationKind, partial: bool) -> ConsumerPartialOutcome {
+fn consumer_outcome(kind: ConsumerMutationKind, partial: bool) -> ConsumerMutationReport {
     let mut targets = vec![ConsumerTargetOutcome {
         target: "broker-a".into(),
         stage: rocketmq_dashboard_common::ConsumerFailureStage::Mutation,
@@ -192,7 +192,7 @@ fn consumer_outcome(kind: ConsumerMutationKind, partial: bool) -> ConsumerPartia
             retryable: true,
         });
     }
-    ConsumerPartialOutcome {
+    ConsumerMutationReport {
         group: group(),
         kind,
         guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
@@ -201,8 +201,8 @@ fn consumer_outcome(kind: ConsumerMutationKind, partial: bool) -> ConsumerPartia
     }
 }
 
-fn topic_outcome(kind: TopicMutationKind) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+fn topic_outcome(kind: TopicMutationKind) -> TopicMutationReport {
+    TopicMutationReport {
         topic: TopicIdentity::parse("orders").expect("topic"),
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,

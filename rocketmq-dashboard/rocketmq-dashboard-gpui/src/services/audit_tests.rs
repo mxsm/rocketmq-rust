@@ -21,9 +21,9 @@ use std::{
 use rocketmq_dashboard_common::{
     AuditEvent, AuditFilter, BrokerConfigPatch, BrokerIdentity, ConsumerAclClassification, ConsumerConfigEntries,
     ConsumerCreateCommand, ConsumerFailureCode, ConsumerFailureStage, ConsumerIdentity, ConsumerInventory,
-    ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerObservationState, ConsumerPartialOutcome,
+    ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservationState,
     ConsumerTargetIdentity, ConsumerTargetOutcome, TopicFailureCode, TopicFailureStage, TopicIdentity,
-    TopicMutationGuarantee, TopicMutationKind, TopicPartialOutcome, TopicTargetOutcome,
+    TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicTargetOutcome,
 };
 use rocketmq_runtime::{ChildServiceContext, ProcessMemoryLimit, RuntimeConfig, RuntimeOwner};
 
@@ -406,7 +406,7 @@ fn audit_topic_send_and_consumer_partial_use_real_service_hooks_and_never_persis
     let consumers = Arc::new(FakeConsumerBackend::default());
     let group = ConsumerIdentity::parse("orders-consumer").unwrap();
     let target = ConsumerTargetIdentity::parse("cluster-a", "broker-a", "127.0.0.1:10911").unwrap();
-    consumers.queue_create(Ok(ConsumerPartialOutcome {
+    consumers.queue_create(Ok(ConsumerMutationReport {
         group: group.clone(),
         kind: ConsumerMutationKind::Create,
         guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
@@ -499,7 +499,7 @@ fn audit_topic_send_and_consumer_partial_use_real_service_hooks_and_never_persis
 #[test]
 fn audit_domain_projection_distinguishes_rejection_unknown_partial_and_refresh_failure() {
     let topic = TopicIdentity::parse("orders").unwrap();
-    let mut outcome = TopicPartialOutcome {
+    let mut outcome = TopicMutationReport {
         topic,
         kind: TopicMutationKind::Create,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,

@@ -160,7 +160,7 @@ mod tests {
         };
         let fake = Arc::new(FakeTopicBackend::default());
         fake.queue_fields(Ok(TopicConfigEditOutcome {
-            outcome: TopicPartialOutcome {
+            outcome: TopicMutationReport {
                 topic: topic.clone(),
                 kind: TopicMutationKind::Edit,
                 guarantee: TopicMutationGuarantee::VersionCas,

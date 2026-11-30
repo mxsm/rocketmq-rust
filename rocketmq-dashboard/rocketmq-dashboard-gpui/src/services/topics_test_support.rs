@@ -18,7 +18,7 @@ use std::{collections::VecDeque, sync::Mutex};
 
 use rocketmq_dashboard_common::{
     TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView, TopicConfigView, TopicConsumersView,
-    TopicIdentity, TopicInventory, TopicMessageType, TopicPartialOutcome, TopicPermission, TopicRouteView,
+    TopicIdentity, TopicInventory, TopicMessageType, TopicMutationReport, TopicPermission, TopicRouteView,
     TopicStatsView, TopicTargetIdentity,
 };
 
@@ -91,13 +91,13 @@ struct Queues {
     stats: VecDeque<Result<TopicStatsView, UiError>>,
     config: VecDeque<Result<TopicConfigView, UiError>>,
     consumers: VecDeque<Result<TopicConsumersView, UiError>>,
-    create: VecDeque<Result<TopicPartialOutcome, UiError>>,
+    create: VecDeque<Result<TopicMutationReport, UiError>>,
     fields: VecDeque<FieldResponse>,
-    delete: VecDeque<Result<TopicPartialOutcome, UiError>>,
-    delete_broker: VecDeque<Result<TopicPartialOutcome, UiError>>,
+    delete: VecDeque<Result<TopicMutationReport, UiError>>,
+    delete_broker: VecDeque<Result<TopicMutationReport, UiError>>,
     send: VecDeque<Result<(), UiError>>,
-    reset: VecDeque<Result<TopicPartialOutcome, UiError>>,
-    skip: VecDeque<Result<TopicPartialOutcome, UiError>>,
+    reset: VecDeque<Result<TopicMutationReport, UiError>>,
+    skip: VecDeque<Result<TopicMutationReport, UiError>>,
 }
 
 enum FieldResponse {
@@ -136,12 +136,12 @@ impl FakeTopicBackend {
     queue_method!(queue_stats, stats, TopicStatsView);
     queue_method!(queue_config, config, TopicConfigView);
     queue_method!(queue_consumers, consumers, TopicConsumersView);
-    queue_method!(queue_create, create, TopicPartialOutcome);
-    queue_method!(queue_delete, delete, TopicPartialOutcome);
-    queue_method!(queue_delete_broker, delete_broker, TopicPartialOutcome);
+    queue_method!(queue_create, create, TopicMutationReport);
+    queue_method!(queue_delete, delete, TopicMutationReport);
+    queue_method!(queue_delete_broker, delete_broker, TopicMutationReport);
     queue_method!(queue_send, send, ());
-    queue_method!(queue_reset, reset, TopicPartialOutcome);
-    queue_method!(queue_skip, skip, TopicPartialOutcome);
+    queue_method!(queue_reset, reset, TopicMutationReport);
+    queue_method!(queue_skip, skip, TopicMutationReport);
 
     pub fn queue_fields(&self, result: Result<TopicConfigEditOutcome, UiError>) {
         self.queues
@@ -257,7 +257,7 @@ impl TopicBackend for FakeTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicCreateCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Topic fake calls")
@@ -279,7 +279,7 @@ impl TopicBackend for FakeTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicDeleteCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Topic fake calls")
@@ -292,7 +292,7 @@ impl TopicBackend for FakeTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicDeleteBrokerCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Topic fake calls")
@@ -318,7 +318,7 @@ impl TopicBackend for FakeTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicOffsetCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Topic fake calls")
@@ -331,7 +331,7 @@ impl TopicBackend for FakeTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicOffsetCommand,
-    ) -> ServiceFuture<'_, Result<TopicPartialOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicMutationReport, UiError>> {
         self.calls
             .lock()
             .expect("Topic fake calls")

@@ -23,7 +23,7 @@ use rocketmq_dashboard_common::{
     TopicCategory, TopicCompleteness, TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView,
     TopicConfigView, TopicConsumerView, TopicConsumersView, TopicFailureCode, TopicFailureStage, TopicIdentity,
     TopicInventory, TopicInventoryItem, TopicMessageType, TopicMutationGuarantee, TopicMutationKind,
-    TopicPartialOutcome, TopicPermission, TopicRouteView, TopicStatsView, TopicTargetFailure, TopicTargetIdentity,
+    TopicMutationReport, TopicPermission, TopicRouteView, TopicStatsView, TopicTargetFailure, TopicTargetIdentity,
     TopicTargetOutcome,
 };
 
@@ -143,7 +143,7 @@ fn edit_draft(read: u32, write: u32, version: u64) -> TopicEditDraft {
     TopicEditDraft::new(topic(), &snapshot.targets[0], snapshot.targets.clone()).expect("editable snapshot")
 }
 
-fn outcome(kind: TopicMutationKind, partial: bool) -> TopicPartialOutcome {
+fn outcome(kind: TopicMutationKind, partial: bool) -> TopicMutationReport {
     let mut targets = vec![TopicTargetOutcome {
         target: "broker-a / queue 0".into(),
         stage: rocketmq_dashboard_common::TopicFailureStage::Mutation,
@@ -160,7 +160,7 @@ fn outcome(kind: TopicMutationKind, partial: bool) -> TopicPartialOutcome {
             retryable: true,
         });
     }
-    TopicPartialOutcome {
+    TopicMutationReport {
         topic: topic(),
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
@@ -898,7 +898,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
     let fake = Arc::new(FakeTopicBackend::default());
     fake.queue_inventory(Ok(inventory(8, 8)));
     fake.queue_fields(Ok(TopicConfigEditOutcome {
-        outcome: TopicPartialOutcome {
+        outcome: TopicMutationReport {
             topic: topic(),
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,
@@ -979,7 +979,7 @@ fn delete_target_race_is_rejected_without_reload_or_replay(cx: &mut gpui::TestAp
     cx.update(gpui_component::init);
     let fake = Arc::new(FakeTopicBackend::default());
     fake.queue_inventory(Ok(inventory(8, 8)));
-    fake.queue_delete(Ok(TopicPartialOutcome {
+    fake.queue_delete(Ok(TopicMutationReport {
         topic: topic(),
         kind: TopicMutationKind::DeleteTopic,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
