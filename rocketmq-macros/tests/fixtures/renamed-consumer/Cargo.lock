@@ -680,11 +680,11 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-error"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "rocketmq-macros"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-model"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64",
  "byteorder",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-protocol"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "bitvec",
  "bytemuck",

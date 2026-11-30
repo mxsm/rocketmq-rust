@@ -20,7 +20,7 @@ mysql = ["dep:sqlx", "sqlx/mysql"]
 postgres = ["dep:sqlx", "sqlx/postgres"]
 
 [dependencies]
-rocketmq-dashboard-common = { version = "1.1.0", path = "../rocketmq-dashboard-common" }
+rocketmq-dashboard-common = { version = "1.2.0", path = "../rocketmq-dashboard-common" }
 rocketmq-runtime = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

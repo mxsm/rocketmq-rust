@@ -51,7 +51,7 @@
 
 **RocketMQ-Rust** 使用 Rust 重新实现了 Apache RocketMQ，包括 NameServer、Broker、Controller 和 Proxy 服务、异步客户端 SDK 以及配套的运维工具。它沿用 RocketMQ 的主题、队列、消费者组和 NameServer 路由模型，支持 RocketMQ remoting 协议，并通过 Proxy 提供 gRPC `MessagingService`；同时借助 Rust 的所有权模型保证内存安全，基于 Tokio 实现异步 I/O。
 
-> **状态：** 当前稳定版本为 `1.0.0`。工作区的 28 个 crate 已全部发布到 [crates.io](https://crates.io/crates/rocketmq-client-rust)，13 个容器镜像已发布到 [Docker Hub](https://hub.docker.com/u/mxsm) 和 [GHCR](https://github.com/mxsm?tab=packages&repo_name=rocketmq-rust)。RocketMQ-Rust 是独立的社区发行，不是 Apache 软件基金会的官方发行。
+> **状态：** 当前稳定版为 [`1.1.0`](https://github.com/mxsm/rocketmq-rust/releases/tag/v1.1.0)，`main` 分支用于开发 `1.2.0`。工作区中可发布的 28 个 crate 已全部发布到 [crates.io](https://crates.io/crates/rocketmq-client-rust)，13 个容器镜像已发布到 [Docker Hub](https://hub.docker.com/u/mxsm) 和 [GHCR](https://github.com/mxsm?tab=packages&repo_name=rocketmq-rust)。RocketMQ-Rust 是独立的社区发行，不是 Apache 软件基金会的官方发行。
 
 ### 🎯 为什么选择 RocketMQ-Rust？
 
@@ -166,10 +166,10 @@ cargo run -p rocketmq-client-rust --example consumer
 
 ```toml
 [dependencies]
-rocketmq-client-rust = "1.0.0"
-rocketmq-model = "1.0.0"
-rocketmq-runtime = "1.0.0"
-rocketmq-observability = "1.0.0"
+rocketmq-client-rust = "1.1.0"
+rocketmq-model = "1.1.0"
+rocketmq-runtime = "1.1.0"
+rocketmq-observability = "1.1.0"
 ```
 
 运行时由应用持有，并传递给每个客户端。一个最小的生产者示例：
