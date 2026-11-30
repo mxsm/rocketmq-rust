@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -158,7 +158,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                 "PRODUCER_CONNECTION_LOST",
                 "The producer has no active Broker connection",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The producer runtime snapshot reports a disconnected client",
             ));
         }
@@ -178,7 +178,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                 "PRODUCER_ROUTE_STALE",
                 "The producer route is stale or unavailable",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "Route freshness or independent route availability crosses the fail-closed threshold",
             ));
         }
@@ -199,7 +199,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                     "PRODUCER_SEND_FAILURES",
                     "Send errors, retries, or timeouts exceed the Wave A baseline",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The producer snapshot reports elevated send outcome rates",
                 )
                 .map(|finding| finding.with_matched_signals(3)),
@@ -215,7 +215,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                 "PRODUCER_QUEUE_SELECTION_FAILED",
                 "The producer cannot select a writable message queue",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The producer snapshot reports queue-selection failures",
             ));
         }
@@ -226,7 +226,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                 "PRODUCER_BACKPRESSURE",
                 "Producer backpressure is limiting send progress",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The producer runtime marks bounded backpressure active",
             ));
         }
@@ -237,7 +237,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                 "PRODUCER_CLIENT_VERSION_UNSUPPORTED",
                 "The producer client version is outside the supported compatibility range",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The producer runtime marks the client version unsupported",
             ));
         }
@@ -249,7 +249,7 @@ impl DiagnosticPack for ProducerConnectivityV1 {
                 "PRODUCER_CONNECTIVITY_HEALTHY",
                 "Connection, route, send outcomes, queue selection, and backpressure are healthy",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete producer snapshot crosses no deterministic threshold",
             ));
         }

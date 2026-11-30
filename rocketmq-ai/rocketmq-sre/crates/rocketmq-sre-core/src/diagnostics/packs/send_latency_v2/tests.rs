@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingOutcome, full_registry};
+use crate::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingVerdict, full_registry};
 use chrono::Duration;
 use rocketmq_sre_contracts::*;
 use serde_json::json;
@@ -76,7 +76,7 @@ fn send_latency_valid_local_predicate_retains_its_real_evidence_but_whole_path_i
     assert_eq!(report.status, DiagnosticStatus::Inconclusive);
     assert!(report.findings.iter().any(|finding| {
         finding.reason_code == CODES[0]
-            && finding.outcome == FindingOutcome::Fault
+            && finding.outcome == FindingVerdict::Fault
             && finding
                 .supporting_evidence
                 .iter()
@@ -191,7 +191,7 @@ fn send_latency_operator_policy_is_optional_exact_and_not_authorized_by_serializ
             .unwrap()
             .findings
             .iter()
-            .any(|finding| finding.outcome == FindingOutcome::Fault)
+            .any(|finding| finding.outcome == FindingVerdict::Fault)
     );
     let mut foreign = super::tests::sample();
     change(&mut foreign, |value| {
@@ -219,7 +219,7 @@ fn send_latency_declared_complete_or_slow_flags_do_not_replace_actual_histogram_
         report
             .findings
             .iter()
-            .all(|finding| finding.outcome == FindingOutcome::Inconclusive)
+            .all(|finding| finding.outcome == FindingVerdict::Inconclusive)
     );
 }
 

@@ -23,7 +23,7 @@ pub use observation::{
 };
 
 use super::super::{
-    DiagnosticContext, DiagnosticPack, EvidenceRequirement, EvidenceTemporalPolicy, FindingOutcome, FollowUpQuery,
+    DiagnosticContext, DiagnosticPack, EvidenceRequirement, EvidenceTemporalPolicy, FindingVerdict, FollowUpQuery,
     PackVersion, RuleMatch, Severity,
 };
 use rocketmq_sre_contracts::{EvidenceFieldContract, EvidenceFieldKind, EvidenceSnapshot, SreContractError};
@@ -170,7 +170,7 @@ impl DiagnosticPack for NamesrvRouteV2 {
         ) else {
             return Ok(vec![]);
         };
-        let mut finding = RuleMatch::new(code, summary, severity, FindingOutcome::Inconclusive).with_support(citation);
+        let mut finding = RuleMatch::new(code, summary, severity, FindingVerdict::Inconclusive).with_support(citation);
         finding.missing_evidence = NAMESRV_MISSING_FACTS.iter().map(|fact| (*fact).to_owned()).collect();
         Ok(vec![finding])
     }

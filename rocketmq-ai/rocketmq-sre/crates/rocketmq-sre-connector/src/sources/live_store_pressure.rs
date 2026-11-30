@@ -27,7 +27,7 @@ use rocketmq_sre_contracts::{
     ClusterId, CorrelationId, CoverageStatus, EvidenceContent, EvidenceExposure, EvidenceQuery, EvidenceSnapshot,
     QueryId, TenantId, TimeRange,
 };
-use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingOutcome, PackVersion, full_registry};
+use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingVerdict, PackVersion, full_registry};
 use serde_json::{Value, json};
 
 use super::CancelSignal;
@@ -223,7 +223,7 @@ fn live_store_pressure_uses_fixed_canonical_read_and_owned_shutdown() -> TestRes
         report
             .findings
             .iter()
-            .all(|finding| finding.outcome != FindingOutcome::Healthy)
+            .all(|finding| finding.outcome != FindingVerdict::Healthy)
     );
     assert!(
         report

@@ -78,7 +78,7 @@ fn namesrv_route_current_difference_is_cited_context_and_never_a_historical_caus
         report.findings[0].reason_code,
         "NAMESRV_CURRENT_ROUTE_DIFFERENCE_OBSERVED"
     );
-    assert_eq!(report.findings[0].outcome, FindingOutcome::Inconclusive);
+    assert_eq!(report.findings[0].outcome, FindingVerdict::Inconclusive);
     assert_eq!(
         report.findings[0].supporting_evidence[0].evidence_id,
         snapshot.evidence_id

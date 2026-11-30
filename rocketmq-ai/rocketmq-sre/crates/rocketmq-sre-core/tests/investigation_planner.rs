@@ -78,7 +78,7 @@ impl DiagnosticPack for SharedPack {
                     "READY",
                     "Fixture broker is ready",
                     Severity::Info,
-                    FindingOutcome::Healthy,
+                    FindingVerdict::Healthy,
                 )
                 .with_support(citation),
             ],
@@ -87,7 +87,7 @@ impl DiagnosticPack for SharedPack {
                     "MISSING",
                     "No root cause established",
                     Severity::Warning,
-                    FindingOutcome::Inconclusive,
+                    FindingVerdict::Inconclusive,
                 )
                 .with_missing("shared"),
             ],

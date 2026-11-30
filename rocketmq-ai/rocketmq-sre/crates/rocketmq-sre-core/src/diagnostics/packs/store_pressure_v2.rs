@@ -24,7 +24,7 @@ use rocketmq_sre_contracts::{
 };
 
 use super::super::{
-    DiagnosticContext, DiagnosticPack, EvidenceRequirement, FindingOutcome, FollowUpQuery, PackVersion, RuleMatch,
+    DiagnosticContext, DiagnosticPack, EvidenceRequirement, FindingVerdict, FollowUpQuery, PackVersion, RuleMatch,
     Severity,
 };
 
@@ -208,7 +208,7 @@ impl DiagnosticPack for StorePressureV2 {
                                 ),
                             ) {
                                 findings.push(
-                                    RuleMatch::new(code, summary, Severity::Warning, FindingOutcome::Fault)
+                                    RuleMatch::new(code, summary, Severity::Warning, FindingVerdict::Fault)
                                         .with_support(citation),
                                 );
                             }
@@ -229,7 +229,7 @@ impl DiagnosticPack for StorePressureV2 {
             "STORE_PRESSURE_OBSERVATION_INCOMPLETE",
             "Instantaneous Store observations do not establish sustained flush, dispatch or tiered WAL health",
             Severity::Info,
-            FindingOutcome::Inconclusive,
+            FindingVerdict::Inconclusive,
         );
         if let Some(citation) = context.cite(
             "store-pressure",

@@ -23,7 +23,7 @@ use rocketmq_sre_core::diagnostics::ConfidenceBand;
 use rocketmq_sre_core::diagnostics::DiagnosticFinding;
 use rocketmq_sre_core::diagnostics::DiagnosticReport;
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
-use rocketmq_sre_core::diagnostics::FindingOutcome;
+use rocketmq_sre_core::diagnostics::FindingVerdict;
 use rocketmq_sre_core::diagnostics::Severity;
 use serde_json::Value;
 use serde_json::json;
@@ -142,11 +142,11 @@ const fn severity_name(severity: Severity) -> &'static str {
     }
 }
 
-const fn finding_outcome_name(outcome: FindingOutcome) -> &'static str {
+const fn finding_outcome_name(outcome: FindingVerdict) -> &'static str {
     match outcome {
-        FindingOutcome::Healthy => "healthy",
-        FindingOutcome::Fault => "fault",
-        FindingOutcome::Inconclusive => "inconclusive",
+        FindingVerdict::Healthy => "healthy",
+        FindingVerdict::Fault => "fault",
+        FindingVerdict::Inconclusive => "inconclusive",
     }
 }
 

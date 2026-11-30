@@ -27,7 +27,7 @@ use rocketmq_sre_contracts::{
     ClusterId, CorrelationId, CoverageStatus, EvidenceContent, EvidenceExposure, EvidenceQuery, EvidenceSnapshot,
     QueryId, TenantId, TimeRange,
 };
-use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingOutcome, PackVersion, full_registry};
+use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, FindingVerdict, PackVersion, full_registry};
 use serde_json::json;
 
 use super::CancelSignal;
@@ -201,7 +201,7 @@ fn live_send_latency_uses_fixed_canonical_read_and_owned_shutdown() -> TestResul
         report
             .findings
             .iter()
-            .all(|finding| finding.outcome != FindingOutcome::Healthy)
+            .all(|finding| finding.outcome != FindingVerdict::Healthy)
     );
     if matches!(expected, "available" | "no_traffic" | "insufficient_data") {
         assert!(report.missing_required_evidence.len() >= 5);
@@ -213,7 +213,7 @@ fn live_send_latency_uses_fixed_canonical_read_and_owned_shutdown() -> TestResul
             report
                 .findings
                 .iter()
-                .all(|finding| finding.outcome != FindingOutcome::Fault)
+                .all(|finding| finding.outcome != FindingVerdict::Fault)
         );
     }
     check_observations(&snapshot, expected);

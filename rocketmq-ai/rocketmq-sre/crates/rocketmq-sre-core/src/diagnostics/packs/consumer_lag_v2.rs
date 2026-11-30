@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -181,7 +181,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_THROUGHPUT_DEFICIT",
                 "Consumer throughput is below production rate while lag is growing",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "Lag, slope, and production/consumption rates jointly match the rule",
             )
         {
@@ -205,7 +205,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                     "CONSUMER_QUEUE_SKEW",
                     "Lag is concentrated on a subset of queues",
                     Severity::Warning,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The maximum-to-median queue lag ratio crosses the deterministic threshold",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -222,7 +222,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_RUNTIME_UNAVAILABLE",
                 "The consumer runtime is paused or has no active connection",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime snapshot reports a paused or disconnected consumer",
             ));
         }
@@ -235,7 +235,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_BROKER_STORE_DEPENDENCY",
                 "Broker or Store health is contributing to consumer lag",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The Broker runtime snapshot reports an unhealthy dependency",
             ));
         }
@@ -247,7 +247,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_LAG_HEALTHY",
                 "Lag slope, queue skew, and throughput are within the Wave A baseline",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete consumer lag snapshot crosses no deterministic threshold",
             ));
         }
