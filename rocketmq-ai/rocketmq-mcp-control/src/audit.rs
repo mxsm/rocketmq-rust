@@ -426,10 +426,10 @@ impl AuditTrail {
         invocation: &AuditInvocation,
         result: AuditResult,
         error_code: Option<ControlErrorCode>,
-        outcome: &MutationAuditEvidence,
+        evidence: &MutationAuditEvidence,
     ) -> Result<(), ControlError> {
         self.ensure_available()?;
-        if !Arc::ptr_eq(&self.identity, &invocation.trail_identity) || !outcome.is_valid() {
+        if !Arc::ptr_eq(&self.identity, &invocation.trail_identity) || !evidence.is_valid() {
             return Err(ControlError::audit_unavailable());
         }
         let mut state = self.state.lock().await;
@@ -473,9 +473,9 @@ impl AuditTrail {
             target: Some(invocation.subject.target.clone()),
             requested_digest: Some(invocation.subject.requested_digest.clone()),
             request_key_digest: invocation.subject.request_key_digest.clone(),
-            before_digest: outcome.before_digest.clone(),
-            changed: outcome.changed,
-            target_results: outcome.target_results,
+            before_digest: evidence.before_digest.clone(),
+            changed: evidence.changed,
+            target_results: evidence.target_results,
         };
         self.append_record(&record).await?;
         state.sequence = sequence;
