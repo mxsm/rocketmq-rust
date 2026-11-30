@@ -49,8 +49,9 @@ pub use document::{
 };
 pub use error::{StorageError, StorageErrorKind, StorageIoOperation};
 pub use history::{
-    HistoryAppendOutcome, HistoryAppendReport, HistoryDocument, HistoryLease, HistoryReadOrigin, HistoryReadReport,
-    HistoryWriteOutcome, LegacyHistoryRecord, UnassignedHistoryLease, HISTORY_SCHEMA_VERSION,
+    HistoryAppendReport, HistoryDocument, HistoryLease, HistoryReadOrigin, HistoryReadReport,
+    HistorySampleRetentionStatus, HistoryWriteOutcome, LegacyHistoryRecord, UnassignedHistoryLease,
+    HISTORY_SCHEMA_VERSION,
 };
 pub use options::{DatabaseConnection, StorageEngine, StorageOptions, StorageSelection};
 pub use session::{SessionCursor, SessionId, SessionPage, SessionQuery, SessionRecord};

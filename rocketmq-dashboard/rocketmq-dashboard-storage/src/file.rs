@@ -25,9 +25,9 @@ use rocketmq_runtime::ChildServiceContext;
 
 use crate::{
     atomic_file::write_json_atomically, document, history, session::SessionDocument, store::now_ms, CollectionLease,
-    DesktopDocument, DesktopSnapshot, HistoryAppendOutcome, HistoryAppendReport, HistoryReadOrigin, HistoryReadReport,
-    HistoryWriteOutcome, ImportSnapshot, SessionId, SessionPage, SessionQuery, SessionRecord, StorageEngine,
-    StorageError, StorageErrorKind, StorageRevision, StorageStatus,
+    DesktopDocument, DesktopSnapshot, HistoryAppendReport, HistoryReadOrigin, HistoryReadReport,
+    HistorySampleRetentionStatus, HistoryWriteOutcome, ImportSnapshot, SessionId, SessionPage, SessionQuery,
+    SessionRecord, StorageEngine, StorageError, StorageErrorKind, StorageRevision, StorageStatus,
 };
 
 /// Never replaced or removed, so every native instance locks the same file object.
@@ -383,7 +383,7 @@ impl FileStore {
                 .collect();
             if sample.is_empty() {
                 return Ok(HistoryAppendReport {
-                    outcome: HistoryAppendOutcome::NotRetained,
+                    outcome: HistorySampleRetentionStatus::NotRetained,
                     write: HistoryWriteOutcome::Unchanged,
                 });
             }

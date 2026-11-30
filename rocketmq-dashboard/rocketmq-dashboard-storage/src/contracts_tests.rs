@@ -224,21 +224,21 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
             )
             .await
             .unwrap(),
-        HistoryAppendOutcome::Retained
+        HistorySampleRetentionStatus::Retained
     );
     assert_eq!(
         store
             .append_history(lease.clone(), vec![point(0, 0.0)], retention)
             .await
             .unwrap(),
-        HistoryAppendOutcome::NotRetained
+        HistorySampleRetentionStatus::NotRetained
     );
     assert_eq!(
         store
             .append_history(lease.clone(), vec![point(4, f64::NAN)], retention)
             .await
             .unwrap(),
-        HistoryAppendOutcome::NotRetained
+        HistorySampleRetentionStatus::NotRetained
     );
     let second_lease = peer
         .acquire_history_lease(
@@ -253,7 +253,7 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
         peer.append_history(second_lease.clone(), vec![point(4, 4.0), point(5, 5.0)], retention)
             .await
             .unwrap(),
-        HistoryAppendOutcome::Retained
+        HistorySampleRetentionStatus::Retained
     );
     let history = store.history().await.unwrap();
     assert_eq!(history.points.len(), 3);
@@ -310,7 +310,7 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
         )
         .await
         .unwrap(),
-        HistoryAppendOutcome::NotRetained
+        HistorySampleRetentionStatus::NotRetained
     );
     assert!(store.history().await.unwrap().points.is_empty());
     assert!(store.status().await.unwrap().last_successful_write_epoch_ms.is_some());
@@ -331,7 +331,7 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
     assert_eq!(
         report,
         HistoryAppendReport {
-            outcome: HistoryAppendOutcome::Retained,
+            outcome: HistorySampleRetentionStatus::Retained,
             write: HistoryWriteOutcome::Committed
         }
     );
@@ -342,7 +342,7 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
     assert_eq!(
         report,
         HistoryAppendReport {
-            outcome: HistoryAppendOutcome::NotRetained,
+            outcome: HistorySampleRetentionStatus::NotRetained,
             write: HistoryWriteOutcome::Unchanged
         }
     );

@@ -18,8 +18,8 @@ use rocketmq_dashboard_common::{EnvironmentId, HistoryPoint, HistoryRetention};
 use rocketmq_runtime::ChildServiceContext;
 
 use crate::{
-    file::FileStore, session::SessionDocument, DesktopDocument, HistoryAppendOutcome, HistoryAppendReport,
-    HistoryDocument, HistoryLease, HistoryReadReport, SessionId, SessionPage, SessionQuery, SessionRecord,
+    file::FileStore, session::SessionDocument, DesktopDocument, HistoryAppendReport, HistoryDocument, HistoryLease,
+    HistoryReadReport, HistorySampleRetentionStatus, SessionId, SessionPage, SessionQuery, SessionRecord,
     StorageEngine, StorageError, StorageErrorKind, StorageOptions, UnassignedHistoryLease,
 };
 
@@ -228,7 +228,7 @@ impl DashboardStore {
         lease: HistoryLease,
         sample: Vec<HistoryPoint>,
         retention: HistoryRetention,
-    ) -> Result<HistoryAppendOutcome, StorageError> {
+    ) -> Result<HistorySampleRetentionStatus, StorageError> {
         Ok(self.append_history_observed(lease, sample, retention).await?.outcome)
     }
 
@@ -270,7 +270,7 @@ impl DashboardStore {
         lease: UnassignedHistoryLease,
         sample: Vec<HistoryPoint>,
         retention: HistoryRetention,
-    ) -> Result<HistoryAppendOutcome, StorageError> {
+    ) -> Result<HistorySampleRetentionStatus, StorageError> {
         Ok(self
             .append_unassigned_history_observed(lease, sample, retention)
             .await?
