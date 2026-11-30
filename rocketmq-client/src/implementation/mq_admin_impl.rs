@@ -485,8 +485,7 @@ impl MQAdminImpl {
                 "query message by id finished, but no message."
             )
         })?;
-        let broker_addr =
-            CheetahString::from_string(format!("{}:{}", message_id.address.ip(), message_id.address.port()));
+        let broker_addr = CheetahString::from_string(message_id.address.to_string());
         let request_header = ViewMessageRequestHeader {
             topic: Some(CheetahString::from_slice(topic)),
             offset: message_id.offset,

@@ -1203,8 +1203,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
 
         let message_id = MessageDecoder::decode_message_id(msg_id_str)
             .map_err(|e| crate::ClientError::illegal_argument(format!("Failed to decode message ID: {}", e)))?;
-        let broker_addr =
-            CheetahString::from_string(format!("{}:{}", message_id.address.ip(), message_id.address.port()));
+        let broker_addr = CheetahString::from_string(message_id.address.to_string());
 
         let request_header = ViewMessageRequestHeader {
             topic: Some(topic),

@@ -1620,12 +1620,16 @@ mod detailed_offset_tests {
 
     impl ProductionAdminHarness {
         async fn new(scope: &'static str) -> Self {
+            Self::with_server_config(scope, SessionTransportServerConfig::loopback()).await
+        }
+
+        async fn with_server_config(scope: &'static str, config: SessionTransportServerConfig) -> Self {
             let server_runtime = RuntimeContext::from_current(scope);
             let admission = Arc::new(AdmissionController::new(AdmissionLimits::default()));
             let ledger = Arc::new(ScriptedRequestLedger::default());
             let server = SessionTransportServer::bind(
                 server_runtime.service_context("scripted-broker"),
-                SessionTransportServerConfig::loopback(),
+                config,
                 Arc::clone(&ledger) as Arc<dyn SessionProcessor>,
                 admission,
             )
@@ -1758,6 +1762,60 @@ mod detailed_offset_tests {
             .expect_err("offline group should not resolve a client");
 
         assert!(error.is(&rocketmq_error::CORE_ARGUMENT_INVALID));
+    }
+
+    #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn physical_message_lookups_reuse_the_ipv6_broker_connection() {
+        use crate::admin::{ConsumerAdmin, MQAdminMessageReadExt};
+        use rocketmq_model::common::message::MessageTrait as _;
+        use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+        use rocketmq_model::utils::message_utils::build_message_id_cheetah;
+
+        let config = SessionTransportServerConfig {
+            bind_address: "[::1]:0".parse().unwrap(),
+            ..SessionTransportServerConfig::loopback()
+        };
+        let harness = ProductionAdminHarness::with_server_config("ipv6-message-lookup", config).await;
+        let mut message = MessageExt {
+            store_host: harness.server.local_addr(),
+            commit_log_offset: 7,
+            sys_flag: MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
+            ..Default::default()
+        };
+        message.set_topic("orders".into());
+        message.set_body(bytes::Bytes::from_static(b"order"));
+        let message_id = build_message_id_cheetah(message.store_host, message.commit_log_offset);
+        let body = MessageDecoder::encode(&message, false).unwrap();
+        for _ in 0..3 {
+            harness.ledger.push(
+                RequestCode::ViewMessageById,
+                RemotingCommand::create_success_response_command().set_body(body.clone()),
+            );
+        }
+
+        let client = harness
+            .client_instance
+            .get_mq_client_api_impl()
+            .unwrap()
+            .get_remoting_client();
+        harness
+            .facade
+            .query_message_metadata_by_id(message_id.clone())
+            .await
+            .unwrap();
+        assert_eq!(client.snapshot().connection_count, 1);
+        ConsumerAdmin::query_message(&harness.facade, "cluster".into(), "orders".into(), message_id.clone())
+            .await
+            .unwrap();
+        harness
+            .client_instance
+            .mq_admin_impl
+            .view_message("orders", &message_id)
+            .await
+            .unwrap();
+        assert_eq!(client.snapshot().connection_count, 1);
+        harness.shutdown().await;
     }
 
     #[tokio::test]
