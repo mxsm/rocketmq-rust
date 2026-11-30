@@ -62,8 +62,8 @@ use tracing::warn;
 use super::config::NativeTimerConfig;
 use super::delivery::NativeCommitLogRead;
 use super::delivery::NativeCommitLogReader;
+use super::delivery::NativeTimerWriteDisposition;
 use super::delivery::NativeTimerWriter;
-use super::delivery::NativeWriteOutcome;
 use super::engine::NativeEngineError;
 use super::engine::NativeRecallVerdict;
 use super::engine::NativeRejection;
@@ -938,34 +938,34 @@ impl NativeTimerService {
     /// What a delivery write means for its timer, applying `timerSkipUnknownError` to terminal
     /// Store responses and `timerEnableRetryUntilSuccess` to transient ones, as the
     /// Java-compatible engine does.
-    fn accept(&self, token: Option<CheetahString>, result: &PutMessageResult) -> NativeWriteOutcome {
+    fn accept(&self, token: Option<CheetahString>, result: &PutMessageResult) -> NativeTimerWriteDisposition {
         match classify_delivery_status(result.put_message_status()) {
             TimerWorkResult::Complete if result.is_ok() => {
                 if let Some(token) = token.filter(|_| !self.settings.retry_until_success) {
                     self.write_failures.lock().remove(&token);
                 }
-                NativeWriteOutcome::Written
+                NativeTimerWriteDisposition::Written
             }
             TimerWorkResult::Complete | TimerWorkResult::Retry(_) => {
                 let Some(token) = token.filter(|_| !self.settings.retry_until_success) else {
-                    return NativeWriteOutcome::Stays;
+                    return NativeTimerWriteDisposition::Stays;
                 };
                 let mut failures = self.write_failures.lock();
                 let attempts = failures.entry(token.clone()).or_insert(0);
                 *attempts += 1;
                 if *attempts < TIMER_WRITE_ATTEMPTS {
-                    return NativeWriteOutcome::Stays;
+                    return NativeTimerWriteDisposition::Stays;
                 }
                 failures.remove(&token);
                 error!("drop a native timer whose delivery write kept failing; timerEnableRetryUntilSuccess is off");
-                NativeWriteOutcome::Dropped
+                NativeTimerWriteDisposition::Dropped
             }
             TimerWorkResult::Quarantine(_) if self.settings.skip_unknown_error => {
                 warn!("skip a native timer whose delivery the Store rejected; timerSkipUnknownError is on");
-                NativeWriteOutcome::Dropped
+                NativeTimerWriteDisposition::Dropped
             }
             TimerWorkResult::Quarantine(_) | TimerWorkResult::Cancelled | TimerWorkResult::StaleGeneration => {
-                NativeWriteOutcome::Stays
+                NativeTimerWriteDisposition::Stays
             }
         }
     }
@@ -1170,22 +1170,22 @@ struct NativeWriter<'a> {
 }
 
 impl NativeTimerWriter for NativeWriter<'_> {
-    async fn write(&self, message: MessageExtBrokerInner, epoch: u64, _due_ms: i64) -> NativeWriteOutcome {
+    async fn write(&self, message: MessageExtBrokerInner, epoch: u64, _due_ms: i64) -> NativeTimerWriteDisposition {
         // Checked again right before the write: a demotion fences every batch still out.
         if !self.service.role.is_current_delivery_epoch(epoch) {
-            return NativeWriteOutcome::Stays;
+            return NativeTimerWriteDisposition::Stays;
         }
         let token = message.property(&CheetahString::from_static_str(
             MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
         ));
         // Written by the old master before this Broker was promoted.
         if token.as_ref().is_some_and(|token| self.service.feed.take(token)) {
-            return NativeWriteOutcome::Written;
+            return NativeTimerWriteDisposition::Written;
         }
         let topic = message.get_topic().clone();
         let result = self.service.context.put_message(message).await;
         let outcome = self.service.accept(token, &result);
-        if outcome == NativeWriteOutcome::Written {
+        if outcome == NativeTimerWriteDisposition::Written {
             self.service.metrics.record_dequeue_total(topic.as_str());
         }
         outcome
@@ -1200,21 +1200,21 @@ struct ShadowWriter<'a> {
 }
 
 impl NativeTimerWriter for ShadowWriter<'_> {
-    async fn write(&self, message: MessageExtBrokerInner, _epoch: u64, due_ms: i64) -> NativeWriteOutcome {
+    async fn write(&self, message: MessageExtBrokerInner, _epoch: u64, due_ms: i64) -> NativeTimerWriteDisposition {
         let Some(report) = self.service.shadow.as_ref() else {
-            return NativeWriteOutcome::Stays;
+            return NativeTimerWriteDisposition::Stays;
         };
         let Some(token) = message.property(&CheetahString::from_static_str(
             MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
         )) else {
             report.record_untracked();
-            return NativeWriteOutcome::Dropped;
+            return NativeTimerWriteDisposition::Dropped;
         };
         let delivered_ms = self.service.feed.take_seen(&token);
         match report.judge(token.as_str(), due_ms, delivered_ms, self.now_ms) {
-            NativeShadowVerdict::Matched => NativeWriteOutcome::Written,
-            NativeShadowVerdict::Waits => NativeWriteOutcome::Stays,
-            NativeShadowVerdict::NotDelivered => NativeWriteOutcome::Dropped,
+            NativeShadowVerdict::Matched => NativeTimerWriteDisposition::Written,
+            NativeShadowVerdict::Waits => NativeTimerWriteDisposition::Stays,
+            NativeShadowVerdict::NotDelivered => NativeTimerWriteDisposition::Dropped,
         }
     }
 }
@@ -1225,14 +1225,14 @@ struct ObservingWriter<'a> {
 }
 
 impl NativeTimerWriter for ObservingWriter<'_> {
-    async fn write(&self, message: MessageExtBrokerInner, _epoch: u64, _due_ms: i64) -> NativeWriteOutcome {
+    async fn write(&self, message: MessageExtBrokerInner, _epoch: u64, _due_ms: i64) -> NativeTimerWriteDisposition {
         let token = message.property(&CheetahString::from_static_str(
             MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
         ));
         if token.is_some_and(|token| self.feed.take(&token)) {
-            NativeWriteOutcome::Written
+            NativeTimerWriteDisposition::Written
         } else {
-            NativeWriteOutcome::Stays
+            NativeTimerWriteDisposition::Stays
         }
     }
 }
