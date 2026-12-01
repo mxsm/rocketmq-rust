@@ -474,7 +474,7 @@ where
         if let Some(kind) = lifecycle_stop_with_expiry(request.control(), request.expiry()) {
             request.parts.cleanup_lifecycle(kind);
             drop(request);
-            return registry_lifecycle_outcome(kind);
+            return registration_result_from_lifecycle_stop(kind);
         }
         let request_control = request.control().clone();
         let request_expiry = request.expiry();
@@ -492,7 +492,7 @@ where
                 if matches!(kind, RegistryFailure::ParentCancelled | RegistryFailure::SessionClosed) {
                     request.parts.cleanup_lifecycle(kind);
                     drop(request);
-                    return registry_lifecycle_outcome(kind);
+                    return registration_result_from_lifecycle_stop(kind);
                 }
                 return registration_result_from_registry_failure(kind, DeferredRegistryRecovery::Request(request));
             }
@@ -503,7 +503,7 @@ where
                 let mut request = request;
                 request.parts.cleanup_lifecycle(kind);
                 drop(request);
-                return registry_lifecycle_outcome(kind);
+                return registration_result_from_lifecycle_stop(kind);
             }
             return registration_result_from_registry_failure(
                 RegistryFailure::RegistryInvariant,
@@ -554,7 +554,7 @@ where
         if let Some(kind) = lifecycle_stop_with_expiry(parts.control(), parts.expiry()) {
             parts.cleanup_lifecycle(kind);
             drop(parts);
-            return registry_lifecycle_outcome(kind);
+            return registration_result_from_lifecycle_stop(kind);
         }
         let request_control = parts.control().clone();
         let parts_expiry = parts.expiry();
@@ -572,7 +572,7 @@ where
                 if matches!(kind, RegistryFailure::ParentCancelled | RegistryFailure::SessionClosed) {
                     parts.cleanup_lifecycle(kind);
                     drop(parts);
-                    return registry_lifecycle_outcome(kind);
+                    return registration_result_from_lifecycle_stop(kind);
                 }
                 return registration_result_from_registry_failure(
                     kind,
@@ -585,7 +585,7 @@ where
             if let Some(kind) = registration_stop(parts.control(), parts_expiry, &response_state) {
                 parts.cleanup_lifecycle(kind);
                 drop(parts);
-                return registry_lifecycle_outcome(kind);
+                return registration_result_from_lifecycle_stop(kind);
             }
             return registration_result_from_registry_failure(
                 RegistryFailure::RegistryInvariant,
@@ -602,7 +602,7 @@ where
                     parts.cleanup_lifecycle(kind);
                     drop(resume);
                     drop(parts);
-                    return registry_lifecycle_outcome(kind);
+                    return registration_result_from_lifecycle_stop(kind);
                 }
                 let request = DeferredRequest::new(resume, transaction.take_parts());
                 match self.inner.store_prepared_from_building(id, request) {
@@ -613,7 +613,7 @@ where
                             let mut request = request;
                             request.parts.cleanup_lifecycle(kind);
                             drop(request);
-                            return registry_lifecycle_outcome(kind);
+                            return registration_result_from_lifecycle_stop(kind);
                         }
                         return registration_result_from_registry_failure(
                             RegistryFailure::RegistryInvariant,
@@ -630,7 +630,7 @@ where
                     parts.cleanup_lifecycle(kind);
                     drop(source);
                     drop(parts);
-                    return registry_lifecycle_outcome(kind);
+                    return registration_result_from_lifecycle_stop(kind);
                 }
                 let parts = transaction.rollback();
                 return DeferredRegistrationResult::BuilderRejected { error: source, parts };
@@ -955,7 +955,7 @@ where
     }
 }
 
-fn registry_lifecycle_outcome<R, E, F>(kind: RegistryFailure) -> DeferredRegistrationResult<R, E, F> {
+fn registration_result_from_lifecycle_stop<R, E, F>(kind: RegistryFailure) -> DeferredRegistrationResult<R, E, F> {
     match kind {
         RegistryFailure::ParentCancelled => DeferredRegistrationResult::ParentCancelled,
         RegistryFailure::SessionClosed => DeferredRegistrationResult::SessionClosed,
