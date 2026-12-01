@@ -1,6 +1,6 @@
 {
   "schema_version": "rocketmq-sre.investigation-model-trial.v1",
-  "case_digest": "sha256:166c2062bb26a92317da3ebc61f652172c900fb45d54420f298b1e7ea5a550b2",
+  "case_digest": "sha256:09f250da170c92137296915aa34e557b322a39033250cc96373d34670cd31195",
   "rules_observation_digest": "sha256:7fc9a03bae7ab0a9b3c53dd2e3d6e194e910f7850144688bb3f1528bd477e06b",
   "provenance": {
     "kind": "synthetic_fixture",

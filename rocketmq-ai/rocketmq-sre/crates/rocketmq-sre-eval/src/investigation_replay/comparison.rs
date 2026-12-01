@@ -15,7 +15,7 @@
 //! Blind three-arm comparison over one incident-time case. The coordinator keeps the
 //! review key and scored report private. Reviewers see the same shape in every arm.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rocketmq_sre_contracts::*;
 use serde::{Deserialize, Serialize};
@@ -145,9 +145,7 @@ impl Comparison {
             || trial.schema_version != COMPARISON_SCHEMA
             || !text(source, 512)
             || case.model != ReplayModel::Disabled
-            || case.reads.iter().flat_map(|r| &r.outcomes).any(
-                |r| matches!(r, ReplayReadOutcome::SavedEvidence { snapshot } if snapshot.observed_at > case.as_of),
-            )
+            || !available_by_cutoff(case)
         {
             return Err(InvalidCase);
         }
@@ -269,6 +267,32 @@ impl Comparison {
         }
         Ok(self)
     }
+}
+
+fn available_by_cutoff(case: &InvestigationReplayCase) -> bool {
+    let mut seen = BTreeSet::new();
+    for outcome in case.reads.iter().flat_map(|read| &read.outcomes) {
+        let ReplayReadOutcome::SavedEvidence { snapshot } = outcome else {
+            continue;
+        };
+        let Some(collected_at) = case.collected_at_by_evidence.get(&snapshot.evidence_id) else {
+            return false;
+        };
+        if snapshot.observed_at > *collected_at || *collected_at > case.as_of {
+            return false;
+        }
+        if let EvidenceContent::Inline(content) = &snapshot.content
+            && let Some(source_collection) = content.get("collected_at")
+            && !source_collection
+                .as_str()
+                .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                .is_some_and(|source_time| source_time <= *collected_at)
+        {
+            return false;
+        }
+        seen.insert(snapshot.evidence_id);
+    }
+    seen.len() == case.collected_at_by_evidence.len()
 }
 
 fn rules_answer(observation: &ReplayObservation) -> (String, Vec<EvidenceId>) {

@@ -144,7 +144,12 @@ pair command. Record its `replay.case_digest` and
 `replay.multi_pack.observation_digest` in a separate
 `rocketmq-sre.investigation-model-trial.v1` input. A changed clock, budget,
 pack selection, saved evidence, or deterministic observation invalidates the
-trial. A snapshot observed after the case's `as_of` is ineligible even if its
+trial. For blind comparisons, populate `collected_at_by_evidence` for every
+supplied Evidence ID from the repository's `evidence_snapshots.collected_at`.
+Observation and durable collection must both precede or equal `as_of`; an older
+observation ingested later is hindsight. Missing or contradictory collection
+times reject the comparison. Older two-arm cases remain readable.
+A snapshot observed after the case's `as_of` is ineligible even if its
 requested window overlaps the incident. Publish no hindsight notes in the
 case or captured answer. The reviewer may consult independently retained
 later resolution evidence and reference it in their decision.
