@@ -1,12 +1,16 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
 
-import { DEMO_TENANT_ID } from "../src/data/phase1Demo";
+import { demoClusters } from "../src/data/demo";
+import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Incidents } from "../src/data/phase1Demo";
+import { oidcUser } from "./fixtures/evidenceData";
+import { EvidenceHttpFixture } from "./fixtures/evidenceHttp";
 import { incidentId, installWebMcpData, routeUrl } from "./fixtures/webmcpData";
 
 type Policy = {
   enabled: boolean;
   domains: string[];
   tenants: string[];
+  tenantDomains?: { tenant: string; domains: string[] }[];
   legacyIncidentQueue?: boolean;
 };
 
@@ -58,6 +62,49 @@ async function rejects(page: Page, tool: JSHandle<Tool>) {
       return true;
     }
   }, tool);
+}
+
+for (const [tenant, allowedRoute, allowedTool, deniedRoute] of [
+  [DEMO_TENANT_ID, "/incidents", "list_incident_queue", "/assets"],
+  [outsidePilotTenant, "/assets", "list_visible_assets", "/incidents"],
+] as const) {
+  test(`the same site grants only the selected domain to tenant ${tenant}`, async ({ page, baseURL }) => {
+    const user = oidcUser("tenant-reader", [DEMO_CLUSTER_ID]);
+    user.profile.rocketmq_tenant = tenant;
+    const fixture = new EvidenceHttpFixture(page, baseURL!, call => {
+      if (call.method === "GET" && call.url.pathname === "/v1/clusters")
+        return { body: [{ ...demoClusters[0], id: DEMO_CLUSTER_ID, tenant_id: tenant }] };
+      if (call.method === "GET" && call.url.pathname === "/v1/incidents")
+        return { body: { ...phase1Incidents, items: [] } };
+    });
+    await fixture.install(user);
+    const policy = {
+      enabled: true, tenants: [DEMO_TENANT_ID, outsidePilotTenant], domains: ["duty", "investigations"],
+      tenantDomains: [{ tenant: DEMO_TENANT_ID, domains: ["duty"] }, { tenant: outsidePilotTenant, domains: ["investigations"] }],
+      legacyIncidentQueue: false,
+    };
+    const update = await controlledPolicy(page, baseURL!, policy);
+    try {
+      await page.goto(routeUrl(allowedRoute, true));
+      await expect.poll(() => names(page)).toEqual([allowedTool]);
+      const tool = await handle(page, allowedTool);
+      const payload = await page.evaluate(retained => (document as NativeDocument).modelContext.executeTool(retained, {}), tool);
+      expect(JSON.parse(payload)).toMatchObject(allowedRoute === "/assets" ? { items: [] } : { incidents: [] });
+      await update({ ...policy, tenantDomains: policy.tenantDomains.map(entry => entry.tenant === tenant ? { tenant, domains: [] } : entry) });
+      await expect.poll(() => names(page)).toEqual([]);
+      expect(await rejects(page, tool)).toBe(true);
+      await update(policy);
+      await expect.poll(() => names(page)).toEqual([allowedTool]);
+      await page.goto(routeUrl(deniedRoute, true));
+      // Prove the denied page can register its tool with the same data and session.
+      await update({ ...policy, tenantDomains: [] });
+      await expect.poll(() => names(page)).toEqual([deniedRoute === "/assets" ? "list_visible_assets" : "list_incident_queue"]);
+      await update(policy);
+      await expect.poll(() => names(page)).toEqual([]);
+    } finally {
+      await fixture.dispose();
+    }
+  });
 }
 
 test("a tenant pilot enables one domain at a time and revokes retained native tool objects on policy refresh", async ({ page, baseURL }) => {

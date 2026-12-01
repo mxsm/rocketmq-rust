@@ -5,6 +5,7 @@ export interface RolloutPolicy {
   enabled: boolean;
   domains: readonly RolloutDomain[];
   tenants: readonly string[];
+  tenantDomains?: readonly { tenant: string; domains: readonly RolloutDomain[] }[];
   legacyIncidentQueue?: boolean;
 }
 
@@ -19,26 +20,47 @@ const REQUEST_TIMEOUT_MS = 4_000;
 const MAX_AGE_MS = 15_000;
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 
+function validDomains(value: unknown): value is RolloutDomain[] {
+  return Array.isArray(value) && value.length <= rolloutDomains.length &&
+    value.every(domain => rolloutDomains.includes(domain)) && new Set(value).size === value.length;
+}
+
 export function parsePolicy(raw: unknown): RolloutPolicy | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const data = raw as Record<string, unknown>;
-  if (Object.keys(data).some((key) => !["enabled", "domains", "tenants", "legacyIncidentQueue"].includes(key)) ||
+  if (Object.keys(data).some((key) => !["enabled", "domains", "tenants", "tenantDomains", "legacyIncidentQueue"].includes(key)) ||
       typeof data.enabled !== "boolean" ||
       (data.legacyIncidentQueue !== undefined && typeof data.legacyIncidentQueue !== "boolean") ||
-      !Array.isArray(data.domains) || data.domains.length > rolloutDomains.length ||
-      !data.domains.every((domain) => rolloutDomains.includes(domain)) ||
+      !validDomains(data.domains) ||
       !Array.isArray(data.tenants) || data.tenants.length > 512 ||
       !data.tenants.every((tenant) => typeof tenant === "string" && uuid.test(tenant))) return undefined;
   const tenants = data.tenants.map((id: string) => id.toLowerCase());
-  if (new Set(tenants).size !== tenants.length || new Set(data.domains).size !== data.domains.length) return undefined;
-  return { enabled: data.enabled, domains: data.domains, tenants, legacyIncidentQueue: data.legacyIncidentQueue };
+  const allowedTenants = new Set(tenants);
+  if (allowedTenants.size !== tenants.length) return undefined;
+  const tenantDomains: { tenant: string; domains: RolloutDomain[] }[] = [];
+  if (data.tenantDomains !== undefined) {
+    if (!Array.isArray(data.tenantDomains) || data.tenantDomains.length > tenants.length) return undefined;
+    const seen = new Set<string>();
+    for (const item of data.tenantDomains) {
+      if (!item || typeof item !== "object" || Array.isArray(item) ||
+          Object.keys(item).some(key => key !== "tenant" && key !== "domains") ||
+          typeof item.tenant !== "string" || !validDomains(item.domains)) return undefined;
+      const tenant = item.tenant.toLowerCase();
+      if (!allowedTenants.has(tenant) || seen.has(tenant)) return undefined;
+      tenantDomains.push({ tenant, domains: item.domains });
+      seen.add(tenant);
+    }
+  }
+  return { enabled: data.enabled, domains: data.domains, tenants, tenantDomains, legacyIncidentQueue: data.legacyIncidentQueue };
 }
 
 export function permitsTool(policy: RolloutPolicy | undefined, domain: RolloutDomain, tenant: string, name: string) {
-  return policy?.enabled === true && (
-    (policy.legacyIncidentQueue === true && domain === "duty" && name === "list_incident_queue") ||
-    (policy.domains.includes(domain) && policy.tenants.includes(tenant.toLowerCase()))
-  );
+  if (!policy?.enabled) return false;
+  if (policy.legacyIncidentQueue && domain === "duty" && name === "list_incident_queue") return true;
+  const id = tenant.toLowerCase();
+  if (!policy.tenants.includes(id) || !policy.domains.includes(domain)) return false;
+  const restriction = policy.tenantDomains?.find(entry => entry.tenant === id);
+  return !restriction || restriction.domains.includes(domain);
 }
 
 /** Subscribe only while a scoped page has a tool and the browser provides the native API. */
