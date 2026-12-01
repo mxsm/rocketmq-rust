@@ -1,10 +1,12 @@
-import type { IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
+import { workflowSnapshot } from "@/features/release-management/GithubWorkflowContext";
+import type { GithubWorkflowPage, IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { notificationAttempt } from "./notificationAttempt";
 
 /** Mounted inside the incident's ObjectScopeBoundary after both object and route agree. */
-export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
+export function IncidentSummaryTool({ view, topology, timeline, handoffs, github }: {
   handoffs?: IncidentHandoffPage;
+  github?: GithubWorkflowPage;
   view: IncidentView;
   topology?: IncidentTopologyView;
   timeline: TimelineEvent[];
@@ -40,6 +42,7 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
       topology_nodes: graph?.nodes.length ?? null,
       topology_edges: graph?.edges.length ?? null,
       notification_attempts: attempts,
+      github_workflows: workflowSnapshot(github),
       signed_receipt_delivery_count: signedReceipts.size,
       human_acknowledged_delivery_count: acknowledgedDeliveries.size,
       handoffs: handoffs?.versions.map((entry) => ({

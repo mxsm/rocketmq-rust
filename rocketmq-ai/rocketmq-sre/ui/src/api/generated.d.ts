@@ -3213,6 +3213,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/integrations/github-actions/{source_id}/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ingest a provider-signed workflow_run observation */
+        post: operations["ingestGithubWorkflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/integrations/github-actions/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read exact-resource workflow context for one authorized existing incident or investigation */
+        get: operations["getGithubWorkflowContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -12633,6 +12667,95 @@ export interface components {
             summary: components["schemas"]["InvestigationMeasurementSummary"];
             cases: components["schemas"]["InvestigationCaseMeasures"][];
             cases_truncated: boolean;
+        };
+        GithubWorkflowObservation: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            source_id: string;
+            mapping_revision: number;
+            repository: string;
+            workflow_path: string;
+            environment: string;
+            run_id: string;
+            run_attempt: number;
+            head_sha: string;
+            head_branch: string;
+            trigger_kind: string;
+            /** @enum {string} */
+            lifecycle: "requested" | "in_progress" | "completed" | "conflict";
+            conclusion: string | null;
+            /** Format: date-time */
+            source_at: string;
+            /** Format: date-time */
+            received_at: string;
+            source_url: string;
+        };
+        GithubWorkflowPage: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            object_id: string;
+            /** @enum {string} */
+            object_kind: "incident" | "investigation";
+            resource: string | null;
+            /** Format: date-time */
+            window_start: string;
+            /** Format: date-time */
+            window_end: string;
+            items: components["schemas"]["GithubWorkflowObservation"][];
+            partial: boolean;
+        };
+        GithubWorkflowDelivery: {
+            /** Format: uuid */
+            observation_id: string;
+            duplicate: boolean;
+        };
+        GithubWorkflowPayload: {
+            /** @enum {string} */
+            action: "requested" | "in_progress" | "completed";
+            repository: {
+                id: number;
+                full_name: string;
+            } & {
+                [key: string]: unknown;
+            };
+            workflow: {
+                id: number;
+                path: string;
+            } & {
+                [key: string]: unknown;
+            };
+            workflow_run: {
+                id: number;
+                workflow_id: number;
+                run_attempt: number;
+                status: string;
+                conclusion: string | null;
+                head_branch: string;
+                head_sha: string;
+                event: string;
+                repository: {
+                    id: number;
+                    full_name: string;
+                } & {
+                    [key: string]: unknown;
+                };
+                head_repository: {
+                    id: number;
+                    full_name: string;
+                } & {
+                    [key: string]: unknown;
+                };
+                /** Format: date-time */
+                updated_at: string;
+            } & {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
     };
     responses: {
@@ -25182,6 +25305,123 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
+            };
+        };
+    };
+    ingestGithubWorkflow: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-GitHub-Event": "workflow_run";
+                "X-GitHub-Delivery": string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubWorkflowPayload"];
+            };
+        };
+        responses: {
+            /** @description Durably stored or replayed delivery */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubWorkflowDelivery"];
+                };
+            };
+            /** @description Invalid signature */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unmapped provider identity */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown source */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflicting delivery or semantic replay */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Body exceeds 256 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsupported workflow delivery */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getGithubWorkflowContext: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                incident_id?: string;
+                investigation_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded observations in the case source-time window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubWorkflowPage"];
+                };
+            };
+            /** @description Cluster outside scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Case outside scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Select exactly one incident or investigation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

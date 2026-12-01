@@ -39,6 +39,7 @@ import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
 import { useWorkspaceMessages } from "@/i18n/workspaceMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
+import { GithubWorkflowPanel, useGithubWorkflowContext, workflowSnapshot } from "@/features/release-management/GithubWorkflowContext";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 
 export function InvestigationWorkspacePage() {
@@ -109,6 +110,7 @@ function InvestigationWorkspace({
   const { locale, formatDateTime } = useOperatorPreferences();
   const english = locale === "en-US";
   const object = view.investigation;
+  const github = useGithubWorkflowContext("investigation", object);
   const revisions = view.diagnosis_revisions
     .filter(
       (revision) =>
@@ -179,6 +181,7 @@ function InvestigationWorkspace({
   usePageSnapshot("get_investigation_summary", "Read the saved investigation's current status, visible diagnosis revision, evidence gaps and latest visible timeline update.",
     JSON.stringify([object.id, revision?.id]), readable ? {
       id: object.id, status: object.status, updated_at: object.updated_at,
+      github_workflows: workflowSnapshot(github.page),
       revision_id: revision?.id ?? null, diagnosis_status: revision?.status ?? null,
       partial: revision?.partial ?? null, evidence_count: revision ? evidenceIds.length : null,
       missing_evidence_count: revision ? missing.length : null,
@@ -249,6 +252,7 @@ function InvestigationWorkspace({
       )}
       <div className="investigation-workspace-grid">
         <div className="investigation-main-stack">
+          <GithubWorkflowPanel context={github} />
           <DataSurface
             title={m.conclusion}
             meta={
