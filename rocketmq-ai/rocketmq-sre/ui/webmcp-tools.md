@@ -23,7 +23,7 @@
 | `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订与证据计数。 | 绑定已匹配的当前事件；诊断、确认和升级由人触发。 |
 | `/incidents/:incidentId/postmortem` | `get_postmortem_inputs` | PostmortemPages；从已读 getIncident 提取状态、证据数、诊断修订数。 | 无草稿也可查看输入是否齐备；创建草稿由人发起。 |
 | `/postmortems/:postmortemId` | `get_postmortem_status` | PostmortemPages；getPostmortem 投影复盘状态、修订号、行动项数。 | 编辑、发布与归档保留人工操作；不返回操作笔记原文。 |
-| `/operations` | `get_shift_handoff_summary` | OperationsPage；按页面选择的单集群或全部授权集群，投影 getShiftHandoff 的当前交接快照和 getOperationsReport 的日报/周报。 | 绑定报表自身期间；下载报表、静默及重新打开事件由人操作。 |
+| `/operations` | `get_shift_handoff_summary` | OperationsPage；按页面选择的单集群或全部授权集群，投影 getShiftHandoff 的当前交接快照和 getOperationsReport 的日报/周报。 | 返回班内新增、班内结束、未解决、待接手各组的可见数量、有界事件 ID 与服务端截断标记；旧版缺组为未知。报表绑定自身期间，下载、静默及重新打开事件由人操作。 |
 | `/action-items` | `list_visible_action_items` | PostmortemPages；listActionItems 共用筛选，返回行动项 ID、状态及已提供的到期信息。 | 尊重页面过滤和缺失值；不分派或修改行动项。 |
 
 ### 调查 · 8 个路由

@@ -26,6 +26,7 @@ use sqlx::PgPool;
 use sqlx::Row;
 use uuid::Uuid;
 
+use super::handoff_incidents::handoff_incidents;
 use super::report_support::FETCH_LIMIT;
 use super::report_support::MAX_SECTION_ITEMS;
 use super::report_support::ReportSection;
@@ -59,18 +60,7 @@ impl OperationsReportRepository {
         let clusters = scoped_clusters(auth, cluster_id)?;
         let generated_at = Utc::now();
         let window_start = generated_at - Duration::hours(12);
-        let incidents = self
-            .active_incidents(auth, &clusters, window_start, generated_at)
-            .await?;
-        let new_incidents = ReportSection {
-            items: incidents
-                .items
-                .iter()
-                .filter(|item| item.observed_at >= window_start)
-                .cloned()
-                .collect(),
-            truncated: incidents.truncated,
-        };
+        let incidents = handoff_incidents(&self.pool, auth.tenant_id, &clusters, window_start, generated_at).await?;
         let risk_trends = self
             .risk_trends(auth, &clusters, generated_at - Duration::hours(24), generated_at)
             .await?;
@@ -80,8 +70,6 @@ impl OperationsReportRepository {
         let overdue_action_items = self.overdue_action_items(auth, &clusters, generated_at).await?;
         let source_gaps = self.source_gaps(auth, &clusters).await?;
         let sections = [
-            &new_incidents,
-            &incidents,
             &risk_trends,
             &recent_changes,
             &expiring_certificates,
@@ -89,14 +77,16 @@ impl OperationsReportRepository {
             &overdue_action_items,
             &source_gaps,
         ];
-        let partial = sections.iter().any(|section| section.truncated);
+        let partial =
+            !incidents.activity.truncated_groups.is_empty() || sections.iter().any(|section| section.truncated);
         Ok(ShiftHandoffSummary {
             schema_version: HANDOFF_SCHEMA.to_owned(),
             tenant_id: auth.tenant_id,
             window_start,
             generated_at,
-            new_incidents: new_incidents.items,
-            unresolved_incidents: incidents.items,
+            new_incidents: incidents.new,
+            unresolved_incidents: incidents.unresolved,
+            incident_activity: Some(incidents.activity),
             risk_trends: risk_trends.items,
             recent_changes: recent_changes.items,
             expiring_certificates: expiring_certificates.items,
@@ -162,62 +152,6 @@ impl OperationsReportRepository {
                 .into_iter()
                 .collect(),
             cluster_mutation_count: 0,
-        })
-    }
-
-    async fn active_incidents(
-        &self,
-        auth: &AuthContext,
-        clusters: &[Uuid],
-        _window_start: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> Result<ReportSection, ControlPlaneRequestFailure> {
-        let rows = sqlx::query(
-            "SELECT id, cluster_id, title, resource, severity, owner_name,
-                    status, created_at, sla_ack_due_at, sla_resolve_due_at
-             FROM sre_incidents
-             WHERE tenant_id = $1 AND cluster_id = ANY($2)
-               AND status NOT IN ('resolved', 'escalated')
-               AND merged_into_incident_id IS NULL
-               AND (suppressed_until IS NULL OR suppressed_until <= $3)
-             ORDER BY
-               CASE severity
-                   WHEN 'critical' THEN 0 WHEN 'error' THEN 1
-                   WHEN 'warning' THEN 2 ELSE 3
-               END,
-               created_at DESC, id DESC
-             LIMIT $4",
-        )
-        .bind(auth.tenant_id.as_uuid())
-        .bind(clusters)
-        .bind(now)
-        .bind(FETCH_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-        bounded_rows(rows, "active_incidents", |row| {
-            let incident_id = IncidentId::from_uuid(row.try_get("id")?);
-            let cluster_id = ClusterId::from_uuid(row.try_get("cluster_id")?);
-            let status: String = row.try_get("status")?;
-            let ack_due: DateTime<Utc> = row.try_get("sla_ack_due_at")?;
-            let resolve_due: DateTime<Utc> = row.try_get("sla_resolve_due_at")?;
-            Ok(OperationsFinding {
-                category: "incident".to_owned(),
-                severity: row
-                    .try_get::<Option<String>, _>("severity")?
-                    .unwrap_or_else(|| "info".to_owned()),
-                title: row.try_get("title")?,
-                cluster_id,
-                incident_id: Some(incident_id),
-                resource: row.try_get("resource")?,
-                detail: format!(
-                    "status={status}; ack_due={}; resolve_due={}",
-                    ack_due.to_rfc3339(),
-                    resolve_due.to_rfc3339()
-                ),
-                suggested_owner: normalized_owner(row.try_get("owner_name")?),
-                observed_at: row.try_get("created_at")?,
-                deep_link: incident_link(incident_id),
-            })
         })
     }
 
@@ -454,7 +388,7 @@ impl OperationsReportRepository {
                AND c.onboarding_state <> 'offboarded'
              ORDER BY c.id",
         )
-        .bind(auth.tenant_id.as_uuid())
+        .bind(auth.tenant_id.to_string())
         .bind(clusters)
         .fetch_all(&self.pool)
         .await?;

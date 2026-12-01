@@ -20567,6 +20567,17 @@
             "format": "date-time",
             "type": "string"
           },
+          "incident_activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShiftHandoffSummary__ShiftIncidentActivity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absence identifies an older producer that did not evaluate these groups."
+          },
           "new_incidents": {
             "items": {
               "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
@@ -20708,6 +20719,47 @@
           "deep_link"
         ],
         "type": "object"
+      },
+      "ShiftHandoffSummary__ShiftIncidentActivity": {
+        "description": "Additional groups and per-group limits available on newer handoff responses.",
+        "properties": {
+          "awaiting_acknowledgement": {
+            "description": "Visible unresolved incidents for which no human acknowledgement is recorded.",
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
+            },
+            "type": "array"
+          },
+          "ended_incidents": {
+            "description": "Incidents with a recorded resolved or escalated transition in the window.",
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
+            },
+            "type": "array"
+          },
+          "truncated_groups": {
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__ShiftIncidentGroup"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ended_incidents",
+          "awaiting_acknowledgement",
+          "truncated_groups"
+        ],
+        "type": "object"
+      },
+      "ShiftHandoffSummary__ShiftIncidentGroup": {
+        "description": "Independently bounded collections on the incident handoff.",
+        "enum": [
+          "new",
+          "ended",
+          "unresolved",
+          "awaiting_acknowledgement"
+        ],
+        "type": "string"
       },
       "ShiftHandoffSummary__TenantId": {
         "description": "Stable tenant boundary identifier.",

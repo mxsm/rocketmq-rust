@@ -126,6 +126,26 @@ pub struct OperationsFinding {
     pub deep_link: String,
 }
 
+/// Independently bounded collections on the incident handoff.
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShiftIncidentGroup {
+    New,
+    Ended,
+    Unresolved,
+    AwaitingAcknowledgement,
+}
+
+/// Additional groups and per-group limits available on newer handoff responses.
+#[derive(Clone, Debug, Default, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ShiftIncidentActivity {
+    /// Incidents with a recorded resolved or escalated transition in the window.
+    pub ended_incidents: Vec<OperationsFinding>,
+    /// Visible unresolved incidents for which no human acknowledgement is recorded.
+    pub awaiting_acknowledgement: Vec<OperationsFinding>,
+    pub truncated_groups: Vec<ShiftIncidentGroup>,
+}
+
 /// Shift-change read model assembled from current operational state.
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct ShiftHandoffSummary {
@@ -135,6 +155,9 @@ pub struct ShiftHandoffSummary {
     pub generated_at: DateTime<Utc>,
     pub new_incidents: Vec<OperationsFinding>,
     pub unresolved_incidents: Vec<OperationsFinding>,
+    /// Absence identifies an older producer that did not evaluate these groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_activity: Option<ShiftIncidentActivity>,
     pub risk_trends: Vec<OperationsFinding>,
     pub recent_changes: Vec<OperationsFinding>,
     pub expiring_certificates: Vec<OperationsFinding>,

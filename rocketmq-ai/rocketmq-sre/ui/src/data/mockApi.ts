@@ -950,6 +950,7 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         ] as const) {
           summary[key] = [];
         }
+        summary.incident_activity = { ended_incidents: [], awaiting_acknowledgement: [], truncated_groups: [] };
       }
       return summary;
     },
