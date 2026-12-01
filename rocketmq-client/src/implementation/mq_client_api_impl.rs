@@ -56,6 +56,7 @@ use crate::common::retry_policy::RetryIdempotency;
 use crate::common::retry_policy::RetryInput;
 use crate::common::retry_policy::RetryOperation;
 use crate::common::retry_policy::RetryPolicy;
+use crate::utils::java_long_to_u64_field;
 use crate::ClientError;
 use crate::ClientResult;
 use rocketmq_model::common::attribute::attribute_parser::AttributeParser;
@@ -334,14 +335,6 @@ fn send_smart_msg_enabled(value: Option<&str>) -> bool {
 /// Whether sends use the compact `SendMessageV2` / `SendReplyMessageV2` request headers.
 pub(crate) fn send_smart_msg() -> bool {
     *SEND_SMART_MSG
-}
-
-fn java_long_to_u64_field(operation: &'static str, field: &'static str, value: i64) -> crate::ClientResult<u64> {
-    u64::try_from(value).map_err(|_| {
-        ClientError::illegal_argument(format!(
-            "{operation} {field} is negative and cannot be represented as Rust u64"
-        ))
-    })
 }
 
 fn trace_on_from_ext_fields(ext_fields: Option<&HashMap<CheetahString, CheetahString>>) -> bool {

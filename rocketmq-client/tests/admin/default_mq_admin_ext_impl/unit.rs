@@ -37,6 +37,8 @@ use crate::admin::capability::{AuthAdmin, BrokerAdmin, ConsumerAdmin, OffsetAdmi
 use crate::base::client_config::ClientConfig;
 use crate::common::admin_tools_result_code_enum::AdminToolsResultCodeEnum;
 use crate::implementation::mq_client_api_impl::encode_topic_attributes;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::base::plain_access_config::PlainAccessConfig;
@@ -403,11 +405,11 @@ fn search_offset_timestamp_to_java_long_rejects_values_outside_java_range() {
 #[test]
 fn java_long_to_u64_rejects_negative_values_from_broker() {
     assert_eq!(
-        java_long_to_u64("searchOffset", "offset", 42).expect("positive Java long should convert"),
+        java_long_to_u64_field("searchOffset", "offset", 42).expect("positive Java long should convert"),
         42
     );
 
-    let error = java_long_to_u64("searchOffset", "offset", -1).expect_err("negative broker offset must not wrap");
+    let error = java_long_to_u64_field("searchOffset", "offset", -1).expect_err("negative broker offset must not wrap");
 
     assert_invalid_argument(&error);
 }
