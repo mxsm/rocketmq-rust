@@ -38,6 +38,7 @@ use crate::repository::ClusterRepository;
 mod postgres_tests;
 mod quality;
 mod revision;
+pub(crate) mod tasks;
 mod verification;
 
 pub(crate) fn verification_routes() -> axum::Router<AppState> {

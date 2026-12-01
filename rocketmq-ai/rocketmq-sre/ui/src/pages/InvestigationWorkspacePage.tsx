@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 
 import type { InvestigationView } from "@/api/types";
+import { EvidenceTasks, taskSummary, useEvidenceTasks } from "@/features/capabilities/EvidenceTasks";
 import { PageHeader } from "@/components/PageHeader";
 import {
   DataState,
@@ -174,12 +175,14 @@ function InvestigationWorkspace({
       withinWindow(event.occurred_at, scope.window),
   );
   const conversationId = object.conversation_id ?? revision?.conversation_id;
+  const gaps = useEvidenceTasks(readable && revision ? object.cluster_id : undefined, object.id, revision?.id);
   usePageSnapshot("get_investigation_summary", "Read the saved investigation's current status, visible diagnosis revision, evidence gaps and latest visible timeline update.",
     JSON.stringify([object.id, revision?.id]), readable ? {
       id: object.id, status: object.status, updated_at: object.updated_at,
       revision_id: revision?.id ?? null, diagnosis_status: revision?.status ?? null,
       partial: revision?.partial ?? null, evidence_count: revision ? evidenceIds.length : null,
       missing_evidence_count: revision ? missing.length : null,
+      ...taskSummary(gaps.data),
       latest_event_at: timeline.reduce<string | null>((latest, event) =>
         !latest || Date.parse(event.occurred_at) > Date.parse(latest) ? event.occurred_at : latest, null),
     } : undefined);
@@ -324,6 +327,7 @@ function InvestigationWorkspace({
             onOpenEvidence={openEvidence}
             conversationId={conversationId}
           />
+          {revision && <EvidenceTasks page={gaps.data} loading={gaps.loading}/>}
           <DataSurface title={m.hypotheses}>
             {!hypotheses.length ? (
               <p className="workspace-empty">{m.noHypotheses}</p>

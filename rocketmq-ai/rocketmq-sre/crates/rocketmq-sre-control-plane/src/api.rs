@@ -777,6 +777,7 @@ fn build_routers_with_auth(
         .route("/v1/clusters/{id}/offboard", post(offboard))
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/capabilities/coverage", get(coverage))
+        .route("/v1/capabilities/evidence-tasks", get(crate::coverage::tasks::get))
         .route("/v1/capabilities/phase2-contract", get(phase2_contract_manifest))
         .merge(crate::phase1_api::public_routes())
         .merge(crate::workflow::investigation_run_routes())

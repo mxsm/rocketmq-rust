@@ -15,6 +15,7 @@ import {
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 import { CapabilityVerificationDetails } from "./CapabilityVerificationDetails";
 import { scopedCapabilityProjection } from "./capabilityVerification";
+import { EvidenceTasks, taskSummary, useEvidenceTasks } from "./EvidenceTasks";
 
 import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
 
@@ -50,10 +51,13 @@ export function CapabilityQualityMatrix({
   const selectedLayer = selection?.layer ?? "target_observed";
   const fact = selectedPack?.layers[selectedLayer];
   const session = usePageToolSession();
+  const gaps = useEvidenceTasks(projection.cluster_id, projection.investigation_id ?? undefined, projection.revision_id ?? undefined);
+  const tasks = gaps.data?.tasks.filter(task => !scenario || scenario.pack_ids.includes(task.pack));
   usePageSnapshot("get_coverage_summary", "Read scoped target observation, test verification and production verification for the visible scenario.",
     JSON.stringify([projection.cluster_id, projection.investigation_id, projection.revision_id, scenarioId, selectedPack?.pack_id, selectedLayer]),
     ready && session?.tenantId === projection.tenant_id && !!projection.cluster_id && session.clusterIds.includes(projection.cluster_id) ? {
       observed_at: projection.observed_at, partial: projection.partial, scenario: scenarioId, execution_eligible: false,
+      ...taskSummary(gaps.data, tasks),
       packs: packs.map(({ pack_id, layers }) => ({ pack_id, target_observed: layers.target_observed.status,
         test_verified: layers.test_verified.status, production_verified: layers.production_verified.status })),
     } : undefined);
@@ -83,6 +87,7 @@ export function CapabilityQualityMatrix({
           ))}
         </select>
       </label>
+      <EvidenceTasks page={gaps.data} loading={gaps.loading} tasks={tasks} />
       <DataSurface title={m.title}>
         <div className="table-scroll">
           <table className="phase1-table capability-layer-table">

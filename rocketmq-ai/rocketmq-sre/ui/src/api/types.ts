@@ -304,6 +304,8 @@ export type CapabilityFact = ApiSchemas["CapabilityQualityProjection__Capability
 export type CapabilityLayers = ApiSchemas["CapabilityQualityProjection__CapabilityLayers"];
 export type DiagnosticScenarioCoverage = ApiSchemas["CapabilityQualityProjection__DiagnosticScenarioCoverage"];
 export interface CoverageRevisionBinding { investigationId: string; revisionId: string }
+export type EvidenceTaskPage = ApiSchemas["EvidenceTaskPage"];
+export type EvidenceTaskStoredRead = ApiSchemas["EvidenceTaskStoredRead"];
 
 export interface CapabilityCatalogResponse {
   schema_version: string;
