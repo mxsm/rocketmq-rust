@@ -16319,6 +16319,328 @@
           }
         ]
       }
+    },
+    "/v1/finops/measurements": {
+      "get": {
+        "operationId": "getInvestigationMeasurementReport",
+        "summary": "Read measured outcomes for a scoped investigation cohort",
+        "parameters": [
+          {
+            "name": "cluster_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestigationMeasurementReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "FinOps"
+        ],
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ]
+      },
+      "post": {
+        "operationId": "recordInvestigationMeasurement",
+        "summary": "Record a sourced investigation measurement",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordInvestigationMeasurement"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestigationMeasurementReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "FinOps"
+        ],
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:finops:manage"
+            ]
+          }
+        ]
+      }
+    },
+    "/v1/finops/measurements/{cluster_id}/{investigation_id}": {
+      "get": {
+        "operationId": "getInvestigationMeasurementHistory",
+        "summary": "Read the cited observations for an authorized investigation",
+        "parameters": [
+          {
+            "name": "cluster_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "investigation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvestigationMeasurementHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "FinOps"
+        ],
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:read"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -46576,6 +46898,487 @@
           "observed_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "InvestigationMeasurementFact": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "evidence_id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "useful_evidence"
+              },
+              "evidence_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "objective_ref",
+              "window_start",
+              "window_end",
+              "good",
+              "total",
+              "target_basis_points"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "workload_sli"
+              },
+              "objective_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[A-Za-z0-9_./:-]+$"
+              },
+              "window_start": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "window_end": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "good": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "target_basis_points": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "from",
+              "to"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "operator_time"
+              },
+              "from": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "to": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "as_of",
+              "usd_micros"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "provider_invoice"
+              },
+              "as_of": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "usd_micros": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "actionable"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "actionability"
+              },
+              "actionable": {
+                "type": "boolean"
+              }
+            }
+          }
+        ]
+      },
+      "RecordInvestigationMeasurement": {
+        "type": "object",
+        "required": [
+          "cluster_id",
+          "investigation_id",
+          "source_ref",
+          "fact"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "investigation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "pattern": "^[A-Za-z0-9_./:-]+$"
+          },
+          "fact": {
+            "$ref": "#/components/schemas/InvestigationMeasurementFact"
+          }
+        }
+      },
+      "InvestigationMeasurementReceipt": {
+        "type": "object",
+        "required": [
+          "id",
+          "investigation_id",
+          "source_ref",
+          "fact",
+          "recorded_by",
+          "effective_at",
+          "recorded_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "investigation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "pattern": "^[A-Za-z0-9_./:-]+$"
+          },
+          "fact": {
+            "$ref": "#/components/schemas/InvestigationMeasurementFact"
+          },
+          "recorded_by": {
+            "type": "string"
+          },
+          "effective_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "InvestigationMeasurementHistory": {
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "investigation_id",
+          "items",
+          "truncated"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "investigation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/InvestigationMeasurementReceipt"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "InvestigationCaseMeasures": {
+        "type": "object",
+        "required": [
+          "investigation_id",
+          "opened_at",
+          "useful_after_seconds",
+          "recovered_after_seconds",
+          "operator_seconds",
+          "billed_usd_micros",
+          "actionable"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "investigation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "useful_after_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovered_after_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operator_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "billed_usd_micros": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "actionable": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InvestigationMeasurementSummary": {
+        "type": "object",
+        "required": [
+          "investigations",
+          "useful_evidence_cases",
+          "useful_p50_seconds",
+          "useful_p90_seconds",
+          "recovered_cases",
+          "recovery_p50_seconds",
+          "measured_effort_cases",
+          "measured_operator_seconds",
+          "adjudicated_cases",
+          "actionable_cases",
+          "actionable_cases_with_invoice",
+          "billed_cases",
+          "observed_billed_usd_micros",
+          "usd_micros_per_actionable_case"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "investigations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "useful_evidence_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "useful_p50_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "useful_p90_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recovered_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recovery_p50_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "measured_effort_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "measured_operator_seconds": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "adjudicated_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actionable_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "actionable_cases_with_invoice": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "billed_cases": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "observed_billed_usd_micros": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usd_micros_per_actionable_case": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "InvestigationMeasurementReport": {
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "from",
+          "to",
+          "observed_at",
+          "summary",
+          "cases",
+          "cases_truncated"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/InvestigationMeasurementSummary"
+          },
+          "cases": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/InvestigationCaseMeasures"
+            }
+          },
+          "cases_truncated": {
+            "type": "boolean"
           }
         }
       }

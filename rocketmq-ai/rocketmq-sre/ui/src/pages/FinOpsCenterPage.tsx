@@ -18,6 +18,9 @@ import { loadEnterpriseSnapshot } from "@/api/enterprise";
 import { useAuth } from "@/auth/AuthContext";
 import { useSreData } from "@/data/SreDataContext";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
+import { getMeasurementReport, measurementSnapshot } from "@/api/investigationMeasurements";
+import { InvestigationMeasures } from "@/features/finops/InvestigationMeasures";
 
 export function FinOpsCenterPage() {
   const resource = useEnterpriseData("finops");
@@ -31,6 +34,20 @@ export function FinOpsCenterPage() {
   const regions = useAsyncResource(readRegions);
   const snapshot = resource.data;
   const report = snapshot?.finops;
+  const scope = useWorkspaceScope();
+  const clusterId = scope.invalid ? undefined : scope.clusterId;
+  const from = report?.from;
+  const to = report?.to;
+  const loadMeasures = useCallback((signal: AbortSignal) => {
+    if (demoMode || !requestContext || !clusterId || !requestContext.clusterIds.includes(clusterId) ||
+        !canReadEnterprise(requestContext, "finops") || !from || !to) return Promise.resolve(undefined);
+    return getMeasurementReport(requestContext, clusterId, from, to, signal);
+  }, [demoMode, requestContext, clusterId, from, to]);
+  const measured = useAsyncResource(loadMeasures);
+  const measuredReport = !measured.error && measured.data &&
+    measured.data.tenant_id === requestContext?.tenantId && measured.data.cluster_id === clusterId &&
+    from && to && Date.parse(measured.data.from) === Date.parse(from) && Date.parse(measured.data.to) === Date.parse(to)
+    ? measured.data : undefined;
   const rows = useMemo(() => {
     const search = resource.filters.search.trim().toLowerCase();
     return (report?.rows ?? []).filter(
@@ -59,9 +76,12 @@ export function FinOpsCenterPage() {
   const session = usePageToolSession();
   const visible = rows.filter((row) => session?.clusterIds.includes(row.dimensions.cluster_id));
   usePageSnapshot("get_finops_summary", "Read attributable usage and cost from visible authorized showback rows in this report period.",
-    JSON.stringify([resource.filters, report?.from, report?.to]), session && canReadEnterprise(session, "finops") && report &&
+    JSON.stringify([resource.filters, report?.from, report?.to, clusterId, measuredReport?.observed_at]), session && canReadEnterprise(session, "finops") && report &&
     report.tenant_id === session.tenantId && !resource.loading ? {
       observed_at: report.generated_at, from: report.from, to: report.to, cost_unit: "USD micros",
+      investigation_measurements: !measured.loading && measuredReport && session.clusterIds.includes(measuredReport.cluster_id)
+        ? measurementSnapshot(measuredReport)
+        : null,
       rows: visible.map(({ request_count, input_tokens, output_tokens, cost_micros }) => ({
         request_count, input_tokens, output_tokens, cost_micros,
       })), partial: report.entries_missing_cost > 0 || report.warnings.length > 0 || visible.length !== rows.length,
@@ -139,7 +159,7 @@ export function FinOpsCenterPage() {
               )}
             />
             <EnterpriseMetric
-              detail={`${minutesSaved.toLocaleString()} minutes saved`}
+              detail={`估算节省 ${minutesSaved.toLocaleString()} 分钟`}
               label="成功结果"
               tone="success"
               value={successfulOutcomes.toLocaleString()}
@@ -159,6 +179,11 @@ export function FinOpsCenterPage() {
               }
             />
           </section>
+
+          {measuredReport && requestContext &&
+            <InvestigationMeasures key={JSON.stringify([requestContext.tenantId, requestContext.subject, clusterId, from, to])}
+              auth={requestContext} report={measuredReport} reload={measured.reload} />}
+          {!!measured.error && <p role="alert">调查实测结果读取失败 <button onClick={measured.reload}>重试读取实测</button></p>}
 
           <EnterpriseScopeBar
             searchContext="finops"

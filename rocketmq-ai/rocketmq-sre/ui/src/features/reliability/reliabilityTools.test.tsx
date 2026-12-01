@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as enterprise from "@/api/enterprise";
+import * as measures from "@/api/investigationMeasurements";
 import { demoClusters } from "@/data/demo";
 import { phase1Inspections } from "@/data/phase1Demo";
 import { EnterpriseFleetPage } from "@/pages/EnterpriseFleetPage";
@@ -21,7 +22,8 @@ vi.mock("@/auth/AuthContext", () => ({
 vi.mock("@/context/WorkspaceScopeContext", () => ({
   useWorkspaceScope: () => ({ clusterId: identity.clusterIds[0], scopeKey: "current", invalid: false }),
 }));
-vi.mock("@/data/SreDataContext", () => ({ useSreData: () => ({ demoMode: true }) }));
+const sourceMode = vi.hoisted(() => ({ demo: true }));
+vi.mock("@/data/SreDataContext", () => ({ useSreData: () => ({ demoMode: sourceMode.demo }) }));
 
 const register = vi.fn<(tool: NativePageTool, options: { signal: AbortSignal }) => Promise<void>>();
 function mount(children: React.ReactNode) {
@@ -35,6 +37,7 @@ async function call(name: string) {
   return active(name)!.execute({}, { signal: new AbortController().signal });
 }
 beforeEach(() => {
+  sourceMode.demo = true;
   identity.tenantId = "tenant";
   identity.clusterIds = ["east"];
   identity.roles = ["diagnose"];
@@ -109,5 +112,33 @@ describe("reliability and settings page snapshots", () => {
     render(mount(<FinOpsCenterPage />));
     await screen.findByRole("button", { name: "重试" });
     expect(active("get_finops_summary")).toBeUndefined();
+  });
+
+  it("publishes only scoped measurement aggregates and removes them on a cluster change", async () => {
+    sourceMode.demo = false;
+    const snapshot = enterprise.enterpriseDemoSnapshot(identity);
+    vi.spyOn(enterprise, "loadEnterpriseSnapshot").mockResolvedValue(snapshot);
+    const summary = {
+      investigations: 3, useful_evidence_cases: 1, useful_p50_seconds: 30, useful_p90_seconds: 30,
+      recovered_cases: 0, recovery_p50_seconds: null, measured_effort_cases: 1, measured_operator_seconds: 60,
+      adjudicated_cases: 2, actionable_cases: 1, actionable_cases_with_invoice: 0, billed_cases: 0,
+      observed_billed_usd_micros: null, usd_micros_per_actionable_case: null, private_note: "private-observation",
+    };
+    const load = vi.spyOn(measures, "getMeasurementReport").mockResolvedValue({
+      tenant_id: "tenant", cluster_id: "east", from: snapshot.finops.from, to: snapshot.finops.to,
+      observed_at: snapshot.finops.generated_at, summary, cases: [], cases_truncated: false,
+    });
+    const view = render(mount(<FinOpsCenterPage />));
+    await screen.findByRole("heading", { name: "调查实测结果" });
+    const count = load.mock.calls.length;
+    const result = await call("get_finops_summary");
+    expect(result).toMatchObject({ investigation_measurements: { cluster_id: "east", useful_p50_seconds: 30,
+      recovery_p50_seconds: null, measured_operator_seconds: 60, usd_micros_per_actionable_case: null } });
+    expect(JSON.stringify(result)).not.toContain("private-observation");
+    expect(load).toHaveBeenCalledTimes(count);
+    identity.clusterIds = ["west"];
+    view.rerender(mount(<FinOpsCenterPage />));
+    await waitFor(() => expect(load).toHaveBeenCalledWith(expect.anything(), "west", snapshot.finops.from, snapshot.finops.to, expect.any(AbortSignal)));
+    expect(await call("get_finops_summary")).toMatchObject({ investigation_measurements: null });
   });
 });

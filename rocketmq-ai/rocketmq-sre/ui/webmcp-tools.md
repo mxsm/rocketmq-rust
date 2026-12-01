@@ -83,6 +83,6 @@
 | `/clusters/:clusterId` | `get_cluster_snapshot` | ClusterDetailPage；投影已有握手/能力及健康快照，返回版本、只读能力、新鲜度。 | 验证 URL 集群且已读；过期只标 stale，无工具驱动的握手/健康刷新。 |
 | `/models` | `get_model_health_summary` | ModelsPage；getModelCapabilities、listModelProfileLifecycles 的健康、阶段、能力摘要。 | 遵守模型域权限；不返回私有 endpoint、密钥，不 smoke、切换或回滚。 |
 | `/governance` | `get_governance_summary` | GovernanceCenterPage；企业快照与已选资产版本，投影状态、版本和合规计数。 | 先验治理权限；无权域不拼进返回值，不执行状态变更。 |
-| `/finops` | `get_finops_summary` | FinOpsCenterPage；现有 FinOps 报告，输出已授权范围、报告周期、实际可得的用量/成本及单位。 | 沿用报告自身窗口和币种，缺来源时标记未知，不触发配额决策。 |
+| `/finops` | `get_finops_summary` | FinOpsCenterPage；返回可见账单行和当前集群、同报告周期的调查实测汇总，包括有用证据时间、SLI 恢复、人工秒、核对账单、独立裁决与成本分母。 | 未取得的实测值为 null；只投影聚合字段，记录人、来源编号及账单明细留在人工页面。工具不登记观测或触发配额决策。 |
 | `/autonomy` | `get_autonomy_summary` | AutonomyOperationsPage；getAutonomyOperationalReport / getOperationsAnalytics / listAutonomyOutcomes 中已显示的结果。 | 仅状态、次数、有效性窗口；配置、门禁开关和自主行动由人处理。 |
 | `/system` | `get_system_status` | SystemStatusPage / SreDataContext；投影已有 health、readiness、catalog 与模型能力的受控状态枚举。 | 按组件标出未知来源；不重新探测依赖，不返回配置、token、内部拓扑地址。 |

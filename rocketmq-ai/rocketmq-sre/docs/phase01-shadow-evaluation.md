@@ -185,3 +185,46 @@ Compose file, log, or this repository.
 
 Do not weaken the manifest or expected output to make a failure pass. Fix the
 rule, Evidence fixture, citation, or Provider contract that caused the drift.
+
+## Measuring investigations during a pilot
+
+The FinOps desktop reports investigations opened during its selected period,
+scoped to the selected cluster. It shows the count with each observation and
+keeps the earlier operational MTTR and estimated minutes-saved projections.
+The measured clocks start at investigation opening. An independent reviewer
+can mark previously collected, linked Evidence useful. Its repository collection
+time determines the first useful observation, with zero elapsed time if it was
+already available when the investigation began.
+
+An operator or FinOps writer records one fact and a stable source reference
+through `POST /v1/finops/measurements` or the desktop form. The reference
+identifies an external observation, ticket, time record or reconciled invoice.
+The service saves the authenticated recorder. Replaying the same source and
+fact returns its original receipt. A conflicting record with the same identity
+is rejected. Source history remains append-only.
+
+- A workload SLI observation records an objective reference, non-overlapping
+  comparison windows, good and total requests, and target in basis points.
+  Recovery requires an independently reported, nonempty healthy window after
+  a failing window for the same objective and target. Status transitions and
+  zero-traffic windows cannot establish recovery. The measurement is a
+  reviewer-supplied observation, and its source must be traceable to the
+  target workload.
+- Operator time belongs to the authenticated person. Overlapping entries
+  for that person within one tenant are rejected across investigations.
+  Independent observations and actionable verdicts require a different
+  reviewer from the case creator and its recorded workers.
+- Per-case provider charges are reconciled totals in USD micros from the
+  statement reference. The latest statement date supplies the amount;
+  an explicit zero is a measured value. Unit cost divides all reconciled
+  cohort charges, including unsuccessful cases, by the number independently
+  judged actionable. It stays unknown until all cases have invoices and
+  verdicts and the actionable count is positive.
+
+`GET /v1/finops/measurements` takes `cluster_id`, `from` and `to`. Totals use
+the whole cohort; the case list contains up to 100 recent investigations.
+The per-case history route returns up to 100 source receipts and a truncation
+flag. The desktop and native `get_finops_summary` tool expose coverage, useful
+evidence P50/P90, recovery P50, operator time and unit cost. The tool reads
+the loaded aggregate. The human workflow owns recording and inspecting
+individual sources.
