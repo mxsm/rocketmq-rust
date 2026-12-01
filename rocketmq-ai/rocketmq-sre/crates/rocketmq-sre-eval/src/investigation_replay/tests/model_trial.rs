@@ -30,6 +30,42 @@ fn trial(case: &InvestigationReplayCase, treatment: ModelTreatment) -> FrozenTri
     }
 }
 
+fn freeze_fixture(case: &mut InvestigationReplayCase) {
+    case.collected_at_by_evidence = case
+        .reads
+        .iter()
+        .flat_map(|read| &read.outcomes)
+        .filter_map(|outcome| match outcome {
+            ReplayReadOutcome::SavedEvidence { snapshot } => Some((snapshot.evidence_id, case.as_of)),
+            _ => None,
+        })
+        .collect();
+}
+
+#[test]
+fn observed_before_cutoff_but_collected_later_is_rejected_and_legacy_pairs_still_load() {
+    let mut c = case();
+    let id = *c.collected_at_by_evidence.keys().next().unwrap();
+    let observed = c.as_of;
+    for available in [Some(observed + chrono::Duration::seconds(1)), None] {
+        if let Some(time) = available {
+            c.collected_at_by_evidence.insert(id, time);
+        } else {
+            c.collected_at_by_evidence.remove(&id);
+        }
+        let treatment = trial(&c, ModelTreatment::InvokedFailure);
+        assert!(matches!(
+            Comparison::run(&c, &treatment, KEY),
+            Err(InvestigationReplayRejection::InvalidCase)
+        ));
+    }
+    c.collected_at_by_evidence.clear();
+    let legacy_json = serde_json::to_value(c).unwrap();
+    assert!(legacy_json.get("collected_at_by_evidence").is_none());
+    let legacy = serde_json::from_value(legacy_json).unwrap();
+    assert!(replay_pair(&legacy).is_ok());
+}
+
 #[test]
 fn future_observations_remain_unavailable_even_when_frozen_digests_match() {
     let mut c = case();
@@ -47,11 +83,12 @@ fn future_observations_remain_unavailable_even_when_frozen_digests_match() {
 fn blind_comparison_keeps_distinct_failure_accounting_and_real_abstention() {
     let mut missing = case();
     missing.reads[1].outcomes = vec![ReplayReadOutcome::RetryableUnavailable {}];
-    for (c, treatment, invokes) in [
+    for (mut c, treatment, invokes) in [
         (fixtures::broker_case(), ModelTreatment::NoEligibleProvider, 0),
         (counter_case(), ModelTreatment::InvokedFailure, 1),
         (missing, ModelTreatment::OutcomeUnknown, 1),
     ] {
+        freeze_fixture(&mut c);
         let trial = trial(&c, treatment);
         let report = Comparison::run(&c, &trial, KEY).unwrap();
         let scored = serde_json::to_value(report.adjudicate(vec![]).unwrap()).unwrap();

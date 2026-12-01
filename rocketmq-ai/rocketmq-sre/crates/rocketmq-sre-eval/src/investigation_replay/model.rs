@@ -98,6 +98,10 @@ pub struct InvestigationReplayCase {
     pub budget: InvestigationBudget,
     pub bindings: Vec<ReplayBinding>,
     pub reads: Vec<ReplayRead>,
+    /// The Evidence repository's durable collection time for each supplied snapshot.
+    /// Legacy paired replays omit this map. Model comparisons require exact coverage.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub collected_at_by_evidence: std::collections::BTreeMap<EvidenceId, DateTime<Utc>>,
     pub model: ReplayModel,
     pub checkpoint: ReplayCheckpoint,
     pub refinement: ReplayRefinement,
