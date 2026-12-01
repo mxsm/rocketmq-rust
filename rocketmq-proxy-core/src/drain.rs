@@ -235,6 +235,16 @@ impl ProxyDrainController {
         }
     }
 
+    /// The observer cannot admit requests or keep the drain controller alive.
+    pub fn admission_reader(&self) -> impl Fn() -> Option<(bool, u64)> + Send + Sync + 'static {
+        let state = Arc::downgrade(&self.state);
+        move || {
+            let owner = state.upgrade()?;
+            let state = owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Some((state.phase == ProxyDrainPhase::Accepting, state.rpc_in_flight as u64))
+        }
+    }
+
     pub fn phase(&self) -> ProxyDrainPhase {
         self.lock_state().phase
     }
@@ -278,6 +288,25 @@ mod tests {
     use rocketmq_runtime::ServiceLifecycleConfig;
 
     use super::*;
+
+    #[test]
+    fn process_counter_observers_report_guards_and_release_their_sources() {
+        let drain = super::ProxyDrainController::default();
+        let sessions = crate::ClientSessionRegistry::<()>::default();
+        let read = drain.admission_reader();
+        let counts = sessions.counter_reader();
+        assert_eq!(read(), Some((true, 0)));
+        let first = drain.try_admit().unwrap();
+        let second = drain.try_admit().unwrap();
+        assert_eq!(read(), Some((true, 2)));
+        drop(first);
+        assert_eq!(read(), Some((true, 1)));
+        assert_eq!(counts().unwrap().receipt_handles, 0);
+        drop(second);
+        drop(drain);
+        drop(sessions);
+        assert!(read().is_none() && counts().is_none());
+    }
 
     fn ready_lifecycle() -> ServiceLifecycle {
         let lifecycle = ServiceLifecycle::new(ServiceLifecycleConfig {

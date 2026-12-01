@@ -93,6 +93,10 @@ impl RuntimeDiagnosticsMode {
 /// an empty schedule vector is omitted, including when it represents known zero.
 pub trait RuntimeDiagnosticsDataProvider: Send + Sync {
     fn snapshot(&self) -> RuntimeDiagnosticsInputs;
+    /// Providers that only implement the general diagnostics view report an unsupported capability.
+    fn component_counters(&self) -> super::ComponentCounterState {
+        super::ComponentCounterState::Unsupported
+    }
 }
 
 impl<F> RuntimeDiagnosticsDataProvider for F

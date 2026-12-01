@@ -56,3 +56,11 @@ does not restart a workload. Those steps belong to the typed
 `proxy.restart_one.v1` handler and its Kubernetes driver. Until that handler
 completes the end-to-end precheck, drain, restart, re-admission, and verification
 flow, the action descriptor remains `execution_supported=false`.
+
+## Proxy and Remoting process evidence
+
+With protected runtime diagnostics enabled, a component exposes fixed live counters at `GET /internal/v2/runtime/component-counters`. The endpoint shares the diagnostics listener, mounted bearer token and `rocketmq:diagnose` scope. A Proxy reports tracked receipts, prepared transactions, sessions, admission and in-flight RPCs. A Broker reports its outbound Remoting client’s pending requests and bytes, rejected requests, connection counts and NameServer health and circuit counts.
+
+Configure the Connector's existing `ROCKETMQ_SRE_RUNTIME_DIAGNOSTICS_ENDPOINTS` entries for `proxy` and `broker` using their protected V1 paths. The Connector derives the fixed counter path on the same origin. In Ask, enter **Proxy 运行计数** or **Remoting 运行计数**. The two exact scoped resources are `proxy/diagnostics` and `remoting/diagnostics`. Open the returned evidence in the desktop drawer to inspect the counts and use the read-only native `get_component_counter_summary` tool.
+
+The latest sample carries its collection timestamp. History contains up to 16 samples from reads in the requested interval for the same subject, tenant, cluster, component and source incarnation. Restarting or replacing the source begins a new history. A Connector restart or cache eviction also clears its retained samples. The evidence distinguishes an observed zero, a failed read, an unconfigured endpoint and an older component without this capability. A direct read with insufficient authorization is rejected. In combined Prometheus evidence, separately authorized metrics remain readable and restricted component counters carry the coverage code `permission_denied`. Counts describe the specific process behind the configured endpoint. Cancellation and response bounds apply to each read.

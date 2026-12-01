@@ -38,6 +38,7 @@ const METRICS: [(&str, &str); 5] = [
     reason = "component evidence collection keeps source bounds explicit"
 )]
 pub(super) async fn query(
+    process: Value,
     prometheus: &PrometheusSource,
     cluster: &str,
     start: DateTime<Utc>,
@@ -49,6 +50,7 @@ pub(super) async fn query(
 ) -> Result<SourceOutput, ConnectorError> {
     let mut signals = Map::new();
     let mut missing = 0usize;
+    let mut partial_metrics = false;
     for (name, resource) in METRICS {
         match prometheus
             .query(
@@ -64,6 +66,10 @@ pub(super) async fn query(
             .await
         {
             Ok(output) => {
+                partial_metrics |= output.partial;
+                if output.content["series"].as_array().is_none_or(Vec::is_empty) {
+                    missing += 1;
+                }
                 signals.insert(name.to_owned(), output.content);
             }
             Err(error) if error.failure() == crate::ConnectorFailure::SourceUnavailable => {
@@ -73,6 +79,8 @@ pub(super) async fn query(
             Err(error) => return Err(error),
         }
     }
+    let available = process["coverage"] == "available";
+    let field = |name: &str| json!({"coverage":process["coverage"],"value":process["current"][name],"observed_at":process["current"]["observed_at"]});
     let observed_at = Utc::now();
     let mut output = SourceOutput::available(
         json!({
@@ -82,27 +90,30 @@ pub(super) async fn query(
                 "coverage": if missing < METRICS.len() { "partial" } else { "missing" },
                 "active_connection_metric": "active_connections"
             },
-            "receipt_handles": unsupported("proxy_receipt_handle_diagnostics_not_exposed"),
-            "prepared_transactions": unsupported("proxy_prepared_transaction_diagnostics_not_exposed"),
-            "admission": unsupported("proxy_admission_diagnostics_not_exposed"),
+            "receipt_handles":field("receipt_handles"),
+            "prepared_transactions":field("prepared_transactions"),
+            "admission":field("admission_open"),
+            "process":process,
             "telemetry": {
-                "coverage": if missing == 0 { "available" } else { "partial" },
+                "coverage": if missing == METRICS.len() { "missing" } else if missing > 0 || partial_metrics { "partial" } else { "available" },
                 "signals": signals
             }
         }),
         observed_at,
     )
     .with_exposure(EvidenceExposure::PrometheusApi);
-    output.partial = true;
-    output.coverage = if missing == METRICS.len() {
+    output.partial = !available || missing > 0 || partial_metrics;
+    output.coverage = if !output.partial {
+        CoverageStatus::Available
+    } else if missing == METRICS.len() && !available {
         CoverageStatus::Missing
     } else {
         CoverageStatus::Partial
     };
-    output
-        .warnings
-        .push("proxy_process_diagnostics_not_production_queryable".to_owned());
-    if missing > 0 {
+    if !available {
+        output.warnings.push("component_counters_unavailable".into());
+    }
+    if missing > 0 || partial_metrics {
         output.warnings.push("proxy_metric_source_partial".to_owned());
     }
     Ok(output)
@@ -113,23 +124,4 @@ fn missing_signal() -> Value {
         "status": "missing",
         "reason_code": "source_unavailable"
     })
-}
-
-fn unsupported(reason_code: &str) -> Value {
-    json!({
-        "coverage": "not_production_verified",
-        "reason_code": reason_code
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unsupported_projection_is_explicit_and_has_no_process_dump() {
-        let value = unsupported("proxy_admission_diagnostics_not_exposed");
-        assert_eq!(value["coverage"], "not_production_verified");
-        assert!(value.get("sessions").is_none());
-    }
 }

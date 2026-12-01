@@ -1374,6 +1374,10 @@ impl BrokerRuntime {
         if let Some(Ok(actor)) = self.composition.state.metadata_io.as_ref() {
             sources.set_metadata(actor.observer());
         }
+        self.composition
+            .state
+            .broker_outer_api()
+            .bind_remoting_diagnostics(&sources);
         self.lifecycle.diagnostics_sources = sources;
     }
 

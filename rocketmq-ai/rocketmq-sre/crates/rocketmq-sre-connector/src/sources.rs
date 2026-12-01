@@ -284,8 +284,10 @@ where
                 return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
             }
         };
-        let cache_key = cache_key(&query, external_cluster)?;
-        if let Some(output) = self.cached(&cache_key).await {
+        let cache_key = cache_key(source, &query, external_cluster)?;
+        if let Some(key) = &cache_key
+            && let Some(output) = self.cached(key).await
+        {
             if let Err(rejection) = validate_query_completion(&context) {
                 return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
             }
@@ -314,6 +316,15 @@ where
         if output.exposure == EvidenceExposure::Unknown {
             output.exposure = exposure_for_source(source);
         }
+        let history_paths = match output.content["schema_version"].as_str() {
+            Some("rocketmq.proxy-diagnostics.v1" | "rocketmq.remoting-diagnostics.v1") => {
+                Some(("/process/history", "/process/history_limited"))
+            }
+            Some("rocketmq.sre-component-counters.v1") => Some(("/history", "/history_limited")),
+            _ => None,
+        };
+        let process_history =
+            history_paths.and_then(|(rows, flag)| Some((rows, flag, output.content.pointer(rows)?.as_array()?.len())));
         let (content, bounded) = sanitize_and_bound(
             output.content,
             self.config.source_limits.max_rows,
@@ -323,6 +334,16 @@ where
         .map_err(|error| error.with_correlation_id(query.correlation_id))?;
         output.content = content;
         if bounded {
+            if let Some((rows, flag, length)) = process_history
+                && output
+                    .content
+                    .pointer(rows)
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.len() < length)
+                && let Some(truncated) = output.content.pointer_mut(flag)
+            {
+                *truncated = Value::Bool(true);
+            }
             if output.content["schema_version"].as_str() == Some("rocketmq.sre-namesrv-route-observation.v1") {
                 return Err(ConnectorError::new(
                     ConnectorFailure::OutputTooLarge,
@@ -363,7 +384,9 @@ where
         if let Err(rejection) = validate_query_completion(&context) {
             return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
         }
-        self.insert_cache(cache_key, output.clone()).await;
+        if let Some(key) = cache_key {
+            self.insert_cache(key, output.clone()).await;
+        }
         pseudonymize_evidence_resource(&mut query.resource, self.config.pseudonymization_key());
         capture(query, output)
     }
@@ -645,7 +668,12 @@ where
             }
             "prometheus" => match query.resource.as_str() {
                 "proxy/diagnostics" | "proxy-diagnostics" => {
+                    let counters = self
+                        .runtime
+                        .counters_for_metrics(context, runtime_diagnostics::Process::Proxy)
+                        .await?;
                     proxy_diagnostics::query(
+                        counters,
                         &self.prometheus,
                         context.external_cluster,
                         query.time_range.start,
@@ -658,7 +686,12 @@ where
                     .await
                 }
                 "remoting/diagnostics" | "remoting-diagnostics" => {
+                    let counters = self
+                        .runtime
+                        .counters_for_metrics(context, runtime_diagnostics::Process::Remoting)
+                        .await?;
                     remoting_diagnostics::query(
+                        counters,
                         &self.prometheus,
                         context.external_cluster,
                         query.time_range.start,
@@ -1047,7 +1080,16 @@ struct CacheMaterial<'a> {
     end: DateTime<Utc>,
 }
 
-fn cache_key(query: &EvidenceQuery, external_cluster: &str) -> Result<String, ConnectorError> {
+fn cache_key(source: &str, query: &EvidenceQuery, external_cluster: &str) -> Result<Option<String>, ConnectorError> {
+    // Each process-counter query must read the protected listener and update only
+    // this subject's history. A shared cached response skips both operations.
+    if matches!(
+        (source, query.resource.as_str()),
+        ("runtime" | "prometheus", "proxy/diagnostics" | "remoting/diagnostics")
+            | ("prometheus", "proxy-diagnostics" | "remoting-diagnostics")
+    ) {
+        return Ok(None);
+    }
     let material = CacheMaterial {
         source: &query.source,
         resource: &query.resource,
@@ -1057,10 +1099,10 @@ fn cache_key(query: &EvidenceQuery, external_cluster: &str) -> Result<String, Co
         end: query.time_range.end,
     };
     let canonical = serde_jcs::to_vec(&material).map_err(ConnectorError::source_error)?;
-    Ok(format!(
+    Ok(Some(format!(
         "sha256:{}",
         rocketmq_sre_contracts::encode_lower_hex(Sha256::digest(canonical))
-    ))
+    )))
 }
 
 fn pseudonymize_evidence_resource(resource: &mut String, pseudonym_key: &[u8]) {
@@ -1272,11 +1314,52 @@ mod tests {
             resource: "metrics/rocketmq_broker_up".to_owned(),
             time_range: TimeRange::new(at, at).expect("range"),
         };
-        let first_key = cache_key(&first, "local").expect("key");
+        let first_key = cache_key("prometheus", &first, "local").expect("key");
+        assert!(first_key.is_some());
         first.query_id = QueryId::new();
         first.correlation_id = CorrelationId::new();
         first.tenant_id = TenantId::new();
-        assert_eq!(cache_key(&first, "local").expect("key"), first_key);
+        assert_eq!(cache_key("prometheus", &first, "local").expect("key"), first_key);
+    }
+
+    #[test]
+    fn live_process_diagnostics_bypass_shared_output_cache() {
+        let now = Utc::now();
+        let mut query = EvidenceQuery {
+            query_id: QueryId::new(),
+            correlation_id: CorrelationId::new(),
+            tenant_id: TenantId::new(),
+            cluster_id: ClusterId::new(),
+            source: String::new(),
+            resource: String::new(),
+            time_range: TimeRange::new(now, now).unwrap(),
+        };
+        for (raw_source, resources) in [
+            ("runtime", &["proxy/diagnostics", "remoting/diagnostics"][..]),
+            (
+                "runtime-diagnostics",
+                &["proxy/diagnostics", "remoting/diagnostics"][..],
+            ),
+            (
+                "prometheus",
+                &[
+                    "proxy/diagnostics",
+                    "remoting/diagnostics",
+                    "proxy-diagnostics",
+                    "remoting-diagnostics",
+                ][..],
+            ),
+        ] {
+            query.source = raw_source.into();
+            let source = normalize_source(raw_source).unwrap();
+            for resource in resources {
+                query.resource = (*resource).into();
+                assert!(
+                    cache_key(source, &query, "local").unwrap().is_none(),
+                    "{raw_source} {resource}"
+                );
+            }
+        }
     }
 
     #[test]

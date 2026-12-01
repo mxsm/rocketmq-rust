@@ -37,6 +37,7 @@ const METRICS: [(&str, &str); 4] = [
     reason = "component evidence collection keeps source bounds explicit"
 )]
 pub(super) async fn query(
+    process: Value,
     prometheus: &PrometheusSource,
     cluster: &str,
     start: DateTime<Utc>,
@@ -48,6 +49,7 @@ pub(super) async fn query(
 ) -> Result<SourceOutput, ConnectorError> {
     let mut signals = Map::new();
     let mut missing = 0usize;
+    let mut partial_metrics = false;
     for (name, resource) in METRICS {
         match prometheus
             .query(
@@ -63,6 +65,10 @@ pub(super) async fn query(
             .await
         {
             Ok(output) => {
+                partial_metrics |= output.partial;
+                if output.content["series"].as_array().is_none_or(Vec::is_empty) {
+                    missing += 1;
+                }
                 signals.insert(name.to_owned(), output.content);
             }
             Err(error) if error.failure() == crate::ConnectorFailure::SourceUnavailable => {
@@ -75,55 +81,40 @@ pub(super) async fn query(
             Err(error) => return Err(error),
         }
     }
+    let available = process["coverage"] == "available";
+    let field = |name: &str| json!({"coverage":process["coverage"],"value":process["current"][name],"observed_at":process["current"]["observed_at"]});
     let observed_at = Utc::now();
     let mut output = SourceOutput::available(
         json!({
             "schema_version": "rocketmq.remoting-diagnostics.v1",
             "observed_at": observed_at,
             "telemetry": signals,
-            "admission": unsupported("remoting_admission_process_diagnostics_not_exposed"),
-            "pending_requests": unsupported("remoting_pending_request_diagnostics_not_exposed"),
-            "connection_pool": unsupported("remoting_connection_pool_diagnostics_not_exposed"),
+            "admission": field("rejected_requests"),
+            "pending_requests": field("pending_requests"),
+            "connection_pool": field("connections"),
             "nameserver_latency": {
                 "coverage": if missing < METRICS.len() { "partial" } else { "missing" },
                 "metric": "rpc_latency"
             },
-            "nameserver_circuit": unsupported("nameserver_circuit_diagnostics_not_exposed")
+            "nameserver_circuit": field("open_circuits"),
+            "process":process
         }),
         observed_at,
     )
     .with_exposure(EvidenceExposure::PrometheusApi);
-    output.partial = true;
-    output.coverage = if missing == METRICS.len() {
+    output.partial = !available || missing > 0 || partial_metrics;
+    output.coverage = if !output.partial {
+        CoverageStatus::Available
+    } else if missing == METRICS.len() && !available {
         CoverageStatus::Missing
     } else {
         CoverageStatus::Partial
     };
-    output
-        .warnings
-        .push("remoting_process_diagnostics_not_production_queryable".to_owned());
-    if missing > 0 {
+    if !available {
+        output.warnings.push("component_counters_unavailable".into());
+    }
+    if missing > 0 || partial_metrics {
         output.warnings.push("remoting_metric_source_partial".to_owned());
     }
     Ok(output)
-}
-
-fn unsupported(reason_code: &str) -> Value {
-    json!({
-        "coverage": "not_production_verified",
-        "reason_code": reason_code
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn remoting_process_only_fields_fail_closed() {
-        assert_eq!(
-            unsupported("remoting_pending_request_diagnostics_not_exposed")["coverage"],
-            "not_production_verified"
-        );
-    }
 }

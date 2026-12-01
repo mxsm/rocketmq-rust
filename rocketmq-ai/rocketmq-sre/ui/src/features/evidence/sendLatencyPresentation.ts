@@ -85,7 +85,7 @@ function window(start: unknown, end: unknown) {
   );
   return validated && validated !== "invalid" ? { start, end } : undefined;
 }
-function persistedTimeMatches(original: string, persisted: string) {
+export function persistedTimeMatches(original: string, persisted: string) {
   const source = absoluteTimeKey(original);
   const stored = absoluteTimeKey(persisted);
   if (!source || !stored) return false;

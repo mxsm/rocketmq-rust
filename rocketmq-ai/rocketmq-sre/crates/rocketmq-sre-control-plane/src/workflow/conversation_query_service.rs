@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod component_counters;
 mod diagnosis;
 
 use std::collections::HashMap;
@@ -76,6 +77,11 @@ pub(crate) struct ConversationQueryService {
     diagnostics: Arc<DiagnosticEngine>,
     active: Arc<Mutex<HashMap<ConversationId, watch::Sender<bool>>>>,
     task_spawner: Option<TaskSpawner>,
+}
+
+enum ConversationInterpretation {
+    DiagnosticPack(&'static str),
+    CounterObservation { answer: String, partial: bool },
 }
 
 struct PreparedConversationTurn {
@@ -401,7 +407,13 @@ impl ConversationQueryService {
                 )
                 .await;
         };
-        let now = Utc::now();
+        let mut now = Utc::now();
+        if intent.kind == ConversationQueryKind::ComponentCounters {
+            // The protected body and its separately persisted PostgreSQL metadata
+            // must name the same exact window when the drawer verifies the binding.
+            now = chrono::DateTime::from_timestamp_micros(now.timestamp_micros())
+                .ok_or_else(|| ControlPlaneRequestFailure::validation("invalid_request", "time range is invalid"))?;
+        }
         let time_range = TimeRange::new(now - chrono::Duration::seconds(i64::from(intent.window_seconds)), now)
             .map_err(|_| ControlPlaneRequestFailure::validation("invalid_request", "time range is invalid"))?;
         let query = EvidenceQuery {
@@ -456,6 +468,15 @@ impl ConversationQueryService {
         let Some(evidence) = response.evidence else {
             return self.complete_missing(auth, turn, intent, warnings).await;
         };
+        // Project the original verified observation before persistence may externalize its body.
+        // Nothing is returned to the caller until the scoped evidence has been saved and linked.
+        let interpretation = match diagnostic_pack_for_intent(&intent) {
+            Some(pack) => ConversationInterpretation::DiagnosticPack(pack),
+            None => {
+                let (answer, partial) = component_counters::answer(&intent, &evidence);
+                ConversationInterpretation::CounterObservation { answer, partial }
+            }
+        };
         let persisted = if let Some(investigation_id) = conversation.investigation_id {
             self.evidence
                 .persist(
@@ -484,25 +505,38 @@ impl ConversationQueryService {
             return self.complete_cancelled(auth, turn, Some(intent), warnings).await;
         }
         warnings.extend(evidence.warnings.iter().map(|warning| stable_warning(warning)));
-        let pack_reference = diagnostic_pack_for_intent(&intent);
-        let report = self
-            .diagnostics
-            .evaluate(pack_reference, std::slice::from_ref(&evidence))
-            .map_err(|source| {
-                ControlPlaneRequestFailure::contract(
-                    crate::ControlPlaneFailure::Validation,
-                    "diagnostic_evaluation_failed",
-                    source,
+        let (deterministic_answer, partial, report) = match interpretation {
+            ConversationInterpretation::DiagnosticPack(pack) => {
+                let report = self
+                    .diagnostics
+                    .evaluate(pack, std::slice::from_ref(&evidence))
+                    .map_err(|source| {
+                        ControlPlaneRequestFailure::contract(
+                            crate::ControlPlaneFailure::Validation,
+                            "diagnostic_evaluation_failed",
+                            source,
+                        )
+                    })?;
+                if stream.is_some_and(|writer| writer.diagnosis_ready(pack, evidence.evidence_id).is_err()) {
+                    return self.complete_cancelled(auth, turn, Some(intent), warnings).await;
+                }
+                (
+                    diagnostic_evidence_answer(&intent, &evidence, &report),
+                    diagnosis_is_partial(&report, evidence.partial),
+                    Some(report),
                 )
-            })?;
-        let deterministic_answer = diagnostic_evidence_answer(&intent, &evidence, &report);
-        if stream.is_some_and(|writer| writer.diagnosis_ready(pack_reference, evidence.evidence_id).is_err()) {
-            return self.complete_cancelled(auth, turn, Some(intent), warnings).await;
-        }
+            }
+            ConversationInterpretation::CounterObservation { answer, partial } => (answer, partial, None),
+        };
         if cancellation_requested(&cancel) || self.repository.conversation_cancel_requested(auth, turn).await? {
             return self.complete_cancelled(auth, turn, Some(intent), warnings).await;
         }
         let answer_future = async {
+            // Fixed process observations already have a complete, bounded answer and
+            // carry no root-cause finding for a model to reinterpret.
+            if report.is_none() {
+                return Ok(None);
+            }
             if let Some(writer) = stream {
                 self.models
                     .answer_conversation_streaming(
@@ -574,16 +608,18 @@ impl ConversationQueryService {
             .filter(|id| **id == evidence.evidence_id)
             .map(|_| citation.clone())
             .collect::<Vec<_>>();
-        let diagnosis_partial = diagnosis_is_partial(&report, evidence.partial);
-        let diagnosis = conversation.investigation_id.map(|investigation_id| {
-            investigation_diagnosis_draft(
-                investigation_id,
-                &report,
-                evidence.evidence_id,
-                model_invocation_id,
-                diagnosis_partial,
-            )
-        });
+        let diagnosis = conversation
+            .investigation_id
+            .zip(report.as_ref())
+            .map(|(investigation_id, report)| {
+                investigation_diagnosis_draft(
+                    investigation_id,
+                    report,
+                    evidence.evidence_id,
+                    model_invocation_id,
+                    partial,
+                )
+            });
         self.repository
             .complete_conversation_turn(
                 auth,
@@ -596,7 +632,7 @@ impl ConversationQueryService {
                     citations,
                     evidence_ids,
                     model_invocation_id,
-                    partial: diagnosis_partial,
+                    partial,
                     warnings: bounded_warnings(warnings),
                     diagnosis,
                 },
@@ -711,6 +747,7 @@ fn tools_for_intent(intent: Option<&ConversationQueryIntent>) -> Vec<rocketmq_sr
         ConversationQueryKind::TopicDescribe => "describe_topic",
         ConversationQueryKind::ConsumerLag => "query_consumer_lag",
         ConversationQueryKind::BrokerRuntime => "query_broker_runtime",
+        ConversationQueryKind::ComponentCounters => "query_component_counters",
         ConversationQueryKind::MetricInstant | ConversationQueryKind::MetricRange => "query_metric",
     };
     tools.into_iter().filter(|tool| tool.name == expected).collect()

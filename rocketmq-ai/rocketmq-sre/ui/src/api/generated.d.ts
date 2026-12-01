@@ -8190,7 +8190,7 @@ export interface components {
             /** @constant */
             schema_version: "rocketmq-sre.conversation-query-intent.v1";
             /** @enum {string} */
-            kind: "cluster_overview" | "topic_list" | "topic_describe" | "consumer_lag" | "broker_runtime" | "metric_instant" | "metric_range";
+            kind: "cluster_overview" | "topic_list" | "topic_describe" | "consumer_lag" | "broker_runtime" | "component_counters" | "metric_instant" | "metric_range";
             /** @enum {string} */
             source: "rocketmq-mcp" | "prometheus";
             resource: string;

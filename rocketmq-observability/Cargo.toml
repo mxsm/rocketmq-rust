@@ -87,6 +87,7 @@ cheetah-string.workspace = true
 chrono = "0.4.45"
 dashmap.workspace = true
 parking_lot.workspace = true
+uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
