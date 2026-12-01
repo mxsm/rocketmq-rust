@@ -93,13 +93,17 @@ pub(super) enum CanonicalQuery {
     Runtime(String),
 }
 
-/// Resolution of a Wave A canonical resource.
+/// Resolution of a canonical diagnostic resource.
 ///
 /// Query routes always carry an explicit projection. Routes without a safe
 /// read-only source remain fail-closed instead of falling through to a
 /// similarly named legacy operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum CanonicalResourceRoute {
+    /// The scoped Tempo collector returns the final validated evidence projection.
+    TempoSendStages {
+        topic: String,
+    },
     Query {
         query: CanonicalQuery,
         projection: CanonicalProjection,
@@ -107,15 +111,6 @@ pub(super) enum CanonicalResourceRoute {
     NotProductionVerified {
         reason_code: &'static str,
     },
-}
-
-impl CanonicalResourceRoute {
-    pub(super) const fn reason_code(&self) -> Option<&'static str> {
-        match self {
-            Self::Query { .. } => None,
-            Self::NotProductionVerified { reason_code } => Some(reason_code),
-        }
-    }
 }
 
 /// Resolves the source/resource pairs declared by all eight Wave A packs.
@@ -436,6 +431,11 @@ fn resolve_prometheus(resource: &str) -> Option<CanonicalResourceRoute> {
 }
 
 fn resolve_tempo(resource: &str) -> Option<CanonicalResourceRoute> {
+    if let Some(topic) = resource.strip_prefix("send-stages/") {
+        return Some(CanonicalResourceRoute::TempoSendStages {
+            topic: topic.to_owned(),
+        });
+    }
     if resource.starts_with("message-trace/") {
         return Some(not_verified("pseudonymized_trace_identifier_is_not_queryable"));
     }
@@ -663,7 +663,7 @@ mod tests {
                     )
                 });
                 match route {
-                    CanonicalResourceRoute::Query { .. } => {
+                    CanonicalResourceRoute::Query { .. } | CanonicalResourceRoute::TempoSendStages { .. } => {
                         query_count += 1;
                         if required {
                             required_query_count += 1;
@@ -685,12 +685,12 @@ mod tests {
         }
 
         assert_eq!(pack_ids, active_pack_ids().into_iter().collect());
-        assert_eq!(requirement_count, 66);
-        assert_eq!(required_count, 32);
+        assert_eq!(requirement_count, 67);
+        assert_eq!(required_count, 33);
         assert_eq!(optional_count, 34);
-        assert_eq!(query_count, 48);
+        assert_eq!(query_count, 49);
         assert_eq!(unsupported_count, 18);
-        assert_eq!(required_query_count, 32);
+        assert_eq!(required_query_count, 33);
         assert_eq!(required_unsupported_count, 0);
         assert_eq!(optional_query_count, 16);
         assert_eq!(optional_unsupported_count, 18);
@@ -698,6 +698,12 @@ mod tests {
 
     #[test]
     fn live_wave_a_routes_have_explicit_projections() {
+        assert_eq!(
+            resolve("tempo", "send-stages/orders.v2"),
+            Some(CanonicalResourceRoute::TempoSendStages {
+                topic: "orders.v2".to_owned()
+            })
+        );
         for (source, resource, projection) in [
             (
                 "rocketmq-mcp",
@@ -979,6 +985,7 @@ mod tests {
             "build-info/" => "broker-a",
             "message-metadata/" => "topic-a/message-a",
             "message-trace/" => "trace-hash-a",
+            "send-stages/" => "topic-a",
             "topic-route/" => "topic-a",
             "topic-subscription-config/" => "group-a/topic-a",
             "producer-connectivity/" => "producer-a",

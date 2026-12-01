@@ -474,15 +474,22 @@ where
         session: &ReadSession<'_, '_>,
     ) -> Result<SourceOutput, ConnectorError> {
         let context = session.context();
-        let CanonicalResourceRoute::Query {
-            query: canonical_query,
-            projection,
-        } = route
-        else {
-            return Ok(SourceOutput::not_production_verified(
-                source,
-                route.reason_code().unwrap_or("canonical_read_source_unavailable"),
-            ));
+        let (canonical_query, projection) = match route {
+            CanonicalResourceRoute::TempoSendStages { topic } => {
+                return self
+                    .tempo
+                    .send_stages(
+                        context,
+                        &topic,
+                        self.config.source_limits.max_rows,
+                        self.config.source_limits.max_bytes,
+                    )
+                    .await;
+            }
+            CanonicalResourceRoute::NotProductionVerified { reason_code } => {
+                return Ok(SourceOutput::not_production_verified(source, reason_code));
+            }
+            CanonicalResourceRoute::Query { query, projection } => (query, projection),
         };
 
         let output = match canonical_query {
@@ -729,16 +736,6 @@ where
                         self.config.source_limits.max_bytes,
                         context.deadline,
                         context.cancel,
-                    )
-                    .await
-            }
-            "tempo" if query.resource.starts_with("send-stages/") => {
-                self.tempo
-                    .send_stages(
-                        context,
-                        &query.resource["send-stages/".len()..],
-                        self.config.source_limits.max_rows,
-                        self.config.source_limits.max_bytes,
                     )
                     .await
             }
