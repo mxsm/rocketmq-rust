@@ -1394,6 +1394,10 @@
   overflow: visible;
 }
 
+.message-query-card:has(.select-menu-popover) {
+  z-index: 1;
+}
+
 .message-query-card > .ui-card-header,
 .message-results-card > .ui-card-header,
 .trace-detail-card > .ui-card-header {
