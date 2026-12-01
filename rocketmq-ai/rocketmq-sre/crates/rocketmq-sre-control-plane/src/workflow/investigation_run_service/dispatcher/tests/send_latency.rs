@@ -133,7 +133,7 @@ async fn postgres_send_latency_default_inspection_uses_storage_age_at_execution(
         assert_eq!(status, StatusCode::OK, "{view}");
         let id: InspectionRunId = serde_json::from_value(view["run"]["id"].clone()).unwrap();
         let report: serde_json::Value = sqlx::query_scalar(
-            "SELECT output FROM diagnostic_pack_runs WHERE inspection_run_id=$1 AND pack_id='send-latency.v2'",
+            "SELECT output FROM diagnostic_pack_runs WHERE inspection_run_id=$1 AND pack_id='send-latency.v3'",
         )
         .bind(id.as_uuid())
         .fetch_one(&fixture.repository.pool)
@@ -175,8 +175,8 @@ async fn postgres_send_latency_ns_window_survives_real_persistence_and_saves_par
     )
     .unwrap();
     fixture.request.packs = vec![InvestigationPackRef {
-        pack_id: "send-latency.v2".to_owned(),
-        pack_version: "2.0.0".to_owned(),
+        pack_id: "send-latency.v3".to_owned(),
+        pack_version: "3.0.0".to_owned(),
     }];
     let created = fixture.create().await;
     let owner = RuntimeContext::from_current("c03-window-regression").service_context("dispatch");
@@ -185,14 +185,46 @@ async fn postgres_send_latency_ns_window_survives_real_persistence_and_saves_par
         .investigation_runs
         .dispatch_one(owner.task_group(), created.run.id);
     let wire = async {
-        let envelope = next_query(&fixture, &principal, session, 0).await;
-        assert_eq!(envelope.query.source, "prometheus");
-        assert_eq!(envelope.query.resource, "send-latency/orders");
-        assert_ne!(envelope.query.time_range.start.timestamp_subsec_nanos() % 1000, 0);
-        let snapshot = numeric_snapshot(&envelope.query);
-        let id = snapshot.evidence_id;
-        respond(&fixture, &principal, &envelope, snapshot).await;
-        id
+        let mut histogram_id = None;
+        let mut after = 0;
+        for _ in 0..2 {
+            let envelope = next_query(&fixture, &principal, session, after).await;
+            after = envelope.sequence;
+            let q = &envelope.query;
+            assert_ne!(q.time_range.start.timestamp_subsec_nanos() % 1000, 0);
+            let snapshot = match q.source.as_str() {
+                "prometheus" => {
+                    assert_eq!(q.resource, "send-latency/orders");
+                    let s = numeric_snapshot(q);
+                    histogram_id = Some(s.evidence_id);
+                    s
+                }
+                "tempo" => {
+                    assert_eq!(q.resource, "send-stages/orders");
+                    let end = q.time_range.end.timestamp_nanos_opt().unwrap();
+                    let content = json!({"observation_schema":"rocketmq.send-stage-samples.v1","unit":"ns","coverage":"sampled",
+                        "tenant_id":q.tenant_id,"cluster_id":q.cluster_id,"topic":"orders","window_start":q.time_range.start,"window_end":q.time_range.end,
+                        "search_clipped":false,"samples":[{"trace":1,"span":1,"parent":null,"stage":"producer_sync","outcome":"timeout",
+                            "root_sampling_ppm":250000,"start_ns":(end-70_000_000).to_string(),"end_ns":(end-1_000_000).to_string()}]});
+                    let mut s = EvidenceSnapshot::capture(
+                        q.clone(),
+                        current_evidence_schema(),
+                        Utc::now(),
+                        EvidenceContent::Inline(content),
+                    )
+                    .unwrap();
+                    s.exposure = EvidenceExposure::TempoApi;
+                    s.partial = true;
+                    s.coverage = CoverageStatus::Partial;
+                    s.warnings
+                        .push("SyntheticFixture: qualified transport and persistence regression".to_owned());
+                    s
+                }
+                _ => panic!("unexpected source {}", q.source),
+            };
+            respond(&fixture, &principal, &envelope, snapshot).await;
+        }
+        histogram_id.unwrap()
     };
     let (result, id) = tokio::time::timeout(Duration::from_secs(15), async { tokio::join!(drive, wire) })
         .await
@@ -205,7 +237,7 @@ async fn postgres_send_latency_ns_window_survives_real_persistence_and_saves_par
         .await
         .unwrap();
     assert_eq!(run.status, InvestigationRunStatus::Inconclusive);
-    assert_eq!(charged_reads(&run), 1);
+    assert_eq!(charged_reads(&run), 2);
     let stored = fixture.state.evidence.get(&fixture.auth, id).await.unwrap();
     assert_eq!(stored.time_range.start.timestamp_subsec_nanos() % 1000, 0);
     assert_eq!(stored.time_range.start.timestamp_micros(), start.timestamp_micros());
@@ -230,10 +262,23 @@ async fn postgres_send_latency_ns_window_survives_real_persistence_and_saves_par
     assert_eq!(saved.status, InvestigationDiagnosisStatus::Inconclusive);
     assert_eq!(saved.requirements[0].quality, DiagnosticEvidenceQuality::Partial);
     assert!(
-        saved.requirements[0]
-            .missing_fields
+        saved
+            .requirements
             .iter()
-            .any(|fact| fact.contains("correlated_segment_population"))
+            .flat_map(|r| &r.missing_fields)
+            .any(|fact| fact == "send-stages.direct_parent_correlation")
+    );
+    assert!(
+        saved
+            .findings
+            .iter()
+            .any(|f| f.reason_code == "PRODUCER_SEND_TIMEOUT_OBSERVED")
+    );
+    assert!(
+        !saved
+            .findings
+            .iter()
+            .any(|f| f.reason_code == "SEND_STAGE_DIRECT_PARENT_OBSERVED")
     );
     assert!(saved.findings.iter().any(
         |finding| finding.reason_code == "BROKER_SEND_LATENCY_ESTIMATE_EXCEEDS_POLICY"
@@ -324,7 +369,7 @@ async fn postgres_send_latency_legacy_template_keeps_saved_boolean_rules_and_rej
         .fetch_all(&fixture.repository.pool)
         .await
         .unwrap();
-    assert!(packs.contains(&"send-latency.v2".to_owned()));
+    assert!(packs.contains(&"send-latency.v3".to_owned()));
     assert!(!packs.contains(&"send-latency.v1".to_owned()));
     let retained: serde_json::Value =
         sqlx::query_scalar("SELECT output FROM diagnostic_pack_runs WHERE inspection_run_id=$1")

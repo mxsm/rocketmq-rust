@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { EvidenceDrawer } from "@/features/evidence/EvidenceDrawer";
-import { visibleFindingCodes } from "@/features/investigations/investigationPresentation";
+import { sendStageCoverage, sendStageCoverageText, visibleFindingCodes } from "@/features/investigations/investigationPresentation";
 import type { EvidenceFreshnessPolicy } from "@/features/evidence/evidencePresentation";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
@@ -125,7 +125,7 @@ function RunRevisionBody({
   const label = useRunLabel();
   const { api } = useSreData();
   const runId = run.id;
-  const { formatDateTime } = useOperatorPreferences();
+  const { formatDateTime, locale } = useOperatorPreferences();
   const {
     run_revision_id: id,
     pack,
@@ -192,13 +192,15 @@ function RunRevisionBody({
   );
   const resource = useAsyncResource(load);
   const revision = resource.error ? undefined : resource.data;
+  const findingCodes = visibleFindingCodes(revision?.findings);
+  const stages = sendStageCoverage(revision?.pack.pack_id, findingCodes);
   const gaps = useEvidenceTasks(readable && revision ? scope.cluster_id : undefined, scope.investigation_id, id);
   usePageSnapshot("get_investigation_summary", "Read the selected investigation run and saved diagnosis revision, including progress and evidence coverage.",
     JSON.stringify([runId, id]), readable && revision && !resource.loading && sameRunScope(scope, run.effective_scope) ? {
       id: scope.investigation_id, run_id: runId, status: run.status, updated_at: run.updated_at,
       revision_id: revision.id, diagnosis_status: revision.status, partial: revision.partial,
       evidence_count: revision.evidence_ids.length, required_evidence_quality: result.required_evidence_quality,
-      finding_codes: visibleFindingCodes(revision.findings),
+      finding_codes: findingCodes, ...(stages ? { send_stages: stages } : {}),
       ...taskSummary(gaps.data), ...lineageAndAssessment(run),
     } : undefined);
   const [drawer, setDrawer] = useState<{
@@ -257,6 +259,7 @@ function RunRevisionBody({
             {formatDateTime(revision.created_at)} · {revision.pack.pack_id}{" "}
             {revision.pack.pack_version}
           </p>
+          {stages && <p>{sendStageCoverageText(stages, locale === "en-US")}</p>}
           {revision.findings.map((finding, index) => (
             <article
               className="run-finding"

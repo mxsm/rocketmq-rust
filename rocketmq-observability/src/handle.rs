@@ -314,12 +314,14 @@ impl TelemetryHandle {
         }
     }
 
-    /// Configured head-sampling rate for root spans. Parent-based sampling may
-    /// retain a remote request at a different rate.
+    /// Configured trace-ID sampling ratio in parts per million. Downstream
+    /// exporters and retention policies can further reduce observed coverage.
     #[must_use]
     pub fn trace_root_sampling_ppm(&self) -> Option<u32> {
         match &self.binding {
-            TelemetryBinding::Shared(inner) if self.is_active() && inner.trace_policy.enabled => Some(inner.trace_root_sampling_ppm),
+            TelemetryBinding::Shared(inner) if self.is_active() && inner.trace_policy.enabled => {
+                Some(inner.trace_root_sampling_ppm)
+            }
             _ => None,
         }
     }

@@ -134,7 +134,7 @@ pub(super) fn project(
         .collect::<Vec<_>>();
     let scenarios = [
         ("backlog_store", ["consumer-lag.v2", "store-pressure.v3"]),
-        ("send_latency_ha", ["send-latency.v2", "broker-ha.v1"]),
+        ("send_latency_ha", ["send-latency.v3", "broker-ha.v1"]),
         ("routing_disconnect", ["namesrv-route.v2", "producer-connectivity.v1"]),
     ]
     .into_iter()
@@ -175,6 +175,7 @@ pub(super) fn bind_primary_revision(projection: &mut CapabilityQualityProjection
         "store-pressure.v1" => ("backlog_store", ["consumer-lag.v2", "store-pressure.v1"]),
         "store-pressure.v2" => ("backlog_store", ["consumer-lag.v2", "store-pressure.v2"]),
         "send-latency.v1" => ("send_latency_ha", ["send-latency.v1", "broker-ha.v1"]),
+        "send-latency.v2" => ("send_latency_ha", ["send-latency.v2", "broker-ha.v1"]),
         "namesrv-route.v1" => ("routing_disconnect", ["namesrv-route.v1", "producer-connectivity.v1"]),
         _ => return,
     };

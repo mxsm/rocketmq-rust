@@ -572,29 +572,46 @@ impl DefaultMQProducerImpl {
     where
         T: MessageTrait + Send + Sync,
     {
-        #[cfg(feature="observability")]
+        #[cfg(feature = "observability")]
         let stage = if communication_mode == CommunicationMode::Sync {
-            self.client_instance().ok().map(|client| rocketmq_observability::trace::send_stage::span(
-                client.telemetry_handle(),rocketmq_observability::trace::send_stage::SendStage::ProducerSync,msg.topic().as_str()))
-        } else {None};
+            self.client_instance().ok().map(|client| {
+                rocketmq_observability::trace::send_stage::span(
+                    client.telemetry_handle(),
+                    rocketmq_observability::trace::send_stage::SendStage::ProducerSync,
+                    msg.topic().as_str(),
+                )
+            })
+        } else {
+            None
+        };
         let send = self.send_default_call(msg, communication_mode, send_callback, deadline, runtime);
-        #[cfg(feature="observability")]
-        if let Some(span) = stage.filter(|span|!span.is_disabled()) {
-            let result=tracing::Instrument::instrument(send,span.clone()).await;
-            span.record("rocketmq.send.outcome",match &result {
-                Ok(_) => "completed",
-                Err(e) if e.descriptor().class()==rocketmq_error::ErrorClass::TIMEOUT => "timeout",
-                Err(_) => "error",
-            });
+        #[cfg(feature = "observability")]
+        if let Some(span) = stage.filter(|span| !span.is_disabled()) {
+            let result = tracing::Instrument::instrument(send, span.clone()).await;
+            span.record(
+                "rocketmq.send.outcome",
+                match &result {
+                    Ok(_) => "completed",
+                    Err(e) if e.descriptor().class() == rocketmq_error::ErrorClass::TIMEOUT => "timeout",
+                    Err(_) => "error",
+                },
+            );
             return result;
         }
         send.await
     }
 
     async fn send_default_call<T>(
-        &self, msg:&mut T, communication_mode:CommunicationMode, send_callback:Option<ArcSendCallback>,
-        deadline:RequestDeadline, runtime:&ProducerRuntimeSnapshot,
-    )->crate::ClientResult<Option<SendResult>> where T:MessageTrait+Send+Sync {
+        &self,
+        msg: &mut T,
+        communication_mode: CommunicationMode,
+        send_callback: Option<ArcSendCallback>,
+        deadline: RequestDeadline,
+        runtime: &ProducerRuntimeSnapshot,
+    ) -> crate::ClientResult<Option<SendResult>>
+    where
+        T: MessageTrait + Send + Sync,
+    {
         self.make_sure_state_ok()?;
         Validators::check_message(Some(&*msg), runtime.producer_config.as_ref())?;
 

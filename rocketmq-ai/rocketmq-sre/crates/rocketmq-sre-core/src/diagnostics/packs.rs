@@ -30,6 +30,7 @@ mod producer_connectivity_v1;
 mod routing_proxy;
 mod security_runtime;
 mod send_latency_v2;
+mod send_latency_v3;
 mod storage;
 mod store_pressure_v2;
 mod store_pressure_v3;
@@ -54,6 +55,7 @@ pub use send_latency_v2::{
     LatencyWindowState, SendLatencyObservation, SendLatencyV2, assess_latency_histograms,
     assess_send_latency_observation,
 };
+pub use send_latency_v3::SendLatencyV3;
 pub use store_pressure_v2::{
     StorePressureSignal, StorePressureSignalState, StorePressureV2, assess_store_pressure_observation,
 };
@@ -97,6 +99,7 @@ pub fn wave_b_registry() -> Result<DiagnosticPackRegistry, DiagnosticRegistryRej
     registry.register(StorePressureV2)?;
     registry.register(StorePressureV3)?;
     registry.register(SendLatencyV2)?;
+    registry.register(SendLatencyV3)?;
     registry.register(NamesrvRouteV2)?;
     Ok(registry)
 }
@@ -126,6 +129,7 @@ pub fn full_registry() -> Result<DiagnosticPackRegistry, DiagnosticRegistryRejec
     registry.register(StorePressureV2)?;
     registry.register(StorePressureV3)?;
     registry.register(SendLatencyV2)?;
+    registry.register(SendLatencyV3)?;
     registry.register(NamesrvRouteV2)?;
     register_specs(&mut registry, prevention::specs())?;
     Ok(registry)
@@ -140,6 +144,7 @@ pub fn full_pack_ids() -> Vec<String> {
             "store-pressure.v2".to_owned(),
             "store-pressure.v3".to_owned(),
             "send-latency.v2".to_owned(),
+            "send-latency.v3".to_owned(),
             "namesrv-route.v2".to_owned(),
         ])
         .collect()
@@ -168,7 +173,7 @@ pub fn active_pack_ids() -> Vec<String> {
         .into_iter()
         .map(|id| match id.as_str() {
             "store-pressure.v1" => "store-pressure.v3".to_owned(),
-            "send-latency.v1" => "send-latency.v2".to_owned(),
+            "send-latency.v1" => "send-latency.v3".to_owned(),
             "namesrv-route.v1" => "namesrv-route.v2".to_owned(),
             _ => id,
         })
@@ -251,7 +256,7 @@ mod tests {
         let ids = full_pack_ids();
 
         assert_eq!(registry.len(), 32);
-        assert_eq!(ids.len(), 36);
+        assert_eq!(ids.len(), 37);
         for id in ids {
             assert!(registry.resolve(&id).is_some(), "{id} should be registered");
         }
@@ -262,7 +267,8 @@ mod tests {
         assert_eq!(active, active_pack_ids().into_iter().collect());
         assert!(active.contains("store-pressure.v3"));
         assert!(!active.contains("store-pressure.v1"));
-        assert!(active.contains("send-latency.v2"));
+        assert!(active.contains("send-latency.v3"));
+        assert!(!active.contains("send-latency.v2"));
         assert!(!active.contains("send-latency.v1"));
         assert!(active.contains("namesrv-route.v2"));
         assert!(!active.contains("namesrv-route.v1"));

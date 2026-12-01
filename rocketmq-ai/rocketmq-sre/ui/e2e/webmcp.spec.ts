@@ -139,6 +139,28 @@ test("native coverage task matches the desktop and manual recheck is bounded", a
   } finally { await http.dispose(); }
 });
 
+test("native send latency exposes sampled stages without deriving network duration", async ({ page, baseURL }) => {
+  const http = await installWebMcpData(page, baseURL!);
+  const base = savedInvestigation("synthetic-reader");
+  const codes = ["BROKER_SEND_LATENCY_WINDOW_OBSERVED", "PRODUCER_SEND_SAMPLES_OBSERVED", "PRODUCER_SEND_TIMEOUT_OBSERVED"];
+  const revision = { ...base.diagnosis_revisions[0], pack_id: "send-latency.v3", pack_version: "3.0.0", partial: true, created_at: "2026-07-27T12:05:00Z",
+    rule_result: { findings: codes.map(reason_code => ({ reason_code })), missing_required_evidence: ["send-stages.direct_parent_correlation"] } };
+  const view = { ...base, investigation: { ...base.investigation, tenant_id: DEMO_TENANT_ID, cluster_id: DEMO_CLUSTER_ID }, diagnosis_revisions: [revision] };
+  await page.route("**/v1/investigations/" + view.investigation.id, route => route.fulfill({ json: view }));
+  try {
+    await page.goto(routeUrl("/investigations/" + view.investigation.id, true));
+    await expect(page.getByText(/Network duration · unmeasured/)).toContainText("Proxy · unknown");
+    await waitForTool(page, "get_investigation_summary");
+    const result = await page.evaluate(async () => {
+      const ctx = (document as ToolDocument).modelContext;
+      const tool = (await ctx.getTools()).find(t => t.name === "get_investigation_summary")!;
+      return JSON.parse(await ctx.executeTool(tool, {}));
+    });
+    expect(result).toMatchObject({ revision_id: revision.id, partial: true, finding_codes: codes,
+      send_stages: { producer_sampled: true, proxy_sampled: false, direct_parent_observed: false, network_duration_ms: null } });
+  } finally { await http.dispose(); }
+});
+
 test("native Store diagnosis exposes the same replica generation, findings and gap as the desktop", async ({page,baseURL}) => {
   const http=await installWebMcpData(page,baseURL!);
   const generation="4c457f1d-8195-44cd-a8c5-dfd627975e01";

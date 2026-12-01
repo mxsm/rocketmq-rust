@@ -52,6 +52,7 @@ fn send_latency_available_flag_and_local_p99_do_not_establish_full_path_or_produ
     let packs = [
         registry.resolve("send-latency.v1").unwrap(),
         registry.resolve("send-latency.v2").unwrap(),
+        registry.resolve("send-latency.v3").unwrap(),
         registry.resolve("broker-ha.v1").unwrap(),
     ];
     let mut projection = quality::project(
@@ -82,7 +83,14 @@ fn send_latency_available_flag_and_local_p99_do_not_establish_full_path_or_produ
         .iter()
         .find(|scenario| scenario.id == "send_latency_ha")
         .unwrap();
-    assert_eq!(scenario.pack_ids, ["send-latency.v2", "broker-ha.v1"]);
+    assert_eq!(scenario.pack_ids, ["send-latency.v3", "broker-ha.v1"]);
+    quality::bind_primary_revision(&mut projection, "send-latency.v2");
+    assert!(
+        projection
+            .scenarios
+            .iter()
+            .any(|s| s.id == "send_latency_ha" && s.pack_ids == ["send-latency.v2", "broker-ha.v1"])
+    );
     quality::bind_primary_revision(&mut projection, "send-latency.v1");
     let scenario = projection
         .scenarios

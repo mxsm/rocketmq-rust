@@ -1321,7 +1321,11 @@ where
                 .send_message(&context.without_principal(), input.clone())
                 .instrument(forward_span.clone())
                 .await;
-            forward_span.record("rocketmq.send.outcome",if result.is_ok() {"completed"} else {"error"});
+            let completed = result
+                .as_ref()
+                .is_ok_and(|plan| !plan.entries.is_empty() && plan.entries.iter().all(|entry| entry.status.is_ok()));
+            forward_span.record("rocketmq.send.outcome", if completed { "completed" } else { "error" });
+            drop(forward_span);
             match result {
                 Ok(plan) => {
                     if let Some(producer_group) =

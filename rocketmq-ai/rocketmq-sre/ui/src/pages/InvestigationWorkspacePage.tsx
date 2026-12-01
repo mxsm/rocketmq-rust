@@ -32,6 +32,8 @@ import {
 import {
   diagnosisHypotheses,
   diagnosisFindingCodes,
+  sendStageCoverage,
+  sendStageCoverageText,
   investigationStatusLabels,
   missingEvidence,
 } from "@/features/investigations/investigationPresentation";
@@ -148,6 +150,7 @@ function InvestigationWorkspace({
     : evidenceIds[0];
   const hypotheses = revision ? diagnosisHypotheses(revision) : [];
   const findingCodes = diagnosisFindingCodes(revision);
+  const stages = sendStageCoverage(revision?.pack_id, findingCodes);
   const missing = revision ? missingEvidence(revision) : [];
   const quality = useCapabilityQuality(
     revision
@@ -188,6 +191,7 @@ function InvestigationWorkspace({
       partial: revision?.partial ?? null, evidence_count: revision ? evidenceIds.length : null,
       missing_evidence_count: revision ? missing.length : null,
       finding_codes: revision ? findingCodes : null,
+      ...(stages ? { send_stages: stages } : {}),
       ...taskSummary(gaps.data),
       latest_event_at: timeline.reduce<string | null>((latest, event) =>
         !latest || Date.parse(event.occurred_at) > Date.parse(latest) ? event.occurred_at : latest, null),
@@ -336,6 +340,7 @@ function InvestigationWorkspace({
           />
           {revision && <EvidenceTasks page={gaps.data} loading={gaps.loading}/>}
           <DataSurface title={m.hypotheses}>
+            {stages && <p>{sendStageCoverageText(stages, english)}</p>}
             {findingCodes.length > 0 && (
               <p>
                 <strong>{english ? "Rule findings" : "规则判定"} </strong>

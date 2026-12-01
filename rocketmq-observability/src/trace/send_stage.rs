@@ -17,18 +17,42 @@ use crate::TelemetryHandle;
 /// The two independently timed send populations. Only admitted, single-topic
 /// synchronous producer calls and authorized Proxy forwards enter these spans.
 #[derive(Clone, Copy)]
-pub enum SendStage {ProducerSync, ProxyForward}
+pub enum SendStage {
+    ProducerSync,
+    ProxyForward,
+}
 
-pub fn span(handle:&TelemetryHandle, stage:SendStage, topic:&str) -> tracing::Span {
-    #[cfg(feature="otel-traces")]
+pub fn span(handle: &TelemetryHandle, stage: SendStage, topic: &str) -> tracing::Span {
+    #[cfg(feature = "otel-traces")]
     {
-        let Some(ppm)=handle.trace_root_sampling_ppm() else {return tracing::Span::none()};
-        if topic.is_empty() || topic.len()>255 || topic=="other" || !topic.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'|b'%'|b':')) ||
-            !handle.metric_label_policy().allow_metric_label("topic",topic) {return tracing::Span::none();}
-        let stage=match stage {SendStage::ProducerSync=>"producer_sync",SendStage::ProxyForward=>"proxy_forward"};
-        tracing::info_span!("rocketmq.send.stage", rocketmq.send.stage=stage, rocketmq.send.topic=topic,
-            rocketmq.send.root_sampling_ppm=u64::from(ppm),rocketmq.send.outcome=tracing::field::Empty)
+        let Some(ppm) = handle.trace_root_sampling_ppm() else {
+            return tracing::Span::none();
+        };
+        if topic.is_empty()
+            || topic.len() > 255
+            || topic == "other"
+            || !topic
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'%' | b':'))
+            || !handle.metric_label_policy().allow_metric_label("topic", topic)
+        {
+            return tracing::Span::none();
+        }
+        let stage = match stage {
+            SendStage::ProducerSync => "producer_sync",
+            SendStage::ProxyForward => "proxy_forward",
+        };
+        tracing::info_span!(
+            "rocketmq.send.stage",
+            rocketmq.send.stage = stage,
+            rocketmq.send.topic = topic,
+            rocketmq.send.root_sampling_ppm = u64::from(ppm),
+            rocketmq.send.outcome = tracing::field::Empty
+        )
     }
-    #[cfg(not(feature="otel-traces"))]
-    {let _=(handle,stage,topic);tracing::Span::none()}
+    #[cfg(not(feature = "otel-traces"))]
+    {
+        let _ = (handle, stage, topic);
+        tracing::Span::none()
+    }
 }

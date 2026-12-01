@@ -248,7 +248,7 @@ fn inspection_inputs<'a>(
     evidence: &'a [rocketmq_sre_contracts::EvidenceSnapshot],
     as_of_unix_ms: i64,
 ) -> std::borrow::Cow<'a, [rocketmq_sre_contracts::EvidenceSnapshot]> {
-    if !matches!(pack_id, "send-latency.v2" | "namesrv-route.v2") {
+    if !matches!(pack_id, "send-latency.v2" | "send-latency.v3" | "namesrv-route.v2") {
         return std::borrow::Cow::Borrowed(evidence);
     }
     // This version's observed_at is capture time, and its source age describes
@@ -261,6 +261,9 @@ fn inspection_inputs<'a>(
                 if pack_id == "namesrv-route.v2" {
                     rocketmq_sre_core::diagnostics::packs::assess_namesrv_route_observation(snapshot, as_of_unix_ms)
                         .is_ok()
+                } else if pack_id == "send-latency.v3" && snapshot.source == "tempo" {
+                    use rocketmq_sre_core::diagnostics::{DiagnosticPack, packs::SendLatencyV3};
+                    SendLatencyV3.accepts_partial_context("send-stages", snapshot, as_of_unix_ms)
                 } else {
                     rocketmq_sre_core::diagnostics::packs::assess_send_latency_observation(snapshot, as_of_unix_ms)
                         .is_ok()
@@ -310,7 +313,7 @@ fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {
         InspectionTemplate::Telemetry => &[
             "telemetry-pipeline.v1",
             "runtime-saturation.v1",
-            "send-latency.v2",
+            "send-latency.v3",
             "proxy-connectivity.v1",
             "auth-failure.v1",
         ],
@@ -335,7 +338,7 @@ fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {
         InspectionTemplate::ProducerConsumer => &[
             "producer-connectivity.v1",
             "message-path.v1",
-            "send-latency.v2",
+            "send-latency.v3",
             "consumer-lag.v2",
             "consumer-runtime.v1",
             "retry-dlq.v1",
@@ -360,7 +363,7 @@ fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {
             "namesrv-route.v2",
             "static-topic-route.v1",
             "proxy-connectivity.v1",
-            "send-latency.v2",
+            "send-latency.v3",
             "deployment-drift.v1",
         ],
         InspectionTemplate::Security => &[
@@ -627,7 +630,7 @@ mod tests {
             InspectionTemplate::ProducerConsumer,
             InspectionTemplate::RoutingProxy,
         ] {
-            assert!(template_packs(template).contains(&"send-latency.v2"));
+            assert!(template_packs(template).contains(&"send-latency.v3"));
             assert!(!template_packs(template).contains(&"send-latency.v1"));
         }
     }
