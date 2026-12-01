@@ -1,5 +1,43 @@
 # Windowed send latency observations
 
+## Producer and Proxy samples in v3
+
+Current investigations, latency inspections and the `send_latency_ha` scenario use
+`send-latency.v3`. It reads an exact-topic Broker histogram and a bounded Tempo
+search independently. A saved v1 or v2 primary revision keeps its original pack.
+
+| Span population | Start and finish | Evidence available |
+| --- | --- | --- |
+| `producer_sync` | A default-routed synchronous Rust Producer call starts, then returns a result, timeout or error | Local elapsed time includes lookup, retries and waiting within that call. A timeout can precede any Broker observation. |
+| `proxy_forward` | An authorized single-topic gRPC Proxy request enters the message processor, then the processor returns | Forward-call time covers the admitted batch. A failed entry makes the forward outcome an error. |
+
+Enable tracing and bounded topic labels on the contributing processes. Set
+`observability.cluster` to the Connector's external cluster and set
+`observability.resource_attributes["rocketmq.sre.tenant"]` to the assigned
+SRE tenant UUID in trusted telemetry configuration. Export the spans into
+that tenant's Tempo data. Configure the Connector's Tempo endpoint and allow
+the `rocketmq.cluster` and `topic` labels. Empty, overflow and mixed batch
+topics provide no exact-topic sample. Traces cancelled before completion also
+fall outside this sample.
+
+The fixed `tempo:send-stages/<literal-topic>` resource sends one search with
+the authenticated tenant header, resource tenant, cluster, span name and topic.
+Tempo 2.8 or later can project the parent span ID along with the stage fields.
+The Connector validates the returned scope, discards private attributes and
+remaps trace and span IDs to numbers local to this evidence object. It retains
+at most eight traces and 32 spans within the configured row and byte limits.
+The [Tempo HTTP API](https://grafana.com/docs/tempo/latest/api_docs/) and
+[TraceQL intrinsics](https://grafana.com/docs/tempo/latest/traceql/construct-traceql-queries/)
+describe these source fields.
+
+Each sample has source-clock start and end in nanoseconds, an outcome and its
+configured trace sampling rate in parts per million. The displayed range uses
+milliseconds. Search, sampling and collection can all omit calls. Empty or
+sparse results retain unknown coverage. Direct-parent correlation requires the
+same scoped trace, the exact parent and child IDs, and nested intervals. Clients
+which send directly to a Broker and traces with unobserved intermediate spans
+retain unknown Producer–Proxy correlation. Network duration remains unmeasured.
+
 `send-latency.v2` consumes the fixed read-only resource
 `prometheus:send-latency/<literal-topic>`. It measures a recorded Broker
 Store-submit/result population. It does not measure a client send, a complete
@@ -122,10 +160,8 @@ SLO, segment root cause or production validation. The old catalog's nominal
 500 ms value was not executed by Boolean v1 and is not adopted as a default.
 
 Exact `send-latency.v1`/`1.0.0` Boolean behavior and saved references remain
-readable. Ordinary latency inspections, symptom selection and the default
-`send_latency_ha` scenario use v2. Only an authorized saved primary revision
-whose pack is exactly v1 pins that evidence chain back to v1 and its actual
-compiled requirements. The explicit `send_latency_legacy_v1` inspection
+readable. Authorized saved v1 and v2 primary revisions pin the scenario
+to their compiled requirements. The explicit `send_latency_legacy_v1` inspection
 template preserves the frozen Boolean fixture baseline. It adds no generic
 pack selection or mutation permission. Migration 0063 and the generated
 inspection enum preserve every earlier template value.

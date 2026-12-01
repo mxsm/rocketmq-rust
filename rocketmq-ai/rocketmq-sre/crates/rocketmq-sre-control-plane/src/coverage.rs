@@ -45,7 +45,7 @@ pub(crate) fn verification_routes() -> axum::Router<AppState> {
     verification::routes()
 }
 
-const PACK_ORDER: [&str; 36] = [
+const PACK_ORDER: [&str; 37] = [
     "cluster-topology.v1",
     "consumer-lag.v2",
     "consumer-runtime.v1",
@@ -66,6 +66,7 @@ const PACK_ORDER: [&str; 36] = [
     "namesrv-route.v2",
     "send-latency.v1",
     "send-latency.v2",
+    "send-latency.v3",
     "proxy-connectivity.v1",
     "retry-dlq.v1",
     "transaction-message.v1",

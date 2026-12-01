@@ -55,7 +55,7 @@ async fn prepared() -> (Fixture, ConnectorPrincipal, ConnectorSessionId) {
     let session = ConnectorSessionId::new();
     let capability = ConnectorCapabilityState {
         mutation_supported: false,
-        sources: ["admin-query", "prometheus", "rocketmq-mcp"]
+        sources: ["admin-query", "prometheus", "rocketmq-mcp", "tempo"]
             .map(|source| ConnectorSourceCapability {
                 source: source.to_owned(),
                 schema_major: 1,

@@ -699,6 +699,16 @@ where
                     )
                     .await
             }
+            "tempo" if query.resource.starts_with("send-stages/") => {
+                self.tempo
+                    .send_stages(
+                        context,
+                        &query.resource["send-stages/".len()..],
+                        self.config.source_limits.max_rows,
+                        self.config.source_limits.max_bytes,
+                    )
+                    .await
+            }
             "tempo" => {
                 self.tempo
                     .query(

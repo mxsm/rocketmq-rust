@@ -165,6 +165,7 @@ pub struct ProxyMetricsSnapshot {
 pub struct ProxyMetrics {
     rpcs: ProxyRpcMetrics,
     otel: OtelProxyMetrics,
+    telemetry: rocketmq_observability::TelemetryHandle,
 }
 
 impl ProxyMetrics {
@@ -172,7 +173,22 @@ impl ProxyMetrics {
         Self {
             rpcs: ProxyRpcMetrics::default(),
             otel: OtelProxyMetrics::from_handle_with_proxy_up(telemetry, proxy_up_attributes(config)),
+            telemetry: telemetry.clone(),
         }
+    }
+
+    pub(crate) fn send_forward_span(&self, input: &rocketmq_proxy_core::SendMessageRequest) -> tracing::Span {
+        let Some(first) = input.messages.first() else {
+            return tracing::Span::none();
+        };
+        if !self.telemetry.trace_policy().enabled || input.messages.iter().any(|entry| entry.topic != first.topic) {
+            return tracing::Span::none();
+        }
+        rocketmq_observability::trace::send_stage::span(
+            &self.telemetry,
+            rocketmq_observability::trace::send_stage::SendStage::ProxyForward,
+            &first.topic.to_cheetah_string(),
+        )
     }
 
     pub fn record_request_started(&self, rpc_name: &'static str) {

@@ -94,6 +94,28 @@ export function visibleFindingCodes(findings: unknown): string[] {
   return [...new Set(codes)].slice(0, 64);
 }
 
+export function sendStageCoverage(packId: string | undefined, codes: string[]) {
+  if (packId !== "send-latency.v3") return null;
+  return {
+    producer_sampled: codes.includes("PRODUCER_SEND_SAMPLES_OBSERVED"),
+    proxy_sampled: codes.includes("PROXY_FORWARD_SAMPLES_OBSERVED"),
+    direct_parent_observed: codes.includes("SEND_STAGE_DIRECT_PARENT_OBSERVED"),
+    network_duration_ms: null,
+  };
+}
+
+export function sendStageCoverageText(stages: NonNullable<ReturnType<typeof sendStageCoverage>>, english: boolean) {
+  const sampled = english ? "sampled" : "已采样";
+  const unknown = english ? "unknown" : "未知";
+  const parent = stages.direct_parent_observed ? (english ? "observed" : "已观测") : unknown;
+  return [
+    `Producer · ${stages.producer_sampled ? sampled : unknown}`,
+    `Proxy · ${stages.proxy_sampled ? sampled : unknown}`,
+    `${english ? "Direct parent" : "直接父跨度"} · ${parent}`,
+    english ? "Network duration · unmeasured" : "网络耗时 · 未测量",
+  ].join("　");
+}
+
 export function missingEvidence(revision: InvestigationDiagnosisRevision) {
   const result = isRecord(revision.rule_result) ? revision.rule_result : {};
   return [

@@ -422,7 +422,7 @@ async fn postgres_versioned_scenarios_pin_only_an_authorized_exact_primary_revis
             "backlog_store",
             "consumer-lag.v2",
         ),
-        ("send-latency.v1", "send-latency.v2", "send_latency_ha", "broker-ha.v1"),
+        ("send-latency.v1", "send-latency.v3", "send_latency_ha", "broker-ha.v1"),
         (
             "namesrv-route.v1",
             "namesrv-route.v2",
@@ -453,7 +453,7 @@ async fn postgres_versioned_scenarios_pin_only_an_authorized_exact_primary_revis
             &[],
             (
                 current_pack,
-                if current_pack == "store-pressure.v3" {
+                if current_pack.ends_with(".v3") {
                     "3.0.0"
                 } else {
                     "2.0.0"

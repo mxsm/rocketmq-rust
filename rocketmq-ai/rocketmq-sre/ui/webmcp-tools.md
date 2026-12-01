@@ -12,6 +12,8 @@
 
 ### 原生浏览器验收
 
+发送延迟调查的 `send-latency.v3` 修订在详情和 `get_investigation_summary` 中列出 Producer、Proxy 两段的采样状态及是否观测到直接父子跨度。网络耗时字段 `send_stages.network_duration_ms` 为 `null`。
+
 从本目录运行 `npm run test:e2e:webmcp`，需已安装支持 WebMCP 的 Google Chrome。Playwright 启动独立临时浏览器与本地 Vite 服务，默认端口 32114，可通过 `SRE_WEBMCP_TEST_PORT` 调整。原生组在启动时打开 `WebMCP,WebMCPTesting`，用浏览器发现的原始对象调用各页工具。手动组在禁用该功能的 Chrome 中访问相同页面。浏览器不能发现工具时原生组会报告失败。
 
 测试使用受控 OIDC 会话、页面演示数据和版本化 HTTP 响应。事件队列验证一次带当前集群参数的 GET 并与界面 ID 顺序比较，快照工具验证调用期间零业务请求。用例还覆盖收回身份或集群权限、拒绝注册、两个纯人工入口，以及敏感字段与输出大小。真实 Control Plane 和目标集群的部署验收应另行记录。[浏览器测试用例](e2e/webmcp.spec.ts)
