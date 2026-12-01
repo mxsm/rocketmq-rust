@@ -2279,7 +2279,7 @@ mod tests {
     #[test]
     fn message_track_request_validates_message_ids_and_topic() {
         let request = MessageTrackRequest::try_new(
-            vec![" 7F0000010007D8260BF075769D36C348 ".into()],
+            vec![" 7F0000010000D8260BF075769D36C348 ".into()],
             " TopicA ",
             Some(" DefaultCluster ".into()),
             3000,
@@ -2287,7 +2287,7 @@ mod tests {
         .unwrap()
         .with_optional_namesrv_addr(Some(" 127.0.0.1:9876 ".into()));
 
-        assert_eq!(request.message_ids(), ["7F0000010007D8260BF075769D36C348"]);
+        assert_eq!(request.message_ids(), ["7F0000010000D8260BF075769D36C348"]);
         assert_eq!(request.topic.as_str(), "TopicA");
         assert_eq!(request.cluster.as_ref().unwrap().as_str(), "DefaultCluster");
         assert_eq!(request.namesrv_addr.as_deref(), Some("127.0.0.1:9876"));
@@ -2343,19 +2343,23 @@ mod tests {
     #[test]
     fn decode_message_id_request_trims_and_skips_blank_ids() {
         let request =
-            DecodeMessageIdRequest::try_new(vec![" 7F0000010007D8260BF075769D36C348 ".into(), " ".into()]).unwrap();
+            DecodeMessageIdRequest::try_new(vec![" 7F0000010000D8260BF075769D36C348 ".into(), " ".into()]).unwrap();
 
-        assert_eq!(request.message_ids(), ["7F0000010007D8260BF075769D36C348"]);
+        assert_eq!(request.message_ids(), ["7F0000010000D8260BF075769D36C348"]);
     }
 
     #[test]
     fn decode_message_ids_returns_decoded_and_invalid_entries() {
-        let request =
-            DecodeMessageIdRequest::try_new(vec!["7F0000010007D8260BF075769D36C348".into(), "invalid".into()]).unwrap();
+        let request = DecodeMessageIdRequest::try_new(vec![
+            "7F0000010000D8260BF075769D36C348".into(),
+            "invalid".into(),
+            "7F0000010007D8260BF075769D36C348".into(),
+        ])
+        .unwrap();
 
         let result = MessageService::decode_message_ids(&request);
 
-        assert_eq!(result.entries.len(), 2);
+        assert_eq!(result.entries.len(), 3);
         assert!(matches!(
             &result.entries[0].outcome,
             MessageIdDecodeStatus::Decoded {
@@ -2368,6 +2372,10 @@ mod tests {
         assert!(matches!(
             &result.entries[1].outcome,
             MessageIdDecodeStatus::Invalid { error } if error.contains("Invalid message ID length")
+        ));
+        assert!(matches!(
+            &result.entries[2].outcome,
+            MessageIdDecodeStatus::Invalid { error } if error.contains("port")
         ));
     }
 

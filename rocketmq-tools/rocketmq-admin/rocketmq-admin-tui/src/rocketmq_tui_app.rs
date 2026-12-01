@@ -849,7 +849,7 @@ mod tests {
                 app.state.reset_form_for_selected_command();
                 app.state
                     .form
-                    .set_value("message_ids", "7F0000010007D8260BF075769D36C348".to_string());
+                    .set_value("message_ids", "7F0000010000D8260BF075769D36C348".to_string());
 
                 app.apply_action(Action::ExecuteRequested);
 
@@ -950,7 +950,7 @@ mod tests {
                 app.state.reset_form_for_selected_command();
                 app.state
                     .form
-                    .set_value("message_ids", "7F0000010007D8260BF075769D36C348".to_string());
+                    .set_value("message_ids", "7F0000010000D8260BF075769D36C348".to_string());
 
                 app.handle_key_event(execute_request());
 
