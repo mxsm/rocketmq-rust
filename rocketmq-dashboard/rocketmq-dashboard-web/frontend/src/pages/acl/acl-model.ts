@@ -1,3 +1,4 @@
+import type { Message } from '../../i18n';
 import type { AclPolicyEntryView, AclPolicyRequest, AclPolicyView, AclQueryParams, AclUserView } from '../../types/acl';
 import type { BrokerInfo } from '../../types/broker';
 import type { SelectMenuOption } from '../../components/SelectMenu';
@@ -37,7 +38,7 @@ export interface AclPolicyRow {
 
 export type AclPolicyDraftResult =
   | { ok: true; value: AclPolicyRequest }
-  | { ok: false; errors: Partial<Record<keyof AclPolicyDraft, string>> };
+  | { ok: false; errors: Partial<Record<keyof AclPolicyDraft, Message>> };
 
 export function deriveAclScopeOptions(brokers: BrokerInfo[], clusterName: string): AclScopeOptions {
   const clusters = uniqueSorted(brokers.map((broker) => broker.clusterName))
@@ -134,7 +135,7 @@ export function buildAclPolicyRequest(scope: AclScope, draft: AclPolicyDraft, se
   const actions = draft.actions.map((action) => action.trim()).filter(Boolean);
   const sourceIps = parseCommaSeparatedValues(draft.sourceIps);
   const decision = draft.decision.trim();
-  const errors: Partial<Record<keyof AclPolicyDraft, string>> = {};
+  const errors: Partial<Record<keyof AclPolicyDraft, Message>> = {};
 
   if (!subject) errors.subject = 'Subject is required.';
   if (!policyType) errors.policyType = 'Policy type is required.';

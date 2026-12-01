@@ -1,3 +1,4 @@
+import { getFormatLocale } from '../../i18n';
 import type { MessageTraceNode, MessageView } from '../../types/message';
 
 export function messageTags(message: MessageView | null | undefined) {
@@ -21,7 +22,7 @@ export function formatMessageSize(bytes: number) {
 
 export function formatMessageTimestamp(timestamp: number) {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return '-';
-  return new Date(timestamp).toLocaleString();
+  return new Date(timestamp).toLocaleString(getFormatLocale());
 }
 
 export function formatMessageBody(body: string) {

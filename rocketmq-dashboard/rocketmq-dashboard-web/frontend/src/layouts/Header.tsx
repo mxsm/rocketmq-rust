@@ -1,3 +1,5 @@
+import LanguageSelect from '../components/LanguageSelect';
+import { t, type Message } from '../i18n';
 import { ChevronDown, LockKeyhole, Menu, RefreshCw, Server, UserCircle } from 'lucide-react';
 import type { Ref } from 'react';
 import { useCallback, useEffect, useState } from 'react';
@@ -32,9 +34,11 @@ const pageLabels = [
 ] as const;
 
 export default function Header({ menuButtonRef, onMenuOpen }: HeaderProps) {
-  const [namesrv, setNamesrv] = useState<string>('unconfigured');
+  const [namesrv, setNamesrv] = useState<string | null>(null);
+  const [configUnavailable, setConfigUnavailable] = useState(false);
   const [tls, setTls] = useState(false);
-  const [sessionLabel, setSessionLabel] = useState('session open');
+  const [sessionLabel, setSessionLabel] = useState<Message>('session open');
+  const [username, setUsername] = useState<string | null>(null);
   const [loginRequired, setLoginRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -50,11 +54,13 @@ export default function Header({ menuButtonRef, onMenuOpen }: HeaderProps) {
         const nameserver = config.endpoints.find((endpoint) => (
           endpoint.endpointType === 'nameserver' && endpoint.isEnabled && endpoint.isActive
         ));
-        setNamesrv(nameserver?.address ?? 'unconfigured');
+        setNamesrv(nameserver?.address ?? null);
+        setConfigUnavailable(false);
         setTls(config.useTLS);
       })
       .catch(() => {
-        setNamesrv('unavailable');
+        setNamesrv(null);
+        setConfigUnavailable(true);
       })
       .finally(() => setRefreshing(false));
   }, []);
@@ -69,7 +75,8 @@ export default function Header({ menuButtonRef, onMenuOpen }: HeaderProps) {
           setLoginRequired(false);
           setAuthenticated(true);
         } else {
-          setSessionLabel(session.authenticated ? session.username ?? 'signed in' : 'signed out');
+          setUsername(session.username ?? null);
+          setSessionLabel(session.authenticated ? 'signed in' : 'signed out');
           setLoginRequired(true);
           setAuthenticated(session.authenticated);
         }
@@ -97,26 +104,27 @@ export default function Header({ menuButtonRef, onMenuOpen }: HeaderProps) {
   return (
     <header className="topbar" data-surface="chrome">
       <div className="topbar-leading">
-        <Button ref={menuButtonRef} variant="ghost" size="icon" className="topbar-menu" aria-label="Open navigation" onClick={onMenuOpen}>
+        <Button ref={menuButtonRef} variant="ghost" size="icon" className="topbar-menu" aria-label={t('Open navigation')} onClick={onMenuOpen}>
           <Menu size={18} aria-hidden="true" />
         </Button>
         <div className="topbar-title">
-          <span>{page?.[2] ?? 'RocketMQ'}</span>
-          <strong>{page?.[1] ?? 'Operations'}</strong>
+          <span>{page ? t(page[2]) : 'RocketMQ'}</span>
+          <strong>{page ? t(page[1]) : t('Operations') }</strong>
         </div>
       </div>
       <div className="topbar-status">
-        <Badge tone={namesrv === 'unconfigured' || namesrv === 'unavailable' ? 'warning' : 'success'}>
+        <Badge tone={namesrv === null ? 'warning' : 'success'}>
           <Server size={12} aria-hidden="true" />
-          <span className="topbar-status-label">NameServer</span> {namesrv}
+          <span className="topbar-status-label">NameServer</span> {namesrv ?? (configUnavailable ? t('unavailable') : t('unconfigured'))}
         </Badge>
         <Badge tone={tls ? 'success' : 'neutral'}>
           <LockKeyhole size={12} aria-hidden="true" />
-          {tls ? 'TLS on' : 'TLS off'}
+          {tls ? t('TLS on') : t('TLS off')}
         </Badge>
       </div>
       <div className="topbar-actions">
-        <Button type="button" variant="ghost" size="icon" loading={refreshing} aria-label="Refresh configuration" onClick={loadConfig}>
+        <LanguageSelect />
+        <Button type="button" variant="ghost" size="icon" loading={refreshing} aria-label={t('Refresh configuration')} onClick={loadConfig}>
           <RefreshCw size={16} aria-hidden="true" />
         </Button>
         {loginRequired && authenticated ? (
@@ -124,20 +132,20 @@ export default function Header({ menuButtonRef, onMenuOpen }: HeaderProps) {
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="topbar-user">
                 <UserCircle size={16} aria-hidden="true" />
-                {sessionLabel}
+                {username ?? t(sessionLabel)}
                 <ChevronDown size={14} aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Dashboard session</DropdownMenuLabel>
+              <DropdownMenuLabel>{t('Dashboard session')}</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={handleAuthAction}>Sign out</DropdownMenuItem>
+              <DropdownMenuItem onSelect={handleAuthAction}>{t('Sign out')}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         ) : loginRequired ? (
-          <Button type="button" variant="secondary" onClick={handleAuthAction}>Sign in</Button>
+          <Button type="button" variant="secondary" onClick={handleAuthAction}>{t('Sign in')}</Button>
         ) : (
-          <Badge tone="neutral"><UserCircle size={12} aria-hidden="true" />{sessionLabel}</Badge>
+          <Badge tone="neutral"><UserCircle size={12} aria-hidden="true" />{username ?? t(sessionLabel)}</Badge>
         )}
       </div>
     </header>

@@ -1,3 +1,4 @@
+import { t, useFeedback, type Message } from '../../i18n';
 import { Save } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { ApiClientError, userErrorMessage } from '../../api/client';
@@ -25,8 +26,8 @@ const emptyDraft: ConsumerMonitorDraft = {
 
 export default function MonitorDialog({ open, environmentId, rule, onOpenChange, onSubmit, onConflict }: MonitorDialogProps) {
   const [draft, setDraft] = useState<ConsumerMonitorDraft>(emptyDraft);
-  const [validationErrors, setValidationErrors] = useState<Partial<Record<keyof ConsumerMonitorDraft, string>>>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [validationErrors, setValidationErrors] = useState<Partial<Record<keyof ConsumerMonitorDraft, Message>>>({});
+  const [submitError, setSubmitError] = useFeedback<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [retryRevision, setRetryRevision] = useState<number | null>(null);
   const [retryRequiresAuthoritativeRule, setRetryRequiresAuthoritativeRule] = useState(false);
@@ -69,7 +70,7 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
 
     const generation = requestGeneration.current;
     if (retryRequiresAuthoritativeRule && retryRevision === null) {
-      setSubmitError('The current rule could not be loaded. Your draft is preserved; refresh before retrying.');
+      setSubmitError(() => t('The current rule could not be loaded. Your draft is preserved; refresh before retrying.'));
       return;
     }
     setValidationErrors({});
@@ -92,7 +93,7 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
           if (!onConflict) {
             setRetryRevision(null);
             setRetryRequiresAuthoritativeRule(true);
-            setSubmitError(submitErrorMessage(error));
+            setSubmitError(() => submitErrorMessage(error));
             return;
           }
           try {
@@ -101,21 +102,21 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
             if (authoritative) {
               setRetryRevision(authoritative.revision);
               setRetryRequiresAuthoritativeRule(false);
-              setSubmitError(`${error.message} The current revision is loaded and your draft is preserved. Reapply your draft, then retry save.`);
+              setSubmitError(() => t('{message} The current revision is loaded and your draft is preserved. Reapply your draft, then retry save.', { message: error.displayMessage }));
             } else {
               setRetryRevision(null);
               setRetryRequiresAuthoritativeRule(true);
-              setSubmitError(`${error.message} The rule no longer exists. Your draft is preserved; refresh before retrying as a new rule.`);
+              setSubmitError(() => t('{message} The rule no longer exists. Your draft is preserved; refresh before retrying as a new rule.', { message: error.displayMessage }));
             }
           } catch {
             if (generation === requestGeneration.current) {
               setRetryRevision(null);
               setRetryRequiresAuthoritativeRule(true);
-              setSubmitError(`${error.message} Your draft is preserved; refresh before retrying.`);
+              setSubmitError(() => t('{message} Your draft is preserved; refresh before retrying.', { message: error.displayMessage }));
             }
           }
         } else {
-          setSubmitError(submitErrorMessage(error));
+          setSubmitError(() => submitErrorMessage(error));
         }
       }
     } finally {
@@ -130,31 +131,29 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
   };
 
   const editing = Boolean(rule);
-  const title = editing ? 'Edit rule' : 'Create rule';
+  const title = editing ? t('Edit rule') : t('Create rule');
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="entity-mutation-dialog">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>
-            Persist a consumer-group threshold configuration. This workspace does not represent live alerts.
-          </DialogDescription>
+          <DialogDescription>{t('Persist a consumer-group threshold configuration. This workspace does not represent live alerts.')}</DialogDescription>
         </DialogHeader>
 
         <div className="form-grid monitor-form-grid">
           <div className="field field-wide">
-            <Label htmlFor={`${formId}-group`}>Group</Label>
+            <Label htmlFor={`${formId}-group`}>{t('Group')}</Label>
             <Input
               id={`${formId}-group`}
               value={draft.consumerGroup}
               disabled={editing}
               onChange={(event) => updateDraft('consumerGroup', event.target.value)}
             />
-            {validationErrors.consumerGroup ? <div className="inline-validation" role="status">{validationErrors.consumerGroup}</div> : null}
+            {validationErrors.consumerGroup ? <div className="inline-validation" role="status">{t(validationErrors.consumerGroup)}</div> : null}
           </div>
           <div className="field">
-            <Label htmlFor={`${formId}-min-count`}>Min Count</Label>
+            <Label htmlFor={`${formId}-min-count`}>{t('Min Count')}</Label>
             <Input
               id={`${formId}-min-count`}
               type="number"
@@ -163,10 +162,10 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
               value={draft.minCount}
               onChange={(event) => updateDraft('minCount', event.target.value)}
             />
-            {validationErrors.minCount ? <div className="inline-validation" role="status">{validationErrors.minCount}</div> : null}
+            {validationErrors.minCount ? <div className="inline-validation" role="status">{t(validationErrors.minCount)}</div> : null}
           </div>
           <div className="field">
-            <Label htmlFor={`${formId}-max-diff-total`}>Max Diff Total</Label>
+            <Label htmlFor={`${formId}-max-diff-total`}>{t('Max Diff Total')}</Label>
             <Input
               id={`${formId}-max-diff-total`}
               type="number"
@@ -175,7 +174,7 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
               value={draft.maxDiffTotal}
               onChange={(event) => updateDraft('maxDiffTotal', event.target.value)}
             />
-            {validationErrors.maxDiffTotal ? <div className="inline-validation" role="status">{validationErrors.maxDiffTotal}</div> : null}
+            {validationErrors.maxDiffTotal ? <div className="inline-validation" role="status">{t(validationErrors.maxDiffTotal)}</div> : null}
           </div>
         </div>
 
@@ -188,16 +187,14 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
               size="sm"
               onClick={() => void submit()}
               disabled={submitting || (retryRequiresAuthoritativeRule && retryRevision === null)}
-            >
-              Retry save
-            </Button>
+            >{t('Retry save')}</Button>
           </div>
         ) : null}
 
         <DialogFooter>
-          <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={submitting}>Cancel</Button>
+          <Button type="button" variant="secondary" onClick={() => onOpenChange(false)} disabled={submitting}>{t('Cancel')}</Button>
           <Button type="button" onClick={() => void submit()} disabled={submitting}>
-            <Save size={15} aria-hidden="true" /> {submitting ? 'Saving' : 'Save rule'}
+            <Save size={15} aria-hidden="true" /> {submitting ? t('Saving') : t('Save rule')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -207,7 +204,7 @@ export default function MonitorDialog({ open, environmentId, rule, onOpenChange,
 
 function submitErrorMessage(error: unknown) {
   if (error instanceof ApiClientError && error.code === 'STORAGE_CONFLICT') {
-    return `${error.message} Your draft is still preserved; refresh before retrying.`;
+    return t('{message} Your draft is still preserved; refresh before retrying.', { message: error.displayMessage });
   }
-  return userErrorMessage(error, 'Unable to save the monitor rule.');
+  return userErrorMessage(error, t('Unable to save the monitor rule.'));
 }

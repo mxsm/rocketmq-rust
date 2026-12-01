@@ -1,3 +1,4 @@
+import { t, useLocale } from '../../i18n';
 import { Edit3, Trash2 } from 'lucide-react';
 import { useMemo } from 'react';
 import AppDataTable, { type AppDataTableColumn } from '../../components/AppDataTable';
@@ -22,23 +23,29 @@ export interface AclUsersTableProps {
 }
 
 export default function AclUsersTable({ rows, total, page, pageSize, loading, error, onRetry, showPasswords, disabled, onPageChange, onEdit, onDelete }: AclUsersTableProps) {
+  const locale = useLocale();
   const columns = useMemo<AppDataTableColumn<AclUserView>[]>(() => [
-    { id: 'username', header: 'Username', cell: (row) => <div className="acl-primary-cell"><code>{row.username}</code><span>access key</span></div> },
-    { id: 'password', header: 'Password', cell: (row) => <code>{row.password ? (showPasswords ? row.password : maskPassword()) : 'Unavailable'}</code> },
-    { id: 'type', header: 'User Type', cell: (row) => <StatusBadge status={normalizeUserType(row.userType)} tone={normalizeUserType(row.userType) === 'Super' ? 'warning' : 'neutral'} /> },
-    { id: 'status', header: 'User Status', cell: (row) => <StatusBadge status={normalizeUserStatus(row.userStatus)} tone={normalizeUserStatus(row.userStatus) === 'enable' ? 'success' : 'danger'} /> },
+    { id: 'username', header: t('Username'), cell: (row) => <div className="acl-primary-cell"><code>{row.username}</code><span>{t('access key')}</span></div> },
+    { id: 'password', header: t('Password'), cell: (row) => <code>{row.password ? (showPasswords ? row.password : maskPassword()) : t('Unavailable')}</code> },
+    { id: 'type', header: t('User Type'), cell: (row) => <StatusBadge status={userTypeLabel(row.userType)} tone={normalizeUserType(row.userType) === 'Super' ? 'warning' : 'neutral'} /> },
+    { id: 'status', header: t('User Status'), cell: (row) => <StatusBadge status={t(normalizeUserStatus(row.userStatus))} tone={normalizeUserStatus(row.userStatus) === 'enable' ? 'success' : 'danger'} /> },
     { id: 'broker', header: 'Broker', cell: (row) => <div className="acl-primary-cell"><span>{row.brokerName || '-'}</span><code>{row.brokerAddr || '-'}</code></div> },
     {
-      id: 'actions', header: 'Operation', cell: (row) => <div className="acl-operation-row">
-        <Button type="button" variant="secondary" className="acl-action-button" aria-label={`Modify ACL user ${row.username}`} disabled={disabled} onClick={() => onEdit(row)}><Edit3 size={14} aria-hidden="true" /> Modify</Button>
-        <ConfirmDialog title="Delete ACL user" description={`Delete ACL user ${row.username} from the selected broker target?`} confirmLabel="Delete" onConfirm={() => onDelete(row.username)}>
-          <Button type="button" variant="destructive" className="acl-action-button" aria-label={`Delete ACL user ${row.username}`} disabled={disabled}><Trash2 size={14} aria-hidden="true" /> Delete</Button>
+      id: 'actions', header: t('Operation'), cell: (row) => <div className="acl-operation-row">
+        <Button type="button" variant="secondary" className="acl-action-button" aria-label={t('Modify ACL user {username}', { username: row.username })} disabled={disabled} onClick={() => onEdit(row)}><Edit3 size={14} aria-hidden="true" /> {t('Modify')}</Button>
+        <ConfirmDialog title={t('Delete ACL user')} description={t('Delete ACL user {username} from the selected broker target?', { username: row.username })} confirmLabel={t('Delete')} onConfirm={() => onDelete(row.username)}>
+          <Button type="button" variant="destructive" className="acl-action-button" aria-label={t('Delete ACL user {username}', { username: row.username })} disabled={disabled}><Trash2 size={14} aria-hidden="true" /> {t('Delete')}</Button>
         </ConfirmDialog>
       </div>
     }
-  ], [disabled, onDelete, onEdit, showPasswords]);
+  ], [locale, disabled, onDelete, onEdit, showPasswords]);
 
-  return <AppDataTable ariaLabel="ACL users" rows={rows} columns={columns} getRowId={(row) => `${row.brokerAddr}:${row.username}`} page={page} pageSize={pageSize} total={total} onPageChange={onPageChange} loading={loading} error={error} onRetry={onRetry} retryLabel="Retry" emptyTitle="No ACL users" />;
+  return <AppDataTable ariaLabel={t('ACL users')} rows={rows} columns={columns} getRowId={(row) => `${row.brokerAddr}:${row.username}`} page={page} pageSize={pageSize} total={total} onPageChange={onPageChange} loading={loading} error={error} onRetry={onRetry} retryLabel={t('Retry')} emptyTitle={t('No ACL users')} />;
+}
+
+function userTypeLabel(value?: string) {
+  const normalized = normalizeUserType(value);
+  return normalized === 'Normal' || normalized === 'Super' ? t(normalized) : normalized;
 }
 
 function maskPassword() { return '************'; }

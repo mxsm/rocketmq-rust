@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { ProducerInfo } from '../../types/producer';
 
 export function getProducerMetrics(producers: ProducerInfo[]) {
@@ -21,8 +22,8 @@ export function getProducerMetrics(producers: ProducerInfo[]) {
 /** The first broker a group is registered with and how many more; `Unknown` when the backend does not say. */
 export function summarizeProducerBrokers(producer: ProducerInfo): string {
   const brokers = producer.brokerNames;
-  if (brokers === undefined) return 'Unknown';
-  if (brokers.length === 0) return 'None';
+  if (brokers === undefined) return t('Unknown');
+  if (brokers.length === 0) return t('None');
   return brokers.length === 1 ? brokers[0] : `${brokers[0]} +${brokers.length - 1}`;
 }
 

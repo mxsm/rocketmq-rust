@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { CheckCircle2, ShieldCheck } from 'lucide-react';
 import SelectMenu from '../../components/SelectMenu';
 import { Button } from '../../components/ui/Button';
@@ -28,15 +29,15 @@ export default function AclScopePicker({
   const canConfirm = createAclScopeQuery(draftScope, brokers) !== null;
 
   return (
-    <section className="acl-selector-panel" data-surface="panel" aria-label="ACL scope">
+    <section className="acl-selector-panel" data-surface="panel" aria-label={t('ACL scope')}>
       <div className="acl-selector-grid">
         <label className="acl-field">
-          <span><strong>*</strong> Cluster</span>
+          <span><strong>*</strong> {t('Cluster')}</span>
           <SelectMenu
             value={draftScope.clusterName}
             options={options.clusters}
             onChange={(clusterName) => onDraftScopeChange({ clusterName, brokerName: '' })}
-            ariaLabel="Select ACL cluster"
+            ariaLabel={t('Select ACL cluster')}
             className="acl-select-menu"
           />
         </label>
@@ -46,7 +47,7 @@ export default function AclScopePicker({
             value={draftScope.brokerName}
             options={options.brokers}
             onChange={(brokerName) => onDraftScopeChange({ ...draftScope, brokerName })}
-            ariaLabel="Select ACL broker"
+            ariaLabel={t('Select ACL broker')}
             className="acl-select-menu"
           />
         </label>
@@ -56,16 +57,15 @@ export default function AclScopePicker({
           disabled={disabled || !canConfirm}
           onClick={() => onConfirm(draftScope)}
         >
-          <CheckCircle2 size={15} aria-hidden="true" /> Confirm
-        </Button>
+          <CheckCircle2 size={15} aria-hidden="true" /> {t('Confirm')}</Button>
       </div>
       <div className="acl-scope-card" data-confirmed={confirmedScope ? 'true' : 'false'}>
         <ShieldCheck size={18} aria-hidden="true" />
         <div>
-          <span>Active broker scope</span>
-          <strong>{confirmedScope?.brokerName ?? 'No confirmed scope'}</strong>
+          <span>{t('Active broker scope')}</span>
+          <strong>{confirmedScope?.brokerName ?? t('No confirmed scope')}</strong>
           <small>
-            {confirmedScope ? `${confirmedScope.clusterName} / ${confirmedBroker?.address ?? '-'}` : 'Confirm a cluster and broker before loading ACL data.'}
+            {confirmedScope ? `${confirmedScope.clusterName} / ${confirmedBroker?.address ?? '-'}` : t('Confirm a cluster and broker before loading ACL data.')}
           </small>
         </div>
       </div>

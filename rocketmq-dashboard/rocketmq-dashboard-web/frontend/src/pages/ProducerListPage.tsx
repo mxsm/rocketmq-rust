@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import { Cable, DatabaseZap, RadioTower, Server, Users } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { producerApi } from '../api/producer_api';
@@ -27,14 +28,14 @@ export default function ProducerListPage() {
   const [topics, setTopics] = useState<TopicInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const [selectedProducer, setSelectedProducer] = useState<ProducerInfo | null>(null);
   const [selectedTopic, setSelectedTopic] = useState('');
   const [connection, setConnection] = useState<ProducerConnectionView | null>(null);
   const [connectionLoading, setConnectionLoading] = useState(false);
-  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [connectionError, setConnectionError] = useFeedback<string | null>(null);
   const [selectedClient, setSelectedClient] = useState<ProducerConnectionInfo | null>(null);
   const clientTriggerRef = useRef<HTMLElement | null>(null);
   const connectionRequestRef = useRef(0);
@@ -54,7 +55,7 @@ export default function ProducerListPage() {
       setTopics(topicResult.status === 'fulfilled' ? topicResult.value.items : []);
     } catch (requestError) {
       if (mountedRef.current && requestId === loadRequestRef.current) {
-        setError(userErrorMessage(requestError, 'Unable to load producers.'));
+        setError(() => userErrorMessage(requestError, t('Unable to load producers.')));
       }
     } finally {
       if (mountedRef.current && requestId === loadRequestRef.current) {
@@ -81,7 +82,7 @@ export default function ProducerListPage() {
   );
   const topicOptions = useMemo(
     () => [
-      { value: '', label: 'Select a topic' },
+      { value: '', label: t('Select a topic') },
       ...availableTopics.map((topic) => ({ value: topic, label: topic }))
     ],
     [availableTopics]
@@ -123,7 +124,7 @@ export default function ProducerListPage() {
       if (connectionRequestRef.current === requestId) setConnection(nextConnection);
     } catch (requestError) {
       if (connectionRequestRef.current === requestId) {
-        setConnectionError(userErrorMessage(requestError, 'Unable to load producer connections.'));
+        setConnectionError(() => userErrorMessage(requestError, t('Unable to load producer connections.')));
       }
     } finally {
       if (connectionRequestRef.current === requestId) setConnectionLoading(false);
@@ -138,19 +139,19 @@ export default function ProducerListPage() {
   const producerColumns: AppDataTableColumn<ProducerInfo>[] = [
     {
       id: 'group',
-      header: 'Producer group',
+      header: t('Producer group'),
       width: '180px',
       cell: (producer) => <strong className="mono">{producer.producerGroup}</strong>
     },
     {
       id: 'brokers',
-      header: 'Brokers',
+      header: t('Brokers'),
       width: '140px',
       cell: (producer) => <span title={producer.brokerNames?.join(', ')}>{summarizeProducerBrokers(producer)}</span>
     },
     {
       id: 'connections',
-      header: 'Connections',
+      header: t('Connections'),
       width: '150px',
       cell: (producer) => (
         <StatusBadge
@@ -161,18 +162,18 @@ export default function ProducerListPage() {
     },
     {
       id: 'status',
-      header: 'Status',
+      header: t('Status'),
       width: '110px',
       cell: (producer) => (
         <StatusBadge
-          status={producer.connectionCount > 0 ? 'CONNECTED' : 'NO CLIENTS'}
+          status={producer.connectionCount > 0 ? t('CONNECTED') : t('NO CLIENTS')}
           tone={producer.connectionCount > 0 ? 'success' : 'neutral'}
         />
       )
     },
     {
       id: 'actions',
-      header: 'Actions',
+      header: t('Actions'),
       width: '56px',
       align: 'right',
       cell: (producer) => (
@@ -180,7 +181,7 @@ export default function ProducerListPage() {
           type="button"
           variant="ghost"
           size="icon"
-          aria-label={`Select producer group ${producer.producerGroup}`}
+          aria-label={t('Select producer group {producerGroup}', { producerGroup: producer.producerGroup })}
           onClick={() => selectProducer(producer)}
         >
           <Cable size={16} aria-hidden="true" />
@@ -190,13 +191,13 @@ export default function ProducerListPage() {
   ];
 
   const connectionColumns: AppDataTableColumn<ProducerConnectionInfo>[] = [
-    { id: 'clientId', header: 'Client ID', width: '170px', cell: (client) => <strong className="mono">{client.clientId}</strong> },
-    { id: 'address', header: 'Client address', width: '140px', cell: (client) => <span className="mono">{client.clientAddr}</span> },
-    { id: 'language', header: 'Language', width: '80px', cell: (client) => <StatusBadge status={client.language || 'UNKNOWN'} tone="info" /> },
-    { id: 'version', header: 'Version', width: '70px', cell: (client) => client.version || 'UNKNOWN' }
+    { id: 'clientId', header: t('Client ID'), width: '170px', cell: (client) => <strong className="mono">{client.clientId}</strong> },
+    { id: 'address', header: t('Client address'), width: '140px', cell: (client) => <span className="mono">{client.clientAddr}</span> },
+    { id: 'language', header: t('Language'), width: '80px', cell: (client) => <StatusBadge status={client.language || 'UNKNOWN'} tone="info" /> },
+    { id: 'version', header: t('Version'), width: '70px', cell: (client) => client.version || 'UNKNOWN' }
   ];
 
-  if (loading) return <LoadingState label="Loading producers" />;
+  if (loading) return <LoadingState label={t('Loading producers')} />;
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
 
   const connections = connection?.connections ?? [];
@@ -204,30 +205,30 @@ export default function ProducerListPage() {
   return (
     <div className="entity-workspace producer-workspace">
       <PageHeader
-        title="Producers"
-        description="Inspect discovered producer groups and load live client identity for an exact topic and group pair."
+        title={t('Producers')}
+        description={t('Inspect discovered producer groups and load live client identity for an exact topic and group pair.')}
         actions={<RefreshButton refreshing={refreshing} onRefresh={() => void load()} />}
       />
 
       <div className="metric-grid entity-metrics">
-        <MetricCard label="Producer groups" value={metrics.producerGroups} detail="Unique discovered groups" icon={<Users size={18} />} />
-        <MetricCard label="Available topics" value={availableTopics.length} detail="Selectable query targets" icon={<DatabaseZap size={18} />} accent="blue" />
-        <MetricCard label="Discovered connections" value={metrics.discoveredConnections} detail="Backend discovery count" icon={<RadioTower size={18} />} accent="cyan" />
-        <MetricCard label="Connected groups" value={metrics.connectedGroups} detail="Groups reporting clients" icon={<Server size={18} />} accent="pink" />
+        <MetricCard label={t('Producer groups')} value={metrics.producerGroups} detail={t('Unique discovered groups')} icon={<Users size={18} />} />
+        <MetricCard label={t('Available topics')} value={availableTopics.length} detail={t('Selectable query targets')} icon={<DatabaseZap size={18} />} accent="blue" />
+        <MetricCard label={t('Discovered connections')} value={metrics.discoveredConnections} detail={t('Backend discovery count')} icon={<RadioTower size={18} />} accent="cyan" />
+        <MetricCard label={t('Connected groups')} value={metrics.connectedGroups} detail={t('Groups reporting clients')} icon={<Server size={18} />} accent="pink" />
       </div>
 
       <div className="producer-workspace-grid">
         <section className="entity-table-card producer-inventory-card" data-surface="panel">
           <div className="entity-card-heading">
             <div>
-              <h2>Producer inventory</h2>
-              <p>Select a group, then choose the exact topic to query.</p>
+              <h2>{t('Producer inventory')}</h2>
+              <p>{t('Select a group, then choose the exact topic to query.')}</p>
             </div>
-            <StatusBadge status={`${filteredProducers.length} groups`} tone="neutral" />
+            <StatusBadge status={t('{count} groups', { count: filteredProducers.length })} tone="neutral" />
           </div>
           <QueryToolbar
             searchValue={query}
-            searchPlaceholder="Filter producers"
+            searchPlaceholder={t('Filter producers')}
             onSearchChange={(value) => {
               setQuery(value);
               setPage(1);
@@ -238,7 +239,7 @@ export default function ProducerListPage() {
             }}
           />
           <AppDataTable
-            ariaLabel="Producer inventory"
+            ariaLabel={t('Producer inventory')}
             rows={visibleProducers}
             columns={producerColumns}
             getRowId={(producer) => producer.producerGroup}
@@ -247,48 +248,46 @@ export default function ProducerListPage() {
             total={filteredProducers.length}
             onPageChange={setPage}
             onRowActivate={selectProducer}
-            emptyTitle="No producers match"
-            emptyDetail="Adjust the producer group filter."
+            emptyTitle={t('No producers match')}
+            emptyDetail={t('Adjust the producer group filter.')}
           />
         </section>
 
         <section className="entity-table-card producer-connections-card" data-surface="panel" aria-labelledby="producer-connections-heading">
           <div className="entity-card-heading">
             <div>
-              <h2 id="producer-connections-heading">Producer connections</h2>
+              <h2 id="producer-connections-heading">{t('Producer connections')}</h2>
               <p>
                 {selectedProducer
                   ? `${selectedProducer.producerGroup}${selectedTopic ? ` · ${selectedTopic}` : ''}`
-                  : 'Choose a producer group, then select a topic.'}
+                  : t('Choose a producer group, then select a topic.')}
               </p>
             </div>
           </div>
 
           {!selectedProducer ? (
-            <EmptyState title="Select a producer group" detail="Connection data is loaded only after you choose a group and an exact topic." />
+            <EmptyState title={t('Select a producer group')} detail={t('Connection data is loaded only after you choose a group and an exact topic.')} />
           ) : availableTopics.length === 0 ? (
             <div className="producer-empty-topics">
               <EmptyState
-                title="No topic targets available"
-                detail="Reload the topic inventory before querying producer connections."
+                title={t('No topic targets available')}
+                detail={t('Reload the topic inventory before querying producer connections.')}
               />
-              <Button type="button" variant="outline" size="sm" loading={refreshing} onClick={() => void load()}>
-                Refresh topics
-              </Button>
+              <Button type="button" variant="outline" size="sm" loading={refreshing} onClick={() => void load()}>{t('Refresh topics')}</Button>
             </div>
           ) : (
             <>
               <div className="producer-query-controls">
                 <div className="producer-topic-field">
-                  <span>Topic</span>
+                  <span>{t('Topic')}</span>
                   <SelectMenu
                     value={selectedTopic}
                     options={topicOptions}
                     onChange={changeTopic}
-                    ariaLabel="Producer topic"
+                    ariaLabel={t('Producer topic')}
                     className="producer-connection-topic-select"
                     searchable
-                    searchPlaceholder="Search topics"
+                    searchPlaceholder={t('Search topics')}
                   />
                 </div>
                 <Button
@@ -297,16 +296,14 @@ export default function ProducerListPage() {
                   size="sm"
                   loading={connectionLoading}
                   disabled={!selectedTopic}
-                  aria-label="Query producer connections"
+                  aria-label={t('Query producer connections')}
                   onClick={() => void queryConnections()}
                 >
-                  {!connectionLoading ? <Cable size={15} aria-hidden="true" /> : null}
-                  Query connections
-                </Button>
+                  {!connectionLoading ? <Cable size={15} aria-hidden="true" /> : null}{t('Query connections')}</Button>
               </div>
               {connectionLoading || connectionError || connection ? (
                 <AppDataTable
-                  ariaLabel="Producer connections"
+                  ariaLabel={t('Producer connections')}
                   rows={connections}
                   columns={connectionColumns}
                   getRowId={(client) => `${client.clientId}-${client.clientAddr}`}
@@ -318,12 +315,12 @@ export default function ProducerListPage() {
                   loading={connectionLoading}
                   error={connectionError}
                   onRetry={() => void queryConnections()}
-                  retryLabel="Retry connection query"
-                  emptyTitle="No producer connections"
-                  emptyDetail="The selected topic and producer group returned no active client connections."
+                  retryLabel={t('Retry connection query')}
+                  emptyTitle={t('No producer connections')}
+                  emptyDetail={t('The selected topic and producer group returned no active client connections.')}
                 />
               ) : (
-                <EmptyState title="Choose a topic to query" detail="Select the exact topic associated with this producer group, then run the connection query." />
+                <EmptyState title={t('Choose a topic to query')} detail={t('Select the exact topic associated with this producer group, then run the connection query.')} />
               )}
             </>
           )}
@@ -332,7 +329,7 @@ export default function ProducerListPage() {
 
       <EntitySheet
         open={selectedClient !== null}
-        title={selectedClient?.clientId ?? 'Producer client details'}
+        title={selectedClient?.clientId ?? t('Producer client details')}
         description={connection ? `${connection.producerGroup} · ${connection.topic}` : undefined}
         restoreFocusRef={clientTriggerRef}
         onOpenChange={(open) => { if (!open) setSelectedClient(null); }}

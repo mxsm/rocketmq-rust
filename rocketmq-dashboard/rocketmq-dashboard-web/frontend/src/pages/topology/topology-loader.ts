@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { brokerApi } from '../../api/broker_api';
 import { ApiClientError, safeServerErrorMessage, userErrorMessage } from '../../api/client';
 import { configApi } from '../../api/config_api';
@@ -33,7 +34,7 @@ const defaultDeps: TopologyLoaderDeps = {
   now: () => Date.now()
 };
 
-const failureMessage = (error: unknown) => userErrorMessage(error, 'The query failed.');
+const failureMessage = (error: unknown) => userErrorMessage(error, t('The query failed.'));
 
 function isMissingRoute(error: unknown) {
   return error instanceof ApiClientError && (error.code === 'API_ROUTE_NOT_FOUND' || error.status === 404);
@@ -41,10 +42,9 @@ function isMissingRoute(error: unknown) {
 
 /** A snapshot in which every layer failed, carrying the reason for the source list. */
 export function failedTopologySnapshot(error: unknown, durationMs: number, generatedAt: number): TopologySnapshot {
-  const message = failureMessage(error);
   return {
     generatedAt,
-    sources: TOPOLOGY_SOURCES.map((source) => ({ source, status: 'failed', durationMs, message })),
+    sources: TOPOLOGY_SOURCES.map((source) => ({ source, status: 'failed', durationMs, get message() { return failureMessage(error); } })),
     nameServers: [],
     clusters: [],
     controllers: [],
@@ -63,7 +63,7 @@ function normalize(snapshot: TopologySnapshot, now: number): TopologySnapshot {
     generatedAt: snapshot.generatedAt ?? now,
     sources: (snapshot.sources ?? []).map((source) => ({
       ...source,
-      message: source.message ?? (source.status === 'failed' ? safeServerErrorMessage(source.code ?? '', 0) : null)
+      get message() { return source.message ?? (source.status === 'failed' ? t(safeServerErrorMessage(source.code ?? '', 0)) : null); }
     })),
     nameServers: snapshot.nameServers ?? [],
     clusters: sortClusters(snapshot.clusters ?? []),
@@ -85,7 +85,7 @@ async function timed<Source extends TopologyLayerId>(
     return { status: { source, status: 'ok', durationMs: Math.round(elapsed() - started) }, data };
   } catch (error) {
     return {
-      status: { source, status: 'failed', durationMs: Math.round(elapsed() - started), message: failureMessage(error) },
+      status: { source, status: 'failed', durationMs: Math.round(elapsed() - started), get message() { return failureMessage(error); } },
       data: null
     };
   }

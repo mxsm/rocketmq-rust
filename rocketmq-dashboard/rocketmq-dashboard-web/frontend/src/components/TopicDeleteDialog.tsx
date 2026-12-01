@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { topicApi } from '../api/topic_api';
@@ -44,7 +45,7 @@ export default function TopicDeleteDialog({
   const topicName = topic?.topic ?? '';
   const [selectedBroker, setSelectedBroker] = useState(() => initialBroker(topic, brokerName));
   const [confirmationText, setConfirmationText] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [result, setResult] = useState<TopicOperationResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const pendingRef = useRef<number | null>(null);
@@ -136,7 +137,7 @@ export default function TopicDeleteDialog({
       }
     } catch (requestError) {
       if (!isCurrentPresentation(snapshot)) return;
-      setError(userErrorMessage(requestError, 'Unable to delete the topic.'));
+      setError(() => userErrorMessage(requestError, t('Unable to delete the topic.')));
     } finally {
       if (pendingRef.current === requestId) {
         pendingRef.current = null;
@@ -145,16 +146,16 @@ export default function TopicDeleteDialog({
     }
   };
 
-  const title = mode === 'broker' ? 'Delete topic from broker' : 'Delete topic';
-  const actionLabel = mode === 'broker' ? 'Delete from broker' : 'Delete topic';
+  const title = mode === 'broker' ? t('Delete topic from broker') : t('Delete topic');
+  const actionLabel = mode === 'broker' ? t('Delete from broker') : t('Delete topic');
   const unavailableReason = !topic
-    ? 'Topic metadata is unavailable.'
+    ? t('Topic metadata is unavailable.')
     : topic.systemTopic
-      ? 'System topics cannot be deleted.'
+      ? t('System topics cannot be deleted.')
       : mode === 'broker' && topic.brokers.length === 0
-        ? 'No broker targets are available for this topic.'
+        ? t('No broker targets are available for this topic.')
         : mode === 'topic' && authoritativeClusters.length === 0
-          ? 'No authoritative cluster targets are available for this topic.'
+          ? t('No authoritative cluster targets are available for this topic.')
         : null;
 
   return (
@@ -163,8 +164,8 @@ export default function TopicDeleteDialog({
         <AlertDialogTitle>{title}</AlertDialogTitle>
         <AlertDialogDescription>
           {mode === 'broker'
-            ? `Remove ${topicName || 'this topic'} from one broker in its current route.`
-            : `Remove ${topicName || 'this topic'} across its resolved cluster and broker scope.`}
+            ? t('Remove {value} from one broker in its current route.', { value: topicName || t('this topic') })
+            : t('Remove {value} across its resolved cluster and broker scope.', { value: topicName || t('this topic') })}
         </AlertDialogDescription>
 
         <form noValidate onSubmit={(event) => void submit(event)}>
@@ -177,7 +178,7 @@ export default function TopicDeleteDialog({
                 onValueChange={setSelectedBroker}
               >
                 <SelectTrigger id={brokerId} aria-label="Broker">
-                  <SelectValue placeholder="Select a broker" />
+                  <SelectValue placeholder={t('Select a broker')} />
                 </SelectTrigger>
                 <SelectContent>
                   {(topic?.brokers ?? []).map((name) => (
@@ -188,13 +189,13 @@ export default function TopicDeleteDialog({
             </div>
           ) : topic ? (
             <dl className="detail-list">
-              <div><dt>Clusters</dt><dd>{authoritativeClusters.join(', ') || 'None reported'}</dd></div>
-              <div><dt>Brokers</dt><dd>{topic.brokers.join(', ') || 'None reported'}</dd></div>
+              <div><dt>{t('Clusters')}</dt><dd>{authoritativeClusters.join(', ') || t('None reported')}</dd></div>
+              <div><dt>{t('Brokers')}</dt><dd>{topic.brokers.join(', ') || t('None reported')}</dd></div>
             </dl>
           ) : null}
 
           <div className="field">
-            <Label htmlFor={inputId}>Confirm topic name</Label>
+            <Label htmlFor={inputId}>{t('Confirm topic name')}</Label>
             <Input
               id={inputId}
               value={confirmationText}
@@ -202,9 +203,7 @@ export default function TopicDeleteDialog({
               autoComplete="off"
               onChange={(event) => setConfirmationText(event.target.value)}
             />
-            <span className="ui-dialog-description">
-              Type {topicName || 'the exact topic name'} exactly to confirm this destructive operation.
-            </span>
+            <span className="ui-dialog-description">{t('Type {name} exactly to confirm this destructive operation.', { name: topicName || t('the exact topic name') })}</span>
           </div>
 
           {unavailableReason ? <div className="notice notice-danger" role="alert">{unavailableReason}</div> : null}
@@ -212,14 +211,14 @@ export default function TopicDeleteDialog({
           {result ? <OperationResult result={result} /> : null}
 
           <div className="ui-alert-dialog-actions">
-            <AlertDialogCancel type="button" disabled={false}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel type="button" disabled={false}>{t('Cancel')}</AlertDialogCancel>
             <Button
               type="submit"
               variant="destructive"
               disabled={!canDelete || submitting}
               aria-busy={submitting}
             >
-              <Trash2 size={15} aria-hidden="true" /> {submitting ? 'Deleting' : actionLabel}
+              <Trash2 size={15} aria-hidden="true" /> {submitting ? t('Deleting') : actionLabel}
             </Button>
           </div>
         </form>
@@ -237,16 +236,16 @@ function OperationResult({ result }: { result: TopicOperationResult }) {
     <div className={`notice ${result.success ? 'notice-success' : 'notice-danger'}`} role={result.success ? 'status' : 'alert'}>
       <strong>{result.message}</strong>
       <dl className="detail-list">
-        <div><dt>Target count</dt><dd>{result.targetCount}</dd></div>
+        <div><dt>{t('Target count')}</dt><dd>{result.targetCount}</dd></div>
       </dl>
       <ul className="topic-operation-targets">
         {result.targets.map((target) => (
           <li key={target.target}>
             <strong>{target.target}</strong>
-            <span>{target.success ? 'Succeeded' : 'Failed'}</span>
+            <span>{target.success ? t('Succeeded') : t('Failed')}</span>
             <span>{target.success
-              ? target.message ?? 'Topic target operation completed'
-              : `${target.error?.code ?? 'TOPIC_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? 'Topic target operation failed'}`}</span>
+              ? target.message ?? t('Topic target operation completed')
+              : `${target.error?.code ?? 'TOPIC_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? t('Topic target operation failed')}`}</span>
           </li>
         ))}
       </ul>

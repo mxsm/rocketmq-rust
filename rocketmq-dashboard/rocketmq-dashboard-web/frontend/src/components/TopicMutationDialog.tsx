@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import { Save } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { userErrorMessage } from '../api/client';
@@ -70,7 +71,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
   const onRetryConfig = props.onRetryConfig;
   const configTopic = config?.topicName ?? '';
   const [form, setForm] = useState<TopicFormState>(() => toFormState(mode, config));
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [result, setResult] = useState<TopicOperationResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmation, setConfirmation] = useState<TopicConfirmation | null>(null);
@@ -123,23 +124,23 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
   const reviewChanges = (event?: FormEvent) => {
     event?.preventDefault();
     if (mode === 'edit' && !config) {
-      setError('Topic configuration is unavailable.');
+      setError(() => t('Topic configuration is unavailable.'));
       return;
     }
     if (!form.topic.trim()) {
-      setError('Topic name cannot be empty.');
+      setError(() => t('Topic name cannot be empty.'));
       return;
     }
     if (submittedClusters.length === 0 && submittedBrokers.length === 0) {
-      setError('Choose at least one cluster or broker target.');
+      setError(() => t('Choose at least one cluster or broker target.'));
       return;
     }
     if (!isQueueCount(form.readQueueCount) || !isQueueCount(form.writeQueueCount)) {
-      setError('Queue counts must be whole numbers from 1 through 128.');
+      setError(() => t('Queue counts must be whole numbers from 1 through 128.'));
       return;
     }
     if (!form.read && !form.write) {
-      setError('Enable Read or Write permission.');
+      setError(() => t('Enable Read or Write permission.'));
       return;
     }
     setError(null);
@@ -172,7 +173,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
 
     if (pendingRef.current !== null) {
       setConfirmation(null);
-      setError('A topic save is already in progress.');
+      setError(() => t('A topic save is already in progress.'));
       focusSave();
       return;
     }
@@ -201,7 +202,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
       if (!isCurrentPresentation(requestId, submittedMode, submittedTopic)) return;
 
       setConfirmation(null);
-      setError(userErrorMessage(requestError, 'Unable to save the topic.'));
+      setError(() => userErrorMessage(requestError, t('Unable to save the topic.')));
       focusSave();
     } finally {
       if (pendingRef.current === requestId) pendingRef.current = null;
@@ -217,7 +218,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
   );
 
   const formUnavailable = mode === 'edit' && (loadingConfig || Boolean(configError) || !config);
-  const title = mode === 'edit' ? 'Edit topic' : 'Create topic';
+  const title = mode === 'edit' ? t('Edit topic') : t('Create topic');
 
   return (
     <>
@@ -227,22 +228,22 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription>
               {mode === 'edit'
-                ? 'Review broker-backed configuration and choose the targets that should receive these values.'
-                : 'Configure queue capacity, placement, permissions, and the message contract.'}
+                ? t('Review broker-backed configuration and choose the targets that should receive these values.')
+                : t('Configure queue capacity, placement, permissions, and the message contract.')}
             </DialogDescription>
           </DialogHeader>
 
           {mode === 'edit' && loadingConfig ? (
-            <LoadingState label="Loading topic configuration" />
+            <LoadingState label={t('Loading topic configuration')} />
           ) : mode === 'edit' && configError ? (
-            <ErrorState message={configError} onRetry={onRetryConfig} retryLabel="Retry configuration" />
+            <ErrorState message={configError} onRetry={onRetryConfig} retryLabel={t('Retry configuration')} />
           ) : mode === 'edit' && !config ? (
-            <ErrorState message="Topic configuration is unavailable." onRetry={onRetryConfig} retryLabel="Retry configuration" />
+            <ErrorState message={t('Topic configuration is unavailable.')} onRetry={onRetryConfig} retryLabel={t('Retry configuration')} />
           ) : (
             <form noValidate onSubmit={reviewChanges}>
               <div className="form-grid topic-form-grid">
                 <div className="field field-wide">
-                  <Label htmlFor={`${formId}-topic`}>Topic name</Label>
+                  <Label htmlFor={`${formId}-topic`}>{t('Topic name')}</Label>
                   <Input
                     id={`${formId}-topic`}
                     value={form.topic}
@@ -256,7 +257,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                   names={clusterNames}
                   selected={selectedClusters}
                   disabled={submitting}
-                  emptyLabel="No clusters discovered"
+                  emptyLabel={t('No clusters discovered')}
                   idPrefix={`${formId}-cluster`}
                   onToggle={(name, checked) => setForm((value) => ({
                     ...value,
@@ -268,7 +269,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                   names={brokerNames}
                   selected={selectedBrokers}
                   disabled={submitting}
-                  emptyLabel="No brokers discovered"
+                  emptyLabel={t('No brokers discovered')}
                   idPrefix={`${formId}-broker`}
                   onToggle={(name, checked) => setForm((value) => ({
                     ...value,
@@ -277,7 +278,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                 />
 
                 <div className="field">
-                  <Label htmlFor={`${formId}-write-queues`}>Write queue count</Label>
+                  <Label htmlFor={`${formId}-write-queues`}>{t('Write queue count')}</Label>
                   <Input
                     id={`${formId}-write-queues`}
                     type="number"
@@ -290,7 +291,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                   />
                 </div>
                 <div className="field">
-                  <Label htmlFor={`${formId}-read-queues`}>Read queue count</Label>
+                  <Label htmlFor={`${formId}-read-queues`}>{t('Read queue count')}</Label>
                   <Input
                     id={`${formId}-read-queues`}
                     type="number"
@@ -304,25 +305,25 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                 </div>
 
                 <fieldset className="field field-wide">
-                  <legend className="ui-label">Permissions</legend>
+                  <legend className="ui-label">{t('Permissions')}</legend>
                   <div className="action-row">
                     <PermissionCheck
                       id={`${formId}-read`}
-                      label="Read"
+                      label={t('Read')}
                       checked={form.read}
                       disabled={submitting}
                       onChange={(checked) => setForm((value) => ({ ...value, read: checked }))}
                     />
                     <PermissionCheck
                       id={`${formId}-write`}
-                      label="Write"
+                      label={t('Write')}
                       checked={form.write}
                       disabled={submitting}
                       onChange={(checked) => setForm((value) => ({ ...value, write: checked }))}
                     />
                     <PermissionCheck
                       id={`${formId}-inherit`}
-                      label="Inherit"
+                      label={t('Inherit')}
                       checked={form.inherit}
                       disabled={submitting}
                       onChange={(checked) => setForm((value) => ({ ...value, inherit: checked }))}
@@ -331,7 +332,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                 </fieldset>
 
                 <div className="field">
-                  <Label htmlFor={`${formId}-message-type`}>Message type</Label>
+                  <Label htmlFor={`${formId}-message-type`}>{t('Message type')}</Label>
                   <select
                     id={`${formId}-message-type`}
                     className="ui-select-native"
@@ -347,7 +348,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                 </div>
                 <PermissionCheck
                   id={`${formId}-ordered`}
-                  label="Ordered topic"
+                  label={t('Ordered topic')}
                   checked={form.ordered}
                   disabled={submitting}
                   onChange={(checked) => setForm((value) => ({ ...value, ordered: checked }))}
@@ -355,25 +356,23 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
               </div>
 
               {config?.inconsistentFields.length ? (
-                <div className="notice notice-warning">
-                  Broker configurations disagree: {config.inconsistentFields.join(', ')}
+                <div className="notice notice-warning">{t('Broker configurations disagree:')} {config.inconsistentFields.join(', ')}
                 </div>
               ) : null}
               {error ? <div className="inline-validation" role="alert">{error}</div> : null}
               {result ? <OperationResult result={result} /> : null}
 
               <DialogFooter>
-                <Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>
+                <Button type="button" variant="secondary" onClick={closeDialog}>{t('Cancel')}</Button>
                 <Button ref={saveButtonRef} type="submit" loading={submitting}>
-                  <Save size={15} aria-hidden="true" /> Save topic
-                </Button>
+                  <Save size={15} aria-hidden="true" /> {t('Save topic')}</Button>
               </DialogFooter>
             </form>
           )}
 
           {formUnavailable ? (
             <DialogFooter>
-              <Button type="button" variant="secondary" onClick={closeDialog}>Cancel</Button>
+              <Button type="button" variant="secondary" onClick={closeDialog}>{t('Cancel')}</Button>
             </DialogFooter>
           ) : null}
         </DialogContent>
@@ -384,25 +383,23 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
         onOpenChange={(nextOpen) => { if (!nextOpen) setConfirmation(null); }}
       >
         <AlertDialogContent>
-          <AlertDialogTitle>{confirmation?.mode === 'edit' ? 'Save topic changes?' : 'Create topic?'}</AlertDialogTitle>
+          <AlertDialogTitle>{confirmation?.mode === 'edit' ? t('Save topic changes?') : t('Create topic?')}</AlertDialogTitle>
           <AlertDialogDescription>
-            {confirmation?.mode === 'edit' ? 'Save changes to' : 'Create'} {confirmation?.topic || 'this topic'} for{' '}
-            {confirmation?.resolvedBrokers.length ?? 0} broker {confirmation?.resolvedBrokers.length === 1 ? 'target' : 'targets'}
-            {confirmation?.request.clusterNameList.length
-              ? ` resolved from ${confirmation.request.clusterNameList.join(', ')}`
-              : ''}
-            {confirmation?.request.brokerNameList.length
-              ? ` and selected brokers ${confirmation.request.brokerNameList.join(', ')}`
-              : ''}?
+            {t(confirmation?.mode === 'edit' ? 'Save changes to {topic} for {targets}{clusters}{brokers}?' : 'Create {topic} for {targets}{clusters}{brokers}?', {
+              topic: confirmation?.topic || t('this topic'),
+              targets: t(confirmation?.resolvedBrokers.length === 1 ? '{count} broker target' : '{count} broker targets', { count: confirmation?.resolvedBrokers.length ?? 0 }),
+              clusters: confirmation?.request.clusterNameList.length ? t(' resolved from {clusters}', { clusters: confirmation.request.clusterNameList.join(', ') }) : '',
+              brokers: confirmation?.request.brokerNameList.length ? t(' and selected brokers {brokers}', { brokers: confirmation.request.brokerNameList.join(', ') }) : ''
+            })}
           </AlertDialogDescription>
           <div className="ui-alert-dialog-actions">
-            <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={submitting}>{t('Cancel')}</AlertDialogCancel>
             <Button
               type="button"
               disabled={submitting}
               onClick={() => void submit()}
             >
-              {submitting ? 'Saving' : confirmation?.mode === 'edit' ? 'Save changes' : 'Create topic'}
+              {submitting ? t('Saving') : confirmation?.mode === 'edit' ? t('Save changes') : t('Create topic')}
             </Button>
           </div>
         </AlertDialogContent>
@@ -476,8 +473,8 @@ function OperationResult({ result }: { result: TopicOperationResult }) {
         {result.targets.map((target) => (
           <li key={target.target}>
             <strong>{target.target}</strong>: <span>{target.success
-              ? target.message ?? 'Topic target operation completed'
-              : `${target.error?.code ?? 'TOPIC_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? 'Topic target operation failed'}`}</span>
+              ? target.message ?? t('Topic target operation completed')
+              : `${target.error?.code ?? 'TOPIC_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? t('Topic target operation failed')}`}</span>
           </li>
         ))}
       </ul>

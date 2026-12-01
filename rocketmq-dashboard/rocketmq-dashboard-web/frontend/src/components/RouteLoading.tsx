@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { Skeleton } from './ui/Skeleton';
 import './RouteLoading.css';
 
@@ -13,7 +14,7 @@ export default function RouteLoading({ fullscreen = false }: RouteLoadingProps) 
       className={fullscreen ? 'route-loading route-loading-fullscreen' : 'route-loading'}
       role="status"
       aria-live="polite"
-      aria-label="Loading dashboard workspace"
+      aria-label={t('Loading dashboard workspace')}
     >
       <div className="route-loading-heading">
         <Skeleton />

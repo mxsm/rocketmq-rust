@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import { Filter } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { auditApi } from '../api/audit_api';
@@ -24,7 +25,7 @@ export default function AuditPage() {
   const [page, setPage] = useState<AuditEventPage>({ events: [] });
   const [cursorHistory, setCursorHistory] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const requestRef = useRef(0);
   const mountedRef = useRef(false);
 
@@ -56,7 +57,7 @@ export default function AuditPage() {
       if (resetHistory) setCursorHistory([]);
     } catch (cause) {
       if (mountedRef.current && requestId === requestRef.current) {
-        setError(errorMessage(cause, 'Unable to load audit events.'));
+        setError(() => errorMessage(cause, t('Unable to load audit events.')));
       }
     } finally {
       if (mountedRef.current && requestId === requestRef.current) setLoading(false);
@@ -67,25 +68,25 @@ export default function AuditPage() {
 
   return (
     <>
-      <PageHeader title="Audit" description="Append-only operational history. Read access is not audited." actions={<RefreshButton onRefresh={() => void load(undefined, true)} />} />
+      <PageHeader title={t('Audit')} description={t('Append-only operational history. Read access is not audited.')} actions={<RefreshButton onRefresh={() => void load(undefined, true)} />} />
       <section className="table-shell audit-admin-shell" data-surface="panel">
         <div className="audit-filter-row">
-          <Input value={actor} placeholder="Actor" aria-label="Actor" onChange={(event) => setActor(event.target.value)} />
-          <Input value={action} placeholder="Action code" aria-label="Action code" onChange={(event) => setAction(event.target.value)} />
-          <Input value={environmentId} placeholder="Environment ID" aria-label="Environment ID" onChange={(event) => setEnvironmentId(event.target.value)} />
-          <Input type="datetime-local" value={start} aria-label="Start time" onChange={(event) => setStart(event.target.value)} />
-          <Input type="datetime-local" value={end} aria-label="End time" onChange={(event) => setEnd(event.target.value)} />
-          <select value={outcome} aria-label="Outcome" onChange={(event) => setOutcome(event.target.value as AuditOutcome | '')}>
-            <option value="">All outcomes</option><option value="succeeded">Succeeded</option><option value="rejected">Rejected</option><option value="failed">Failed</option>
+          <Input value={actor} placeholder={t('Actor')} aria-label={t('Actor')} onChange={(event) => setActor(event.target.value)} />
+          <Input value={action} placeholder={t('Action code')} aria-label={t('Action code')} onChange={(event) => setAction(event.target.value)} />
+          <Input value={environmentId} placeholder={t('Environment ID')} aria-label={t('Environment ID')} onChange={(event) => setEnvironmentId(event.target.value)} />
+          <Input type="datetime-local" value={start} aria-label={t('Start time')} onChange={(event) => setStart(event.target.value)} />
+          <Input type="datetime-local" value={end} aria-label={t('End time')} onChange={(event) => setEnd(event.target.value)} />
+          <select value={outcome} aria-label={t('Outcome')} onChange={(event) => setOutcome(event.target.value as AuditOutcome | '')}>
+            <option value="">{t('All outcomes')}</option><option value="succeeded">{t('Succeeded')}</option><option value="rejected">{t('Rejected')}</option><option value="failed">{t('Failed')}</option>
           </select>
-          <Button type="button" variant="secondary" onClick={() => void load(undefined, true)}><Filter size={15} aria-hidden="true" /> Filter</Button>
+          <Button type="button" variant="secondary" onClick={() => void load(undefined, true)}><Filter size={15} aria-hidden="true" /> {t('Filter')}</Button>
         </div>
-        {loading ? <LoadingState label="Loading audit events" /> : null}
-        {!loading && error ? <ErrorState message={error} onRetry={() => void load(undefined, true)} retryLabel="Retry audit" /> : null}
+        {loading ? <LoadingState label={t('Loading audit events')} /> : null}
+        {!loading && error ? <ErrorState message={error} onRetry={() => void load(undefined, true)} retryLabel={t('Retry audit')} /> : null}
         {!loading && !error ? (
           <>
             <div className="table-scroll"><table>
-              <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Resource</th><th>Outcome</th><th>Detail</th></tr></thead>
+              <thead><tr><th>{t('Time')}</th><th>{t('Actor')}</th><th>{t('Action')}</th><th>{t('Resource')}</th><th>{t('Outcome')}</th><th>{t('Detail')}</th></tr></thead>
               <tbody>{page.events.map((event) => (
                 <tr key={event.eventId}>
                   <td>{formatTime(event.createdAtMs)}</td><td>{event.actor}</td><td><code>{event.action}</code></td>
@@ -94,14 +95,14 @@ export default function AuditPage() {
                 </tr>
               ))}</tbody>
             </table></div>
-            {page.events.length === 0 ? <EmptyState title="No audit events match these filters" /> : null}
-            <div className="table-footer"><span>{page.events.length} events</span><div className="pagination">
+            {page.events.length === 0 ? <EmptyState title={t('No audit events match these filters')} /> : null}
+            <div className="table-footer"><span>{page.events.length} {t('events')}</span><div className="pagination">
               <Button type="button" variant="secondary" disabled={cursorHistory.length === 0} onClick={() => {
                 const previous = cursorHistory.slice(0, -1); setCursorHistory(previous); void load(previous[previous.length - 1]);
-              }}>Previous</Button>
+              }}>{t('Previous')}</Button>
               <Button type="button" variant="secondary" disabled={!page.nextCursor} onClick={() => {
                 if (!page.nextCursor) return; setCursorHistory((history) => [...history, page.nextCursor!]); void load(page.nextCursor);
-              }}>Next</Button>
+              }}>{t('Next')}</Button>
             </div></div>
           </>
         ) : null}
@@ -117,7 +118,7 @@ function safeJson(value: unknown) {
 
 function formatTime(value: number) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? t('Unknown') : date.toLocaleString(getFormatLocale());
 }
 
 function localDateTimeToMillis(value: string) {
@@ -127,6 +128,6 @@ function localDateTimeToMillis(value: string) {
 }
 
 function errorMessage(error: unknown, fallback: string) {
-  if (error instanceof ApiClientError && error.code === 'STORAGE_UNAVAILABLE') return `${error.message} Retry when storage is available.`;
+  if (error instanceof ApiClientError && error.code === 'STORAGE_UNAVAILABLE') return t('{message} Retry when storage is available.', { message: error.displayMessage });
   return userErrorMessage(error, fallback);
 }

@@ -1,3 +1,4 @@
+import { t, useLocale } from '../../../i18n';
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { GroupSide } from '../TopologyMap';
@@ -22,6 +23,7 @@ export interface TopologySphereProps {
 
 /** The sphere view of the topology: a WebGL stage with HTML labels, and a focus panel beside it. */
 export default function TopologySphere({ view, refreshCount, reducedMotion, hidden, expanded, onToggleGroups, onUnavailable }: TopologySphereProps) {
+  const locale = useLocale();
   const model = useMemo(() => buildSphereModel(view), [view]);
   const stageRef = useRef<HTMLDivElement>(null);
   const labelsRef = useRef<HTMLDivElement>(null);
@@ -55,7 +57,7 @@ export default function TopologySphere({ view, refreshCount, reducedMotion, hidd
     };
   }, []);
 
-  useEffect(() => sceneRef.current?.setModel(model), [model]);
+  useEffect(() => sceneRef.current?.setModel(model), [model, locale]);
   useEffect(() => sceneRef.current?.setReducedMotion(reducedMotion), [reducedMotion]);
   useEffect(() => sceneRef.current?.setPaused(paused), [paused]);
   useEffect(() => sceneRef.current?.setHidden(hidden), [hidden]);
@@ -63,24 +65,24 @@ export default function TopologySphere({ view, refreshCount, reducedMotion, hidd
     if (refreshCount > 0) sceneRef.current?.markRefresh();
   }, [refreshCount]);
 
-  const pauseLabel = paused ? 'Resume motion' : 'Pause motion';
+  const pauseLabel = paused ? t('Resume motion') : t('Pause motion');
   return (
     <div className="topology-sphere">
       <div className="topology-sphere-column">
         {/* The scene adds its own canvas as the stage's first child. */}
-        <div ref={stageRef} className="topology-sphere-stage" role="group" aria-label="Cluster sphere" aria-describedby={summaryId}>
+        <div ref={stageRef} className="topology-sphere-stage" role="group" aria-label={t('Cluster sphere')} aria-describedby={summaryId}>
           <p id={summaryId} className="sr-only">{describeTopology(view)}</p>
           <div ref={labelsRef} className="topology-sphere-labels" />
           <div ref={controlsRef} className="topology-sphere-controls">
             <button type="button" className="topology-sphere-control" aria-label={pauseLabel} title={pauseLabel} aria-pressed={paused} onClick={() => setPaused((value) => !value)}>
               {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
             </button>
-            <button type="button" className="topology-sphere-control" aria-label="Reset view" title="Reset view" onClick={() => sceneRef.current?.reset()}>
+            <button type="button" className="topology-sphere-control" aria-label={t('Reset view')} title={t('Reset view')} onClick={() => sceneRef.current?.reset()}>
               <RotateCcw size={15} aria-hidden="true" />
             </button>
           </div>
         </div>
-        <p className="topology-sphere-hint">Drag a sphere to turn it · select a node to bring it forward and trace its links · Esc clears the focus</p>
+        <p className="topology-sphere-hint">{t('Drag a sphere to turn it · select a node to bring it forward and trace its links · Esc clears the focus')}</p>
       </div>
       <SphereFocusPanel
         model={model}

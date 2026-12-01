@@ -138,3 +138,9 @@
     padding-left: 20px;
   }
 }
+
+.login-shell > .language-select {
+  position: absolute;
+  inset-block-start: 1rem;
+  inset-inline-end: 1rem;
+}

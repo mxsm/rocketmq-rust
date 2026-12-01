@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
@@ -53,7 +54,7 @@ export default function RefreshButton({ refreshing = false, onRefresh, compact =
       variant="outline"
       size={compact ? 'icon' : 'sm'}
       disabled={refreshing}
-      aria-label={refreshing ? 'Refreshing' : 'Refresh'}
+      aria-label={refreshing ? t('Refreshing') : t('Refresh')}
       onClick={onRefresh}
     >
       <RefreshCw
@@ -63,7 +64,7 @@ export default function RefreshButton({ refreshing = false, onRefresh, compact =
         onAnimationIteration={finishTurn}
         onAnimationEnd={finishTurn}
       />
-      {!compact ? (refreshing ? 'Refreshing' : 'Refresh') : null}
+      {!compact ? (refreshing ? t('Refreshing') : t('Refresh')) : null}
     </Button>
   );
 }

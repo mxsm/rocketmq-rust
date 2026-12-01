@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import {
   AdditiveBlending,
   AmbientLight,
@@ -94,7 +95,7 @@ const BRIDGE_STEPS = 64;
 const FOCUS_TILT: Record<SphereNodeKind, number> = { master: 10, slave: 10, producer: 20, consumer: -12, nameserver: 0, controller: 0 };
 const NODE_SIZE: Record<SphereNodeKind, number> = { master: 0.04, slave: 0.025, nameserver: 0.032, controller: 0.03, producer: 0.022, consumer: 0.022 };
 /** Badge of a healthy cluster's title. */
-const MODE_TEXT: Record<ClusterMode, string> = { single: 'Single master', 'master-slave': 'Master/Slave', controller: 'Controller mode' };
+const MODE_TEXT: Record<ClusterMode, string> = { get single() { return t('Single master'); }, get 'master-slave'() { return t('Master/Slave'); }, get controller() { return t('Controller mode'); } };
 
 /** A stable fraction per id, so particles start spread along their paths. */
 function phaseOf(id: string) {
@@ -933,26 +934,26 @@ export class TopologySphereScene {
     const leader = controllers.find((node) => node.controller.leader === true);
     for (const title of titles) {
       if (title.kind === 'nameservers') {
-        title.heading.textContent = 'NameServers';
-        title.metric.textContent = checked.length > 0 ? `${formatCount(available)} of ${formatCount(servers.length)} available` : `${formatCount(servers.length)} configured`;
+        title.heading.textContent = t('NameServers');
+        title.metric.textContent = checked.length > 0 ? t('{value1} of {value2} available', { value1: formatCount(available), value2: formatCount(servers.length) }) : t('{value} configured', { value: formatCount(servers.length) });
       } else if (title.kind === 'controllers') {
-        title.heading.textContent = 'Controllers · Raft';
-        title.metric.textContent = `${leader ? `leader ${leader.controller.address}` : 'no leader known'} · ${plural(controllers.length, 'peer', 'peers')}`;
+        title.heading.textContent = t('Controllers · Raft');
+        title.metric.textContent = `${leader ? t('leader {address}', { address: leader.controller.address }) : t('no leader known')} · ${plural(controllers.length, t('peer'), t('peers'))}`;
       } else if (title.kind === 'producers') {
-        title.heading.textContent = 'Producer groups · northern half';
-        title.metric.textContent = `${formatCount(model.groups.producers)} of ${plural(model.groups.producersInScope, 'group', 'groups')}`;
+        title.heading.textContent = t('Producer groups · northern half');
+        title.metric.textContent = t('{value1} of {value2}', { value1: formatCount(model.groups.producers), value2: plural(model.groups.producersInScope, t('group'), t('groups')) });
       } else if (title.kind === 'consumers') {
-        title.heading.textContent = 'Consumer groups · southern half';
-        title.metric.textContent = `${formatCount(model.groups.consumers)} of ${plural(model.groups.consumersInScope, 'group', 'groups')}`;
+        title.heading.textContent = t('Consumer groups · southern half');
+        title.metric.textContent = t('{value1} of {value2}', { value1: formatCount(model.groups.consumers), value2: plural(model.groups.consumersInScope, t('group'), t('groups')) });
       } else {
         const cluster = model.clusters.find((item) => item.clusterName === title.clusterName);
         if (!cluster) continue;
         const badge = document.createElement('span');
         badge.className = 'topology-sphere-badge';
         badge.dataset.tone = cluster.healthy ? cluster.mode : 'degraded';
-        badge.textContent = cluster.healthy ? MODE_TEXT[cluster.mode] : 'Degraded';
+        badge.textContent = cluster.healthy ? MODE_TEXT[cluster.mode] : t('Degraded');
         title.heading.replaceChildren(cluster.clusterName, badge);
-        title.metric.textContent = `${plural(cluster.groups, 'group', 'groups')} · ${plural(cluster.instances, 'broker', 'brokers')}`;
+        title.metric.textContent = `${plural(cluster.groups, t('group'), t('groups'))} · ${plural(cluster.instances, t('broker'), t('brokers'))}`;
       }
     }
   }

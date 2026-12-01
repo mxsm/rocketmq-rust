@@ -1,4 +1,5 @@
-import { lazy, Suspense } from 'react';
+import { t, useLocale } from './i18n';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import RouteLoading from './components/RouteLoading';
 import AppLayout from './layouts/AppLayout';
@@ -25,6 +26,11 @@ const TopicListPage = lazy(() => import('./pages/TopicListPage'));
 const TopologyPage = lazy(() => import('./pages/TopologyPage'));
 
 export default function App() {
+  const locale = useLocale();
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    document.title = t('RocketMQ Dashboard Web');
+  }, [locale]);
   return (
     <Suspense fallback={<RouteLoading fullscreen />}>
       <Routes>

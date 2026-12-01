@@ -253,7 +253,21 @@
   }
 
   .topbar {
+    gap: 6px;
     padding: 0 8px;
+  }
+
+  .topbar-leading,
+  .topbar-title {
+    min-width: 0;
+  }
+
+  .topbar-actions {
+    gap: 4px;
+  }
+
+  .topbar-title strong {
+    overflow-wrap: anywhere;
   }
 
   .topbar-status {
@@ -262,6 +276,7 @@
 
   .topbar-user {
     width: 36px;
+    gap: 2px;
     overflow: hidden;
     padding: 0;
     font-size: 0;
@@ -270,4 +285,22 @@
   .content {
     padding: 4px 4px 8px;
   }
+}
+
+.language-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--foreground);
+}
+
+.language-select select {
+  max-width: 7rem;
+  min-height: 2rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }

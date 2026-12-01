@@ -1,3 +1,4 @@
+import { getFormatLocale, t } from '../i18n';
 import { Layers, RadioTower, RefreshCw, Send, Server, Users, Inbox } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -56,10 +57,10 @@ function storeMapStyle(style: MapStyle) {
 }
 
 const INTERVALS = [
-  { value: '5', label: 'Every 5 s', ms: 5_000 },
-  { value: '10', label: 'Every 10 s', ms: 10_000 },
-  { value: '30', label: 'Every 30 s', ms: 30_000 },
-  { value: 'manual', label: 'Manual', ms: null }
+  { value: '5', get label() { return t('Every 5 s'); }, ms: 5_000 },
+  { value: '10', get label() { return t('Every 10 s'); }, ms: 10_000 },
+  { value: '30', get label() { return t('Every 30 s'); }, ms: 30_000 },
+  { value: 'manual', get label() { return t('Manual'); }, ms: null }
 ] as const;
 
 type IntervalValue = (typeof INTERVALS)[number]['value'];
@@ -67,7 +68,7 @@ type IntervalValue = (typeof INTERVALS)[number]['value'];
 const DEFAULT_INTERVAL: IntervalValue = '10';
 
 const formatTime = (timestamp: number) =>
-  new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  new Date(timestamp).toLocaleTimeString(getFormatLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 
 function usePageHidden() {
   const [hidden, setHidden] = useState(() => document.visibilityState === 'hidden');
@@ -81,7 +82,7 @@ function usePageHidden() {
 
 function joinLabels(labels: string[]) {
   if (labels.length <= 1) return labels.join('');
-  return `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+  return t('{value1} and {value2}', { value1: labels.slice(0, -1).join(', '), value2: labels[labels.length - 1] });
 }
 
 function staleMessage(failed: TopologySourceStatus[], loadedAt: Partial<Record<TopologySourceId, number>>) {
@@ -89,12 +90,12 @@ function staleMessage(failed: TopologySourceStatus[], loadedAt: Partial<Record<T
   const times = failed.map((source) => loadedAt[source.source]).filter((time): time is number => time !== undefined);
   const one = failed.length === 1;
   if (times.length === failed.length) {
-    return `${list} could not be refreshed. The map shows ${one ? 'its' : 'their'} data from ${formatTime(Math.min(...times))}.`;
+    return t(one ? '{list} could not be refreshed. The map shows its data from {time}.' : '{list} could not be refreshed. The map shows their data from {time}.', { list, time: formatTime(Math.min(...times)) });
   }
   if (times.length === 0) {
-    return `${list} could not be loaded, so ${one ? 'that layer is' : 'those layers are'} missing from the map.`;
+    return t(one ? '{list} could not be loaded, so that layer is missing from the map.' : '{list} could not be loaded, so those layers are missing from the map.', { list });
   }
-  return `${list} could not be refreshed. Layers that never loaded are missing from the map; the others show their last data.`;
+  return t('{list} could not be refreshed. Layers that never loaded are missing from the map; the others show their last data.', { list });
 }
 
 function SnapshotStatus({ querying, generatedAt, stale }: { querying: boolean; generatedAt: number | null; stale: boolean }) {
@@ -105,7 +106,7 @@ function SnapshotStatus({ querying, generatedAt, stale }: { querying: boolean; g
   return (
     <div className="topology-snapshot-status" data-querying={querying ? 'true' : undefined}>
       <StatusDot tone={tone} />
-      <span>{querying || generatedAt === null ? 'Querying snapshot…' : `Updated ${formatTime(generatedAt)}`}</span>
+      <span>{querying || generatedAt === null ? t('Querying snapshot…') : t('Updated {value}', { value: formatTime(generatedAt) })}</span>
       <RefreshCw
         className={spinning ? 'refresh-icon is-spinning' : 'refresh-icon'}
         size={14}
@@ -120,16 +121,18 @@ function SnapshotStatus({ querying, generatedAt, stale }: { querying: boolean; g
 function mapSummary(view: TopologyView) {
   const groups = view.clusters.reduce((total, cluster) => total + cluster.brokers.length, 0);
   return [
-    `${formatCount(view.clusters.length)} ${view.clusters.length === 1 ? 'cluster' : 'clusters'}`,
-    `${formatCount(groups)} broker ${groups === 1 ? 'group' : 'groups'}`,
-    `${formatCount(view.producers.length)} of ${formatCount(view.producersInScope)} producer groups and `
-      + `${formatCount(view.consumers.length)} of ${formatCount(view.consumersInScope)} consumer groups, ranked by connections`
+    t(view.clusters.length === 1 ? '{count} cluster' : '{count} clusters', { count: formatCount(view.clusters.length) }),
+    t(groups === 1 ? '{count} broker group' : '{count} broker groups', { count: formatCount(groups) }),
+    t('{shownProducers} of {totalProducers} producer groups and {shownConsumers} of {totalConsumers} consumer groups, ranked by connections', {
+      shownProducers: formatCount(view.producers.length), totalProducers: formatCount(view.producersInScope),
+      shownConsumers: formatCount(view.consumers.length), totalConsumers: formatCount(view.consumersInScope)
+    })
   ].join(' · ');
 }
 
 function TopologySkeleton() {
   return (
-    <div className="topology-skeleton" role="status" aria-label="Loading topology">
+    <div className="topology-skeleton" role="status" aria-label={t('Loading topology')}>
       <Skeleton className="topology-skeleton-rail" />
       <div className="topology-skeleton-map" data-surface="panel">
         <div className="topology-skeleton-column">
@@ -151,38 +154,38 @@ function TopologySkeleton() {
 function SignalRail({ snapshot }: { snapshot: TopologySnapshot }) {
   const signals = buildSignals(snapshot);
   return (
-    <Card className="dashboard-health-rail topology-signal-rail" aria-label="Topology summary">
-      <HealthSignal icon={<Layers size={16} />} label="Clusters" {...signals.clusters} />
-      <HealthSignal icon={<RadioTower size={16} />} label="NameServers" {...signals.nameServers} />
-      <HealthSignal icon={<Server size={16} />} label="Brokers" {...signals.brokers} />
-      <HealthSignal icon={<Send size={16} />} label="Producers" {...signals.producers} />
-      <HealthSignal icon={<Users size={16} />} label="Consumers" {...signals.consumers} />
-      <HealthSignal icon={<Inbox size={16} />} label="Backlog" {...signals.backlog} />
+    <Card className="dashboard-health-rail topology-signal-rail" aria-label={t('Topology summary')}>
+      <HealthSignal icon={<Layers size={16} />} label={t('Clusters')} {...signals.clusters} />
+      <HealthSignal icon={<RadioTower size={16} />} label={t('NameServers')} {...signals.nameServers} />
+      <HealthSignal icon={<Server size={16} />} label={t('Brokers')} {...signals.brokers} />
+      <HealthSignal icon={<Send size={16} />} label={t('Producers')} {...signals.producers} />
+      <HealthSignal icon={<Users size={16} />} label={t('Consumers')} {...signals.consumers} />
+      <HealthSignal icon={<Inbox size={16} />} label={t('Backlog')} {...signals.backlog} />
     </Card>
   );
 }
 
 const LEGEND = {
   map: [
-    { kind: 'produce', label: 'Produce' },
-    { kind: 'consume', label: 'Consume' },
-    { kind: 'heartbeat', label: 'Heartbeat' },
-    { kind: 'route', label: 'Route lookup' }
+    { kind: 'produce', get label() { return t('Produce'); } },
+    { kind: 'consume', get label() { return t('Consume'); } },
+    { kind: 'heartbeat', get label() { return t('Heartbeat'); } },
+    { kind: 'route', get label() { return t('Route lookup'); } }
   ],
   sphere: [
-    { kind: 'produce', label: 'Produce' },
-    { kind: 'consume', label: 'Consume' },
-    { kind: 'replication', label: 'Replication' },
-    { kind: 'heartbeat', label: 'Heartbeat' },
-    { kind: 'route', label: 'Route lookup' }
+    { kind: 'produce', get label() { return t('Produce'); } },
+    { kind: 'consume', get label() { return t('Consume'); } },
+    { kind: 'replication', get label() { return t('Replication'); } },
+    { kind: 'heartbeat', get label() { return t('Heartbeat'); } },
+    { kind: 'route', get label() { return t('Route lookup'); } }
   ]
 } as const;
 
 /** Shown in the sphere's legend when brokers name Controllers. */
-const CONTROLLER_LEGEND = { kind: 'election', label: 'Controller' } as const;
+const CONTROLLER_LEGEND = { kind: 'election', get label() { return t('Controller'); } } as const;
 
 function SphereFallback() {
-  return <Skeleton className="topology-sphere-loading" role="status" aria-label="Loading the sphere view" />;
+  return <Skeleton className="topology-sphere-loading" role="status" aria-label={t('Loading the sphere view')} />;
 }
 
 export default function TopologyPage() {
@@ -229,16 +232,16 @@ export default function TopologyPage() {
     <>
       <SnapshotStatus querying={querying} generatedAt={snapshot?.generatedAt ?? null} stale={failed.length > 0} />
       <Select value={activeScope} onValueChange={setScope}>
-        <SelectTrigger className="topology-select" aria-label="Clusters shown">
+        <SelectTrigger className="topology-select" aria-label={t('Clusters shown')}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={ALL_CLUSTERS}>All clusters</SelectItem>
+          <SelectItem value={ALL_CLUSTERS}>{t('All clusters')}</SelectItem>
           {clusterNames.map((name) => <SelectItem key={name} value={name}>{name}</SelectItem>)}
         </SelectContent>
       </Select>
       <Select value={intervalValue} onValueChange={(value) => setIntervalValue(value as IntervalValue)}>
-        <SelectTrigger className="topology-select" aria-label="Refresh interval">
+        <SelectTrigger className="topology-select" aria-label={t('Refresh interval')}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -257,14 +260,14 @@ export default function TopologyPage() {
   } else {
     let emptyState = null;
     if (snapshot.clusters.length === 0 && !brokersLoaded) {
-      emptyState = <ErrorState message="The broker list could not be loaded, so the map cannot be drawn." onRetry={refresh} />;
+      emptyState = <ErrorState message={t('The broker list could not be loaded, so the map cannot be drawn.')} onRetry={refresh} />;
     } else if (snapshot.clusters.length === 0) {
       emptyState = (
         <div className="state-block topology-empty">
           <Server size={24} aria-hidden="true" />
-          <strong>No brokers are registered</strong>
-          <span>The NameServers report no broker. Check the NameServer addresses on the OPS page.</span>
-          <Link className={buttonVariants({ variant: 'secondary' })} to="/config">Open OPS</Link>
+          <strong>{t('No brokers are registered')}</strong>
+          <span>{t('The NameServers report no broker. Check the NameServer addresses on the OPS page.')}</span>
+          <Link className={buttonVariants({ variant: 'secondary' })} to="/config">{t('Open OPS')}</Link>
         </div>
       );
     }
@@ -277,17 +280,15 @@ export default function TopologyPage() {
           <Tabs className="topology-map-tabs" value={activeStyle} onValueChange={(value) => chooseMapStyle(value as MapStyle)}>
             <div className="topology-map-header">
               <div>
-                <CardTitle>Cluster map</CardTitle>
+                <CardTitle>{t('Cluster map')}</CardTitle>
                 <CardDescription>{mapSummary(view)}</CardDescription>
               </div>
               <div className="topology-map-tools">
-                <TabsList aria-label="Map style">
-                  <TabsTrigger value="sphere" disabled={!webgl} title={webgl ? undefined : 'The sphere needs WebGL, which this browser does not provide'}>
-                    Sphere
-                  </TabsTrigger>
-                  <TabsTrigger value="map">Map</TabsTrigger>
+                <TabsList aria-label={t('Map style')}>
+                  <TabsTrigger value="sphere" disabled={!webgl} title={webgl ? undefined : t('The sphere needs WebGL, which this browser does not provide')}>{t('Sphere')}</TabsTrigger>
+                  <TabsTrigger value="map">{t('Map')}</TabsTrigger>
                 </TabsList>
-                <ul className="topology-legend" aria-label="Legend">
+                <ul className="topology-legend" aria-label={t('Legend')}>
                   {[...LEGEND[activeStyle], ...(activeStyle === 'sphere' && view.controllers.length > 0 ? [CONTROLLER_LEGEND] : [])].map((item) => (
                     <li key={item.kind} data-kind={item.kind}>{item.label}</li>
                   ))}
@@ -342,14 +343,14 @@ export default function TopologyPage() {
   return (
     <div className="topology-page">
       <PageHeader
-        title="Live topology"
-        description="Producers, NameServers, brokers and consumers drawn from the latest backend snapshot. Particle speed follows reported TPS."
+        title={t('Live topology')}
+        description={t('Producers, NameServers, brokers and consumers drawn from the latest backend snapshot. Particle speed follows reported TPS.')}
         actions={actions}
       />
       {snapshot && failed.length > 0 ? (
         <div className="notice notice-warning topology-stale" role="status">
           <span>{staleMessage(failed, topology.loadedAt)}</span>
-          <Button type="button" size="sm" variant="outline" onClick={refresh} disabled={querying}>Retry</Button>
+          <Button type="button" size="sm" variant="outline" onClick={refresh} disabled={querying}>{t('Retry')}</Button>
         </div>
       ) : null}
       {body}

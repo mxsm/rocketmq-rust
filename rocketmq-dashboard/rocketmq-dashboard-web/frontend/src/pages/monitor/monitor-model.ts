@@ -1,3 +1,4 @@
+import type { Message } from '../../i18n';
 import type { ConsumerMonitorUpsertRequest, ConsumerMonitorView } from '../../types/monitor';
 
 export type ConsumerMonitorDraftRequest = Omit<ConsumerMonitorUpsertRequest, 'environmentId' | 'expectedRevision'>;
@@ -10,7 +11,7 @@ export interface ConsumerMonitorDraft {
 
 export type ConsumerMonitorDraftResult =
   | { ok: true; value: ConsumerMonitorDraftRequest }
-  | { ok: false; errors: Partial<Record<keyof ConsumerMonitorDraft, string>> };
+  | { ok: false; errors: Partial<Record<keyof ConsumerMonitorDraft, Message>> };
 
 export interface ConsumerMonitorMetrics {
   ruleCount: number;
@@ -19,7 +20,7 @@ export interface ConsumerMonitorMetrics {
 }
 
 export function parseConsumerMonitorDraft(draft: ConsumerMonitorDraft): ConsumerMonitorDraftResult {
-  const errors: Partial<Record<keyof ConsumerMonitorDraft, string>> = {};
+  const errors: Partial<Record<keyof ConsumerMonitorDraft, Message>> = {};
   const consumerGroup = draft.consumerGroup.trim();
   const minCount = parseNonNegativeInteger(draft.minCount);
   const maxDiffTotal = parseNonNegativeInteger(draft.maxDiffTotal);
