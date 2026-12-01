@@ -3425,6 +3425,25 @@ td small {
   color: var(--info);
 }
 
+.conversation-answer-preview {
+  display: grid;
+  gap: 8px;
+  padding: 14px 0;
+  border-block: 1px solid var(--border);
+}
+.conversation-answer-preview form, .conversation-answer-preview label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.conversation-answer-preview form { margin-top: 10px; }
+.conversation-answer-preview input, .conversation-answer-preview select {
+  padding: 6px 10px;
+  border: 1px solid var(--input);
+  background: var(--background);
+  color: var(--foreground);
+}
+
 .conversation-answer-heading strong {
   margin-right: auto;
   font-size: 11px;

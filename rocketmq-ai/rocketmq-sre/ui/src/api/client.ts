@@ -21,6 +21,8 @@ import type {
   ClusterSummary,
   ClusterForecastReport,
   CollectionEnvelope,
+  AnswerInvestigationPreview,
+  CreateInvestigationRequest,
   ConversationView,
   ConversationCancelResult,
   ConversationTurnPage,
@@ -469,6 +471,8 @@ export interface SreApi extends KnowledgeSreApi {
     input: CreateConversationRequest,
     signal?: AbortSignal,
   ) => Promise<ConversationView>;
+  getAnswerPreview: (conversation: string, revision: string, parent?: string, signal?: AbortSignal) => Promise<AnswerInvestigationPreview>;
+  createInvestigation: (input: CreateInvestigationRequest, signal?: AbortSignal) => Promise<InvestigationView>;
   listConversationTurns: (
     id: string,
     signal?: AbortSignal,
@@ -814,6 +818,10 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
       ),
     createConversation: (input, signal) =>
       post<ConversationView>("/v1/conversations", input, signal),
+    getAnswerPreview: (id, revision, parent, signal) =>
+      get<AnswerInvestigationPreview>(apiQuery(`/v1/conversations/${encodeURIComponent(id)}/answers/${encodeURIComponent(revision)}/investigation-preview`,
+        {investigation_id: parent}), signal),
+    createInvestigation: (input, signal) => post<InvestigationView>("/v1/investigations", input, signal),
     listConversationTurns: (id, signal) =>
       get<ConversationTurnPage>(
         `/v1/conversations/${encodeURIComponent(id)}/turns`,

@@ -33,7 +33,7 @@
 | `/investigations` | `list_visible_investigations` | InvestigationsPage；listInvestigations 共用当前服务端页、局部过滤和已绑定窗口。 | 只返回可见页的 ID、状态、更新时间及是否还有候选；不要自动翻完所有页。 |
 | `/investigations/:investigationId` | `get_investigation_summary` | 所选对话诊断或 run 修订的进度和补采任务，包括负责组件、对象、来源代际、观测窗口、已关联事件数和有界的已存样本查询参数。 | 绑定租户、集群、调查和修订。手动复验会再次鉴权，工具调用仅读取页面快照。 |
 | `/ask` | `list_visible_conversations` | WorkflowPages::AskSrePage；listConversations 只列当前可见会话标识与更新时间。 | 不发送问题、创建会话、调用模型或触发 SSE turn。 |
-| `/conversations/:conversationId` | `get_conversation_status` | WorkflowPages::ConversationDetailPage；getConversation / listConversationTurns，返回状态、轮次数及最近更新时间。 | 绑定所属集群；对话原文、提示词、完整模型回答不进入工具输出。 |
+| `/conversations/:conversationId` | `get_conversation_status` | WorkflowPages::ConversationDetailPage；getConversation / listConversationTurns，返回状态、轮次数及最近更新时间。 | 绑定所属集群；对话原文、提示词、完整模型回答不进入工具输出。  用户打开已保存回答的调查预览后，投影源修订、父调查、资源类型、采集窗口和证据状态计数。 |
 | `/assets` | `list_visible_assets` | AssetsTopologyPages；listAssets，按页面类型及搜索筛选，输出资产标识、种类及受控状态。 | 不要展开属性包、地址、凭据引用或整份配置。 |
 | `/topology` | `get_topology_summary` | AssetsTopologyPages；getTopology，以观测时间标识当前集群的拓扑快照，返回节点与边计数、已报告的缺口。 | 页面只按集群取数；仅投影该集群快照，不推断缺边或自动跨集群展开。 |
 | `/evidence` | `list_evidence_metadata` | EvidenceExplorerPage / features/evidence；listEvidence、已选证据元数据，返回来源类别、引用 ID、观测时间及缺证标志。 | 验证对象与资源范围。禁止 getEvidenceContent、正文和对象存储链接。 |

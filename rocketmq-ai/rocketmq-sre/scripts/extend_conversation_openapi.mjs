@@ -12,7 +12,8 @@ const path = join(root, "openapi", "rocketmq-sre-phase05.openapi.json");
 const raw = readFileSync(path, "utf8");
 const eol = raw.includes("\r\n") ? "\r\n" : "\n";
 
-if (raw.includes('"ConversationStreamEvent"')) {
+const hasStreaming = raw.includes('"ConversationStreamEvent"');
+if (hasStreaming && raw.includes('"AnswerInvestigationPreview"')) {
   process.exit(0);
 }
 const extendingExistingConversationContract = raw.includes(
@@ -85,12 +86,19 @@ extendConversationMetrics({
   digest,
   errorResponse,
 });
-if (extendingExistingConversationContract) {
+const previewPath = "/v1/conversations/{id}/answers/{answer_id}/investigation-preview";
+if (hasStreaming) {
+  extension.paths = { [previewPath]: extension.paths[previewPath] };
+  extension.components.schemas = { AnswerInvestigationPreview: extension.components.schemas.AnswerInvestigationPreview };
+  extension.tags = [];
+} else if (extendingExistingConversationContract) {
   extension.paths = {
+    [previewPath]: extension.paths[previewPath],
     "/v1/conversations/{id}/turns/stream":
       extension.paths["/v1/conversations/{id}/turns/stream"],
   };
   extension.components.schemas = {
+    AnswerInvestigationPreview: extension.components.schemas.AnswerInvestigationPreview,
     ConversationStreamEvent: extension.components.schemas.ConversationStreamEvent,
   };
   extension.tags = [];

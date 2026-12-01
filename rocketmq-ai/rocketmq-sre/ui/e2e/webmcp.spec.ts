@@ -193,6 +193,46 @@ for (const [route, name, expected, mode] of cases) {
   });
 }
 
+test("a saved rules-only answer previews scoped evidence without exposing provisional text", async ({page,baseURL}) => {
+  const http = await installWebMcpData(page,baseURL!);
+  const answerId = "81000000-0000-4000-8000-000000000001";
+  const turnId = "81000000-0000-4000-8000-000000000002";
+  const now = demoShiftHandoff.generated_at;
+  const path = `/v1/conversations/${conversation.id}`;
+  const body = { ...phase1Conversations.items[0], investigation: investigation, conversation: {...conversation, investigation_id: investigation.id} };
+  const turn = {id:turnId, conversation_id:conversation.id, tenant_id:conversation.tenant_id, cluster_id:conversation.cluster_id,
+    sequence:1, question:"Synthetic question",resource:null,status:"answered",query_intent:null,correlation_id:turnId,created_at:now,completed_at:now};
+  const answer = {id:answerId,conversation_id:conversation.id,turn_id:turnId,revision:1,answer:"synthetic-private-answer",mode:"rules_only",
+    citations:[],evidence_ids:[],model_invocation_id:null,partial:true,warnings:[],created_at:now};
+  try {
+    await page.route("**" + path, route=>route.fulfill({json:body}));
+    await page.route("**" + path + "/turns",route=>route.fulfill({json:{items:[{turn,answer,diagnosis_revision:null},
+      {turn:{...turn,id:crypto.randomUUID(),sequence:2,status:"collecting",completed_at:null},answer:null,diagnosis_revision:null}],observed_at:now}}));
+    await page.route("**" + path + "/answers/*/investigation-preview*",route=>route.fulfill({json:{
+      tenant_id:conversation.tenant_id,cluster_id:conversation.cluster_id,conversation_id:conversation.id,turn_id:turnId,
+      answer_revision_id:answerId,revision:1,mode:"rules_only",investigation_id:investigation.id,resource:null,
+      window_state:"missing",window:null,evidence:[{evidence_id:incidentId,state:"expired",window:null}],
+      evidence_truncated:false,partial:true,observed_at:now}}));
+    await page.goto(routeUrl("/conversations/" + conversation.id,true));
+    await expect(page.getByRole("button",{name:"预览调查范围"})).toHaveCount(1);
+    await page.getByRole("button",{name:"预览调查范围"}).click();
+    await expect(page.getByText(/没有可核实的采集窗口/)).toBeVisible();
+    await waitForTool(page,"get_conversation_status");
+    const result = await page.evaluate(async ()=>{
+      const context = (document as ToolDocument).modelContext;
+      const tool = (await context.getTools()).find(item=>item.name==="get_conversation_status")!;
+      const signals = (window as unknown as {__sreHttpSignals: unknown[]}).__sreHttpSignals;
+      const count=signals.length;
+      const encoded=await context.executeTool(tool,{});
+      return {encoded,requests:signals.length-count};
+    });
+    expect(result.requests).toBe(0);
+    expect(result.encoded).not.toContain("synthetic-private-answer");
+    expect(JSON.parse(result.encoded).investigation_preview).toMatchObject({answer_revision_id:answerId,mode:"rules_only",
+      investigation_id:investigation.id,expired_evidence_count:1,available_evidence_count:0,window_state:"missing",partial:true});
+  } finally { await http.dispose(); }
+});
+
 test("older handoff history keeps outstanding transfers actionable and superseded versions read-only", async ({page, baseURL}) => {
   const http = await installWebMcpData(page, baseURL!);
   const newer = "88000000-0000-4000-8000-000000000001";

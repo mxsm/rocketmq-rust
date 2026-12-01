@@ -120,7 +120,7 @@ describe("global workspace scope", () => {
   it("clears evidence, saved revision and canonical target bindings on a new global selection", async () => {
     const user = userEvent.setup();
     render(
-      <Fixture initial={`/coverage?cluster_id=${A}&investigation_id=saved-investigation&revision_id=saved-revision&resource=store-pressure/broker-a&evidence_id=saved-evidence&run_id=saved-run&run_revision_id=saved-run-revision&tab=facts&focus=unrelated-route-value`} />,
+      <Fixture initial={`/coverage?cluster_id=${A}&investigation_id=saved-investigation&revision_id=saved-revision&resource=store-pressure/broker-a&evidence_id=saved-evidence&run_id=saved-run&run_revision_id=saved-run-revision&answer_revision_id=saved-answer&answer_parent_id=saved-parent&tab=facts&focus=unrelated-route-value`} />,
     );
     await user.click(screen.getByRole("button", { name: "set scope" }));
     const location = new URL(
@@ -131,7 +131,7 @@ describe("global workspace scope", () => {
     expect(location.searchParams.get("resource_kind")).toBe("topic");
     expect(location.searchParams.get("tab")).toBe("facts");
     expect(location.searchParams.get("focus")).toBe("unrelated-route-value");
-    for (const key of ["evidence_id", "investigation_id", "revision_id", "resource", "run_id", "run_revision_id"]) {
+    for (const key of ["evidence_id", "investigation_id", "revision_id", "resource", "run_id", "run_revision_id", "answer_revision_id", "answer_parent_id"]) {
       expect(location.searchParams.has(key)).toBe(false);
     }
   });

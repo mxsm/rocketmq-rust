@@ -3161,6 +3161,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/conversations/{id}/answers/{answer_id}/investigation-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve the selected saved answer, its authorized investigation and verifiable evidence windows */
+        get: operations["getAnswerInvestigationPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -12323,6 +12340,36 @@ export interface components {
             /** Format: uuid */
             receipt_id: string;
             duplicate: boolean;
+        };
+        AnswerInvestigationPreview: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            conversation_id: string;
+            /** Format: uuid */
+            turn_id: string;
+            /** Format: uuid */
+            answer_revision_id: string;
+            revision: number;
+            /** @enum {string} */
+            mode: "rules_only" | "model_assisted";
+            investigation_id: string | null;
+            resource: components["schemas"]["InvestigationRun__InvestigationResource"] | null;
+            /** @enum {string} */
+            window_state: "known" | "mixed" | "missing";
+            window: components["schemas"]["EvidenceSnapshot__TimeRange"] | null;
+            evidence: {
+                evidence_id: string | null;
+                /** @enum {string} */
+                state: "available" | "expired" | "unavailable";
+                window: components["schemas"]["EvidenceSnapshot__TimeRange"] | null;
+            }[];
+            evidence_truncated: boolean;
+            partial: boolean;
+            /** Format: date-time */
+            observed_at: string;
         };
     };
     responses: {
@@ -24550,6 +24597,86 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAnswerInvestigationPreview: {
+        parameters: {
+            query?: {
+                /** @description Explicit parent selection when the conversation has no linked investigation. */
+                investigation_id?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+                answer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerInvestigationPreview"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
             };
             /** @description Sanitized stable error envelope */
             503: {
