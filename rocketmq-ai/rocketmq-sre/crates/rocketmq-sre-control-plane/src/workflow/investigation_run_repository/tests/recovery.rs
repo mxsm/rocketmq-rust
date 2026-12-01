@@ -400,6 +400,7 @@ async fn offboarding_allows_metadata_recovery_and_bad_candidates_do_not_starve_i
     let mut ids = vec![];
     for _ in 0..34 {
         let request = CreateInvestigationRunRequest {
+            answer_source: None,
             schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
             run_id: InvestigationRunId::new(),
             scope: healthy_scope.clone(),

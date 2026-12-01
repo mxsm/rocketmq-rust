@@ -57,6 +57,15 @@ impl InvestigationRun {
         {
             return Err(InvestigationRunFailure::InvalidInput);
         }
+        let original_evidence = if let Some(source) = &self.answer_source {
+            source.validate()?;
+            if !self.supplied_evidence_ids.starts_with(&source.evidence_ids) {
+                return Err(InvestigationRunFailure::InvalidInput);
+            }
+            source.evidence_ids.as_slice()
+        } else {
+            &[]
+        };
         let mut step_ids = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let mut attempts = BTreeSet::new();
@@ -177,8 +186,8 @@ impl InvestigationRun {
                     || !self.assessments.is_empty()
                     || !self.pack_results.is_empty()
                     || self.stop_reason.is_some()
-                    || !self.evidence_ids.is_empty()
-                    || !self.supplied_evidence_ids.is_empty()
+                    || self.evidence_ids != original_evidence
+                    || self.supplied_evidence_ids != original_evidence
                     || self.effective_scope != self.initial_scope
                     || self.effective_packs != self.initial_packs
                     || self.revision.get() != 0

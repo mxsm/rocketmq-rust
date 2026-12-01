@@ -66,6 +66,7 @@ fn context() -> InvestigationRunContext {
 }
 fn create_request() -> CreateInvestigationRunRequest {
     CreateInvestigationRunRequest {
+        answer_source: None,
         schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.into(),
         run_id: InvestigationRunId::from_uuid(uuid(4)),
         scope: scope(),

@@ -14,6 +14,12 @@ const eol = raw.includes("\r\n") ? "\r\n" : "\n";
 
 const hasStreaming = raw.includes('"ConversationStreamEvent"');
 if (hasStreaming && raw.includes('"AnswerInvestigationPreview"')) {
+  const document = JSON.parse(raw);
+  const props = document.components.schemas.AnswerInvestigationPreview.properties;
+  if (!props.continuation_run_id) {
+    props.continuation_run_id = props.investigation_id;
+    writeFileSync(path, (JSON.stringify(document, null, 2) + "\n").replace(/\n/g, eol));
+  }
   process.exit(0);
 }
 const extendingExistingConversationContract = raw.includes(

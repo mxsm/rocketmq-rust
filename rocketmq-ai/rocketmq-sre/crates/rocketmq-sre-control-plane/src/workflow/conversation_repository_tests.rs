@@ -394,6 +394,117 @@ async fn postgres_answer_preview_reopens_only_persisted_scoped_evidence() {
         .unwrap();
     assert_eq!(gap.window_state, WindowState::Missing);
     assert!(gap.window.is_none());
+    check_answer_run_admission(&repository, &auth, reopened).await;
+}
+
+async fn check_answer_run_admission(
+    repository: &PostgresRepository,
+    auth: &AuthContext,
+    preview: super::answer_preview::AnswerPreview,
+) {
+    use super::investigation_run_service::InvestigationRunService;
+    use rocketmq_sre_contracts::{
+        CreateInvestigationRunRequest, INVESTIGATION_RUN_SCHEMA_VERSION, InvestigationAnswerSource,
+        InvestigationBudget, InvestigationBudgetCost, InvestigationCommand, InvestigationCommandId,
+        InvestigationCommandRequest, InvestigationPackRef, InvestigationRunId, InvestigationRunScope,
+        InvestigationRunStatus,
+    };
+    let parent = preview.investigation_id.unwrap();
+    let evidence = preview.evidence[0].evidence_id.unwrap();
+    let request = CreateInvestigationRunRequest {
+        schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.into(),
+        run_id: InvestigationRunId::new(),
+        scope: InvestigationRunScope {
+            tenant_id: auth.tenant_id,
+            cluster_id: preview.cluster_id,
+            investigation_id: parent,
+            resource: preview.resource,
+            time_range: preview.window.unwrap(),
+        },
+        answer_source: Some(InvestigationAnswerSource {
+            conversation_id: preview.conversation_id,
+            turn_id: preview.turn_id,
+            answer_revision_id: preview.answer_revision_id,
+            evidence_ids: vec![evidence],
+        }),
+        packs: vec![InvestigationPackRef {
+            pack_id: "broker-health.v1".into(),
+            pack_version: "1.0.0".into(),
+        }],
+        budget: InvestigationBudget {
+            limit: InvestigationBudgetCost {
+                read_queries: 12,
+                model_calls: 0,
+                evidence_items: 8,
+                output_bytes: 4096,
+            },
+            max_steps: 8,
+            max_in_flight: 1,
+            max_attempts_per_step: 1,
+            max_query_retries: 0,
+        },
+        deadline: chrono::Utc::now() + chrono::Duration::minutes(10),
+        idempotency_key: "answer-continuation".into(),
+    };
+    let service = InvestigationRunService::new(repository.clone()).unwrap();
+    let mut stale = request.clone();
+    stale.answer_source.as_mut().unwrap().evidence_ids = vec![preview.evidence[1].evidence_id.unwrap()];
+    assert!(service.create(auth, parent, &stale).await.is_err());
+    let (left, right) = tokio::join!(
+        service.create(auth, parent, &request),
+        service.create(auth, parent, &request)
+    );
+    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_ne!(left.replayed, right.replayed);
+    assert_eq!(left.run, right.run);
+    assert_eq!(left.run.supplied_evidence_ids, vec![evidence]);
+    assert_eq!(left.run.answer_source, request.answer_source);
+    assert!(repository.investigation_run_delegation(request.run_id).await.is_ok());
+    let mut competing = request.clone();
+    competing.run_id = InvestigationRunId::new();
+    competing.idempotency_key = "another-tab".into();
+    assert!(service.create(auth, parent, &competing).await.is_err());
+    let mut conflict = request.clone();
+    conflict.budget.max_steps = 2;
+    assert!(service.create(auth, parent, &conflict).await.is_err());
+    let command = InvestigationCommandRequest {
+        schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.into(),
+        command_id: InvestigationCommandId::new(),
+        run_id: request.run_id,
+        expected_revision: left.run.revision,
+        idempotency_key: "cancel-answer".into(),
+        reason: "operator cancelled".into(),
+        command: InvestigationCommand::Cancel {},
+    };
+    service.command(auth, request.run_id, &command).await.unwrap();
+    sqlx::query("UPDATE evidence_snapshots SET expires_at=now() WHERE id=$1")
+        .bind(evidence.as_uuid())
+        .execute(&repository.pool)
+        .await
+        .unwrap();
+    assert!(service.create(auth, parent, &request).await.unwrap().replayed);
+    let run = service.get(auth, request.run_id).await.unwrap();
+    assert_eq!(run.status, InvestigationRunStatus::Cancelled);
+    assert_eq!(run.answer_source, request.answer_source);
+    let now = repository
+        .answer_preview(auth, preview.conversation_id, preview.answer_revision_id, Some(parent))
+        .await
+        .unwrap();
+    assert_eq!(now.continuation_run_id, Some(request.run_id));
+    assert_eq!(now.evidence[0].state, super::answer_preview::EvidenceState::Expired);
+    assert!(
+        service
+            .create(
+                &AuthContext {
+                    clusters: BTreeSet::new(),
+                    ..auth.clone()
+                },
+                parent,
+                &request
+            )
+            .await
+            .is_err()
+    );
 }
 
 async fn seed_cluster(repository: &PostgresRepository, tenant_id: TenantId, cluster_id: ClusterId) {

@@ -218,6 +218,7 @@ pub enum InvestigationRunPermission {
 /// The service validates actual Evidence metadata and related-resource provenance
 /// before constructing this input. `scope` identifies the investigation subject
 /// for which that reference was checked; it is not an Evidence canonical path.
+#[derive(Clone)]
 pub struct InvestigationEvidenceContext {
     pub evidence_id: EvidenceId,
     pub scope: InvestigationRunScope,
@@ -228,6 +229,7 @@ pub struct InvestigationEvidenceContext {
 /// Deliberately not serializable: D14 must derive it from authenticated server
 /// state, not deserialize it from the browser, model, or connector. This pure
 /// contract does not replace token verification or saved-revision authorization.
+#[derive(Clone)]
 pub struct InvestigationRunContext {
     pub actor_subject: String,
     pub permission: InvestigationRunPermission,
@@ -281,6 +283,8 @@ pub struct InvestigationRun {
     pub schema_version: String,
     pub id: InvestigationRunId,
     pub initial_scope: InvestigationRunScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_source: Option<crate::InvestigationAnswerSource>,
     pub effective_scope: InvestigationRunScope,
     pub initial_packs: Vec<InvestigationPackRef>,
     pub effective_packs: Vec<InvestigationPackRef>,

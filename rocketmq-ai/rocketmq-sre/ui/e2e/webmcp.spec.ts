@@ -1,6 +1,7 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
 import { correlationId, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
+import { run as savedRun, runList, runControls, runEvents } from "./fixtures/investigationRunData";
 import { oidcUser } from "./fixtures/evidenceData";
 import { demoOperationsReport, demoShiftHandoff } from "../src/data/phase2OperationsDemo";
 import { demoCapabilityQuality } from "../src/data/evidenceQualityDemo";
@@ -192,6 +193,44 @@ for (const [route, name, expected, mode] of cases) {
     } finally { await http.dispose(); }
   });
 }
+
+test("a continued run reopens its saved answer and current assessment through native WebMCP", async ({page,baseURL}) => {
+  const http = await installWebMcpData(page,baseURL!);
+  const run = savedRun();
+  const url = new URL(routeUrl("/investigations/"+investigation.id,true),baseURL);
+  const scope = {...run.initial_scope, tenant_id:DEMO_TENANT_ID, cluster_id:DEMO_CLUSTER_ID, investigation_id:investigation.id,
+    time_range:{start:url.searchParams.get("window_start")!, end:url.searchParams.get("window_end")!}};
+  run.initial_scope = run.effective_scope = scope;
+  const source = {conversation_id:conversation.id,turn_id:"81000000-0000-4000-8000-000000000002",
+    answer_revision_id:"81000000-0000-4000-8000-000000000001",evidence_ids:[incidentId]};
+  run.answer_source=source;
+  run.evidence_ids=run.supplied_evidence_ids=[incidentId];
+  run.assessments=[{schema_version:"rocketmq-sre.hypothesis-assessment.v1",id:"81000000-0000-4000-8000-000000000004",
+    run_id:run.id,scope,control_epoch:run.control_epoch,created_at:run.updated_at,summary:"private assessment prose",
+    conclusion:{kind:"root_cause",statement:"private finding",supporting_evidence_ids:[],counter_evidence_ids:[incidentId]}}];
+  const ownership = {tenant_id:scope.tenant_id,cluster_id:scope.cluster_id,investigation_id:scope.investigation_id};
+  try {
+    await page.route("**/v1/investigations/"+investigation.id,r=>r.fulfill({json:phase1Investigations.items[0]}));
+    await page.route("**/v1/investigations/"+investigation.id+"/runs?*",r=>r.fulfill({json:{...runList([run]),...ownership}}));
+    await page.route("**/v1/investigation-runs/"+run.id,r=>r.fulfill({json:run}));
+    await page.route("**/v1/investigation-runs/"+run.id+"/controls",r=>r.fulfill({json:runControls(run)}));
+    await page.route("**/v1/investigation-runs/"+run.id+"/events?*",r=>r.fulfill({json:{...runEvents(run),...ownership}}));
+    url.searchParams.set("run_id",run.id);
+    await page.goto(url.href);
+    await expect(page.getByRole("link",{name:"查看来源回答修订"})).toHaveAttribute("href",new RegExp(source.answer_revision_id));
+    await page.reload();
+    await expect(page.getByRole("link",{name:/原始证据/})).toBeVisible();
+    await waitForTool(page,"get_investigation_summary");
+    const encoded=await page.evaluate(async()=>{
+      const mc=(document as ToolDocument).modelContext;
+      const tool=(await mc.getTools())[0];
+      return mc.executeTool(tool,{});
+    });
+    expect(JSON.parse(encoded)).toMatchObject({run_id:run.id, answer_source:source,assessment_id:run.assessments[0].id,
+      conclusion:"root_cause",counter_evidence_count:1,missing_requirement_count:0});
+    expect(encoded).not.toContain("private finding");
+  } finally {await http.dispose();}
+});
 
 test("a saved rules-only answer previews scoped evidence without exposing provisional text", async ({page,baseURL}) => {
   const http = await installWebMcpData(page,baseURL!);

@@ -9,6 +9,8 @@ export type RunSelection =
   | { kind: "run"; id: string; revisionId?: string };
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const savedId = (value: unknown) => typeof value === "string" &&
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value) && value !== "00000000-0000-0000-0000-000000000000";
 const U64_MAX = "18446744073709551615";
 
 export class RunScopeError extends Error {}
@@ -158,6 +160,12 @@ export function validateRun(
         scope.cluster_id !== expected.clusterId ||
         scope.investigation_id !== expected.investigationId,
     ) ||
+    (run.answer_source != null && (
+      ![run.answer_source.conversation_id, run.answer_source.turn_id, run.answer_source.answer_revision_id].every(savedId) ||
+      !Array.isArray(run.answer_source.evidence_ids) || !run.answer_source.evidence_ids.length ||
+      run.answer_source.evidence_ids.length > 32 || new Set(run.answer_source.evidence_ids).size !== run.answer_source.evidence_ids.length ||
+      !run.answer_source.evidence_ids.every((id,i) => savedId(id) && run.supplied_evidence_ids?.[i] === id)
+    )) ||
     !Array.isArray(run.steps) ||
     !Array.isArray(run.pack_results ?? [])
   )

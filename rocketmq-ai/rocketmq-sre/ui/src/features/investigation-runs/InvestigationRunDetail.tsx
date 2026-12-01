@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import type { InvestigationView } from "@/api/types";
@@ -143,6 +143,12 @@ export function InvestigationRunDetail({
                   : []),
               ]}
             />
+            {run.answer_source && <div aria-label="承接来源">
+              <Link to={`/conversations/${run.answer_source.conversation_id}?cluster_id=${run.initial_scope.cluster_id}&answer_revision_id=${run.answer_source.answer_revision_id}&answer_parent_id=${investigation.id}`}>查看来源回答修订</Link>
+              <ul>{run.answer_source.evidence_ids.map(id => <li key={id}>
+                <Link to={`/evidence?cluster_id=${run.initial_scope.cluster_id}&evidence_id=${id}`}>原始证据 {id}</Link>
+              </li>)}</ul>
+            </div>}
             <details className="run-audit">
               <summary>{m.audit}</summary>
               <DefinitionGrid

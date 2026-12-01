@@ -1,6 +1,9 @@
 import { useCallback, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
-import type { AnswerInvestigationPreview } from "@/api/types";
+import { Link, useNavigate } from "react-router-dom";
+import { projectWorkspaceSearch } from "@/context/workspaceScope";
+import { resourceForWorkspace } from "@/features/investigation-runs/runPresentation";
+import { CreateRunForm } from "@/features/investigation-runs/CreateRunForm";
+import type { AnswerInvestigationPreview, InvestigationRunListPage } from "@/api/types";
 import { useAuth } from "@/auth/AuthContext";
 import { formatTime } from "@/components/Phase1Primitives";
 import { Button } from "@/components/ui/button";
@@ -13,6 +16,28 @@ type Props = { preview?: AnswerInvestigationPreview; loading: boolean; error: bo
 export function AnswerPreviewPanel({preview, loading, error, choose, parent, cluster, tenant, bound, source, reload}: Props) {
   const {api} = useSreData();
   const {session} = useAuth();
+  const navigate = useNavigate();
+  const [creationPage, setCreationPage] = useState<InvestigationRunListPage>();
+  const [admissionError, setAdmissionError] = useState(false);
+  const [reading, setReading] = useState(false);
+  const openCreation = async () => {
+    if (!preview?.investigation_id || !preview.window || !preview.resource || reading) return;
+    setReading(true);
+    setAdmissionError(false);
+    try {
+      const page = await api.listInvestigationRuns(preview.investigation_id,{limit:1});
+      if (!page.creation.allowed || page.investigation_id !== preview.investigation_id ||
+          page.cluster_id !== cluster || page.tenant_id !== tenant) throw new Error();
+      setCreationPage(page);
+    } catch { setAdmissionError(true); }
+    finally { setReading(false); }
+  };
+  const runPath = (id: string) => {
+    const search = new URLSearchParams({run_id: id, cluster_id: cluster});
+    return `/investigations/${preview?.investigation_id}` + (preview?.window
+      ? projectWorkspaceSearch(search.toString(), {clusterId: cluster, ...resourceForWorkspace(preview.resource), window: preview.window})
+      : `?${search}`);
+  };
   const [title,setTitle] = useState("");
   const [creating,setCreating] = useState(false);
   const [createError,setCreateError] = useState(false);
@@ -63,6 +88,15 @@ export function AnswerPreviewPanel({preview, loading, error, choose, parent, clu
       <p>采集窗口 · {preview.window ? formatTime(preview.window.start) + " — " + formatTime(preview.window.end) :
         preview.window_state === "mixed" ? "证据的采集窗口不同，请逐项核对。" : "没有可核实的采集窗口。"}</p>
       {preview.investigation_id && <p><Link to={`/investigations/${preview.investigation_id}?cluster_id=${cluster}`}>进入父调查</Link></p>}
+      {preview.investigation_id && (preview.continuation_run_id
+        ? <Link to={runPath(preview.continuation_run_id)}>打开已承接的调查运行</Link>
+        : preview.window && preview.resource && preview.evidence.some(item => item.state === "available") &&
+          <Button variant="outline" disabled={reading} onClick={() => void openCreation()}>继续调查</Button>)}
+      {admissionError && <p role="alert">无法读取创建权限或预算，请重新核对调查范围。</p>}
+      {creationPage && creationPage.investigation_id === preview.investigation_id && !preview.continuation_run_id &&
+        <CreateRunForm page={creationPage} answerPreview={preview} onClose={() => setCreationPage(undefined)}
+          onAnswerConflict={() => {setCreationPage(undefined); void reload();}}
+          onCreated={id => navigate(runPath(id))} />}
       {!preview.evidence.length && <p>此修订没有可承接的证据引用。</p>}
       {preview.evidence.map((e, index) => <p key={e.evidence_id ?? index}>
         {e.state === "available" && e.evidence_id ? <Link to={`/evidence?cluster_id=${cluster}&evidence_id=${e.evidence_id}`}>可用证据 {e.evidence_id}</Link> :

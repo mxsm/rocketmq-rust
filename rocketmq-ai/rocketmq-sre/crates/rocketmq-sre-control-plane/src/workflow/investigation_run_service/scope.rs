@@ -78,6 +78,10 @@ pub(super) async fn evidence_context(
                 (EXISTS (SELECT 1 FROM investigation_diagnosis_revisions r
                         WHERE r.tenant_id=e.tenant_id AND r.cluster_id=e.cluster_id
                           AND r.investigation_id=$3 AND e.id=ANY(r.evidence_ids))
+                 OR EXISTS (SELECT 1 FROM investigation_run_creations c
+                        WHERE c.tenant_id=e.tenant_id AND c.response_snapshot #>> '{run,initial_scope,investigation_id}'=$3::uuid::text
+                          AND c.response_snapshot #>> '{run,initial_scope,cluster_id}'=e.cluster_id::text
+                          AND (c.response_snapshot #> '{run,answer_source,evidence_ids}') ? e.id::text)
                  OR EXISTS (SELECT 1 FROM investigation_run_revisions r
                             WHERE r.tenant_id=e.tenant_id AND r.cluster_id=e.cluster_id
                               AND r.investigation_id=$3 AND r.revision_snapshot->'evidence_ids' ? e.id::text)) AS saved_reference

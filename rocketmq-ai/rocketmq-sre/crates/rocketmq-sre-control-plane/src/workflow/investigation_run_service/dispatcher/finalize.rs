@@ -168,6 +168,7 @@ mod tests {
                 .collect(),
         };
         let request = CreateInvestigationRunRequest {
+            answer_source: None,
             schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
             run_id: InvestigationRunId::new(),
             scope: scope.clone(),

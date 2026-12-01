@@ -2,7 +2,7 @@
 -- Licensed under the Apache License, Version 2.0.
 
 -- Preserve missing references as gaps without returning identifiers outside current scope.
-SELECT e.id, e.time_range_start, e.time_range_end,
+SELECT e.id, e.resource, e.time_range_start, e.time_range_end,
        COALESCE(e.expires_at <= $4, false) AS expired,
        EXISTS (SELECT 1 FROM jsonb_array_elements(a.citations) citation
                WHERE citation->>'evidence_id' = e.id::text

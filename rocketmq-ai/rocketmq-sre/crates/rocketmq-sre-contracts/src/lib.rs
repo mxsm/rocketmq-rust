@@ -428,7 +428,7 @@ pub use integration::IntegrationTarget;
 pub use integration::ItsmTicketLink;
 pub use integration::ReleasePipelineEvent;
 pub use investigation_command::{
-    CreateInvestigationRunRequest, CreateInvestigationRunResponse, InvestigationCommand,
+    CreateInvestigationRunRequest, CreateInvestigationRunResponse, InvestigationAnswerSource, InvestigationCommand,
     InvestigationCommandClassification, InvestigationCommandReceipt, InvestigationCommandRequest,
     InvestigationRefinement,
 };

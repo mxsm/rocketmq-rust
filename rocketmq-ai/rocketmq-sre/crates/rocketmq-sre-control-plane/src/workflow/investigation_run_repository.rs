@@ -161,6 +161,54 @@ impl PostgresRepository {
             .fetch_optional(&mut *tx).await?;
         let previous = previous.map(decode::<CreateInvestigationRunResponse>).transpose()?;
         let now = at.max(Utc::now());
+        let admission;
+        let context = if let Some(source) = &request.answer_source {
+            let preview = super::answer_preview::resolve(
+                &mut tx,
+                auth,
+                source.conversation_id,
+                source.answer_revision_id,
+                Some(request.scope.investigation_id),
+            )
+            .await?;
+            if preview.turn_id != source.turn_id || preview.cluster_id != request.scope.cluster_id {
+                return Err(conflict("answer_scope_changed"));
+            }
+            if previous.is_none() {
+                if preview.continuation_run_id.is_some() {
+                    return Err(conflict("answer_already_continued"));
+                }
+                let available: Vec<_> = preview
+                    .evidence
+                    .iter()
+                    .filter(|e| e.state == super::answer_preview::EvidenceState::Available)
+                    .filter_map(|e| e.evidence_id)
+                    .collect();
+                if available.is_empty()
+                    || available != source.evidence_ids
+                    || preview.resource.is_none()
+                    || preview.resource != request.scope.resource
+                    || preview.window.as_ref() != Some(&request.scope.time_range)
+                {
+                    return Err(conflict("answer_preview_changed"));
+                }
+                admission = rocketmq_sre_contracts::InvestigationRunContext {
+                    visible_evidence: available
+                        .into_iter()
+                        .map(|evidence_id| rocketmq_sre_contracts::InvestigationEvidenceContext {
+                            evidence_id,
+                            scope: request.scope.clone(),
+                        })
+                        .collect(),
+                    ..context.clone()
+                };
+                &admission
+            } else {
+                context
+            }
+        } else {
+            context
+        };
         let response = InvestigationRun::create(context, request, previous.as_ref(), now).map_err(contract_failure)?;
         if response.replayed {
             tx.commit().await?;

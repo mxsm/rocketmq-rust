@@ -8869,6 +8869,28 @@ export interface components {
         };
         /**
          * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        InvestigationRunControls__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        InvestigationRunControls__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        InvestigationRunControls__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        InvestigationRunControls__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["InvestigationRunControls__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["InvestigationRunControls__ConversationId"];
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            turn_id: components["schemas"]["InvestigationRunControls__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
          * @description Internal identifier for an onboarded cluster.
          */
         InvestigationRunControls__ClusterId: string;
@@ -9006,6 +9028,7 @@ export interface components {
         InvestigationRunControls__InvestigationRevision: string;
         /** @description Durable read model for bounded read-only work. No deployed run route exists in D13. */
         InvestigationRunControls__InvestigationRun: {
+            answer_source?: components["schemas"]["InvestigationRunControls__InvestigationAnswerSource"] | null;
             assessments: components["schemas"]["InvestigationRunControls__HypothesisAssessment"][];
             budget: components["schemas"]["InvestigationRunControls__InvestigationBudget"];
             control_epoch: components["schemas"]["InvestigationRunControls__InvestigationControlEpoch"];
@@ -9422,6 +9445,7 @@ export interface components {
          * @description Durable read model for bounded read-only work. No deployed run route exists in D13.
          */
         InvestigationRun: {
+            answer_source?: components["schemas"]["InvestigationRun__InvestigationAnswerSource"] | null;
             assessments: components["schemas"]["InvestigationRun__HypothesisAssessment"][];
             budget: components["schemas"]["InvestigationRun__InvestigationBudget"];
             control_epoch: components["schemas"]["InvestigationRun__InvestigationControlEpoch"];
@@ -9448,6 +9472,28 @@ export interface components {
             supplied_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
             /** Format: date-time */
             updated_at: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        InvestigationRun__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        InvestigationRun__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        InvestigationRun__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        InvestigationRun__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["InvestigationRun__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["InvestigationRun__ConversationId"];
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            turn_id: components["schemas"]["InvestigationRun__ConversationTurnId"];
         };
         /**
          * Format: uuid
@@ -9706,9 +9752,10 @@ export interface components {
         };
         /**
          * CreateInvestigationRunRequest
-         * @description Proposed creation body. D13 exports a contract, not an HTTP operation.
+         * @description Bounded creation command, optionally continuing a persisted conversation answer.
          */
         CreateInvestigationRunRequest: {
+            answer_source?: components["schemas"]["CreateInvestigationRunRequest__InvestigationAnswerSource"] | null;
             budget: components["schemas"]["CreateInvestigationRunRequest__InvestigationBudget"];
             /** Format: date-time */
             deadline: string;
@@ -9717,6 +9764,33 @@ export interface components {
             run_id: components["schemas"]["CreateInvestigationRunRequest__InvestigationRunId"];
             schema_version: string;
             scope: components["schemas"]["CreateInvestigationRunRequest__InvestigationRunScope"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        CreateInvestigationRunRequest__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        CreateInvestigationRunRequest__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        CreateInvestigationRunRequest__ConversationTurnId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        CreateInvestigationRunRequest__EvidenceId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        CreateInvestigationRunRequest__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["CreateInvestigationRunRequest__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["CreateInvestigationRunRequest__ConversationId"];
+            evidence_ids: components["schemas"]["CreateInvestigationRunRequest__EvidenceId"][];
+            turn_id: components["schemas"]["CreateInvestigationRunRequest__ConversationTurnId"];
         };
         /**
          * Format: uuid
@@ -9801,6 +9875,28 @@ export interface components {
             replayed: boolean;
             request_digest: string;
             run: components["schemas"]["CreateInvestigationRunResponse__InvestigationRun"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        CreateInvestigationRunResponse__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        CreateInvestigationRunResponse__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        CreateInvestigationRunResponse__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        CreateInvestigationRunResponse__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["CreateInvestigationRunResponse__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["CreateInvestigationRunResponse__ConversationId"];
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            turn_id: components["schemas"]["CreateInvestigationRunResponse__ConversationTurnId"];
         };
         /**
          * Format: uuid
@@ -9941,6 +10037,7 @@ export interface components {
         CreateInvestigationRunResponse__InvestigationRevision: string;
         /** @description Durable read model for bounded read-only work. No deployed run route exists in D13. */
         CreateInvestigationRunResponse__InvestigationRun: {
+            answer_source?: components["schemas"]["CreateInvestigationRunResponse__InvestigationAnswerSource"] | null;
             assessments: components["schemas"]["CreateInvestigationRunResponse__HypothesisAssessment"][];
             budget: components["schemas"]["CreateInvestigationRunResponse__InvestigationBudget"];
             control_epoch: components["schemas"]["CreateInvestigationRunResponse__InvestigationControlEpoch"];
@@ -10745,6 +10842,28 @@ export interface components {
         };
         /**
          * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        InvestigationRunEventPage__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        InvestigationRunEventPage__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        InvestigationRunEventPage__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        InvestigationRunEventPage__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["InvestigationRunEventPage__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["InvestigationRunEventPage__ConversationId"];
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            turn_id: components["schemas"]["InvestigationRunEventPage__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
          * @description Internal identifier for an onboarded cluster.
          */
         InvestigationRunEventPage__ClusterId: string;
@@ -10891,6 +11010,7 @@ export interface components {
         InvestigationRunEventPage__InvestigationRevision: string;
         /** @description Durable read model for bounded read-only work. No deployed run route exists in D13. */
         InvestigationRunEventPage__InvestigationRun: {
+            answer_source?: components["schemas"]["InvestigationRunEventPage__InvestigationAnswerSource"] | null;
             assessments: components["schemas"]["InvestigationRunEventPage__HypothesisAssessment"][];
             budget: components["schemas"]["InvestigationRunEventPage__InvestigationBudget"];
             control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
@@ -12405,6 +12525,7 @@ export interface components {
             partial: boolean;
             /** Format: date-time */
             observed_at: string;
+            continuation_run_id?: string | null;
         };
         InvestigationMeasurementFact: {
             /** @constant */

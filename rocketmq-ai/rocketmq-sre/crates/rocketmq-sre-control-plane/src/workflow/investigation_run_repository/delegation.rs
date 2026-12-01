@@ -49,6 +49,7 @@ impl RunDelegation {
             return Err(invalid_delegation());
         }
         let request = CreateInvestigationRunRequest {
+            answer_source: initial.answer_source.clone(),
             schema_version: initial.schema_version.clone(),
             run_id: initial.id,
             scope: initial.initial_scope.clone(),
@@ -86,6 +87,7 @@ impl RunDelegation {
         if current.id != original.id
             || current.schema_version != original.schema_version
             || current.initial_scope != original.initial_scope
+            || current.answer_source != original.answer_source
             || current.initial_packs != original.initial_packs
             || current.budget != original.budget
             || current.deadline != original.deadline

@@ -475,7 +475,7 @@ export function ConversationDetailPage() {
         observed_at: history.observed_at, updated_at: current.updated_at,
         investigation_preview: preview ? {
           answer_revision_id: preview.answer_revision_id, turn_id: preview.turn_id, revision: preview.revision, mode: preview.mode,
-          investigation_id: preview.investigation_id, resource_kind: preview.resource?.kind ?? null, window: preview.window,
+          investigation_id: preview.investigation_id, continuation_run_id: preview.continuation_run_id ?? null, resource_kind: preview.resource?.kind ?? null, window: preview.window,
           window_state: preview.window_state, available_evidence_count: preview.evidence.filter(e => e.state === "available").length,
           expired_evidence_count: preview.evidence.filter(e => e.state === "expired").length,
           unavailable_evidence_count: preview.evidence.filter(e => e.state === "unavailable").length,

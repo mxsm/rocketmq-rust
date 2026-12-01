@@ -5,6 +5,21 @@
       "format": "uuid",
       "type": "string"
     },
+    "ConversationAnswerRevisionId": {
+      "description": "Stable identifier for an immutable conversation answer revision.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "ConversationId": {
+      "description": "Stable identifier for an operator conversation.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "ConversationTurnId": {
+      "description": "Stable identifier for an operator conversation turn.",
+      "format": "uuid",
+      "type": "string"
+    },
     "DiagnosisRevisionId": {
       "description": "Stable identifier for an immutable diagnosis revision.",
       "format": "uuid",
@@ -180,6 +195,36 @@
       "description": "Stable identifier for one evidence-bound hypothesis assessment.",
       "format": "uuid",
       "type": "string"
+    },
+    "InvestigationAnswerSource": {
+      "additionalProperties": false,
+      "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+      "properties": {
+        "answer_revision_id": {
+          "$ref": "#/$defs/ConversationAnswerRevisionId"
+        },
+        "conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "evidence_ids": {
+          "items": {
+            "$ref": "#/$defs/EvidenceId"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/ConversationTurnId"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "turn_id",
+        "answer_revision_id",
+        "evidence_ids"
+      ],
+      "type": "object"
     },
     "InvestigationBudget": {
       "additionalProperties": false,
@@ -451,6 +496,16 @@
       "additionalProperties": false,
       "description": "Durable read model for bounded read-only work. No deployed run route exists in D13.",
       "properties": {
+        "answer_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InvestigationAnswerSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "assessments": {
           "items": {
             "$ref": "#/$defs/HypothesisAssessment"

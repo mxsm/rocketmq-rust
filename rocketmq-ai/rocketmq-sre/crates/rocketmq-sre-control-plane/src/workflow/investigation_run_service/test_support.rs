@@ -107,6 +107,7 @@ pub(super) async fn fixture_in(repository: PostgresRepository) -> Fixture {
     );
     let now = Utc::now();
     let request = CreateInvestigationRunRequest {
+        answer_source: None,
         schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
         run_id: InvestigationRunId::new(),
         scope: InvestigationRunScope {

@@ -340,7 +340,7 @@ export function extendConversationMetrics({
     properties: {
       tenant_id: uuid, cluster_id: uuid, conversation_id: uuid, turn_id: uuid, answer_revision_id: uuid,
       revision: { type: "integer", minimum: 1 }, mode: { type: "string", enum: ["rules_only", "model_assisted"] },
-      investigation_id: nullable(uuid),
+      investigation_id: nullable(uuid), continuation_run_id: nullable(uuid),
       resource: nullable({ $ref: "#/components/schemas/InvestigationRun__InvestigationResource" }),
       window_state: { type: "string", enum: ["known", "mixed", "missing"] }, window: nullable(window),
       evidence: { type: "array", maxItems: 32, items: {
