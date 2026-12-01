@@ -128,7 +128,6 @@ impl ControlPlaneRejection {
         }
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn kind(self) -> ControlPlaneRejectionKind {
         self.kind
