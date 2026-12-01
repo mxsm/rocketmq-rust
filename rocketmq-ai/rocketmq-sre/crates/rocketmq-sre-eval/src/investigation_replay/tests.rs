@@ -19,6 +19,7 @@ use serde_json::json;
 mod adjudication;
 mod files;
 pub(super) mod fixtures;
+mod model_trial;
 mod quality;
 
 use fixtures::{case, counter_case, snapshot};

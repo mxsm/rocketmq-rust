@@ -17,13 +17,14 @@
 //! Synthetic expectations and supplied adjudications are separate from execution.
 
 mod adjudication;
+mod comparison;
 mod files;
 mod model;
 mod runner;
 mod validation;
 
 pub use adjudication::adjudicate_pair;
-pub use files::{InvestigationReplayFileRejection, replay_files};
+pub use files::{InvestigationReplayFileRejection, compare_files, replay_files};
 pub use model::*;
 
 /// Runs the explicit single-pack baseline and multi-pack arm with the same
@@ -34,8 +35,8 @@ pub use model::*;
 /// violation of the production planner/admission/settlement invariants.
 pub fn replay_pair(case: &InvestigationReplayCase) -> Result<InvestigationReplayPair, InvestigationReplayRejection> {
     validation::validate_case(case)?;
-    let baseline = runner::run(case, ReplayArm::SinglePack)?;
-    let multi_pack = runner::run(case, ReplayArm::MultiPack)?;
+    let baseline = runner::run(case, ReplayArm::SinglePack, None)?;
+    let multi_pack = runner::run(case, ReplayArm::MultiPack, None)?;
     Ok(InvestigationReplayPair {
         schema_version: INVESTIGATION_REPLAY_SCHEMA_VERSION.to_owned(),
         case_id: case.case_id.clone(),

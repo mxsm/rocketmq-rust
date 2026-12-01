@@ -1,0 +1,224 @@
+{
+  "schema_version": "rocketmq-sre.investigation-replay.v1",
+  "case_id": "synthetic-store-disk-pressure",
+  "provenance": {
+    "kind": "synthetic_fixture",
+    "fixture_ref": "compiled-store-rules/pressure-and-integrity"
+  },
+  "scope": {
+    "tenant_id": "00000000-0000-0000-0000-000000000001",
+    "cluster_id": "00000000-0000-0000-0000-000000000002",
+    "investigation_id": "00000000-0000-0000-0000-000000000003",
+    "resource": {
+      "kind": "broker",
+      "key": "broker-a"
+    },
+    "time_range": {
+      "start": "2026-11-14T11:50:00Z",
+      "end": "2026-11-14T12:00:00Z"
+    }
+  },
+  "packs": [
+    {
+      "pack_id": "store-pressure.v1",
+      "pack_version": "1.0.0"
+    },
+    {
+      "pack_id": "store-integrity.v1",
+      "pack_version": "1.0.0"
+    }
+  ],
+  "baseline_pack": {
+    "pack_id": "store-pressure.v1",
+    "pack_version": "1.0.0"
+  },
+  "as_of": "2026-11-14T12:00:00Z",
+  "deadline": "2026-11-14T12:15:00Z",
+  "budget": {
+    "limit": {
+      "read_queries": 12,
+      "model_calls": 8,
+      "evidence_items": 32,
+      "output_bytes": 4194304
+    },
+    "max_steps": 32,
+    "max_in_flight": 2,
+    "max_attempts_per_step": 3,
+    "max_query_retries": 2
+  },
+  "bindings": [
+    {
+      "requirement": {
+        "pack": {
+          "pack_id": "store-pressure.v1",
+          "pack_version": "1.0.0"
+        },
+        "requirement_id": "store-pressure"
+      },
+      "source": "admin-query",
+      "resource": "store-pressure/broker-a"
+    },
+    {
+      "requirement": {
+        "pack": {
+          "pack_id": "store-integrity.v1",
+          "pack_version": "1.0.0"
+        },
+        "requirement_id": "store-integrity"
+      },
+      "source": "admin-query",
+      "resource": "store-integrity/broker-a"
+    },
+    {
+      "requirement": {
+        "pack": {
+          "pack_id": "store-pressure.v1",
+          "pack_version": "1.0.0"
+        },
+        "requirement_id": "store-trend"
+      },
+      "source": "prometheus",
+      "resource": "store-trend/broker-a"
+    },
+    {
+      "requirement": {
+        "pack": {
+          "pack_id": "store-integrity.v1",
+          "pack_version": "1.0.0"
+        },
+        "requirement_id": "store-trend"
+      },
+      "source": "prometheus",
+      "resource": "store-trend/broker-a"
+    }
+  ],
+  "reads": [
+    {
+      "source": "admin-query",
+      "resource": "store-pressure/broker-a",
+      "outcomes": [
+        {
+          "kind": "saved_evidence",
+          "snapshot": {
+            "schema": {
+              "family": "rocketmq-sre.evidence",
+              "major": 1,
+              "minor": 0
+            },
+            "source": "admin-query",
+            "cluster_id": "00000000-0000-0000-0000-000000000002",
+            "resource": "store-pressure/broker-a",
+            "time_range": {
+              "start": "2026-11-14T11:50:00Z",
+              "end": "2026-11-14T12:00:00Z"
+            },
+            "content": {
+              "storage": "inline",
+              "value": {
+                "disk_pressure": true,
+                "flush_or_dispatch_stalled": false,
+                "tiered_wal_pressure": false
+              }
+            },
+            "content_hash": "sha256:d66f72e226ac4af4aa7c3c4f9ac35d17eda24f6aead72226506a798bb7d8c552",
+            "evidence_id": "699c6674-cc6b-4ce0-833b-0c81dc71ff28",
+            "query_id": "699c6674-cc6b-4ce0-833b-0c81dc71ff28",
+            "correlation_id": "699c6674-cc6b-4ce0-833b-0c81dc71ff28",
+            "tenant_id": "00000000-0000-0000-0000-000000000001",
+            "observed_at": "2026-11-14T12:00:00Z",
+            "freshness_seconds": 0,
+            "partial": false,
+            "sensitivity": "internal",
+            "coverage": "available",
+            "exposure": "synthetic"
+          }
+        }
+      ]
+    },
+    {
+      "source": "admin-query",
+      "resource": "store-integrity/broker-a",
+      "outcomes": [
+        {
+          "kind": "saved_evidence",
+          "snapshot": {
+            "schema": {
+              "family": "rocketmq-sre.evidence",
+              "major": 1,
+              "minor": 0
+            },
+            "source": "admin-query",
+            "cluster_id": "00000000-0000-0000-0000-000000000002",
+            "resource": "store-integrity/broker-a",
+            "time_range": {
+              "start": "2026-11-14T11:50:00Z",
+              "end": "2026-11-14T12:00:00Z"
+            },
+            "content": {
+              "storage": "inline",
+              "value": {
+                "offset_inconsistent": false,
+                "recovery_incomplete": false,
+                "index_rebuild_failed": false
+              }
+            },
+            "content_hash": "sha256:703d6ecf9b32b01ee0be72ee6f1e3f056878b91d60f44ba3259b13c72fc1bc02",
+            "evidence_id": "84cf68d0-0344-4948-898a-4e49e3e7673c",
+            "query_id": "84cf68d0-0344-4948-898a-4e49e3e7673c",
+            "correlation_id": "84cf68d0-0344-4948-898a-4e49e3e7673c",
+            "tenant_id": "00000000-0000-0000-0000-000000000001",
+            "observed_at": "2026-11-14T12:00:00Z",
+            "freshness_seconds": 0,
+            "partial": false,
+            "sensitivity": "internal",
+            "coverage": "available",
+            "exposure": "synthetic"
+          }
+        }
+      ]
+    },
+    {
+      "source": "prometheus",
+      "resource": "store-trend/broker-a",
+      "outcomes": [
+        {
+          "kind": "saved_evidence",
+          "snapshot": {
+            "schema": {
+              "family": "rocketmq-sre.evidence",
+              "major": 1,
+              "minor": 0
+            },
+            "source": "prometheus",
+            "cluster_id": "00000000-0000-0000-0000-000000000002",
+            "resource": "store-trend/broker-a",
+            "time_range": {
+              "start": "2026-11-14T11:50:00Z",
+              "end": "2026-11-14T12:00:00Z"
+            },
+            "content": {
+              "storage": "inline",
+              "value": {
+                "counter_signal": false
+              }
+            },
+            "content_hash": "sha256:7226679beee529bdb88eec22c9bb35705a5832f2192557196d937a9b7fe4e7af",
+            "evidence_id": "42dcd3ea-ad8a-4e26-8c4f-50a532e2656f",
+            "query_id": "42dcd3ea-ad8a-4e26-8c4f-50a532e2656f",
+            "correlation_id": "42dcd3ea-ad8a-4e26-8c4f-50a532e2656f",
+            "tenant_id": "00000000-0000-0000-0000-000000000001",
+            "observed_at": "2026-11-14T12:00:00Z",
+            "freshness_seconds": 0,
+            "partial": false,
+            "sensitivity": "internal",
+            "coverage": "available",
+            "exposure": "synthetic"
+          }
+        }
+      ]
+    }
+  ],
+  "model": "disabled",
+  "checkpoint": "none",
+  "refinement": "none"
+}
