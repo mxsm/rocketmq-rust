@@ -29,6 +29,18 @@ use crate::{ControlPlaneRequestFailure, PostgresRepository, auth::AuthContext};
 
 const CANDIDATE_LIMIT: usize = 1024;
 
+// Expand complete queries with measured misses. Restrict each expansion to
+// documents about its component, including searches without a component filter.
+fn reviewed_aliases(query: &str) -> (Option<&'static str>, &'static [&'static str]) {
+    match query.trim().to_ascii_lowercase().as_str() {
+        "dlq" | "死信队列" => (Some("broker"), &["dead letter queue"]),
+        "副本复制延迟" => (Some("broker"), &["replication lag"]),
+        "消费积压" => (Some("consumer"), &["consumer lag"]),
+        "consumer backlog" => (Some("consumer"), &["consumer lag", "消费积压"]),
+        _ => (None, &[]),
+    }
+}
+
 impl PostgresRepository {
     pub(super) async fn search_knowledge(
         &self,
@@ -44,6 +56,7 @@ impl PostgresRepository {
         sqlx::query("SET LOCAL statement_timeout = '2s'")
             .execute(&mut *transaction)
             .await?;
+        let (alias_component, aliases) = reviewed_aliases(&query.q);
         let rows = sqlx::query(
             "SELECT c.id AS chunk_id,
                 CASE WHEN octet_length(c.heading)<=1024 THEN c.heading ELSE NULL END AS heading,
@@ -60,15 +73,21 @@ impl PostgresRepository {
                 k.sensitivity, k.review_status, k.review_due_at, k.valid_from, k.valid_until,
                 k.content_hash AS item_hash, k.conflict
              FROM knowledge_chunks c JOIN knowledge_items k ON k.id=c.knowledge_item_id
+             CROSS JOIN LATERAL (SELECT c.search_document @@ plainto_tsquery('simple',$5)
+                 OR strpos(lower(COALESCE(c.heading,'') || E'\\n' || c.content),lower($5))>0 AS direct_match) exact
              WHERE k.tenant_id=$1 AND (k.cluster_id IS NULL OR k.cluster_id=$2)
                AND ($3::TEXT IS NULL OR k.component=$3) AND ($4 OR k.review_status='validated')
-               AND (c.search_document @@ plainto_tsquery('simple',$5)
-                    OR strpos(lower(COALESCE(c.heading,'') || E'\\n' || c.content),lower($5))>0)
-             ORDER BY ts_rank(c.search_document,plainto_tsquery('simple',$5)) DESC,
+               AND (exact.direct_match OR (lower(k.component)=$7 AND EXISTS (
+                    SELECT FROM unnest($8::TEXT[]) AS aliases(term)
+                    WHERE c.search_document @@ phraseto_tsquery('simple',term)
+                       OR (octet_length(term)>char_length(term)
+                           AND strpos(COALESCE(c.heading,'') || E'\\n' || c.content,term)>0))))
+             ORDER BY exact.direct_match DESC, ts_rank(c.search_document,plainto_tsquery('simple',$5)) DESC,
                       k.updated_at DESC,c.ordinal,c.id
              LIMIT $6",
         ).bind(auth.tenant_id.as_uuid()).bind(query.cluster_id.as_uuid()).bind(query.component.as_deref())
             .bind(query.include_unvalidated).bind(query.q.trim()).bind((CANDIDATE_LIMIT + 1) as i64)
+            .bind(alias_component).bind(aliases)
             .fetch_all(&mut *transaction).await?;
         transaction.commit().await?;
         let observed_at = Utc::now();

@@ -18,6 +18,55 @@ use super::support::*;
 
 #[tokio::test]
 #[ignore = "requires explicit task-owned PostgreSQL"]
+async fn postgres_controlled_alias_preserves_direct_rank_and_component_scope() {
+    let fixture = Fixture::new().await;
+    let direct = fixture
+        .import(fixture.document("direct", "broker", "*", "DLQ inspection"))
+        .await;
+    let translated = fixture
+        .import(fixture.document("translated", "broker", ">=5", "Inspect the dead letter queue."))
+        .await;
+    for (label, component, version, body) in [
+        ("another-component", "proxy", "*", "dead letter queue"),
+        ("old", "broker", "<5", "dead letter queue"),
+        (
+            "non-phrase",
+            "broker",
+            "*",
+            "The queue holds a dead message with a letter attached.",
+        ),
+    ] {
+        fixture.import(fixture.document(label, component, version, body)).await;
+    }
+    let foreign = Fixture::new().await;
+    foreign
+        .import(foreign.document("private", "broker", "*", "dead letter queue"))
+        .await;
+    let mut withdrawn = fixture.document("withdrawn", "broker", "*", "dead letter queue");
+    withdrawn.review_status = rocketmq_sre_contracts::KnowledgeReviewStatus::Deprecated;
+    withdrawn.human_validated = false;
+    fixture.import(withdrawn).await;
+    let matches = fixture.search("dLq", "5.3.0", 5).await;
+    assert_eq!(matches.binding.q, "dLq");
+    let ids: Vec<_> = matches.items.iter().map(|chunk| chunk.knowledge_item_id).collect();
+    assert_eq!(ids, vec![direct.item.id, translated.item.id]);
+    assert!(matches.items.iter().all(|chunk| chunk.eligible_for_diagnosis));
+    assert!(fixture.search("DLQ extra", "5.3.0", 5).await.items.is_empty());
+    let mut scoped = fixture.query("死信队列", "5.3.0", 5);
+    scoped.component = Some("proxy".to_owned());
+    assert!(
+        fixture
+            .service
+            .search(&fixture.viewer(), &scoped)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires explicit task-owned PostgreSQL"]
 async fn postgres_bilingual_lexical_baseline() {
     let fixture = Fixture::new().await;
     let cases = [
