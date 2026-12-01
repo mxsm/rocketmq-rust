@@ -80,6 +80,29 @@ pub(super) struct FleetReleaseView {
     pub(super) targets: Vec<FleetReleaseTarget>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FleetReportOptions {
+    #[serde(default)]
+    pub(super) include_pause: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+pub(super) struct FleetPauseEvent {
+    pub(super) event_id: uuid::Uuid,
+    pub(super) reason_code: String,
+    pub(super) operator_reason: Option<String>,
+    pub(super) occurred_at: DateTime<Utc>,
+}
+
+#[derive(Serialize)]
+pub(super) struct FleetReportResponse {
+    #[serde(flatten)]
+    pub(super) report: rocketmq_sre_contracts::FleetReleaseReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pause_event: Option<FleetPauseEvent>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RecordFleetTargetReadinessRequest {

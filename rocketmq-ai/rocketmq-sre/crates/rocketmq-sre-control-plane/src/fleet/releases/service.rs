@@ -555,6 +555,21 @@ impl FleetService {
         .await
     }
 
+    pub(super) async fn fleet_report_response(
+        &self,
+        auth: &AuthContext,
+        id: FleetReleaseId,
+        options: super::model::FleetReportOptions,
+    ) -> Result<super::model::FleetReportResponse, ControlPlaneRequestFailure> {
+        let report = self.fleet_release_report(auth, id).await?;
+        let pause_event = if options.include_pause && report.release.status == FleetReleaseStatus::Paused {
+            self.repository.pause_event(&report.release).await?
+        } else {
+            None
+        };
+        Ok(super::model::FleetReportResponse { report, pause_event })
+    }
+
     pub(super) async fn fleet_release_report(
         &self,
         auth: &AuthContext,

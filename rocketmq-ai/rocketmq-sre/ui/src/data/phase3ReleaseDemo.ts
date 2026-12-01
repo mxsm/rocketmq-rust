@@ -339,6 +339,11 @@ export function createMockReleaseManagementApi(
         },
       };
     },
+    listFleetReleases: async (offset, limit) => ({
+      schema_version: "rocketmq-sre.fleet-release-api.v1", items: [], limit, offset, total: 0,
+    }),
+    getFleetRelease: async () => { throw new ApiError(404, "not_found", "Fleet release is unavailable"); },
+    getFleetReleaseReport: async () => { throw new ApiError(404, "not_found", "Fleet release is unavailable"); },
     listReleases: async (
       clusterId,
       status,

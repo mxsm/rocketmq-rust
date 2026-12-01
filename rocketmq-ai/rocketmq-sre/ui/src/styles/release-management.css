@@ -1079,3 +1079,23 @@
   color: var(--muted-foreground);
   font-size: 11px;
 }
+
+.fleet-release-panel > :is(h3, p, label, .release-header-actions) {
+  margin: 14px 16px;
+}
+
+.fleet-release-picker { display: flex; align-items: center; gap: 12px; }
+.fleet-release-picker select {
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+}
+
+.fleet-release-batches { margin: 0 16px 16px; overflow-x: auto; }
+.fleet-release-batches h4 { margin: 18px 0 6px; }
+.fleet-release-batches table { width: 100%; border-collapse: collapse; text-align: left; }
+.fleet-release-batches :is(th, td) { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.fleet-release-batches :is(th, small) { color: var(--muted-foreground); font-size: 12px; }
+.fleet-release-batches small { display: block; }

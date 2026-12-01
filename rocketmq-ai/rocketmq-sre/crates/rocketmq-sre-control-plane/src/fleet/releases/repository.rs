@@ -42,6 +42,19 @@ use crate::ControlPlaneRequestFailure;
 use crate::fleet::repository::FleetRepository;
 
 impl FleetRepository {
+    pub(super) async fn pause_event(
+        &self,
+        release: &FleetRelease,
+    ) -> Result<Option<super::model::FleetPauseEvent>, ControlPlaneRequestFailure> {
+        Ok(sqlx::query_as(
+            "SELECT id AS event_id, reason_code, CASE WHEN reason_code='fleet_release_paused' THEN left(details->>'reason',512) END AS operator_reason, occurred_at
+             FROM fleet_release_events WHERE tenant_id=$1 AND fleet_release_id=$2 AND cluster_id IS NULL
+               AND to_release_status='paused' AND from_release_status IS DISTINCT FROM 'paused' AND occurred_at <= $3
+             ORDER BY sequence_id DESC LIMIT 1",
+        ).bind(release.tenant_id.as_uuid()).bind(release.id.as_uuid()).bind(release.updated_at)
+            .fetch_optional(&self.pool).await?)
+    }
+
     pub(super) async fn create_fleet_release(
         &self,
         release: &FleetRelease,

@@ -1,6 +1,6 @@
 # RocketMQ SRE WebMCP 分租户发布与回退
 
-浏览器从当前 UI 站点的 `/webmcp-policy.json` 读取发布策略。随镜像发布的[默认策略](public/webmcp-policy.json)保留已登录用户的事件队列读取；另外 40 个工具需要显式启用。各工具沿用登录身份、Control Plane 权限和当前页面的数据范围。工具名、返回字段及人工入口见[页面读取契约](webmcp-tools.md)。
+浏览器从当前 UI 站点的 `/webmcp-policy.json` 读取发布策略。随镜像发布的[默认策略](public/webmcp-policy.json)保留已登录用户的事件队列读取；另外 41 个工具需要显式启用。各工具沿用登录身份、Control Plane 权限和当前页面的数据范围。工具名、返回字段及人工入口见[页面读取契约](webmcp-tools.md)。
 
 ## 为指定租户开通
 
