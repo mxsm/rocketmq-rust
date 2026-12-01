@@ -3519,6 +3519,7 @@ dependencies = [
  "tracing-appender",
  "tracing-log",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -3633,6 +3634,7 @@ dependencies = [
  "tracing-subscriber",
  "trait-variant",
  "url",
+ "uuid",
 ]
 
 [[package]]

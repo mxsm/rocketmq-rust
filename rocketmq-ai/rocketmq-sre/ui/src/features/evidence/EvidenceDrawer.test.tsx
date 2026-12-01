@@ -144,6 +144,29 @@ describe("shared evidence drawer", () => {
     expect(state.api.getEvidenceContent).not.toHaveBeenCalled();
   });
 
+  it("shows a legacy Remoting metric in the evidence drawer without leaking its labels", async () => {
+    const base = phase1Evidence.items[0];
+    const metric = "rocketmq_rpc_latency";
+    vi.mocked(state.api.getEvidence).mockImplementation(async id => ({...base, evidence_id:id, source:"prometheus", resource:"remoting/diagnostics", exposure:"prometheus_api"}));
+    vi.mocked(state.api.getEvidenceContent).mockResolvedValue({schema_version:"rocketmq.remoting-diagnostics.v1",
+      observed_at:base.observed_at, telemetry:{rpc_latency:{schema_version:"rocketmq.prometheus-evidence.v1",
+        metric, ...base.time_range, series:[{labels:{instance:"private-node"}, samples:[{observed_at:base.observed_at,value:0.00317}]}]}}});
+    const user = userEvent.setup();
+    const drawer = render(<Fixture />);
+    await user.click(screen.getByRole("button", {name:"open evidence"}));
+    await user.click(await screen.findByRole("button", {name:"读取脱敏内容"}));
+    expect(await screen.findByRole("heading", {name:/此版证据未提供进程计数/})).toBeVisible();
+    await user.click(screen.getByText(new RegExp(metric)));
+    expect(screen.getByRole("cell", {name:"0.00317"})).toBeVisible();
+    expect(screen.queryByText(/private-node/)).not.toBeInTheDocument();
+    drawer.rerender(<Fixture id="42000000-0000-4000-8000-000000000009" />);
+    expect(screen.queryByRole("heading", {name:/此版证据未提供进程计数/})).not.toBeInTheDocument();
+    drawer.rerender(<Fixture />);
+    expect(await screen.findByRole("button", {name:"读取脱敏内容"})).toBeEnabled();
+    expect(state.api.getEvidenceContent).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(metric)).not.toBeInTheDocument();
+  });
+
   it("keeps new preparation MAC and private Agent content out of the explicit audit viewer", async () => {
     vi.mocked(state.api.getEvidence).mockResolvedValue({
       ...phase1Evidence.items[0], source: "execution-agent", resource: "broker/broker-a",

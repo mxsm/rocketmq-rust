@@ -165,6 +165,24 @@ fn broker_request_contract_error(contract: OutboundRequestContract) -> SharedErr
 }
 
 impl BrokerOuterAPI {
+    pub(crate) fn bind_remoting_diagnostics(&self, sources: &rocketmq_observability::RuntimeDiagnosticsSources) {
+        let client = Arc::downgrade(&self.remoting_client);
+        sources.set_component_counters(move || {
+            let state = client.upgrade()?.snapshot();
+            Some(rocketmq_observability::ComponentCounters::BrokerRemoting {
+                pending_requests: state.pending.count as u64,
+                pending_bytes: state.pending.retained_bytes as u64,
+                rejected_requests: state.pending.rejected_count as u64,
+                connections: state.connection_count as u64,
+                connecting: state.connect_flight_count as u64,
+                configured_name_servers: state.configured_name_server_count as u64,
+                healthy_name_servers: state.healthy_name_server_count as u64,
+                probing_name_servers: state.probing_name_server_count as u64,
+                open_circuits: state.circuit_open_name_server_count as u64,
+            })
+        });
+    }
+
     pub fn new(
         tokio_client_config: Arc<TransportClientConfig>,
         service_context: ChildServiceContext,

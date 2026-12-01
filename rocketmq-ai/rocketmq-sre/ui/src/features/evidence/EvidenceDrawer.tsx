@@ -35,6 +35,8 @@ import {
 } from "./useEvidenceMetadata";
 import { SendLatencySummary } from "./SendLatencySummary";
 import { sendLatencyDisplay, type LatencyEvidence } from "./sendLatencyPresentation";
+import { processDisplay } from "./processCounters";
+import { ProcessCounterSummary } from "./ProcessCounterSummary";
 import { NamesrvRouteSummary } from "./NamesrvRouteSummary";
 import { namesrvRouteDisplay } from "./namesrvRoutePresentation";
 
@@ -54,7 +56,7 @@ export function EvidenceDrawer(props: EvidenceDrawerProps) {
     <EvidenceDrawerSession
       {...props}
       access={access}
-      key={`${scope.scopeKey}:${JSON.stringify(access)}`}
+      key={`${scope.scopeKey}:${props.evidenceId}:${JSON.stringify(access)}`}
     />
   );
 }
@@ -76,7 +78,11 @@ function EvidenceDrawerSession({
   const contentKey = evidence
     ? `${scope.scopeKey}:${evidence.evidence_id}:${evidence.content_hash}`
     : "";
-  const canRead = !!evidence && evidenceAvailability(evidence) !== "missing";
+  const componentResource = evidence &&
+    ["proxy/diagnostics", "remoting/diagnostics", "proxy-diagnostics", "remoting-diagnostics"].includes(evidence.resource) &&
+    ((evidence.source === "runtime" && evidence.exposure === "runtime_diagnostics") ||
+      (evidence.source === "prometheus" && evidence.exposure === "prometheus_api"));
+  const canRead = !!evidence && (componentResource || evidenceAvailability(evidence) !== "missing");
   const displayTenant = evidence?.tenant_id;
   const displayCluster = evidence?.cluster_id;
   const displayResource = evidence?.resource;
@@ -104,10 +110,12 @@ function EvidenceDrawerSession({
       if (!canRead || !contentKey || requested !== contentKey) return undefined;
       const content = await api.getEvidenceContent(evidenceId, signal);
       const namesrv = displayBinding ? namesrvRouteDisplay(content, displayBinding) : undefined;
+      const process = displayBinding ? processDisplay(content, displayBinding) : undefined;
       return {
+        process,
         // Route observations have a closed display contract. Their audit view
         // must not reflect unexpected endpoint, configuration or error fields.
-        json: namesrv
+        json: process ? undefined : namesrv
           ? namesrv.kind === "summary" ? safeEvidenceJson(namesrv) : undefined
           : safeEvidenceJson(content),
         namesrv,
@@ -376,6 +384,7 @@ function EvidenceDrawerSession({
                 )}
                 {requested === contentKey && !content.error && content.data && (
                   <>
+                    {content.data.process && <ProcessCounterSummary display={content.data.process} evidenceId={evidenceId}/>}
                     {content.data.latency && (
                       <SendLatencySummary display={content.data.latency} />
                     )}
@@ -387,7 +396,7 @@ function EvidenceDrawerSession({
                         <summary>{m.contentAudit}</summary>
                         <pre>{content.data.json}</pre>
                       </details>
-                    ) : !content.data.namesrv && !(
+                    ) : !content.data.process && !content.data.namesrv && !(
                       content.data.latency?.kind === "invalid" &&
                       content.data.latency.reason === "scope"
                     ) && <pre>{content.data.json}</pre>}

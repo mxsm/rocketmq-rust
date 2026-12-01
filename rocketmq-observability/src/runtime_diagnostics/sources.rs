@@ -19,8 +19,48 @@ use rocketmq_runtime::{MetadataIoObserver, RuntimeDiagnosticsInputs, ScheduledTa
 
 use super::RuntimeDiagnosticsDataProvider;
 
+/// Low-cardinality process state sampled by an authenticated diagnostics read.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ComponentCounters {
+    Proxy {
+        receipt_handles: u64,
+        prepared_transactions: u64,
+        sessions: u64,
+        admission_open: bool,
+        rpc_in_flight: u64,
+    },
+    BrokerRemoting {
+        pending_requests: u64,
+        pending_bytes: u64,
+        rejected_requests: u64,
+        connections: u64,
+        connecting: u64,
+        configured_name_servers: u64,
+        healthy_name_servers: u64,
+        probing_name_servers: u64,
+        open_circuits: u64,
+    },
+}
+
+/// Incarnation of the bound provider. Replacing a client or restarting a process starts a new history.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ComponentObservation {
+    pub generation: String,
+    pub counters: ComponentCounters,
+}
+
+/// Distinguishes a component without this capability from a temporarily absent source.
+pub enum ComponentCounterState {
+    Unsupported,
+    Unavailable,
+    Observed(ComponentObservation),
+}
+type CounterSource = std::sync::Arc<dyn Fn() -> Option<ComponentCounters> + Send + Sync>;
+
 #[derive(Default)]
 struct Sources {
+    counters: Option<(String, CounterSource)>,
     schedules: Option<ScheduledTaskObserver>,
     metadata: Option<MetadataIoObserver>,
     shutdown: Option<ShutdownReport>,
@@ -38,6 +78,11 @@ pub struct RuntimeDiagnosticsSources {
 }
 
 impl RuntimeDiagnosticsSources {
+    /// Starts a fresh observation generation for this process-local read-only provider.
+    pub fn set_component_counters(&self, source: impl Fn() -> Option<ComponentCounters> + Send + Sync + 'static) {
+        self.inner.lock().counters = Some((uuid::Uuid::new_v4().to_string(), Arc::new(source)));
+    }
+
     pub fn set_schedules(&self, observer: ScheduledTaskObserver) {
         self.inner.lock().schedules = Some(observer);
     }
@@ -65,6 +110,15 @@ impl RuntimeDiagnosticsSources {
 }
 
 impl RuntimeDiagnosticsDataProvider for RuntimeDiagnosticsSources {
+    fn component_counters(&self) -> ComponentCounterState {
+        let Some((generation, source)) = self.inner.lock().counters.clone() else {
+            return ComponentCounterState::Unsupported;
+        };
+        match source() {
+            Some(counters) => ComponentCounterState::Observed(ComponentObservation { generation, counters }),
+            None => ComponentCounterState::Unavailable,
+        }
+    }
     fn snapshot(&self) -> RuntimeDiagnosticsInputs {
         let (schedules, metadata, shutdown) = {
             let sources = self.inner.lock();

@@ -465,7 +465,29 @@ impl<C> Default for ClientSessionRegistry<C> {
     }
 }
 
+/// Cardinalities of the local session and delivery registries at read time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProxySessionCounts {
+    pub sessions: usize,
+    pub receipt_handles: usize,
+    pub prepared_transactions: usize,
+}
+
 impl<C> ClientSessionRegistry<C> {
+    /// Samples counts without extending the lifetime of any session or transport.
+    pub fn counter_reader(&self) -> impl Fn() -> Option<ProxySessionCounts> + Send + Sync + 'static {
+        let sessions = Arc::downgrade(&self.sessions);
+        let receipts = Arc::downgrade(&self.receipt_handles);
+        let transactions = Arc::downgrade(&self.prepared_transactions);
+        move || {
+            Some(ProxySessionCounts {
+                sessions: sessions.upgrade()?.len(),
+                receipt_handles: receipts.upgrade()?.len(),
+                prepared_transactions: transactions.upgrade()?.len(),
+            })
+        }
+    }
+
     pub fn upsert_from_context<P>(&self, context: &ProxyContextWithPrincipal<P>) {
         self.upsert_from_context_with_client_type(context, None);
     }
@@ -1828,6 +1850,25 @@ mod tests {
             version: Some(1),
             offset_option: None,
         }
+    }
+
+    #[test]
+    fn process_counter_observers_follow_registered_sessions_receipts_and_transactions() {
+        let registry = ClientSessionRegistry::default();
+        let counts = registry.counter_reader();
+        registry.upsert_from_context(&context("client-a"));
+        registry.track_receipt_handle(tracked_handle("client-a", "message-a", "receipt-a"));
+        registry.track_receipt_handle(tracked_handle("client-a", "message-b", "receipt-b"));
+        registry.track_prepared_transaction(prepared_transaction("client-a", "message-a", "transaction-a"));
+        let live = counts().unwrap();
+        assert_eq!(
+            (live.sessions, live.receipt_handles, live.prepared_transactions),
+            (1, 2, 1)
+        );
+        registry
+            .remove_prepared_transaction("client-a", "transaction-a", "message-a")
+            .unwrap();
+        assert_eq!(counts().unwrap().prepared_transactions, 0);
     }
 
     #[test]

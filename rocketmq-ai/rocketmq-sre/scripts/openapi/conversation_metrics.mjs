@@ -38,6 +38,7 @@ export function extendConversationMetrics({
           "topic_describe",
           "consumer_lag",
           "broker_runtime",
+          "component_counters",
           "metric_instant",
           "metric_range",
         ],

@@ -407,6 +407,19 @@ where
         mut self,
         sources: rocketmq_observability::RuntimeDiagnosticsSources,
     ) -> Self {
+        let sessions = self.sessions.counter_reader();
+        let admission = self.drain.admission_reader();
+        sources.set_component_counters(move || {
+            let (admission_open, rpc_in_flight) = admission()?;
+            let counts = sessions()?;
+            Some(rocketmq_observability::ComponentCounters::Proxy {
+                receipt_handles: counts.receipt_handles as u64,
+                prepared_transactions: counts.prepared_transactions as u64,
+                sessions: counts.sessions as u64,
+                admission_open,
+                rpc_in_flight,
+            })
+        });
         self.diagnostics_sources = sources;
         self
     }

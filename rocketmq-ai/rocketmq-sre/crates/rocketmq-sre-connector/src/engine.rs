@@ -308,10 +308,13 @@ where
         deadline: DateTime<Utc>,
         cancel: &CancelSignal,
     ) -> Result<ConnectorAdmissionOutcome<EvidenceSnapshot>, ConnectorError> {
-        let requires_mcp = matches!(
-            query.source.as_str(),
-            "rocketmq-mcp" | "mcp" | "rocketmq_mcp" | "runtime" | "runtime-diagnostics" | "topology"
-        );
+        let requires_mcp = match query.source.as_str() {
+            "runtime" | "runtime-diagnostics" => {
+                !matches!(query.resource.as_str(), "proxy/diagnostics" | "remoting/diagnostics")
+            }
+            "rocketmq-mcp" | "mcp" | "rocketmq_mcp" | "topology" => true,
+            _ => false,
+        };
         if requires_mcp && !self.is_mcp_ready().await {
             match self
                 .reconcile()
@@ -650,6 +653,45 @@ mod tests {
         assert_eq!(gateway.query_count.load(Ordering::SeqCst), 1);
         assert!(!engine.is_ready().await);
         assert!(engine.capabilities().await.clusters.is_empty());
+    }
+
+    #[tokio::test]
+    async fn protected_component_reads_run_without_mcp_and_still_check_cluster_admission() {
+        let tenant_id = rocketmq_sre_contracts::TenantId::new();
+        let cluster_id = ClusterId::new();
+        let gateway = gateway();
+        gateway.pending_handshake.store(true, Ordering::SeqCst);
+        let engine = ConnectorEngine::new(config(tenant_id, cluster_id), gateway.clone()).unwrap();
+        let at = Utc::now();
+        for (source, resource) in [
+            ("runtime", "proxy/diagnostics"),
+            ("runtime-diagnostics", "remoting/diagnostics"),
+        ] {
+            let query = EvidenceQuery {
+                query_id: QueryId::new(),
+                correlation_id: CorrelationId::new(),
+                tenant_id,
+                cluster_id,
+                source: source.into(),
+                resource: resource.into(),
+                time_range: TimeRange::new(at, at).unwrap(),
+            };
+            let cancel = CancelSignal::default();
+            let read = |q| engine.collect_contract_query(q, "reader", at + chrono::Duration::seconds(2), &cancel);
+            gateway.active.store(true, Ordering::SeqCst);
+            let result = tokio::select! {
+                result=read(query.clone())=>result.unwrap(),
+                _=gateway.handshake_entered.notified()=>panic!("direct component read tried to negotiate MCP"),
+            };
+            assert_eq!(accepted_evidence(result).coverage, CoverageStatus::Missing);
+            gateway.active.store(false, Ordering::SeqCst);
+            assert!(matches!(
+                read(query).await.unwrap(),
+                ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
+            ));
+        }
+        assert!(!engine.is_mcp_ready().await);
+        assert_eq!(gateway.query_count.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

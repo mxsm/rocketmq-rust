@@ -35,6 +35,9 @@ use crate::mcp::McpGateway;
 use crate::read_gateway::ConnectorReadGateway;
 use crate::read_gateway::ReadSession;
 
+mod process;
+pub(super) use process::Process;
+
 const RUNTIME_RESOURCE_URI: &str = "rocketmq://system/runtime/v1";
 const OBSERVABILITY_RESOURCE_URI: &str = "rocketmq://system/observability/v1";
 const COMPONENT_SOURCE: &str = "rocketmq_process";
@@ -48,6 +51,7 @@ struct ComponentRuntimeEnvelope {
 }
 
 pub(crate) struct RuntimeDiagnosticsSource {
+    history: std::sync::Mutex<process::History>,
     http: reqwest::Client,
     config: Option<RuntimeDiagnosticsSourceConfig>,
     token: SecretValue,
@@ -58,6 +62,7 @@ impl RuntimeDiagnosticsSource {
     pub(crate) fn new(http: reqwest::Client, config: &ConnectorConfig) -> Self {
         Self {
             http,
+            history: Default::default(),
             config: config.runtime_diagnostics_source.clone(),
             token: config.internal_token.clone(),
             max_response_bytes: config.max_response_bytes.min(64 * 1024),
@@ -75,6 +80,25 @@ impl RuntimeDiagnosticsSource {
     {
         let context = session.context();
         match resource {
+            "proxy/diagnostics" | "remoting/diagnostics" => {
+                let process = if resource == "proxy/diagnostics" {
+                    Process::Proxy
+                } else {
+                    Process::Remoting
+                };
+                let counters = self.counters(context, process).await?;
+                let at = counters
+                    .pointer("/current/observed_at")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(Utc::now);
+                let mut out = SourceOutput::available(counters, at).with_exposure(EvidenceExposure::RuntimeDiagnostics);
+                if out.content["coverage"] != "available" {
+                    out.partial = true;
+                    out.coverage = CoverageStatus::Missing;
+                }
+                Ok(out)
+            }
             "runtime" | "runtime/diagnostics" | RUNTIME_RESOURCE_URI => {
                 let wire = read_gateway.mcp_system_resource(session, RUNTIME_RESOURCE_URI).await?;
                 project_runtime(wire.content)
@@ -158,10 +182,24 @@ impl RuntimeDiagnosticsSource {
             .and_then(|config| config.endpoints.get(component))
             .ok_or_else(component_source_unavailable)?
             .clone();
+        let response = self
+            .fetch_json(url, deadline, cancel, false)
+            .await?
+            .ok_or_else(component_source_unavailable)?;
+        project_component_view(response, component)
+    }
+
+    async fn fetch_json(
+        &self,
+        url: reqwest::Url,
+        deadline: DateTime<Utc>,
+        cancel: &CancelSignal,
+        detect_unsupported: bool,
+    ) -> Result<Option<Value>, ConnectorError> {
         let http = self.http.clone();
         let token = self.token.clone();
         let max_response_bytes = self.max_response_bytes;
-        let response = common::bounded_future(deadline, cancel, async move {
+        common::bounded_future(deadline, cancel, async move {
             let mut response = http
                 .get(url)
                 .bearer_auth(token.expose())
@@ -174,6 +212,7 @@ impl RuntimeDiagnosticsSource {
                 .map_err(ConnectorError::source_error)?;
             match response.status() {
                 reqwest::StatusCode::OK => {}
+                reqwest::StatusCode::NOT_FOUND if detect_unsupported => return Ok(None),
                 reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
                     return Err(ConnectorError::new(
                         ConnectorFailure::UnauthorizedScope,
@@ -222,10 +261,11 @@ impl RuntimeDiagnosticsSource {
                 }
                 body.extend_from_slice(&chunk);
             }
-            serde_json::from_slice::<Value>(&body).map_err(schema_mismatch_source)
+            serde_json::from_slice::<Value>(&body)
+                .map(Some)
+                .map_err(schema_mismatch_source)
         })
-        .await?;
-        project_component_view(response, component)
+        .await
     }
 }
 

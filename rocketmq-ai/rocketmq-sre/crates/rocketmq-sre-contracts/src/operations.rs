@@ -95,6 +95,7 @@ pub enum ConversationQueryKind {
     TopicDescribe,
     ConsumerLag,
     BrokerRuntime,
+    ComponentCounters,
     MetricInstant,
     MetricRange,
 }
