@@ -2,6 +2,7 @@ import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { DEMO_CLUSTER_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
 import { correlationId, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
 import { oidcUser } from "./fixtures/evidenceData";
+import { demoOperationsReport, demoShiftHandoff } from "../src/data/phase2OperationsDemo";
 
 interface DiscoveredTool {
   name: string;
@@ -29,7 +30,8 @@ const cases: Scenario[] = [
     notification_attempts: { receiver_accepted: 1, failed: 1, retry_scheduled: 0, unverified: 1 } }, "http"],
   ["/incidents/" + incidentId + "/postmortem", "get_postmortem_inputs", { id: incidentId, evidence_count: 2 }],
   ["/postmortems/" + postmortemId, "get_postmortem_status", { id: postmortemId, status: "draft" }, "http"],
-  ["/operations", "get_shift_handoff_summary", { unresolved_incident_count: count, report: expect.any(Object) }],
+  ["/operations", "get_shift_handoff_summary", { new_incident_count: 1, unresolved_incident_count: 2,
+    ended_incident_count: 0, awaiting_acknowledgement_count: 1, truncated_groups: [], report: expect.any(Object) }],
   ["/action-items", "list_visible_action_items", { items: list }],
   ["/investigations", "list_visible_investigations", { items: list, observed_at: expect.any(String) }],
   ["/investigations/" + investigation.id, "get_investigation_summary", { id: investigation.id, status: expect.any(String) }],
@@ -124,12 +126,47 @@ for (const [route, name, expected, mode] of cases) {
       } else {
         expect(result.calls).toEqual([]);
       }
+      if (name === "get_shift_handoff_summary") {
+        const groups = [
+          ["班内新增", "new_incident_ids"], ["班内结束", "ended_incident_ids"],
+          ["未解决 Incident", "unresolved_incident_ids"], ["待接手", "awaiting_acknowledgement_ids"],
+        ];
+        for (const [heading, key] of groups) {
+          const section = page.locator(".operations-finding-section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+          await expect(section).toBeVisible();
+          const ids = await section.getByRole("link").evaluateAll(links => links.map(link =>
+            new URL((link as HTMLAnchorElement).href).pathname.split("/").at(-1)));
+          expect(snapshot[key]).toEqual(ids);
+        }
+      }
       const old = await page.evaluateHandle(async () => (await (document as ToolDocument).modelContext.getTools())[0]);
       await http.unload();
       await expectRevoked(page, old);
     } finally { await http.dispose(); }
   });
 }
+
+test("a legacy shift handoff keeps unavailable incident groups unknown", async ({ page, baseURL }) => {
+  const http = await installWebMcpData(page, baseURL!);
+  try {
+    await page.route("**/v1/operations/shift-handoff*", route => route.fulfill({
+      json: { ...demoShiftHandoff, incident_activity: undefined },
+    }));
+    await page.route("**/v1/operations/reports?*", route => route.fulfill({
+      json: { ...demoOperationsReport, window: new URL(route.request().url()).searchParams.get("window") },
+    }));
+    await page.goto(routeUrl("/operations", true));
+    await expect(page.getByText("当前服务版本未提供班内结束与待接手分组。")).toBeVisible();
+    await waitForTool(page, "get_shift_handoff_summary");
+    const snapshot = await page.evaluate(async () => {
+      const mc = (document as ToolDocument).modelContext;
+      const tool = (await mc.getTools()).find(candidate => candidate.name === "get_shift_handoff_summary")!;
+      return JSON.parse(await mc.executeTool(tool, {}));
+    });
+    expect(snapshot).toMatchObject({ partial: true, ended_incident_count: null,
+      awaiting_acknowledgement_count: null, truncated_groups: null });
+  } finally { await http.dispose(); }
+});
 
 test("the two human-only routes publish no tools and changing route or signing out revokes discovery", async ({ page, baseURL }) => {
   const http = await installWebMcpData(page, baseURL!);

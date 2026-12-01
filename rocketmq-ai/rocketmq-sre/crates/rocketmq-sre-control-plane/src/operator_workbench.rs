@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod api;
+mod handoff_incidents;
 mod model;
 mod report_repository;
 mod report_support;

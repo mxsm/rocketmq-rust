@@ -61,6 +61,17 @@ const incidentFinding = {
   deep_link: `/incidents/${INCIDENT_ID}`,
 };
 
+const unacknowledgedIncident = {
+  ...incidentFinding,
+  severity: "warning",
+  title: "Controller heartbeat 短时抖动",
+  incident_id: SECOND_INCIDENT_ID,
+  resource: "controller:controller-0",
+  detail: "status=monitoring; acknowledgement SLA breached",
+  suggested_owner: "controller-team",
+  deep_link: `/incidents/${SECOND_INCIDENT_ID}`,
+};
+
 const capacityFinding = {
   category: "capacity_risk",
   severity: "warning",
@@ -91,19 +102,12 @@ export const demoShiftHandoff: ShiftHandoffSummary = {
   window_start: "2026-07-26T20:45:00Z",
   generated_at: "2026-07-27T08:45:00Z",
   new_incidents: [incidentFinding],
-  unresolved_incidents: [
-    incidentFinding,
-    {
-      ...incidentFinding,
-      severity: "warning",
-      title: "Controller heartbeat 短时抖动",
-      incident_id: SECOND_INCIDENT_ID,
-      resource: "controller:controller-0",
-      detail: "status=monitoring; acknowledgement SLA breached",
-      suggested_owner: "controller-team",
-      deep_link: `/incidents/${SECOND_INCIDENT_ID}`,
-    },
-  ],
+  unresolved_incidents: [incidentFinding, unacknowledgedIncident],
+  incident_activity: {
+    ended_incidents: [],
+    awaiting_acknowledgement: [unacknowledgedIncident],
+    truncated_groups: [],
+  },
   risk_trends: [
     {
       ...capacityFinding,

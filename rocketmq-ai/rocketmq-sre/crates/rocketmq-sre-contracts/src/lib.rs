@@ -503,6 +503,8 @@ pub use operator_workbench::OperationsFinding;
 pub use operator_workbench::OperationsReport;
 pub use operator_workbench::OperationsReportWindow;
 pub use operator_workbench::ShiftHandoffSummary;
+pub use operator_workbench::ShiftIncidentActivity;
+pub use operator_workbench::ShiftIncidentGroup;
 pub use plan::ActionPlan;
 pub use plan::ActionPlanDraft;
 pub use plan::ManualRunbookDraft;

@@ -4788,6 +4788,8 @@ export interface components {
             expiring_certificates: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             /** Format: date-time */
             generated_at: string;
+            /** @description Absence identifies an older producer that did not evaluate these groups. */
+            incident_activity?: components["schemas"]["ShiftHandoffSummary__ShiftIncidentActivity"] | null;
             new_incidents: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             overdue_action_items: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             partial: boolean;
@@ -4825,6 +4827,19 @@ export interface components {
             suggested_owner: string;
             title: string;
         };
+        /** @description Additional groups and per-group limits available on newer handoff responses. */
+        ShiftHandoffSummary__ShiftIncidentActivity: {
+            /** @description Visible unresolved incidents for which no human acknowledgement is recorded. */
+            awaiting_acknowledgement: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
+            /** @description Incidents with a recorded resolved or escalated transition in the window. */
+            ended_incidents: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
+            truncated_groups: components["schemas"]["ShiftHandoffSummary__ShiftIncidentGroup"][];
+        };
+        /**
+         * @description Independently bounded collections on the incident handoff.
+         * @enum {string}
+         */
+        ShiftHandoffSummary__ShiftIncidentGroup: "new" | "ended" | "unresolved" | "awaiting_acknowledgement";
         /**
          * Format: uuid
          * @description Stable tenant boundary identifier.

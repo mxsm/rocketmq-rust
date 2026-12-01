@@ -45,7 +45,14 @@ import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
 import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
 type Finding = ShiftHandoffSummary["unresolved_incidents"][number];
+type IncidentGroup = NonNullable<ShiftHandoffSummary["incident_activity"]>["truncated_groups"][number];
 type OperationKind = IncidentOperationRequest["action"];
+
+const incidentGroups: IncidentGroup[] = ["new", "ended", "unresolved", "awaiting_acknowledgement"];
+
+function incidentIds(findings: Finding[]) {
+  return findings.flatMap(finding => finding.incident_id ? [finding.incident_id] : []);
+}
 
 const operationLabels: Record<OperationKind, string> = {
   acknowledge: "确认事件",
@@ -75,6 +82,7 @@ export function OperationsPage() {
   }, [api, requestedCluster]);
   const resource = useAsyncResource(load);
   const handoff = resource.data?.handoff;
+  const activity = handoff?.incident_activity;
   const report = resource.data?.[reportWindow];
   const error = downloadError ?? (resource.error ? (resource.error instanceof Error ? resource.error.message : "运营摘要暂不可用。") : undefined);
   const authorized = (finding: { cluster_id: string }) =>
@@ -82,12 +90,19 @@ export function OperationsPage() {
   const matching = handoff && report && session && session.clusterIds.length > 0 &&
     (!requestedCluster || session.clusterIds.includes(requestedCluster)) &&
     handoff.tenant_id === session.tenantId && report.tenant_id === session.tenantId && report.window === reportWindow &&
-    [handoff.unresolved_incidents, handoff.new_incidents, handoff.overdue_action_items, handoff.source_gaps,
+    [handoff.unresolved_incidents, handoff.new_incidents, activity?.ended_incidents ?? [],
+      activity?.awaiting_acknowledgement ?? [], handoff.overdue_action_items, handoff.source_gaps,
       handoff.expiring_certificates, handoff.capacity_risks, report.forecast_errors].every(rows => rows.every(authorized));
-  usePageSnapshot("get_shift_handoff_summary", "Read the visible shift handoff counts and selected daily or weekly report period for the authorized cluster selection.",
+  usePageSnapshot("get_shift_handoff_summary", "Read the visible shift incident groups, bounded incident IDs, truncation and report period for the authorized cluster selection.",
     JSON.stringify([clusterId, reportWindow]), matching && !resource.loading && !resource.error ? {
-      observed_at: handoff.generated_at, partial: handoff.partial || report.partial,
+      observed_at: handoff.generated_at, window_start: handoff.window_start, partial: handoff.partial || report.partial || !activity,
       unresolved_incident_count: handoff.unresolved_incidents.length, new_incident_count: handoff.new_incidents.length,
+      ended_incident_count: activity?.ended_incidents.length ?? null,
+      awaiting_acknowledgement_count: activity?.awaiting_acknowledgement.length ?? null,
+      new_incident_ids: incidentIds(handoff.new_incidents), unresolved_incident_ids: incidentIds(handoff.unresolved_incidents),
+      ended_incident_ids: activity ? incidentIds(activity.ended_incidents) : null,
+      awaiting_acknowledgement_ids: activity ? incidentIds(activity.awaiting_acknowledgement) : null,
+      truncated_groups: activity ? incidentGroups.filter(group => activity.truncated_groups.includes(group)) : null,
       overdue_action_item_count: handoff.overdue_action_items.length, source_gap_count: handoff.source_gaps.length,
       capacity_risks: handoff.capacity_risks.length, expiring_certificates: handoff.expiring_certificates.length,
       report: { window: report.window, start: report.window_start, end: report.window_end, observed_at: report.generated_at,
@@ -222,11 +237,12 @@ function OperationsSummary({
   handoff: ShiftHandoffSummary;
   report?: OperationsReport;
 }) {
+  const truncated = handoff.incident_activity?.truncated_groups;
   const cards = [
     {
       label: "未解决 Incident",
-      value: handoff.unresolved_incidents.length,
-      detail: `${handoff.new_incidents.length} 条本班次新增`,
+      value: `${handoff.unresolved_incidents.length}${truncated?.includes("unresolved") ? "+" : ""}`,
+      detail: `${handoff.new_incidents.length}${truncated?.includes("new") ? "+" : ""} 条本班次新增`,
       warning: handoff.unresolved_incidents.length > 0,
     },
     {
@@ -278,13 +294,26 @@ function HandoffWorkspace({
 }: {
   handoff: ShiftHandoffSummary;
 }) {
+  const activity = handoff.incident_activity;
   return (
     <div className="operations-section-grid">
       <FindingSection
-        description="新建与仍在处理的 Incident，已排除当前有效抑制和合并源事件。"
+        description="仍在处理的事件，排除当前有效抑制和合并源。"
         findings={handoff.unresolved_incidents}
         title="未解决 Incident"
+        truncated={activity?.truncated_groups.includes("unresolved")}
       />
+      <FindingSection findings={handoff.new_incidents} title="班内新增"
+        description={activity ? "按创建时间排列，包含本班次已结束的事件。" : "旧服务仅从未解决事件中提取本班新增，结果可能不完整。"}
+        truncated={activity?.truncated_groups.includes("new")} />
+      {activity ? <>
+        <FindingSection findings={activity.awaiting_acknowledgement} title="待接手"
+          description="仍在处理且尚无人工确认的事件。"
+          truncated={activity.truncated_groups.includes("awaiting_acknowledgement")} />
+        <FindingSection findings={activity.ended_incidents} title="班内结束"
+          description="按本班次内已记录的解决或升级时间排列。"
+          truncated={activity.truncated_groups.includes("ended")} />
+      </> : <p className="inline-alert warning">当前服务版本未提供班内结束与待接手分组。</p>}
       <FindingSection
         description="近期变点与部署、配置、证书和运营状态变化。"
         findings={[...handoff.risk_trends, ...handoff.recent_changes]}
@@ -397,10 +426,12 @@ function FindingSection({
   title,
   description,
   findings,
+  truncated = false,
 }: {
   title: string;
   description?: string;
   findings: Finding[];
+  truncated?: boolean;
 }) {
   const { formatDateTime } = useOperatorPreferences();
   const severityLabels = new Map(Object.entries(useIncidentInboxMessages().severityLabels));
@@ -411,8 +442,9 @@ function FindingSection({
           <h2>{title}</h2>
           {description && <p>{description}</p>}
         </div>
-        <Badge variant="outline">{findings.length}</Badge>
+        <Badge variant="outline">{findings.length}{truncated && "+"}</Badge>
       </header>
+      {truncated && <p>仅显示本组前 {findings.length} 条。</p>}
       {findings.length === 0 ? (
         <div className="operations-empty">
           <CheckCircle2 size={17} />
