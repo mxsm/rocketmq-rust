@@ -150,26 +150,27 @@ fn validate(report: &LoggerQualificationReport, now: DateTime<Utc>) -> Result<()
     {
         return Err(invalid());
     }
-    if let Verification::Passed { valid_until, drill } = &report.outcome {
-        if *valid_until <= now
-            || *valid_until > report.observed_at + Duration::days(7)
-            || !subject(&drill.performed_by)
-            || !matches!(
-                drill.before_level.as_str(),
-                "OFF" | "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
-            )
-            || !matches!(drill.override_level.as_str(), "INFO" | "DEBUG")
-            || drill.before_level == drill.override_level
-            || drill.restored_level != drill.before_level
-            || !identifier(&drill.active_operation_id)
-            || drill.active_operation_id != drill.last_completed_operation_id
-            || drill.override_active_after_restore
-            || drill.applied_at < report.observed_at - Duration::days(1)
-            || drill.applied_at >= drill.restored_at
-            || drill.restored_at > report.observed_at
-        {
-            return Err(invalid());
-        }
+    let Verification::Passed { valid_until, drill } = &report.outcome else {
+        return Ok(());
+    };
+    if *valid_until <= now
+        || *valid_until > report.observed_at + Duration::days(7)
+        || !subject(&drill.performed_by)
+        || !matches!(
+            drill.before_level.as_str(),
+            "OFF" | "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
+        )
+        || !matches!(drill.override_level.as_str(), "INFO" | "DEBUG")
+        || drill.before_level == drill.override_level
+        || drill.restored_level != drill.before_level
+        || !identifier(&drill.active_operation_id)
+        || drill.active_operation_id != drill.last_completed_operation_id
+        || drill.override_active_after_restore
+        || drill.applied_at < report.observed_at - Duration::days(1)
+        || drill.applied_at >= drill.restored_at
+        || drill.restored_at > report.observed_at
+    {
+        return Err(invalid());
     }
     Ok(())
 }
