@@ -54,6 +54,8 @@ rocketmq-runtime = { version = "1.2.0", path = "../../rocketmq-runtime" }
 gpui                   = { version = "=0.2.2" }
 gpui-component         = { version = "=0.5.1" }
 gpui-component-assets  = { version = "=0.5.1" }
+rust-i18n = "3.1.5"
+tempfile = "3.23"
 # Async runtime
 tokio        = { version = "1.49", features = ["full"] }
 tokio-util   = { version = "0.7.18", features = ["full"] }
@@ -90,5 +92,4 @@ embed-resource = "=3.0.6"
 tokio = { version = "1.49", features = ["test-util"] }
 # Enables GPUI's in-memory window harness for application-level lifecycle tests only.
 gpui = { version = "=0.2.2", features = ["test-support"] }
-tempfile = "3.23"
 rocketmq-error = { version = "1.2.0", path = "../../rocketmq-error" }

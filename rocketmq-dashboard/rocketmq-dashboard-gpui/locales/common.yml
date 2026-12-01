@@ -1,0 +1,68 @@
+_version: 2
+"Action": {zh-CN: "操作"}
+"Actions": {zh-CN: "操作"}
+"Apply": {zh-CN: "应用"}
+"Available": {zh-CN: "可用"}
+"Back": {zh-CN: "返回"}
+"Broadcast consume": {zh-CN: "广播消费"}
+"Broker ID": {zh-CN: "Broker ID"}
+"Brokers": {zh-CN: "Broker"}
+"Cancel": {zh-CN: "取消"}
+"Close": {zh-CN: "关闭"}
+"Cluster": {zh-CN: "集群"}
+"Collecting normally": {zh-CN: "正常采集"}
+"Complete": {zh-CN: "完整"}
+"Configuration": {zh-CN: "配置"}
+"Connection": {zh-CN: "连接"}
+"Consume enabled": {zh-CN: "允许消费"}
+"Consume from minimum": {zh-CN: "从最小偏移量消费"}
+"Consume timeout (minutes)": {zh-CN: "消费超时（分钟）"}
+"Consumers": {zh-CN: "消费者"}
+"Create": {zh-CN: "创建"}
+"Delete": {zh-CN: "删除"}
+"Discard": {zh-CN: "放弃"}
+"Discard transport draft?": {zh-CN: "放弃传输设置草稿？"}
+"Discovered Topics": {zh-CN: "已发现的主题"}
+"Edit": {zh-CN: "编辑"}
+"Failed": {zh-CN: "失败"}
+"Loading…": {zh-CN: "正在加载…"}
+"Local desktop": {zh-CN: "本地桌面"}
+"Message Trace": {zh-CN: "消息轨迹"}
+"Message type": {zh-CN: "消息类型"}
+"Next": {zh-CN: "下一页"}
+"None": {zh-CN: "无"}
+"Not configured": {zh-CN: "未配置"}
+"Open": {zh-CN: "打开"}
+"Ordered": {zh-CN: "有序"}
+"Orderly consume": {zh-CN: "顺序消费"}
+"Overview": {zh-CN: "概览"}
+"Page %{page} of %{total}": {zh-CN: "第 %{page} 页，共 %{total} 页"}
+"Partial": {zh-CN: "部分成功"}
+"Partial collection": {zh-CN: "部分采集成功"}
+"Permission": {zh-CN: "权限"}
+"Previous": {zh-CN: "上一页"}
+"Refresh": {zh-CN: "刷新"}
+"Refreshing…": {zh-CN: "正在刷新…"}
+"Rejected": {zh-CN: "已拒绝"}
+"Reset": {zh-CN: "重置"}
+"Retry": {zh-CN: "重试"}
+"Search": {zh-CN: "搜索"}
+"Select": {zh-CN: "选择"}
+"Sign in": {zh-CN: "登录"}
+"Sign out": {zh-CN: "退出登录"}
+"Slow consumer Broker ID": {zh-CN: "慢消费 Broker ID"}
+"Sort": {zh-CN: "排序"}
+"Stale collection": {zh-CN: "采集数据已过期"}
+"Storage setup": {zh-CN: "存储设置"}
+"Succeeded": {zh-CN: "成功"}
+"System": {zh-CN: "系统"}
+"TLS off": {zh-CN: "TLS 已关闭"}
+"TLS on": {zh-CN: "TLS 已开启"}
+"Topic": {zh-CN: "主题"}
+"Topics": {zh-CN: "主题"}
+"Unavailable": {zh-CN: "不可用"}
+"Unknown": {zh-CN: "未知"}
+"Unknown time": {zh-CN: "时间未知"}
+"Waiting for collection ownership": {zh-CN: "正在等待采集权"}
+"Warming up": {zh-CN: "暂无样本"}
+"not configured": {zh-CN: "未配置"}

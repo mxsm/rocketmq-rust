@@ -25,13 +25,14 @@ use gpui_component::{
     input::{Enter, Input, InputState},
     table::{Column, Table, TableDelegate, TableState},
 };
-use rocketmq_dashboard_storage::StorageEngine;
 
 use super::{
     audit_presentation::timestamp,
     sessions_store::{SessionPageRequest, SessionsStore},
+    storage_setup::engine_label,
 };
 use crate::{
+    i18n::{placeholder, table_header, tr, tr_context, tr_format},
     services::{
         AppServices, SessionState,
         sessions::{RevokeAllRequest, SessionRow, validate_username},
@@ -60,6 +61,10 @@ impl TableDelegate for SessionTable {
     fn loading(&self, _: &App) -> bool {
         self.loading
     }
+    fn render_th(&mut self, column: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_header(self.column(column, cx))
+    }
+
     fn render_td(
         &mut self,
         row: usize,
@@ -74,13 +79,13 @@ impl TableDelegate for SessionTable {
             2 => timestamp(session.expires_at_epoch_ms),
             3 => timestamp(session.last_seen_at_epoch_ms),
             4 => if session.revoked_at_epoch_ms.is_some() {
-                "Revoked"
+                tr("Revoked")
             } else if session.expires_at_epoch_ms <= self.observed_at {
-                "Expired"
+                tr("Expired")
             } else if session.current {
-                "Current session"
+                tr("Current session")
             } else {
-                "Active"
+                tr_context("sessions.active", "Active")
             }
             .to_owned(),
             _ => {
@@ -91,7 +96,7 @@ impl TableDelegate for SessionTable {
                         .debug_selector(move || format!("session-revoke-{row}"))
                         .small()
                         .outline()
-                        .label("Revoke all for user")
+                        .label(tr("Revoke all for user"))
                         .disabled(self.loading)
                         .on_click(move |_, window, cx| {
                             let _ = owner.update(cx, |view, cx| view.open_revoke_all(username.clone(), window, cx));
@@ -104,7 +109,7 @@ impl TableDelegate for SessionTable {
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
         div()
             .p_4()
-            .child("No persistent sessions match the applied username filter.")
+            .child(tr("No persistent sessions match the applied username filter."))
     }
 }
 
@@ -118,9 +123,11 @@ struct RevokeDialog {
 impl RevokeDialog {
     fn new(username: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let confirmation = cx.new(|cx| {
-            InputState::new(window, cx)
-                .multi_line(false)
-                .placeholder("Type the exact username")
+            InputState::new(window, cx).multi_line(false).placeholder(placeholder(
+                "Type the exact username",
+                window,
+                cx,
+            ))
         });
         Self {
             username,
@@ -148,11 +155,11 @@ impl RevokeDialog {
 impl Render for RevokeDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().w_full().min_w_0().flex().flex_col().gap_3()
-            .child(format!("Revoke every active session for {} in the selected desktop storage?", self.username))
-            .child("This includes this desktop when the username matches. Other desktops lose access on their next protected action or validation poll.")
+            .child(tr_format!("Revoke every active session for %{username} in the selected desktop storage?", username = self.username))
+            .child(tr("This includes this desktop when the username matches. Other desktops lose access on their next protected action or validation poll."))
             .child(div().debug_selector(|| "sessions-revoke-confirmation".into()).child(Input::new(&self.confirmation).disabled(self.busy)))
-            .when(self.busy, |view| view.child("Revoking sessions…"))
-            .when_some(self.error.clone(), |view, error| view.child(div().text_color(cx.theme().danger).child(error)))
+            .when(self.busy, |view| view.child(tr("Revoking sessions…")))
+            .when_some(self.error.as_ref(), |view, error| view.child(div().text_color(cx.theme().danger).child(tr(error).to_owned())))
     }
 }
 
@@ -172,9 +179,11 @@ pub(crate) struct SessionsView {
 impl SessionsView {
     pub fn new(window: &mut Window, services: AppServices, cx: &mut Context<Self>) -> Self {
         let username = cx.new(|cx| {
-            InputState::new(window, cx)
-                .multi_line(false)
-                .placeholder("Exact username; empty shows all users")
+            InputState::new(window, cx).multi_line(false).placeholder(placeholder(
+                "Exact username; empty shows all users",
+                window,
+                cx,
+            ))
         });
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
@@ -240,7 +249,7 @@ impl SessionsView {
         self.username.update(cx, |input, cx| {
             *input = InputState::new(window, cx)
                 .multi_line(false)
-                .placeholder("Exact username; empty shows all users")
+                .placeholder(tr("Exact username; empty shows all users"))
         });
         self.sync_table(cx);
         cx.notify();
@@ -328,7 +337,7 @@ impl SessionsView {
             let closing_owner = closing_owner.clone();
             let closing_form = closing_form.clone();
             dialog
-                .title("Revoke persistent sessions")
+                .title(tr("Revoke persistent sessions"))
                 .w(window.viewport_size().width.min(px(620.)) - px(32.))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
@@ -336,8 +345,8 @@ impl SessionsView {
                 .child(form.clone())
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Revoke all sessions")
-                        .cancel_text("Cancel"),
+                        .ok_text(tr("Revoke all sessions"))
+                        .cancel_text(tr("Cancel")),
                 )
                 .footer(|ok, cancel, window, cx| {
                     vec![
@@ -442,37 +451,28 @@ impl SessionsView {
 impl Render for SessionsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let storage = self.store.page.as_ref().map(|page| {
-            format!(
-                "Selected desktop storage: {} · observed {}",
-                storage_name(page.engine),
-                timestamp(page.observed_at_epoch_ms)
+            tr_format!(
+                "Selected desktop storage: %{engine} · observed %{time}",
+                engine = engine_label(page.engine),
+                time = timestamp(page.observed_at_epoch_ms)
             )
         });
         div().size_full().min_w_0().flex().flex_col().gap_3().p_4().debug_selector(|| "sessions-page".into())
-            .child("Persistent sessions use the local environment-configured operator. Each login expires after eight hours; access does not extend expiry.")
-            .child("Session records survive restart. Sign in again on each launch; credentials and session capabilities are never saved in desktop configuration.")
+            .child(tr("Persistent sessions use the local environment-configured operator. Each login expires after eight hours; access does not extend expiry."))
+            .child(tr("Session records survive restart. Sign in again on each launch; credentials and session capabilities are never saved in desktop configuration."))
             .when_some(storage, |view, text| view.child(text))
-            .when_some(self.store.applied.as_ref(), |view, filter| view.child(filter.username.as_ref().map_or_else(|| "Applied filter: all usernames".to_owned(), |username| format!("Applied exact username: {username}"))))
+            .when_some(self.store.applied.as_ref(), |view, filter| view.child(filter.username.as_ref().map_or_else(|| tr("Applied filter: all usernames").to_owned(), |username| tr_format!("Applied exact username: %{username}", username = username))))
             .child(div().w_full().flex().flex_wrap().items_center().gap_2()
                 .child(div().flex_1().min_w(px(220.)).debug_selector(|| "sessions-username-filter".into())
                     .on_action(cx.listener(|view, _: &Enter, window, cx| view.apply(window, cx)))
                     .child(Input::new(&self.username)))
-                .child(Button::new("sessions-apply").debug_selector(|| "sessions-apply".into()).label("Apply username filter").disabled(self.store.loading).on_click(cx.listener(|view, _, window, cx| view.apply(window, cx)))))
-            .when_some(self.store.error.as_ref(), |view, error| view.child(div().text_color(cx.theme().danger).child(error.summary().to_owned())))
+                .child(Button::new("sessions-apply").debug_selector(|| "sessions-apply".into()).label(tr("Apply username filter")).disabled(self.store.loading).on_click(cx.listener(|view, _, window, cx| view.apply(window, cx)))))
+            .when_some(self.store.error.as_ref(), |view, error| view.child(div().text_color(cx.theme().danger).child(error.localized_summary())))
             .child(div().flex_1().min_h_0().child(Table::new(&self.table).bordered(true).small()))
             .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(Button::new("sessions-previous").debug_selector(|| "sessions-previous".into()).label("Previous page").outline().disabled(self.store.loading || self.store.previous().is_none()).on_click(cx.listener(|view, _, window, cx| { if let Some(request) = view.store.previous() { view.query(request, window, cx); } })))
-                .child(format!("Page {} · up to 25 records", self.store.page_index + 1))
-                .child(Button::new("sessions-next").debug_selector(|| "sessions-next".into()).label("Next page").outline().disabled(self.store.loading || self.store.next().is_none()).on_click(cx.listener(|view, _, window, cx| { if let Some(request) = view.store.next() { view.query(request, window, cx); } }))))
-    }
-}
-
-fn storage_name(engine: StorageEngine) -> &'static str {
-    match engine {
-        StorageEngine::File => "File",
-        StorageEngine::Sqlite => "SQLite",
-        StorageEngine::MySql => "MySQL",
-        StorageEngine::Postgres => "PostgreSQL",
+                .child(Button::new("sessions-previous").debug_selector(|| "sessions-previous".into()).label(tr("Previous page")).outline().disabled(self.store.loading || self.store.previous().is_none()).on_click(cx.listener(|view, _, window, cx| { if let Some(request) = view.store.previous() { view.query(request, window, cx); } })))
+                .child(tr_format!("Page %{page} · up to 25 records", page = self.store.page_index + 1))
+                .child(Button::new("sessions-next").debug_selector(|| "sessions-next".into()).label(tr("Next page")).outline().disabled(self.store.loading || self.store.next().is_none()).on_click(cx.listener(|view, _, window, cx| { if let Some(request) = view.store.next() { view.query(request, window, cx); } }))))
     }
 }
 

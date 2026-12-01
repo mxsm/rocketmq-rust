@@ -65,6 +65,7 @@ use crate::{
         proxy::ProxyView,
         topics::TopicsView,
     },
+    i18n::{LanguagePicker, tr, tr_format},
     route::{AppRoute, NavigationHistory, PageCapability},
     services::{
         AppServices, ConfigMutation, ConfigRouteTransition, ConfigUpdatePhase, ConfigUpdated, SessionState,
@@ -228,6 +229,7 @@ struct LoginRequest {
 /// GPUI tasks are retained by this entity; runtime/network/storage work is delegated to the
 /// application-owned Delivery 02 services and their child contexts.
 pub struct RocketmqDashboard {
+    language_picker: LanguagePicker,
     services: AppServices,
     startup_state: StartupState,
     startup_task: Option<Task<()>>,
@@ -301,6 +303,7 @@ impl RocketmqDashboard {
         subscriptions.push(Self::topology_subscription(&legacy_pages, window, cx));
         subscriptions.push(Self::session_focus_subscription(window, cx));
         let mut dashboard = Self {
+            language_picker: LanguagePicker::new(window, cx),
             services,
             startup_state: StartupState::Booting,
             startup_task: None,
@@ -498,7 +501,7 @@ impl RocketmqDashboard {
             let _ = this.update_in(cx, |dashboard, window, cx| {
                 dashboard.last_service_error = result.err();
                 if let Some(error) = &dashboard.last_service_error {
-                    toast::ToastHost::error(error.summary().to_owned(), window, cx);
+                    toast::ToastHost::error(error.summary(), window, cx);
                 }
                 cx.notify();
             });
@@ -1054,7 +1057,7 @@ impl RocketmqDashboard {
                     return;
                 }
                 if let Err(error) = result {
-                    toast::ToastHost::error(error.summary().to_owned(), window, cx);
+                    toast::ToastHost::error(error.summary(), window, cx);
                 }
             });
         }));
@@ -1097,7 +1100,7 @@ impl RocketmqDashboard {
         let view = cx.entity().downgrade();
         window.open_sheet(cx, move |sheet, _window, _cx| {
             sheet
-                .title("Navigation")
+                .title(tr("Navigation"))
                 .size(px(320.))
                 .child(drawer_sidebar(current.clone(), view.clone()))
         });
@@ -1124,10 +1127,7 @@ impl RocketmqDashboard {
             StartupState::Booting | StartupState::Ready(_) => return self.render_startup_loading(cx),
         };
         let retryable = error.is_retryable();
-        let detail = self.last_service_error.as_ref().map_or_else(
-            || error.summary().to_owned(),
-            |service_error| service_error.summary().to_owned(),
-        );
+        let detail = self.last_service_error.as_ref().unwrap_or(error).localized_summary();
 
         div()
             .size_full()
@@ -1138,8 +1138,8 @@ impl RocketmqDashboard {
             .flex_col()
             .gap_3()
             .child(states::error_state(
-                "Dashboard startup needs attention",
-                &detail,
+                tr("Dashboard startup needs attention"),
+                detail,
                 theme.foreground,
                 theme.muted_foreground,
                 retryable.then(|| cx.listener(|this, _, window, cx| this.retry_startup(window, cx))),
@@ -1148,7 +1148,7 @@ impl RocketmqDashboard {
             .child(
                 Button::new("startup-storage-setup")
                     .debug_selector(|| "startup-storage-setup".into())
-                    .label("Storage setup")
+                    .label(tr("Storage setup"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_storage_setup(window, cx))),
             )
     }
@@ -1200,19 +1200,19 @@ impl RocketmqDashboard {
                                     .gap_2()
                                     .child(
                                         Button::new("login-back")
-                                            .label("Back")
+                                            .label(tr("Back"))
                                             .ghost()
                                             .on_click(cx.listener(|_, _, window, _| window.remove_window())),
                                     )
                                     .child(
                                         Button::new("login-security")
-                                            .label("Security settings")
+                                            .label(tr("Security settings"))
                                             .ghost()
                                             .on_click(cx.listener(|this, _, _, cx| this.open_login_security(cx))),
                                     )
                                     .child(
                                         Button::new("login-disable-auth")
-                                            .label("Disable Auth")
+                                            .label(tr("Disable Auth"))
                                             .danger()
                                             .disabled(self.login.is_submitting())
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1243,7 +1243,7 @@ impl RocketmqDashboard {
                     .border_color(theme.border)
                     .child(
                         Button::new("security-back-to-login")
-                            .label("Back")
+                            .label(tr("Back"))
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| this.close_login_security(cx))),
                     )
@@ -1292,9 +1292,20 @@ impl RocketmqDashboard {
                     .py_4()
                     .font_semibold()
                     .text_color(cx.theme().sidebar_foreground)
-                    .child("RocketMQ Dashboard"),
+                    .child(tr("RocketMQ Dashboard")),
             )
             .children(groups)
+            .footer(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(tr("Language"))
+                    .child(self.language_picker.render()),
+            )
     }
 
     fn render_sidebar_group(
@@ -1306,12 +1317,12 @@ impl RocketmqDashboard {
         let menu = group.items.into_iter().fold(SidebarMenu::new(), |menu, item| {
             menu.child(self.render_sidebar_item(item, current, cx))
         });
-        GpuiSidebarGroup::new(group.label).child(menu)
+        GpuiSidebarGroup::new(tr(group.label)).child(menu)
     }
 
     fn render_sidebar_item(&self, item: SidebarItem, current: &AppRoute, cx: &mut Context<Self>) -> SidebarMenuItem {
         let route = item.route.clone();
-        SidebarMenuItem::new(item.label)
+        SidebarMenuItem::new(tr(item.label))
             .active(is_active(&item, current))
             .icon(item.icon)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1328,13 +1339,17 @@ impl RocketmqDashboard {
         Button::new("toggle-fullscreen")
             .debug_selector(|| "toggle-fullscreen".to_owned())
             .icon(icon)
-            .label(label)
-            .tooltip(label)
+            .label(tr(label))
+            .tooltip(tr(label))
             .ghost()
             .on_click(cx.listener(|_, _, window, cx| {
                 window.toggle_fullscreen();
                 cx.notify();
             }))
+    }
+
+    fn connection_summary(&self) -> ConnectionSummary {
+        ConnectionSummary::from_state(&self.services.connection_state(), &self.session)
     }
 
     fn render_topbar(
@@ -1346,10 +1361,8 @@ impl RocketmqDashboard {
     ) -> gpui::Div {
         let theme = cx.theme();
         let current = self.history.current();
-        let global_connection = self.services.connection_state();
-        let connection = ConnectionSummary::from_state(&global_connection, &self.session);
-        let revision_label = format!("Rev {}", connection.revision);
-        let compact_label = connection.compact_label();
+        let connection = self.connection_summary();
+
         let topbar = div()
             .debug_selector(|| "topbar".to_owned())
             .h(TOPBAR_HEIGHT)
@@ -1380,7 +1393,7 @@ impl RocketmqDashboard {
                                 .tab_stop(false)
                                 .icon(IconName::Menu)
                                 .ghost()
-                                .tooltip("Open navigation"),
+                                .tooltip(tr("Open navigation")),
                         ),
                 )
             })
@@ -1392,7 +1405,7 @@ impl RocketmqDashboard {
                     .truncate()
                     .font_semibold()
                     .text_color(theme.foreground)
-                    .child(current.title()),
+                    .child(tr(current.title())),
             );
 
         let mut status = div()
@@ -1403,6 +1416,7 @@ impl RocketmqDashboard {
             .flex_shrink()
             .overflow_hidden();
         if show_full_status {
+            let revision_label = tr_format!("Rev %{revision}", revision = connection.revision);
             status = status
                 .child(
                     status_badge::render(&connection.nameserver, theme.muted, theme.muted_foreground)
@@ -1429,12 +1443,28 @@ impl RocketmqDashboard {
                         .debug_selector(|| "topbar-session".to_owned()),
                 )
                 .child(
-                    status_badge::render(connection.health, theme.muted, theme.muted_foreground)
+                    status_badge::render(tr(connection.health), theme.muted, theme.muted_foreground)
                         .debug_selector(|| "topbar-health".to_owned()),
                 );
         } else {
+            let dashboard = cx.entity().downgrade();
             status = status.child(
-                status_badge::render(&compact_label, theme.muted, theme.muted_foreground)
+                status_badge::render(&connection.compact_label(), theme.muted, theme.muted_foreground)
+                    .min_w_0()
+                    .flex_shrink()
+                    .truncate()
+                    .id("compact-connection-status")
+                    .tooltip(move |window, cx| {
+                        let dashboard = dashboard.clone();
+                        gpui_component::tooltip::Tooltip::element(move |_, cx| {
+                            div().children(
+                                dashboard
+                                    .upgrade()
+                                    .map(|view| view.read(cx).connection_summary().compact_label()),
+                            )
+                        })
+                        .build(window, cx)
+                    })
                     .debug_selector(|| "topbar-compact-status".to_owned()),
             );
         }
@@ -1446,7 +1476,7 @@ impl RocketmqDashboard {
                     .debug_selector(|| "go-back".to_owned())
                     .icon(IconName::ArrowLeft)
                     .ghost()
-                    .tooltip("Back")
+                    .tooltip(tr("Back"))
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
             )
             .child(
@@ -1454,21 +1484,21 @@ impl RocketmqDashboard {
                     .debug_selector(|| "go-forward".to_owned())
                     .icon(IconName::ArrowRight)
                     .ghost()
-                    .tooltip("Forward")
+                    .tooltip(tr("Forward"))
                     .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
             )
             .child(
                 Button::new("refresh-settings")
                     .icon(IconName::Redo)
                     .ghost()
-                    .tooltip("Refresh configuration")
+                    .tooltip(tr("Refresh configuration"))
                     .on_click(cx.listener(|this, _, window, cx| this.start_bootstrap(window, cx))),
             )
             .child(
                 Button::new("open-ops-settings")
                     .icon(IconName::Settings)
                     .ghost()
-                    .tooltip("Operations settings")
+                    .tooltip(tr("Operations settings"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.navigate(AppRoute::OpsSettings, window, cx);
                     })),
@@ -1478,10 +1508,11 @@ impl RocketmqDashboard {
                     Button::new("sign-out")
                         .icon(IconName::CircleUser)
                         .ghost()
-                        .tooltip("Sign out")
+                        .tooltip(tr("Sign out"))
                         .on_click(cx.listener(|this, _, window, cx| this.request_sign_out(window, cx))),
                 )
             })
+            .when(show_menu, |bar| bar.child(self.language_picker.render()))
             .child(self.render_fullscreen_button(window, cx))
     }
 
@@ -1648,6 +1679,12 @@ impl Render for RocketmqDashboard {
                                     .absolute()
                                     .top_3()
                                     .right_3()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(!matches!(self.startup_state, StartupState::Booting), |bar| {
+                                        bar.child(self.language_picker.render())
+                                    })
                                     .child(self.render_fullscreen_button(window, cx)),
                             )
                         },
@@ -1695,7 +1732,7 @@ fn drawer_sidebar_group(
         let active = is_active(&item, current);
         let item_view = view.clone();
         menu.child(
-            SidebarMenuItem::new(item.label)
+            SidebarMenuItem::new(tr(item.label))
                 .icon(item.icon)
                 .active(active)
                 .on_click(move |_, window, cx| {
@@ -1705,7 +1742,7 @@ fn drawer_sidebar_group(
                 }),
         )
     });
-    GpuiSidebarGroup::new(group.label).child(menu)
+    GpuiSidebarGroup::new(tr(group.label)).child(menu)
 }
 
 #[cfg(test)]

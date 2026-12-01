@@ -14,6 +14,7 @@
 
 //! Explicit Consumer create/edit/delete drafts and exact Broker selection.
 
+use crate::i18n::{Message, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -77,11 +78,11 @@ impl ConsumerNumberField {
     }
     fn label(self) -> &'static str {
         match self {
-            Self::RetryMax => "Maximum retries (-1 or greater)",
-            Self::RetryQueues => "Retry queues (0 or greater)",
-            Self::Timeout => "Consume timeout (minutes)",
-            Self::BrokerId => "Broker ID",
-            Self::SlowBrokerId => "Slow consumer Broker ID",
+            Self::RetryMax => tr("Maximum retries (-1 or greater)"),
+            Self::RetryQueues => tr("Retry queues (0 or greater)"),
+            Self::Timeout => tr("Consume timeout (minutes)"),
+            Self::BrokerId => tr("Broker ID"),
+            Self::SlowBrokerId => tr("Slow consumer Broker ID"),
         }
     }
     pub fn selector(self) -> &'static str {
@@ -103,7 +104,7 @@ pub struct ConsumerDialogForm {
     selected_targets: Vec<bool>,
     busy: bool,
     submitted: bool,
-    status: Option<String>,
+    status: Option<Message>,
 }
 
 impl ConsumerDialogForm {
@@ -158,12 +159,12 @@ impl ConsumerDialogForm {
     pub fn can_cancel(&self) -> bool {
         !self.busy
     }
-    pub fn finish(&mut self, status: String, cx: &mut Context<Self>) {
+    pub fn finish(&mut self, status: Message, cx: &mut Context<Self>) {
         self.busy = false;
         self.status = Some(status);
         cx.notify();
     }
-    pub fn error(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
+    pub fn error(&mut self, status: impl Into<Message>, cx: &mut Context<Self>) {
         self.status = Some(status.into());
         cx.notify();
     }
@@ -283,7 +284,11 @@ impl Render for ConsumerDialogForm {
                 let all_selected = members.iter().all(|i| self.selected_targets[*i]);
                 Button::new(("consumer-select-cluster", index))
                     .debug_selector(move || format!("consumer-select-cluster-{index}"))
-                    .label(format!("{} {cluster}", if all_selected { "Clear" } else { "Select" }))
+                    .label(tr_format!(
+                        "%{action} %{cluster}",
+                        action = if all_selected { tr("Clear") } else { tr("Select") },
+                        cluster = cluster,
+                    ))
                     .disabled(locked)
                     .on_click(cx.listener(move |form, _, _, cx| {
                         if !form.busy && !form.submitted {
@@ -330,10 +335,10 @@ impl Render for ConsumerDialogForm {
             })
             .collect::<Vec<_>>();
         let flag_controls = [
-            "Consume enabled",
-            "Consume from minimum",
-            "Broadcast consume",
-            "Orderly consume",
+            tr("Consume enabled"),
+            tr("Consume from minimum"),
+            tr("Broadcast consume"),
+            tr("Orderly consume"),
         ]
         .into_iter()
         .enumerate()
@@ -352,15 +357,20 @@ impl Render for ConsumerDialogForm {
         })
         .collect::<Vec<_>>();
         let body = div().w_full().min_w_0().flex().flex_col().gap_3()
-            .when(is_create,|body| body.child("Consumer group").child(Input::new(&self.group).disabled(locked)))
-            .when(!targets.is_empty(),|body| body.child("Choose exact Broker targets; cluster buttons select the displayed members.")
+            .when(is_create,|body| body.child(tr("Consumer group")).child(Input::new(&self.group).disabled(locked)))
+            .when(!targets.is_empty(),|body| body.child(tr("Choose exact Broker targets; cluster buttons select the displayed members."))
                 .child(div().flex().flex_wrap().gap_2().children(cluster_controls)).children(target_controls))
-            .when_some(match &self.kind {ConsumerDialogKind::Edit(snapshot)=>Some(format!("{} / {} · expected version {}",snapshot.identity.target.cluster_name(),snapshot.identity.target.broker_name(),snapshot.generation)),_=>None},|body,summary| body.child(summary))
+            .when_some(match &self.kind {ConsumerDialogKind::Edit(snapshot)=>Some(tr_format!(
+                "%{cluster} / %{broker} · expected version %{version}",
+                cluster = snapshot.identity.target.cluster_name(),
+                broker = snapshot.identity.target.broker_name(),
+                version = snapshot.generation,
+            )),_=>None},|body,summary| body.child(summary))
             .when(!is_delete,|body| body.child(div().grid().grid_cols(2).gap_3().children(numeric_controls))
                 .child(div().flex().flex_wrap().gap_3().children(flag_controls))
-                .child("Notifications, system flag, retry policy, subscriptions and attributes retain the Broker's existing values during edits."))
-            .when(is_delete,|body| body.child("A fresh authoritative inventory and connection check must prove every existing target disconnected. Internal Topic cleanup occurs only when every target is selected and deleted."))
-            .when_some(self.status.clone(),|body,status| body.child(div().p_2().rounded_md().bg(cx.theme().muted).child(status)));
+                .child(tr("Notifications, system flag, retry policy, subscriptions and attributes retain the Broker's existing values during edits.")))
+            .when(is_delete,|body| body.child(tr("A fresh authoritative inventory and connection check must prove every existing target disconnected. Internal Topic cleanup occurs only when every target is selected and deleted.")))
+            .when_some(self.status.as_ref(),|body,status| body.child(div().p_2().rounded_md().bg(cx.theme().muted).child(status.to_string())));
         // Reserve the dialog title, footer, padding and window margins outside the scroll body.
         div()
             .id("consumer-mutation-form")

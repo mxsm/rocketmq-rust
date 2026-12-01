@@ -14,20 +14,32 @@
 
 //! Notification helpers backed by the root-owned `gpui-component` queue.
 
-use gpui::Window;
-use gpui_component::{WindowExt as _, notification::Notification};
+use gpui::{IntoElement as _, ParentElement as _, Styled as _, Window, div};
+use gpui_component::{
+    WindowExt as _,
+    notification::{Notification, NotificationType},
+};
+
+use crate::i18n::Message;
 
 /// Thin dashboard façade over the root-owned official notification queue.
 pub struct ToastHost;
 
 impl ToastHost {
     /// Pushes a successful operation summary through the root-owned notification host.
-    pub fn success(summary: impl Into<gpui::SharedString>, window: &mut Window, cx: &mut gpui::App) {
-        window.push_notification(Notification::success(summary), cx);
+    pub fn success(summary: impl Into<Message>, window: &mut Window, cx: &mut gpui::App) {
+        Self::show(NotificationType::Success, summary.into(), window, cx);
     }
 
     /// Pushes a safe error summary through the root-owned notification host.
-    pub fn error(summary: impl Into<gpui::SharedString>, window: &mut Window, cx: &mut gpui::App) {
-        window.push_notification(Notification::error(summary), cx);
+    pub fn error(summary: impl Into<Message>, window: &mut Window, cx: &mut gpui::App) {
+        Self::show(NotificationType::Error, summary.into(), window, cx);
+    }
+
+    fn show(kind: NotificationType, summary: Message, window: &mut Window, cx: &mut gpui::App) {
+        let notification = Notification::new()
+            .with_type(kind)
+            .content(move |_, _, _| div().text_sm().child(summary.to_string()).into_any_element());
+        window.push_notification(notification, cx);
     }
 }

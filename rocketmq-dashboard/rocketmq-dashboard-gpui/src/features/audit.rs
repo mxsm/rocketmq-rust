@@ -29,23 +29,24 @@ use rocketmq_dashboard_common::{AuditAction, AuditFilter, AuditOutcome, AuditQue
 
 use super::{
     audit_detail::{AuditDetail, AuditRecord},
-    audit_presentation::{ACTIONS, OUTCOMES, action_label, actor_label, outcome_label, resource_label, timestamp},
+    audit_presentation::{ACTIONS, OUTCOMES, action_key, actor_label, outcome_key, resource_label, timestamp},
     audit_query_store::AuditQueryStore,
 };
 use crate::{
+    i18n::{Message, placeholder, tr, tr_format},
     services::{AppServices, audit::AuditReadAccess},
     state::{RequestEpoch, UiError, UiErrorCode},
 };
 
 #[derive(Clone)]
 struct Choice<T: Clone> {
-    label: SharedString,
+    label: Message,
     value: T,
 }
 impl<T: Clone> SelectItem for Choice<T> {
     type Value = T;
     fn title(&self) -> SharedString {
-        self.label.clone()
+        self.label.to_string().into()
     }
     fn value(&self) -> &T {
         &self.value
@@ -61,7 +62,7 @@ enum ActorKind {
     Operator,
 }
 
-fn choice<T: Clone>(label: impl Into<SharedString>, value: T) -> Choice<T> {
+fn choice<T: Clone>(label: impl Into<Message>, value: T) -> Choice<T> {
     Choice {
         label: label.into(),
         value,
@@ -109,19 +110,21 @@ impl AuditView {
         let filter = AuditFilter::recent(now());
         let start = cx.new(|cx| InputState::new(window, cx).default_value(input_time(filter.start_epoch_ms)));
         let end = cx.new(|cx| InputState::new(window, cx).default_value(input_time(filter.end_epoch_ms)));
-        let username = cx.new(|cx| InputState::new(window, cx).placeholder("Exact local operator username"));
+        let username = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Exact local operator username", window, cx))
+        });
         let mut actions = vec![choice("Any action", None)];
         actions.extend(
             ACTIONS
                 .into_iter()
-                .map(|action| choice(action_label(action), Some(action))),
+                .map(|action| choice(action_key(action), Some(action))),
         );
         let action = picker(actions, &None, window, cx);
         let mut outcomes = vec![choice("Any outcome", None)];
         outcomes.extend(
             OUTCOMES
                 .into_iter()
-                .map(|outcome| choice(outcome_label(outcome), Some(outcome))),
+                .map(|outcome| choice(outcome_key(outcome), Some(outcome))),
         );
         let outcome = picker(outcomes, &None, window, cx);
         let actor = picker(
@@ -469,12 +472,12 @@ impl AuditView {
             let owner = owner.clone();
             let closing_detail = detail.clone();
             dialog
-                .title("Audit record")
+                .title(tr("Audit record"))
                 .w(window.viewport_size().width.min(px(640.)) - px(32.))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .alert()
-                .button_props(DialogButtonProps::default().ok_text("Close"))
+                .button_props(DialogButtonProps::default().ok_text(tr("Close")))
                 .footer(|ok, _, window, cx| {
                     vec![
                         div()
@@ -533,14 +536,14 @@ impl Render for AuditView {
             .child(
                 Button::new("audit-apply")
                     .debug_selector(|| "audit-apply".into())
-                    .label("Apply filters")
+                    .label(tr("Apply filters"))
                     .disabled(self.store.loading)
                     .on_click(cx.listener(|view, _, window, cx| view.apply(window, cx))),
             )
             .child(
                 Button::new("audit-recent")
                     .debug_selector(|| "audit-recent".into())
-                    .label("Recent 24h")
+                    .label(tr("Recent 24h"))
                     .outline()
                     .disabled(self.store.loading)
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -551,7 +554,7 @@ impl Render for AuditView {
             .child(
                 Button::new("audit-reset")
                     .debug_selector(|| "audit-reset".into())
-                    .label("Reset filters")
+                    .label(tr("Reset filters"))
                     .outline()
                     .disabled(self.store.loading)
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -562,7 +565,7 @@ impl Render for AuditView {
             .child(
                 Button::new("audit-restart")
                     .debug_selector(|| "audit-restart".into())
-                    .label("Restart applied query")
+                    .label(tr("Restart applied query"))
                     .outline()
                     .disabled(self.store.loading || self.store.applied.is_none())
                     .on_click(cx.listener(|view, _, window, cx| view.restart(window, cx))),
@@ -576,14 +579,14 @@ impl Render for AuditView {
                 div()
                     .flex_1()
                     .min_w(px(240.))
-                    .child("Start UTC (inclusive)")
+                    .child(tr("Start UTC (inclusive)"))
                     .child(Input::new(&self.start)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w(px(240.))
-                    .child("End UTC (exclusive; maximum 31 days)")
+                    .child(tr("End UTC (exclusive; maximum 31 days)"))
                     .child(Input::new(&self.end)),
             )
             .child(
@@ -591,7 +594,7 @@ impl Render for AuditView {
                     .flex_1()
                     .min_w(px(190.))
                     .debug_selector(|| "audit-action-filter".into())
-                    .child("Action")
+                    .child(tr("Action"))
                     .child(Select::new(&self.action)),
             )
             .child(
@@ -599,7 +602,7 @@ impl Render for AuditView {
                     .flex_1()
                     .min_w(px(190.))
                     .debug_selector(|| "audit-outcome-filter".into())
-                    .child("Outcome")
+                    .child(tr("Outcome"))
                     .child(Select::new(&self.outcome)),
             )
             .child(
@@ -607,7 +610,7 @@ impl Render for AuditView {
                     .flex_1()
                     .min_w(px(190.))
                     .debug_selector(|| "audit-actor-filter".into())
-                    .child("Actor")
+                    .child(tr("Actor"))
                     .child(Select::new(&self.actor)),
             )
             .child(
@@ -615,48 +618,56 @@ impl Render for AuditView {
                     .flex_1()
                     .min_w(px(190.))
                     .debug_selector(|| "audit-environment-filter".into())
-                    .child("Environment")
+                    .child(tr("Environment"))
                     .child(Select::new(&self.environment)),
             )
             .when(operator, |body| {
                 body.child(
                     div()
                         .w_full()
-                        .child("Exact local operator username")
+                        .child(tr("Exact local operator username"))
                         .child(Input::new(&self.username)),
                 )
             });
         div().debug_selector(|| "audit-workspace".into()).size_full().min_w_0().p_4().flex().flex_col().gap_3()
-            .child(div().flex_shrink_0().text_sm().child(format!("Native operations in the selected desktop storage. Shared SQL includes native clients writing to that database. Local authentication is {}.", if self.services.connection_state().config.auth.enabled { "required" } else { "disabled" })))
+            .child(div().flex_shrink_0().text_sm().child(tr_format!(
+                "Native operations in the selected desktop storage. Shared SQL includes native clients writing to that database. Local authentication is %{auth}.",
+                auth = if self.services.connection_state().config.auth.enabled { tr("required") } else { tr("disabled") },
+            )))
             .child(div().id("audit-filters").debug_selector(|| "audit-filters".into()).w_full().max_h(window.viewport_size().height / 3.).flex_shrink_0().overflow_y_scroll().child(filters))
             .child(controls)
-            .when(self.draft_changed, |body| body.child(div().text_sm().child("Draft changed. Apply filters starts a new cursor window; paging uses the applied query.")))
-            .children(self.store.applied.as_ref().map(|filter| div().text_xs().child(format!("Applied: {} → {} (exclusive)", timestamp(filter.start_epoch_ms), timestamp(filter.end_epoch_ms)))))
-            .children(error.map(|error| div().debug_selector(|| "audit-query-error".into()).text_sm().text_color(cx.theme().danger).child(error.summary().to_owned()).when(self.store.next().is_some(), |body| body.child("The retained page may have expired. Restart the applied query; draft inputs are preserved."))))
-            .when(self.store.loading, |body| body.child("Reading local Audit…"))
+            .when(self.draft_changed, |body| body.child(div().text_sm().child(tr("Draft changed. Apply filters starts a new cursor window; paging uses the applied query."))))
+            .children(self.store.applied.as_ref().map(|filter| div().text_xs().child(tr_format!("Applied: %{start} → %{end} (exclusive)", start = timestamp(filter.start_epoch_ms), end = timestamp(filter.end_epoch_ms)))))
+            .children(error.map(|error| div().debug_selector(|| "audit-query-error".into()).text_sm().text_color(cx.theme().danger).child(error.localized_summary()).when(self.store.next().is_some(), |body| body.child(tr("The retained page may have expired. Restart the applied query; draft inputs are preserved.")))))
+            .when(self.store.loading, |body| body.child(tr("Reading local Audit…")))
             .child(div().id("audit-results").debug_selector(|| "audit-results".into()).flex_1().min_h_0().min_w_0().overflow_y_scroll().child(
                 div().w_full().min_w_0().flex().flex_col().gap_3()
-                    .when(!pending.is_empty(), |body| body.child(format!("{} unfinished accepted requests match these filters. No terminal outcome is inferred; showing up to 25.", pending.len())))
+                    .when(!pending.is_empty(), |body| body.child(tr_format!("%{count} unfinished accepted requests match these filters. No terminal outcome is inferred; showing up to 25.", count = pending.len())))
                     .children(pending.into_iter().take(25).enumerate().map(|(index, operation)| {
-                        let label = format!("Unfinished · {} · {} · {}", action_label(operation.action), timestamp(operation.accepted_at_epoch_ms), operation.context.request_id);
-                        div().id(("audit-pending-row", index)).w_full().min_w_0().child(Button::new(("audit-pending", index)).debug_selector(move || format!("audit-pending-{index}")).label("Unfinished request · Details").outline().on_click(cx.listener(move |view, _, window, cx| view.open_detail(AuditRecord::Pending(operation.clone()), epoch, window, cx)))).child(row_text("audit-pending-summary", label))
+                        let label = tr_format!(
+                            "Unfinished · %{action} · %{time} · %{request}",
+                            action = tr(action_key(operation.action)),
+                            time = timestamp(operation.accepted_at_epoch_ms),
+                            request = operation.context.request_id,
+                        );
+                        div().id(("audit-pending-row", index)).w_full().min_w_0().child(Button::new(("audit-pending", index)).debug_selector(move || format!("audit-pending-{index}")).label(tr("Unfinished request · Details")).outline().on_click(cx.listener(move |view, _, window, cx| view.open_detail(AuditRecord::Pending(operation.clone()), epoch, window, cx)))).child(row_text("audit-pending-summary", label))
                     }))
-                    .when(rows.is_empty() && !self.store.loading && self.store.applied.is_some() && self.store.error.is_none(), |body| body.child("No terminal records match the applied filters."))
+                    .when(rows.is_empty() && !self.store.loading && self.store.applied.is_some() && self.store.error.is_none(), |body| body.child(tr("No terminal records match the applied filters.")))
                     .children(rows.into_iter().enumerate().map(|(index, event)| {
                         let selected = event.clone();
                         div().id(("audit-row", event.event_id)).w_full().min_w_0().p_3().border_1().border_color(cx.theme().border).rounded_md().flex().flex_col().gap_2()
-                            .child(Button::new(("audit-open", index)).debug_selector(move || format!("audit-open-{index}")).label(format!("{} · {} · Details", action_label(event.operation.action), outcome_label(event.outcome))).outline().on_click(cx.listener(move |view, _, window, cx| view.open_detail(AuditRecord::Terminal(selected.clone()), epoch, window, cx))))
+                            .child(Button::new(("audit-open", index)).debug_selector(move || format!("audit-open-{index}")).label(tr_format!("%{action} · %{outcome} · Details", action = tr(action_key(event.operation.action)), outcome = tr(outcome_key(event.outcome)))).outline().on_click(cx.listener(move |view, _, window, cx| view.open_detail(AuditRecord::Terminal(selected.clone()), epoch, window, cx))))
                             .child(row_text("audit-record-time", timestamp(event.timestamp_epoch_ms)))
                             .child(row_text("audit-record-actor", actor_label(&event.operation.context.actor)))
                             .child(row_text("audit-record-resource", resource_label(&event.operation.context.resource)))
-                            .child(row_text("audit-record-environment", format!("Environment: {}", event.operation.context.environment_id.as_str())))
-                            .child(row_text("audit-record-request", format!("Request ID: {}", event.operation.context.request_id)))
+                            .child(row_text("audit-record-environment", tr_format!("Environment: %{environment}", environment = event.operation.context.environment_id.as_str())))
+                            .child(row_text("audit-record-request", tr_format!("Request ID: %{request}", request = event.operation.context.request_id)))
                     }))
             ))
             .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(Button::new("audit-previous").debug_selector(|| "audit-previous".into()).label("Previous").outline().disabled(self.store.loading || self.store.page_index == 0).on_click(cx.listener(|view, _, window, cx| view.previous(window, cx))))
-                .child(format!("Page {} · up to 25 terminal records", self.store.page_index + 1))
-                .child(Button::new("audit-next").debug_selector(|| "audit-next".into()).label("Next").outline().disabled(self.store.loading || self.store.next().is_none()).on_click(cx.listener(|view, _, window, cx| view.next(window, cx)))))
+                .child(Button::new("audit-previous").debug_selector(|| "audit-previous".into()).label(tr("Previous")).outline().disabled(self.store.loading || self.store.page_index == 0).on_click(cx.listener(|view, _, window, cx| view.previous(window, cx))))
+                .child(tr_format!("Page %{page} · up to 25 terminal records", page = self.store.page_index + 1))
+                .child(Button::new("audit-next").debug_selector(|| "audit-next".into()).label(tr("Next")).outline().disabled(self.store.loading || self.store.next().is_none()).on_click(cx.listener(|view, _, window, cx| view.next(window, cx)))))
     }
 }
 

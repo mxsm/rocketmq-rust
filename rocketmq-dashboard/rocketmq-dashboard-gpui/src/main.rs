@@ -23,6 +23,7 @@ mod app;
 mod assets;
 mod components;
 mod features;
+mod i18n;
 mod infrastructure;
 mod route;
 mod services;
@@ -225,6 +226,9 @@ fn run() -> Result<(), AppError> {
     );
 
     let app = Application::new().with_assets(assets::component_assets());
+    let preference = i18n::Preferences::new(config_store.path(), runtime.component("language-preference"));
+    let language = preference.load();
+    let exit_preference = preference.clone();
     let initial_width = initial_window_width();
     let initial_height = initial_window_height();
     let window_error = Arc::new(parking_lot::Mutex::new(None));
@@ -233,6 +237,7 @@ fn run() -> Result<(), AppError> {
     app.run(move |cx| {
         // This must be called before using any GPUI Component features.
         gpui_component::init(cx);
+        i18n::initialize(language, preference, cx);
         features::brokers::init(cx);
         theme::apply_dark_theme(cx);
 
@@ -249,7 +254,7 @@ fn run() -> Result<(), AppError> {
                     },
                 })),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("RocketMQ Dashboard".into()),
+                    title: Some(i18n::tr("RocketMQ Dashboard").into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
@@ -272,6 +277,7 @@ fn run() -> Result<(), AppError> {
             cx.quit();
         }
     });
+    exit_preference.flush();
     let runtime_shutdown = runtime.shutdown(Some(provider), Some(config_store));
     match &runtime_shutdown {
         Ok(report) => info!(

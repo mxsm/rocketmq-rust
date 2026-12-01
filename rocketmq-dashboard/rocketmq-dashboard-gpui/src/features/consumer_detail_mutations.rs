@@ -14,6 +14,7 @@
 
 //! Exact-target Consumer mutation and D4 offset-action coordination.
 
+use crate::i18n::{Message, tr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, px};
@@ -21,7 +22,7 @@ use gpui_component::{
     WindowExt as _,
     dialog::{Dialog, DialogButtonProps},
 };
-use rocketmq_dashboard_common::{ConsumerDeleteCommand, ConsumerObservation, TopicIdentity};
+use rocketmq_dashboard_common::{ConsumerConfigPersistence, ConsumerDeleteCommand, ConsumerObservation, TopicIdentity};
 
 use super::{ConsumerDetail, ConsumerDetailIntent};
 use crate::{
@@ -86,15 +87,15 @@ impl ConsumerDetail {
             let close = owner.clone();
             let cancel_form = form.clone();
             dialog
-                .title(title)
+                .title(tr(title))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .confirm()
                 .child(form.clone())
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Apply reviewed command")
-                        .cancel_text("Close"),
+                        .ok_text(tr("Apply reviewed command"))
+                        .cancel_text(tr("Close")),
                 )
                 .footer(|ok, cancel, window, cx| {
                     vec![
@@ -160,11 +161,13 @@ impl ConsumerDetail {
                     Ok(ConsumerMutationResult::Rejected(outcome)) => {
                         detail.mutation_replay_blocked = true;
                         detail.mutation_outcome = Some(outcome.clone());
-                        detail.mutation_status = Some(format!(
-                            "{} ({}/{} Broker targets applied). Close this Sheet before a new command.",
-                            if outcome.has_unconfirmed_effects() {"Delete result is unconfirmed; the command cannot be replayed"} else {"Delete rejected before execution"},
-                            outcome.applied_count(),
-                            outcome.target_count()
+                        detail.mutation_status = Some(Message::with_messages(
+                            "%{reason} (%{applied}/%{total} Broker targets applied). Close this Sheet before a new command.",
+                            [
+                                ("reason", Message::text(if outcome.has_unconfirmed_effects() {"Delete result is unconfirmed; the command cannot be replayed"} else {"Delete rejected before execution"})),
+                                ("applied", Message::raw(outcome.applied_count().to_string())),
+                                ("total", Message::raw(outcome.target_count().to_string())),
+                            ],
                         ));
                     }
                     Ok(ConsumerMutationResult::Applied {
@@ -177,19 +180,23 @@ impl ConsumerDetail {
                         detail.store.configuration.clear();
                         detail.apply_invalidations(&invalidations);
                         if outcome.is_complete_success() {
-                            detail.mutation_status = Some(format!(
-                                "Deleted on {} Broker target(s); authoritative inventory reloaded.",
-                                outcome.applied_count()
+                            detail.mutation_status = Some(Message::formatted(
+                                "Deleted on %{applied} Broker target(s); authoritative inventory reloaded.",
+                                [
+                                    ("applied", outcome.applied_count().to_string()),
+                                ],
                             ));
                             if inventory.groups.iter().any(|item| item.identity == detail.store.group) {
                                 cx.emit(ConsumerDetailIntent::InventoryReloaded(inventory));
                             } else { cx.emit(ConsumerDetailIntent::Deleted(inventory)); }
                         } else {
                             detail.mutation_replay_blocked = true;
-                            detail.mutation_status = Some(format!(
-                                "Delete was only Partial ({}/{} Broker targets applied; cleanup step outcomes are retained below). Authoritative inventory reloaded; this Sheet remains open and the command cannot be replayed.",
-                                outcome.applied_count(),
-                                outcome.target_count()
+                            detail.mutation_status = Some(Message::formatted(
+                                "Delete was only Partial (%{applied}/%{total} Broker targets applied; cleanup step outcomes are retained below). Authoritative inventory reloaded; this Sheet remains open and the command cannot be replayed.",
+                                [
+                                    ("applied", outcome.applied_count().to_string()),
+                                    ("total", outcome.target_count().to_string()),
+                                ],
                             ));
                             cx.emit(ConsumerDetailIntent::InventoryReloaded(inventory));
                         }
@@ -202,21 +209,27 @@ impl ConsumerDetail {
                         detail.mutation_replay_blocked = true;
                         detail.mutation_outcome = Some(outcome.clone());
                         detail.apply_invalidations(&invalidations);
-                        detail.mutation_status = Some(format!(
-                            "Delete applied on {} Broker target(s), but authoritative reload failed: {} Do not replay blindly; refresh first.",
-                            outcome.applied_count(),
-                            error.summary()
+                        detail.mutation_status = Some(Message::with_messages(
+                            "Delete applied on %{applied} Broker target(s), but authoritative reload failed: %{error} Do not replay blindly; refresh first.",
+                            [
+                                ("applied", Message::raw(outcome.applied_count().to_string())),
+                                ("error", Message::text(error.summary())),
+                            ],
                         ));
                     }
                     Err(error) => {
                         detail.mutation_replay_blocked = true;
-                        detail.mutation_status = Some(format!(
-                            "{} Command state is unknown; close this Sheet before a new command.",
-                            error.summary()
+                        detail.mutation_status = Some(Message::with_messages(
+                            "%{error} Command state is unknown; close this Sheet before a new command.",
+                            [
+                                ("error", Message::text(error.summary())),
+                            ],
                         ));
                     }
                 }
-                if let Some(form)=&detail.mutation_dialog { let status=detail.mutation_status.clone().unwrap_or_default(); form.update(cx,|form,cx| form.finish(status,cx)); }
+                if let (Some(form), Some(status)) = (&detail.mutation_dialog, &detail.mutation_status) {
+                    form.update(cx, |form, cx| form.finish(status.clone(), cx));
+                }
                 cx.notify();
             });
         }));
@@ -241,12 +254,39 @@ impl ConsumerDetail {
                     return;
                 }
                 match result {
-                    Ok(ConsumerConfigMutationResult::PersistenceIncomplete {applied,previous_generation,generation,persistence,invalidations}) => {
-                        detail.mutation_replay_blocked=true;detail.apply_invalidations(&invalidations);detail.store.configuration.clear();
-                        detail.mutation_status=Some(if applied {
-                            format!("Broker applied configuration in memory ({previous_generation} → {generation}), but persistence is {persistence:?}. This is not a durable success; this command cannot be replayed. Close and refresh before a new reviewed command.")
-                        } else {format!("Broker did not apply this command: persistence is {persistence:?} at version {generation}. Resolve Broker persistence before a new reviewed command.")});
-                    },
+                    Ok(ConsumerConfigMutationResult::PersistenceIncomplete {
+                        applied,
+                        previous_generation,
+                        generation,
+                        persistence,
+                        invalidations,
+                    }) => {
+                        detail.mutation_replay_blocked = true;
+                        detail.apply_invalidations(&invalidations);
+                        detail.store.configuration.clear();
+                        let persistence = Message::text(match persistence {
+                            ConsumerConfigPersistence::Failed => "Failed",
+                            ConsumerConfigPersistence::Unconfirmed => "Unconfirmed",
+                        });
+                        detail.mutation_status = Some(if applied {
+                            Message::with_messages(
+                                "Broker applied configuration in memory (%{previous_generation} → %{generation}), but persistence is %{persistence}. This is not a durable success; this command cannot be replayed. Close and refresh before a new reviewed command.",
+                                [
+                                    ("previous_generation", Message::raw(previous_generation.to_string())),
+                                    ("generation", Message::raw(generation.to_string())),
+                                    ("persistence", persistence),
+                                ],
+                            )
+                        } else {
+                            Message::with_messages(
+                                "Broker did not apply this command: persistence is %{persistence} at version %{generation}. Resolve Broker persistence before a new reviewed command.",
+                                [
+                                    ("persistence", persistence),
+                                    ("generation", Message::raw(generation.to_string())),
+                                ],
+                            )
+                        });
+                    }
                     Ok(ConsumerConfigMutationResult::Applied {
                         previous_generation,
                         generation,
@@ -257,8 +297,12 @@ impl ConsumerDetail {
                         detail.apply_invalidations(&invalidations);
                         detail.store.configuration.replace(configuration);
                         detail.edit_draft = None;
-                        detail.mutation_status = Some(format!(
-                            "Configuration CAS applied ({previous_generation} → {generation}) and authoritatively reloaded."
+                        detail.mutation_status = Some(Message::formatted(
+                            "Configuration CAS applied (%{previous_generation} → %{generation}) and authoritatively reloaded.",
+                            [
+                                ("previous_generation", previous_generation.to_string()),
+                                ("generation", generation.to_string()),
+                            ],
                         ));
                         cx.emit(ConsumerDetailIntent::InventoryReloaded(inventory));
                     }
@@ -267,8 +311,12 @@ impl ConsumerDetail {
                         actual_generation,
                     }) => {
                         detail.mutation_replay_blocked = true;
-                        detail.mutation_status = Some(format!(
-                            "Generation conflict: expected {expected_generation}, actual {actual_generation}. Draft retained; reload before retry."
+                        detail.mutation_status = Some(Message::formatted(
+                            "Generation conflict: expected %{expected_generation}, actual %{actual_generation}. Draft retained; reload before retry.",
+                            [
+                                ("expected_generation", expected_generation.to_string()),
+                                ("actual_generation", actual_generation.to_string()),
+                            ],
                         ));
                     }
                     Ok(ConsumerConfigMutationResult::AppliedReloadFailed {
@@ -279,20 +327,28 @@ impl ConsumerDetail {
                     }) => {
                         detail.mutation_replay_blocked = true;
                         detail.apply_invalidations(&invalidations);
-                        detail.mutation_status = Some(format!(
-                            "Configuration CAS applied ({previous_generation} → {generation}), but reload failed: {} Draft retained for inspection; this command cannot be resubmitted.",
-                            error.summary()
+                        detail.mutation_status = Some(Message::with_messages(
+                            "Configuration CAS applied (%{previous_generation} → %{generation}), but reload failed: %{error} Draft retained for inspection; this command cannot be resubmitted.",
+                            [
+                                ("previous_generation", Message::raw(previous_generation.to_string())),
+                                ("generation", Message::raw(generation.to_string())),
+                                ("error", Message::text(error.summary())),
+                            ],
                         ));
                     }
                     Err(error) => {
                         detail.mutation_replay_blocked = true;
-                        detail.mutation_status = Some(format!(
-                            "{} Draft retained; this command cannot be resubmitted until a new draft is created.",
-                            error.summary()
+                        detail.mutation_status = Some(Message::with_messages(
+                            "%{error} Draft retained; this command cannot be resubmitted until a new draft is created.",
+                            [
+                                ("error", Message::text(error.summary())),
+                            ],
                         ));
                     }
                 }
-                if let Some(form)=&detail.mutation_dialog { let status=detail.mutation_status.clone().unwrap_or_default(); form.update(cx,|form,cx| form.finish(status,cx)); }
+                if let (Some(form), Some(status)) = (&detail.mutation_dialog, &detail.mutation_status) {
+                    form.update(cx, |form, cx| form.finish(status.clone(), cx));
+                }
                 cx.notify();
             });
         }));
@@ -343,9 +399,13 @@ impl ConsumerDetail {
             let cancel_form = form.clone();
             let close_form = form.clone();
             dialog
-                .title(title)
+                .title(tr(title))
                 .confirm()
-                .button_props(DialogButtonProps::default().ok_text(confirm_label).cancel_text("Close"))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr(confirm_label))
+                        .cancel_text(tr("Close")),
+                )
                 .child(form.clone())
                 .footer(|ok, cancel, window, cx| {
                     vec![
@@ -389,7 +449,7 @@ impl ConsumerDetail {
                 return;
             }
             Err(error) => {
-                form.update(cx, |form, cx| form.set_status(error.summary().to_owned(), cx));
+                form.update(cx, |form, cx| form.set_status(error.summary(), cx));
                 return;
             }
         };
@@ -472,9 +532,9 @@ impl ConsumerDetail {
         reload: Option<Result<ConsumerObservation<rocketmq_dashboard_common::ConsumerProgress>, UiError>>,
     ) {
         self.mutation_status = Some(match result {
-            Ok(TopicMutationResult::Rejected(outcome)) => format!(
-                "Offset action rejected ({} target failures); it was not replayed.",
-                outcome.failed_count()
+            Ok(TopicMutationResult::Rejected(outcome)) => Message::formatted(
+                "Offset action rejected (%{failed} target failures); it was not replayed.",
+                [("failed", outcome.failed_count().to_string())],
             ),
             Ok(TopicMutationResult::Applied {
                 outcome,
@@ -483,7 +543,10 @@ impl ConsumerDetail {
                 invalidations,
             }) => {
                 let _reload_metadata = (inventory.is_some(), consumers.is_some(), invalidations.len());
-                format!("Offset action applied on {} queue target(s).", outcome.applied_count())
+                Message::formatted(
+                    "Offset action applied on %{applied} queue target(s).",
+                    [("applied", outcome.applied_count().to_string())],
+                )
             }
             Ok(TopicMutationResult::AppliedReloadFailed {
                 outcome,
@@ -491,13 +554,15 @@ impl ConsumerDetail {
                 error,
             }) => {
                 let _invalidation_count = invalidations.len();
-                format!(
-                    "Offset action applied on {} queue target(s), but Topic reload failed: {} The mutation was not replayed.",
-                    outcome.applied_count(),
-                    error.summary()
+                Message::with_messages(
+                    "Offset action applied on %{applied} queue target(s), but Topic reload failed: %{error} The mutation was not replayed.",
+                    [
+                        ("applied", Message::raw(outcome.applied_count().to_string())),
+                        ("error", Message::text(error.summary())),
+                    ],
                 )
             }
-            Err(error) => error.summary().to_owned(),
+            Err(error) => Message::text(error.summary()),
         });
         if let Some(reload) = reload {
             match reload {

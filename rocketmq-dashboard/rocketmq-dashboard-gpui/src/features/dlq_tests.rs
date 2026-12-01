@@ -428,7 +428,7 @@ fn dlq_native_save_cancel_writes_nothing_and_real_write_failure_retains_applied_
         let view = view.read(app);
         assert_eq!(view.store.applied.as_ref().unwrap().consumer_group, "group-a");
         assert_eq!(view.store.rows.value().unwrap().rows.len(), 2);
-        assert!(view.status.as_ref().unwrap().contains("Unable to write"));
+        assert!(view.status.as_ref().unwrap().to_string().contains("Unable to write"));
     });
     assert_eq!(backend.calls().exports.len(), 1);
     assert_eq!(backend.calls().queries.len(), 1);

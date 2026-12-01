@@ -601,7 +601,7 @@ fn consumer_delete_status_reports_one_broker_when_two_cleanup_steps_succeed(cx: 
     draw(&root, cx, 1440., 960.);
     click_debug(cx, "consumer-dialog-confirm");
     assert_eq!(
-        cx.read(|app| detail.read(app).mutation_status_for_test().map(str::to_owned)),
+        cx.read(|app| detail.read(app).mutation_status_for_test()),
         Some("Deleted on 1 Broker target(s); authoritative inventory reloaded.".into())
     );
     assert_eq!(backend.calls().delete.len(), 1);

@@ -19,9 +19,8 @@ mod render;
 
 use gpui::{Context, EventEmitter, Task};
 use rocketmq_dashboard_common::{
-    TopicCategory, TopicCompleteness, TopicConfigField, TopicConfigTargetView, TopicConfigView, TopicConsumersView,
-    TopicFailureCode, TopicFailureStage, TopicIdentity, TopicInventoryItem, TopicMessageType, TopicPermission,
-    TopicTargetFailure, TopicTargetIdentity,
+    TopicCompleteness, TopicConfigField, TopicConfigTargetView, TopicConfigView, TopicConsumersView, TopicIdentity,
+    TopicInventoryItem, TopicTargetFailure, TopicTargetIdentity,
 };
 
 use crate::{

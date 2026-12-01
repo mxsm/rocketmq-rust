@@ -14,12 +14,14 @@
 
 //! Real Message search, lazy inspector, and one explicitly confirmed consume attempt.
 
+use crate::components::table_columns::TableColumns;
+use crate::i18n::{Message, placeholder, tr, tr_format};
 use crate::{
     components::topic_picker,
     features::dashboard_store::ResourceSlot,
     features::{
         message_detail::{MessageDetail, MessageDetailIntent, format_time},
-        message_dialogs::{MessageConsumeForm, receipt_text},
+        message_dialogs::{MessageConsumeForm, connection_message, receipt_message},
         messages_store::{MessageQueryRequest, MessageSearchMode, MessagesStore},
     },
     services::{AppServices, messages::MessageRequestScope},
@@ -42,11 +44,27 @@ use rocketmq_dashboard_common::{
 };
 
 struct MessageTable {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<MessageMetadataRow>,
     loading: bool,
     owner: WeakEntity<MessagesView>,
 }
+impl MessageTable {
+    fn cell_value(&self, row: usize, column: usize) -> Option<String> {
+        let item = &self.rows[row];
+        Some(match self.columns.column(column).key.as_ref() {
+            "actions" => return None,
+            "id" => item.identity.message_id.clone(),
+            "topic" => item.identity.topic.clone(),
+            "stored" => format_time(item.store_timestamp),
+            "queue" => format!("{} / {}", item.queue_id, item.queue_offset),
+            "tags" => item.tags.as_ref().map_or_else(|| "-".into(), |value| value.display()),
+            "keys" => item.keys.as_ref().map_or_else(|| "-".into(), |value| value.display()),
+            _ => String::new(),
+        })
+    }
+}
+
 impl TableDelegate for MessageTable {
     fn columns_count(&self, _: &App) -> usize {
         self.columns.len()
@@ -55,7 +73,11 @@ impl TableDelegate for MessageTable {
         self.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
+    }
+
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
     }
     fn loading(&self, _: &App) -> bool {
         self.loading
@@ -67,33 +89,24 @@ impl TableDelegate for MessageTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let item = &self.rows[row];
-        if column == 0 {
-            let owner = self.owner.clone();
-            return div().child(
-                Button::new(("message-open-row", row))
-                    .label("Open")
-                    .outline()
-                    .small()
-                    .disabled(self.loading)
-                    .debug_selector(move || format!("message-open-row-{row}"))
-                    .on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
-                    }),
-            );
+        if let Some(value) = self.cell_value(row, column) {
+            return div().text_sm().px_2().overflow_hidden().text_ellipsis().child(value);
         }
-        let value = match column {
-            1 => item.identity.message_id.clone(),
-            2 => item.identity.topic.clone(),
-            3 => format_time(item.store_timestamp),
-            4 => format!("{} / {}", item.queue_id, item.queue_offset),
-            5 => item.tags.as_ref().map_or_else(|| "-".into(), |value| value.display()),
-            _ => item.keys.as_ref().map_or_else(|| "-".into(), |value| value.display()),
-        };
-        div().text_sm().px_2().overflow_hidden().text_ellipsis().child(value)
+        let owner = self.owner.clone();
+        div().child(
+            Button::new(("message-open-row", row))
+                .label(tr("Open"))
+                .outline()
+                .small()
+                .disabled(self.loading)
+                .debug_selector(move || format!("message-open-row-{row}"))
+                .on_click(move |_, window, cx| {
+                    let _ = owner.update(cx, |view, cx| view.open_row(row, window, cx));
+                }),
+        )
     }
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div().p_4().child("No messages returned for the applied query.")
+        div().p_4().child(tr("No messages returned for the applied query."))
     }
 }
 
@@ -121,7 +134,7 @@ pub struct MessagesView {
     // execution and audit completion if sign-out destroys this page and drops the receiver.
     mutation_task: Option<Task<()>>,
     mutation_epoch: u64,
-    status: Option<String>,
+    status: Option<Message>,
 }
 
 impl MessagesView {
@@ -140,10 +153,14 @@ impl MessagesView {
 
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let now = chrono::Utc::now();
-        let topic = cx.new(|cx| InputState::new(window, cx).placeholder("Topic (required in every mode)"));
+        let topic = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Topic (required in every mode)", window, cx))
+        });
         let topic_picker = topic_picker::state(window, cx);
-        let key = cx.new(|cx| InputState::new(window, cx).placeholder("Message Key"));
-        let message_id = cx.new(|cx| InputState::new(window, cx).placeholder("Physical or producer Message ID"));
+        let key = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Message Key", window, cx)));
+        let message_id = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Physical or producer Message ID", window, cx))
+        });
         let begin = cx.new(|cx| {
             InputState::new(window, cx).default_value(
                 (now - chrono::TimeDelta::hours(1))
@@ -157,15 +174,18 @@ impl MessagesView {
         let table = cx.new(|cx| {
             TableState::new(
                 MessageTable {
-                    columns: vec![
-                        Column::new("actions", "Actions").width(px(70.)),
-                        Column::new("id", "Message ID").width(px(210.)),
-                        Column::new("topic", "Topic").width(px(130.)),
-                        Column::new("stored", "Stored (UTC)").width(px(160.)),
-                        Column::new("queue", "Queue / Offset").width(px(90.)),
-                        Column::new("tags", "Tags").width(px(90.)),
-                        Column::new("keys", "Keys").width(px(110.)),
-                    ],
+                    columns: TableColumns::new(
+                        [
+                            ("actions", "Actions", 70.),
+                            ("id", "Message ID", 210.),
+                            ("topic", "Topic", 130.),
+                            ("stored", "Stored (UTC)", 160.),
+                            ("queue", "Queue / Offset", 90.),
+                            ("tags", "Tags", 90.),
+                            ("keys", "Keys", 110.),
+                        ],
+                        cx,
+                    ),
                     rows: Vec::new(),
                     loading: false,
                     owner,
@@ -184,6 +204,7 @@ impl MessagesView {
                 })
             })
             .collect();
+        subscriptions.extend(TableColumns::observe(&table, |delegate| &mut delegate.columns, cx));
         subscriptions.push(cx.subscribe_in(&topic_picker, window, |view, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(topic)) = event {
                 view.topic
@@ -414,7 +435,7 @@ impl MessagesView {
         window.open_sheet(cx, move |sheet, _, _| {
             let owner = owner.clone();
             sheet
-                .title("Message details")
+                .title(tr("Message details"))
                 .size(px(680.))
                 .child(detail.clone())
                 .on_close(move |_, window, cx| {
@@ -443,17 +464,8 @@ impl MessagesView {
         };
         let state = self.services.connection_state();
         let scope = state.config.scope;
-        let environment = state
-            .environments
-            .as_ref()
-            .and_then(|catalog| catalog.profiles.iter().find(|profile| profile.id == catalog.active_id))
-            .map_or("Local desktop", |profile| profile.name.as_str());
-        let connection_label = format!(
-            "Environment: {environment} · NameServer: {} · revision {}",
-            state.config.current_nameserver.as_deref().unwrap_or("not configured"),
-            self.revision
-        );
-        let form = cx.new(|cx| MessageConsumeForm::new(row.identity.clone(), scope, connection_label, window, cx));
+        let connection = connection_message(state, self.revision);
+        let form = cx.new(|cx| MessageConsumeForm::new(row.identity.clone(), scope, connection, window, cx));
         self.consume_form = Some(form.clone());
         let owner = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog: Dialog, _, _| {
@@ -462,12 +474,12 @@ impl MessagesView {
             let footer = form.clone();
             let clear = form.clone();
             dialog
-                .title("Confirm direct consume")
+                .title(tr("Confirm direct consume"))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Consume once")
-                        .cancel_text("Close"),
+                        .ok_text(tr("Consume once"))
+                        .cancel_text(tr("Close")),
                 )
                 .child(form.clone())
                 .footer(move |ok, cancel, window, cx| {
@@ -479,7 +491,7 @@ impl MessagesView {
                             .debug_selector(|| "message-consume-confirm".into())
                             .child(if footer.read(cx).submitted {
                                 Button::new("message-consume-submitted")
-                                    .label("Submitted")
+                                    .label(tr("Submitted"))
                                     .disabled(true)
                                     .into_any_element()
                             } else {
@@ -541,7 +553,7 @@ impl MessagesView {
                     return;
                 }
                 let status = match result {
-                    Ok(receipt) => receipt_text(receipt),
+                    Ok(receipt) => receipt_message(receipt),
                     Err(error) => error.summary().into(),
                 };
                 view.status = Some(status.clone());
@@ -574,9 +586,9 @@ impl Render for MessagesView {
         let loading = matches!(self.store.rows, Loadable::InitialLoading | Loadable::Refreshing(_));
         let modes = div().flex().flex_wrap().gap_2().children(
             [
-                ("message-mode-range", "Topic / Time", MessageSearchMode::TopicRange),
-                ("message-mode-key", "Key", MessageSearchMode::Key),
-                ("message-mode-id", "Message ID", MessageSearchMode::MessageId),
+                ("message-mode-range", tr("Topic / Time"), MessageSearchMode::TopicRange),
+                ("message-mode-key", tr("Key"), MessageSearchMode::Key),
+                ("message-mode-id", tr("Message ID"), MessageSearchMode::MessageId),
             ]
             .into_iter()
             .map(|(id, label, mode)| {
@@ -602,7 +614,7 @@ impl Render for MessagesView {
                     .debug_selector(|| "message-begin-field".into())
                     .flex_1()
                     .min_w(px(240.))
-                    .child("Begin UTC (YYYY-MM-DD HH:MM:SS)")
+                    .child(tr("Begin UTC (YYYY-MM-DD HH:MM:SS)"))
                     .child(Input::new(&self.begin)),
             )
             .child(
@@ -610,7 +622,7 @@ impl Render for MessagesView {
                     .debug_selector(|| "message-end-field".into())
                     .flex_1()
                     .min_w(px(240.))
-                    .child("End UTC (inclusive)")
+                    .child(tr("End UTC (inclusive)"))
                     .child(Input::new(&self.end)),
             )
             .child(
@@ -618,7 +630,7 @@ impl Render for MessagesView {
                     .debug_selector(|| "message-page-size-field".into())
                     .w(px(100.))
                     .flex_shrink_0()
-                    .child("Rows / page")
+                    .child(tr("Rows / page"))
                     .child(Input::new(&self.page_size)),
             );
         let controls = div()
@@ -628,7 +640,7 @@ impl Render for MessagesView {
             .gap_2()
             .child(
                 Button::new("message-search")
-                    .label("Search")
+                    .label(tr("Search"))
                     .outline()
                     .disabled(!direct)
                     .debug_selector(|| "message-search".into())
@@ -636,7 +648,7 @@ impl Render for MessagesView {
             )
             .child(
                 Button::new("message-refresh")
-                    .label("Refresh applied query")
+                    .label(tr("Refresh applied query"))
                     .outline()
                     .disabled(self.store.applied.is_none() || !direct)
                     .debug_selector(|| "message-refresh".into())
@@ -644,16 +656,16 @@ impl Render for MessagesView {
             )
             .child(
                 Button::new("message-previous-page")
-                    .label("Previous")
+                    .label(tr("Previous"))
                     .outline()
                     .disabled(!is_range || page <= 1 || loading)
                     .debug_selector(|| "message-previous-page".into())
                     .on_click(cx.listener(|view, _, window, cx| view.page(false, window, cx))),
             )
-            .child(format!("Page {page}"))
+            .child(tr_format!("Page %{page}", page = page))
             .child(
                 Button::new("message-next-page")
-                    .label("Next (if available)")
+                    .label(tr("Next (if available)"))
                     .outline()
                     .disabled(!next || loading)
                     .debug_selector(|| "message-next-page".into())
@@ -664,15 +676,15 @@ impl Render for MessagesView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().danger)
-                    .child(error.summary().to_string()),
+                    .child(error.localized_summary()),
             ),
-            Loadable::Idle => Some(div().child("Choose a query mode, enter a Topic and Search.")),
+            Loadable::Idle => Some(div().child(tr("Choose a query mode, enter a Topic and Search."))),
             _ => None,
         };
         let limit = self.store.rows.value().and_then(|page| match page.extent {
-            MessagePageExtent::KeyLimitReached => {
-                Some("Key results reached the 64-match limit; additional matches may exist.")
-            }
+            MessagePageExtent::KeyLimitReached => Some(tr(
+                "Key results reached the 64-match limit; additional matches may exist.",
+            )),
             MessagePageExtent::End | MessagePageExtent::MoreMayExist => None,
         });
         div().id("messages-workspace").debug_selector(|| "messages-workspace".into())
@@ -681,14 +693,14 @@ impl Render for MessagesView {
             .child(div().flex().flex_wrap().gap_2().items_center()
                 .child(div().id("message-topic-picker").debug_selector(||"message-topic-picker".into()).w(px(280.)).child(topic_picker::render(&self.topic_picker)))
                 .child(div().flex_1().min_w(px(180.)).child(Input::new(&self.topic)))
-                .child(Button::new("message-topics-refresh").label("Refresh Topics").outline().disabled(!direct)
+                .child(Button::new("message-topics-refresh").label(tr("Refresh Topics")).outline().disabled(!direct)
                     .debug_selector(||"message-topics-refresh".into()).on_click(cx.listener(|view,_,window,cx|view.load_topics(window,cx)))))
             .child(div().text_xs().child(match &self.topic_candidates.state {
-                Loadable::InitialLoading|Loadable::Refreshing(_)=>"Loading Topic candidates… Manual Topic entry is available.",
-                Loadable::Failed{..}=>"Topic discovery failed. Enter a valid Topic manually or refresh the candidates.",
-                Loadable::Ready(inventory) if !inventory.completeness.is_complete()=>"Topic discovery is partial. Additional Topics can be entered manually.",
-                Loadable::Ready(_)|Loadable::Empty=>"Choose a discovered Topic or enter one manually.",
-                Loadable::Idle=>"Refresh Topics to discover candidates, or enter a Topic manually.",
+                Loadable::InitialLoading|Loadable::Refreshing(_)=>tr("Loading Topic candidates… Manual Topic entry is available."),
+                Loadable::Failed{..}=>tr("Topic discovery failed. Enter a valid Topic manually or refresh the candidates."),
+                Loadable::Ready(inventory) if !inventory.completeness.is_complete()=>tr("Topic discovery is partial. Additional Topics can be entered manually."),
+                Loadable::Ready(_)|Loadable::Empty=>tr("Choose a discovered Topic or enter one manually."),
+                Loadable::Idle=>tr("Refresh Topics to discover candidates, or enter a Topic manually."),
             }))
             .when(self.mode == MessageSearchMode::Key, |this| this.child(
                 div().debug_selector(|| "message-key-field".into()).w_full().min_w_0().flex_shrink_0()
@@ -699,12 +711,12 @@ impl Render for MessagesView {
             .when(self.mode == MessageSearchMode::TopicRange, |this| this.child(range))
             .child(controls)
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if direct {
-                "NameServer Direct · Range pages scan Broker queues; only each returned page is sorted by time. No exact total is inferred. Key queries return at most 64 matches."
+                tr("NameServer Direct · Range pages scan Broker queues; only each returned page is sorted by time. No exact total is inferred. Key queries return at most 64 matches.")
             } else {
-                "Messages require NameServer Direct scope; Proxy forwarding is unavailable."
+                tr("Messages require NameServer Direct scope; Proxy forwarding is unavailable.")
             }))
-            .when(self.store.draft_changed, |this| this.child("Draft changed. Search applies it; Refresh replays the previous applied query."))
-            .children(self.status.as_ref().map(|status| div().text_sm().child(status.clone())))
+            .when(self.store.draft_changed, |this| this.child(tr("Draft changed. Search applies it; Refresh replays the previous applied query.")))
+            .children(self.status.as_ref().map(|status| div().text_sm().child(status.to_string())))
             .children(error)
             .children(limit.map(|text| div().text_sm().child(text)))
             .child(div().flex_1().min_h_0().child(Table::new(&self.table)))

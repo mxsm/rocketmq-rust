@@ -12,11 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::i18n::{tr, tr_format};
 use crate::route::{AppRoute, BrokerTab, ConsumerTab, RouteKey, TopicTab};
 use rocketmq_dashboard_common::*;
+use std::borrow::Cow;
 
 #[path = "topology_sphere_store.rs"]
 mod sphere;
+
+pub(crate) fn node_name<'a>(id: &TopologyNodeId, label: &'a str, context: Option<&TopologyContext>) -> Cow<'a, str> {
+    match (id, context) {
+        (TopologyNodeId::Configuration, Some(context)) => Cow::Owned(tr_format!(
+            "%{scope} · revision %{revision}",
+            scope = format!("{:?}", context.scope),
+            revision = context.revision
+        )),
+        (TopologyNodeId::NameServer(address), _) if label.strip_prefix(address.as_str()) == Some(" · selected") => {
+            Cow::Owned(tr_format!("%{address} · selected", address = address))
+        }
+        _ => Cow::Borrowed(label),
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct TopologyStore {
@@ -88,43 +104,64 @@ impl TopologyStore {
             return;
         };
         self.layout = layout_topology(snapshot, self.cluster.as_deref(), [0.75, 1., 1.25][self.scale_index]);
+        let context = snapshot.context.clone();
+        self.refresh_panels();
+        self.sphere.rebuild(
+            &self.layout,
+            self.selection.as_ref().map(|selection| &selection.node),
+            context,
+        );
+    }
+
+    pub(super) fn refresh_labels(&mut self) {
+        self.refresh_panels();
+        self.sphere.refresh_labels();
+    }
+
+    fn refresh_panels(&mut self) {
+        let Some(snapshot) = self.cache.snapshot() else { return };
         self.changes = vec![
-            format!(
-                "{} nodes added · {} node observations changed · {} confirmed node removals · {} expired/unconfirmed missing",
-                self.diff.added.len(),
-                self.diff.changed.len(),
-                self.diff.removed.len(),
-                self.diff.unconfirmed_missing
+            tr_format!(
+                "%{added} nodes added · %{changed} node observations changed · %{removed} confirmed node removals · %{missing} expired/unconfirmed missing",
+                added = self.diff.added.len(),
+                changed = self.diff.changed.len(),
+                removed = self.diff.removed.len(),
+                missing = self.diff.unconfirmed_missing
             ),
-            format!(
-                "Display omitted {} nodes and {} edges. Producer and Consumer sides are limited to 50 each.",
-                self.layout.omitted_nodes, self.layout.omitted_edges
+            tr_format!(
+                "Display omitted %{nodes} nodes and %{edges} edges. Producer and Consumer sides are limited to 50 each.",
+                nodes = self.layout.omitted_nodes,
+                edges = self.layout.omitted_edges
             ),
         ];
         self.sources = snapshot
             .layers
             .values()
             .map(|layer| {
-                format!(
-                    "{} · {:?}{}{} · {}{} records, {} drawn · {} edges · observed {}{}",
-                    layer.source.label(),
-                    layer.state,
-                    layer
-                        .code
-                        .map_or_else(String::new, |code| format!(" / {}", code.label())),
-                    if layer.truncated { " / bounded" } else { "" },
-                    if layer.total_complete { "" } else { "≥" },
-                    layer.total,
-                    layer.nodes.len(),
-                    layer.total_edges,
-                    time(layer.observed_at_ms),
-                    if layer.expired {
-                        " / expired"
-                    } else if layer.is_stale() {
-                        " / cached"
-                    } else {
-                        ""
-                    }
+                let state = match layer.state {
+                    TopologySourceState::Complete => tr("Complete"),
+                    TopologySourceState::Partial => crate::i18n::tr_context("observation.partial", "Partial"),
+                    TopologySourceState::Failed => tr("Failed"),
+                };
+                let stale = if layer.expired {
+                    tr(" / expired")
+                } else if layer.is_stale() {
+                    tr(" / cached")
+                } else {
+                    ""
+                };
+                tr_format!(
+                    "%{source} · %{state}%{code}%{bounded} · %{prefix}%{total} records, %{drawn} drawn · %{edges} edges · observed %{time}%{stale}",
+                    source = tr(layer.source.label()),
+                    state = state,
+                    code = layer.code.map_or_else(String::new, |code| format!(" / {}", code.label())),
+                    bounded = if layer.truncated { tr(" / bounded") } else { "" },
+                    prefix = if layer.total_complete { "" } else { "≥" },
+                    total = layer.total,
+                    drawn = layer.nodes.len(),
+                    edges = layer.total_edges,
+                    time = time(layer.observed_at_ms),
+                    stale = stale,
                 )
             })
             .collect();
@@ -139,27 +176,25 @@ impl TopologyStore {
             })
             .take(50)
             .map(|placed| {
-                format!(
-                    "{} · produce {} · consume {} · backlog {} messages{}",
-                    placed.node.label,
-                    rate(placed.node.traffic.produce_tps),
-                    rate(placed.node.traffic.consume_tps),
-                    number(placed.node.traffic.backlog_messages),
-                    if placed.stale { " · cached" } else { "" }
+                tr_format!(
+                    "%{node} · produce %{produce} · consume %{consume} · backlog %{messages} messages%{stale}",
+                    node = node_name(&placed.node.id, &placed.node.label, Some(&snapshot.context)),
+                    produce = rate(placed.node.traffic.produce_tps),
+                    consume = rate(placed.node.traffic.consume_tps),
+                    messages = number(placed.node.traffic.backlog_messages),
+                    stale = if placed.stale { tr(" · cached") } else { "" }
                 )
             })
             .collect();
         if self.traffic.is_empty() {
             self.traffic
-                .push("No traffic metrics were observed in this view.".into());
+                .push(tr("No traffic metrics were observed in this view.").into());
         }
         let selected = self
             .selection
             .as_ref()
             .filter(|selection| selection.context == snapshot.context)
             .and_then(|selection| self.layout.nodes.iter().find(|node| node.node.id == selection.node));
-        self.sphere
-            .rebuild(&self.layout, selected.map(|placed| &placed.node.id));
         self.detail.clear();
         self.route = None;
         let Some(selected) = selected else {
@@ -169,33 +204,37 @@ impl TopologyStore {
         let node = &selected.node;
         self.detail.push(format!(
             "{} · {}{}",
-            node.id.kind_label(),
-            node.label,
-            if selected.stale { " · cached" } else { "" }
+            tr(node.id.kind_label()),
+            node_name(&node.id, &node.label, Some(&snapshot.context)),
+            if selected.stale { tr(" · cached") } else { "" }
         ));
-        self.detail.push(format!(
-            "Observed {} · availability {:?}",
-            time(Some(node.observed_at_ms)),
-            node.availability
+        self.detail.push(tr_format!(
+            "Observed %{time} · availability %{availability}",
+            time = time(Some(node.observed_at_ms)),
+            availability = match node.availability {
+                EndpointAvailability::Unknown => tr("Unknown"),
+                EndpointAvailability::Available => tr("Available"),
+                EndpointAvailability::Unavailable => tr("Unavailable"),
+            }
         ));
-        self.detail.push(format!(
-            "Connections {} · produce {} · consume {} · backlog {} messages",
-            number(node.traffic.connections),
-            rate(node.traffic.produce_tps),
-            rate(node.traffic.consume_tps),
-            number(node.traffic.backlog_messages)
+        self.detail.push(tr_format!(
+            "Connections %{connections} · produce %{produce} · consume %{consume} · backlog %{messages} messages",
+            connections = number(node.traffic.connections),
+            produce = rate(node.traffic.produce_tps),
+            consume = rate(node.traffic.consume_tps),
+            messages = number(node.traffic.backlog_messages)
         ));
         self.route = match &node.id {
             TopologyNodeId::Configuration | TopologyNodeId::NameServer(_) => Some(AppRoute::OpsSettings),
             TopologyNodeId::Cluster(_) => Some(AppRoute::Brokers),
             TopologyNodeId::Broker(identity) => {
-                self.detail.push(format!(
-                    "Cluster {} · Broker {} · id {} · {} · version {}",
-                    identity.cluster,
-                    identity.broker_name,
-                    identity.broker_id,
-                    identity.address,
-                    node.broker_version.as_deref().unwrap_or("Unknown")
+                self.detail.push(tr_format!(
+                    "Cluster %{cluster} · Broker %{broker} · id %{id} · %{address} · version %{version}",
+                    cluster = identity.cluster,
+                    broker = identity.broker_name,
+                    id = identity.broker_id,
+                    address = identity.address,
+                    version = node.broker_version.as_deref().unwrap_or_else(|| tr("Unknown"))
                 ));
                 let mut observed_replication = false;
                 for group in snapshot
@@ -205,33 +244,41 @@ impl TopologyStore {
                     .filter(|group| group.cluster == identity.cluster && group.broker_name == identity.broker_name)
                 {
                     observed_replication = true;
-                    self.detail.push(format!(
-                        "Election {} · config {} · HA {} · Controller sync {}",
-                        group.election.label(),
-                        time(group.config_observed_at_ms),
-                        time(group.ha_observed_at_ms),
-                        time(group.sync_observed_at_ms)
+                    self.detail.push(tr_format!(
+                        "Election %{election} · config %{config} · HA %{ha} · Controller sync %{sync}",
+                        election = tr(group.election.label()),
+                        config = time(group.config_observed_at_ms),
+                        ha = time(group.ha_observed_at_ms),
+                        sync = time(group.sync_observed_at_ms)
                     ));
-                    self.detail.push(format!(
-                        "Master commit-log bytes {} · in-sync slave count {}",
-                        number(group.master_commit_log_max_offset),
-                        number(group.in_sync_slave_count)
+                    self.detail.push(tr_format!(
+                        "Master commit-log bytes %{bytes} · in-sync slave count %{replicas}",
+                        bytes = number(group.master_commit_log_max_offset),
+                        replicas = number(group.in_sync_slave_count)
                     ));
                     if let Some(replica) = group.replicas.iter().find(|replica| replica.identity == *identity) {
-                        self.detail.push(format!(
-                            "HA lag {} bytes · HA in-sync {} · transfer {} bytes/s",
-                            number(replica.lag_bytes),
-                            number(replica.in_sync),
-                            number(replica.bytes_per_second)
+                        self.detail.push(tr_format!(
+                            "HA lag %{lag} bytes · HA in-sync %{sync} · transfer %{rate} bytes/s",
+                            lag = number(replica.lag_bytes),
+                            sync = number(replica.in_sync),
+                            rate = number(replica.bytes_per_second)
                         ));
                     }
                     if let Some(sync) = &group.sync_state {
-                        self.detail.push(format!("Controller master id {} · master epoch {} · sync epoch {} · in-sync {:?} · out-of-sync {:?}", sync.master_broker_id, sync.master_epoch, sync.sync_state_set_epoch, sync.in_sync_broker_ids, sync.out_of_sync_broker_ids));
+                        self.detail.push(tr_format!(
+                            "Controller master id %{master} · master epoch %{master_epoch} · sync epoch %{sync_epoch} · in-sync %{in_sync} · out-of-sync %{out_of_sync}",
+                            master = sync.master_broker_id,
+                            master_epoch = sync.master_epoch,
+                            sync_epoch = sync.sync_state_set_epoch,
+                            in_sync = format!("{:?}", sync.in_sync_broker_ids),
+                            out_of_sync = format!("{:?}", sync.out_of_sync_broker_ids),
+                        ));
                     }
                 }
                 if !observed_replication {
-                    self.detail
-                        .push("Election Unknown · No current replication observation for this Broker group.".into());
+                    self.detail.push(
+                        tr("Election Unknown · No current replication observation for this Broker group.").into(),
+                    );
                 }
                 RouteKey::parse(&identity.address)
                     .ok()
@@ -256,19 +303,19 @@ impl TopologyStore {
                     .flat_map(|layer| layer.controllers.iter())
                     .filter(|controller| controller.address == *address)
                 {
-                    self.detail.push(format!(
-                        "Metadata {} · group {} · leader {} · leader id {} · peers {}",
-                        time(controller.observed_at_ms),
-                        controller.group.as_deref().unwrap_or("Unknown"),
-                        number(controller.is_leader),
-                        controller.leader_id.as_deref().unwrap_or("Unknown"),
-                        number(controller.peer_count)
+                    self.detail.push(tr_format!(
+                        "Metadata %{state} · group %{group} · leader %{leader} · leader id %{id} · peers %{peers}",
+                        state = time(controller.observed_at_ms),
+                        group = controller.group.as_deref().unwrap_or_else(|| tr("Unknown")),
+                        leader = number(controller.is_leader),
+                        id = controller.leader_id.as_deref().unwrap_or_else(|| tr("Unknown")),
+                        peers = number(controller.peer_count)
                     ));
-                    self.detail.push(format!(
-                        "Raft last {} · committed {} · applied {}",
-                        number(controller.last_log_index),
-                        number(controller.committed_log_index),
-                        number(controller.applied_log_index)
+                    self.detail.push(tr_format!(
+                        "Raft last %{last} · committed %{committed} · applied %{applied}",
+                        last = number(controller.last_log_index),
+                        committed = number(controller.committed_log_index),
+                        applied = number(controller.applied_log_index)
                     ));
                 }
                 None
@@ -281,13 +328,15 @@ pub(crate) fn time(value: Option<u64>) -> String {
         .and_then(|value| i64::try_from(value).ok())
         .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
         .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| "Unknown".into())
+        .unwrap_or_else(|| tr("Unknown").into())
 }
 fn number(value: Option<impl std::fmt::Display>) -> String {
-    value.map(|value| value.to_string()).unwrap_or_else(|| "Unknown".into())
+    value
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| tr("Unknown").into())
 }
 fn rate(value: Option<f64>) -> String {
     value
         .map(|value| format!("{value:.2} msg/s"))
-        .unwrap_or_else(|| "Unknown".into())
+        .unwrap_or_else(|| tr("Unknown").into())
 }
