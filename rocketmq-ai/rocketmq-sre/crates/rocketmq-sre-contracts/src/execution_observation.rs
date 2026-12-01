@@ -178,6 +178,15 @@ pub enum ExecutionObservationReason {
     ManualTakeoverRequired,
     ManualTakeoverNotRecorded,
     IndependentBusinessObservationMissing,
+    WorkloadObjectiveMetAfterDegradation,
+    WorkloadObjectiveMissed,
+    WorkloadHealthyAtBaseline,
+    WorkloadTrafficMissing,
+    WorkloadBaselineMissing,
+    WorkloadWindowIncomparable,
+    WorkloadObservationBeforeEffect,
+    WorkloadNotApplicable,
+    WorkloadMeasurementConflict,
     PartialHistory,
     RecordedStateChange,
     RecordedVerification,
@@ -311,6 +320,33 @@ pub struct ExecutionObservationEvent {
     pub reason: ExecutionObservationReason,
 }
 
+/// The measured interval relative to the selected execution effect.
+#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionWorkloadPhase {
+    Baseline,
+    Outcome,
+    NotApplicable,
+}
+
+/// Independent case evidence. An exemption has no SLI counts or measured window.
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionWorkloadEvidence {
+    pub measurement_id: uuid::Uuid,
+    pub investigation_id: crate::InvestigationId,
+    pub plan_step_id: PlanStepId,
+    pub population_ref: String,
+    pub objective_ref: String,
+    pub source_ref: String,
+    pub phase: ExecutionWorkloadPhase,
+    pub window_start: Option<DateTime<Utc>>,
+    pub effective_at: DateTime<Utc>,
+    pub good: Option<u32>,
+    pub total: Option<u32>,
+    pub target_basis_points: Option<u16>,
+}
+
 /// Safe current read projection; recorded history is distinct from recovery.
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -327,4 +363,8 @@ pub struct ExecutionObservationView {
     pub manual_takeover: ExecutionObservationFact,
     /// Typed server fact. Execution/verification success alone cannot set it.
     pub business_recovery: ExecutionObservationFact,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workload_evidence: Vec<ExecutionWorkloadEvidence>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_evidence_partial: bool,
 }

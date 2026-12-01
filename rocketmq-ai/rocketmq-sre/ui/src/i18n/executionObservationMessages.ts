@@ -59,6 +59,15 @@ const reasonLabels: Record<Fact["reason_codes"][number], Pair> = {
   manual_takeover_required: ["服务端已记录需要人工接管。", "The server recorded that human takeover is required."],
   manual_takeover_not_recorded: ["尚未读到人工接管记录。", "No human-takeover record has been read."],
   independent_business_observation_missing: ["缺少独立业务恢复观测。", "Independent business-recovery observation is missing."],
+  workload_objective_met_after_degradation: ["同一流量群组的业务指标从低于目标恢复到达标。", "The same workload population moved from below target to meeting its objective."],
+  workload_objective_missed: ["执行后业务指标仍低于目标。", "The post-action workload missed its objective."],
+  workload_healthy_at_baseline: ["执行前业务指标已达标。", "The workload already met its objective at baseline."],
+  workload_traffic_missing: ["窗口内没有业务请求。", "The window recorded no workload traffic."],
+  workload_baseline_missing: ["缺少此流量群组的执行前窗口。", "The pre-action window for this population is missing."],
+  workload_window_incomparable: ["两个窗口的时长或目标不同。", "The windows differ in duration or target."],
+  workload_observation_before_effect: ["尚无最近一次操作结果之后的独立窗口。", "No independent window follows the latest action result."],
+  workload_not_applicable: ["审阅人已记录隔离诊断目标无业务负载。", "A reviewer documented the isolated diagnostic target as inapplicable."],
+  workload_measurement_conflict: ["同一观测存在冲突记录。", "The observations conflict."],
   partial_history: ["历史读取不完整，未列出的阶段不能视为完成。", "History is partial; unlisted phases cannot be treated as completed."],
   recorded_state_change: ["执行状态变更已记录。", "An execution state change is recorded."],
   recorded_verification: ["验证事件已记录；请核对结果及窗口证明。", "A verification event is recorded; inspect its result and window proof."],
@@ -66,6 +75,7 @@ const reasonLabels: Record<Fact["reason_codes"][number], Pair> = {
 };
 
 const zh = {
+  workloadSamples: "独立工作负载记录", population: "流量群组 / 目标", window: "观测窗口", counts: "合格 / 总请求", threshold: "目标", baseline: "基线", outcome: "执行后", notApplicable: "不适用",
   title: "执行与效果观察", introduction: "分别核对提交、动作结果、策略验证和业务恢复。接收请求或执行成功记录均不能替代独立恢复观测。",
   submission: "提交与原请求", action: "动作与效果记录", verification: "策略验证窗口", business: "业务恢复",
   accepted: "接收回执已记录", unknown: "未知", notObserved: "未观察", observed: "已观察", satisfied: "观测条件已满足", notSatisfied: "观测未满足",
@@ -97,6 +107,7 @@ const zh = {
   noRepeat: "新的提交已关闭；本页不会更换幂等键重试原请求。", unknownCondition: "未识别的条件（原值隐藏）",
 };
 const en: typeof zh = {
+  workloadSamples: "Independent workload records", population: "Population / objective", window: "Observation window", counts: "Good / total requests", threshold: "Target", baseline: "Baseline", outcome: "After action", notApplicable: "Not applicable",
   title: "Execution and effect observation", introduction: "Inspect submission, target effects, policy verification and business recovery separately. Acceptance and a successful execution record do not establish independent recovery.",
   submission: "Submission and original intent", action: "Action and effect records", verification: "Policy verification window", business: "Business recovery",
   accepted: "Acceptance receipt recorded", unknown: "Unknown", notObserved: "Not observed", observed: "Observed", satisfied: "Observation satisfied", notSatisfied: "Observation not satisfied",

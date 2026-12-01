@@ -235,8 +235,9 @@ pub use execution_observation::{
     ExecutionLookupView, ExecutionObservationEvent, ExecutionObservationEventKind, ExecutionObservationFact,
     ExecutionObservationReason, ExecutionObservationSource, ExecutionObservationState, ExecutionObservationView,
     ExecutionReceiptReference, ExecutionStepObservation, ExecutionVerificationObservation, ExecutionWindowProofState,
-    MAX_EXECUTION_OBSERVATION_ATTEMPTS, MAX_EXECUTION_OBSERVATION_STEPS, MAX_EXECUTION_OBSERVATION_TIMELINE,
-    MAX_EXECUTION_OBSERVATION_VERIFICATIONS, MAX_PLAN_EXECUTION_RECEIPTS, PlanExecutionPage, VerificationProofOrigin,
+    ExecutionWorkloadEvidence, ExecutionWorkloadPhase, MAX_EXECUTION_OBSERVATION_ATTEMPTS,
+    MAX_EXECUTION_OBSERVATION_STEPS, MAX_EXECUTION_OBSERVATION_TIMELINE, MAX_EXECUTION_OBSERVATION_VERIFICATIONS,
+    MAX_PLAN_EXECUTION_RECEIPTS, PlanExecutionPage, VerificationProofOrigin,
 };
 pub use fencing::ActivateLeaseRequest;
 pub use fencing::BeginLeaseTakeoverRequest;

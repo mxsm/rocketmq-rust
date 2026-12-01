@@ -105,6 +105,7 @@ export function executionObservationMatches(value: unknown, owner: ExecutionRead
       attempts.set(String(verification.step_id), step.plan_step_id);
     }
   }
+  if (!workloadEvidenceMatches(value, planSteps)) return false;
   let previous = -1n;
   for (const event of value.timeline) {
     if (!object(event) || !unsignedDecimal(event.sequence) || BigInt(event.sequence) <= previous ||
@@ -113,6 +114,49 @@ export function executionObservationMatches(value: unknown, owner: ExecutionRead
     previous = BigInt(event.sequence);
   }
   return true;
+}
+
+function workloadEvidenceMatches(view: Record<string, unknown>, steps: Set<string>) {
+  const rows = view.workload_evidence ?? [];
+  if (!list(rows, 32) || (view.workload_evidence_partial !== undefined && typeof view.workload_evidence_partial !== "boolean")) return false;
+  const ids = new Set<string>();
+  const reference = (v: unknown) => typeof v === "string" && /^[a-z0-9_./:-]{1,160}$/iu.test(v) && !v.includes("://");
+  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 4294967295;
+  for (const row of rows) {
+    if (!object(row) || !id(row.measurement_id) || ids.has(row.measurement_id) || !id(row.investigation_id)
+      || !id(row.plan_step_id) || !steps.has(row.plan_step_id) || !date(row.effective_at)
+      || ![row.objective_ref, row.source_ref, row.population_ref].every(reference)) return false;
+    ids.add(row.measurement_id);
+    if (row.phase === "not_applicable") {
+      if ([row.window_start, row.good, row.total, row.target_basis_points].some(v => v != null)) return false;
+    } else if ((row.phase !== "outcome" && row.phase !== "baseline") || !date(row.window_start)
+      || Date.parse(row.window_start) >= Date.parse(row.effective_at) || !count(row.good) || !count(row.total)
+      || row.good > row.total || !u16(row.target_basis_points) || Number(row.target_basis_points) > 10000) return false;
+  }
+  const fact = view.business_recovery;
+  if (!object(fact) || !["observed", "satisfied", "not_satisfied"].includes(String(fact.state))) return true;
+  if (view.workload_evidence_partial || rows.length === 0) return false;
+  const samples = rows.filter(object);
+  if (fact.state !== "satisfied") return samples.some(s => s.phase === "outcome" && Number(s.total) > 0);
+  if (!Array.isArray(fact.reason_codes) || !fact.reason_codes.includes("workload_objective_met_after_degradation")) return false;
+  const groups = view.steps as ExecutionObservationView["steps"];
+  return groups.length > 0 && groups.every(step => {
+    const group = samples.filter(s => s.plan_step_id === step.plan_step_id);
+    if (group.length && group.every(s => s.phase === "not_applicable")) return true;
+    if (step.partial || !step.attempts.length) return false;
+    const ordered = [...step.attempts].sort((a, b) => Date.parse(a.intended_at) - Date.parse(b.intended_at));
+    const last = ordered.at(-1);
+    if (!last?.result_at || last.effect_state !== "confirmed" || last.fact.state !== "observed") return false;
+    const resultAt = Date.parse(last.result_at);
+    return group.some(after => after.phase === "outcome" && Number(after.total) > 0
+      && Date.parse(String(after.window_start)) >= resultAt
+      && Number(after.good) * 10000 >= Number(after.total) * Number(after.target_basis_points)
+      && group.some(before => before.phase === "baseline" && before.investigation_id === after.investigation_id
+        && before.population_ref === after.population_ref && before.objective_ref === after.objective_ref
+        && before.target_basis_points === after.target_basis_points && Number(before.total) > 0
+        && Number(before.good) * 10000 < Number(before.total) * Number(before.target_basis_points)
+        && Date.parse(String(before.effective_at)) <= Date.parse(ordered[0].intended_at)));
+  }) && samples.some(s => s.phase === "outcome");
 }
 
 function u16(value: unknown) { return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 65535; }

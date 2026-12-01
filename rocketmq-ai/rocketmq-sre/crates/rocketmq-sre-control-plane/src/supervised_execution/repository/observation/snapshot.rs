@@ -27,6 +27,8 @@ pub(in crate::supervised_execution) struct ObservationJournal {
     pub evidence: Vec<EvidenceRecord>,
     pub events: Vec<EventRecord>,
     pub quarantine: bool,
+    pub workload: Vec<rocketmq_sre_contracts::ExecutionWorkloadEvidence>,
+    pub workload_partial: bool,
     pub partial: bool,
 }
 
@@ -190,6 +192,7 @@ impl PostgresRepository {
             "SELECT EXISTS(SELECT 1 FROM resource_quarantines WHERE source_execution_id=$1 AND tenant_id=$2 AND cluster_id=$3 AND cleared_at IS NULL)",
         ).bind(id.as_uuid()).bind(auth.tenant_id.as_uuid()).bind(execution.request.cluster_id.as_uuid())
             .fetch_one(&mut *tx).await?;
+        let (workload, workload_partial) = super::workload::read(&mut tx, &execution.request).await?;
         tx.commit().await?;
         Ok(ObservationJournal {
             execution,
@@ -198,6 +201,8 @@ impl PostgresRepository {
             evidence,
             events,
             quarantine,
+            workload,
+            workload_partial,
             partial,
         })
     }

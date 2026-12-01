@@ -10,7 +10,8 @@ WITH cohort AS MATERIALIZED (
     SELECT m.* FROM investigation_measurements m JOIN cohort c ON c.id=m.investigation_id
     WHERE m.tenant_id=$1 AND m.cluster_id=$2 AND m.recorded_at <= $5
 ), sli AS (
-    SELECT investigation_id, fact->>'objective_ref' AS objective,
+    SELECT investigation_id, fact->>'objective_ref' AS objective, fact#>'{execution,binding}' AS binding,
+           fact#>>'{execution,phase}' AS phase,
            (fact->>'target_basis_points')::int AS target, window_start, effective_at,
            (fact->>'good')::bigint * 10000 >= (fact->>'total')::bigint * (fact->>'target_basis_points')::int AS healthy
     FROM facts WHERE kind='workload_sli' AND (fact->>'total')::bigint > 0
@@ -18,6 +19,9 @@ WITH cohort AS MATERIALIZED (
     SELECT good.investigation_id, min(good.effective_at) AS recovered_at
     FROM sli good WHERE good.healthy AND EXISTS (
         SELECT FROM sli bad WHERE bad.investigation_id=good.investigation_id AND bad.objective=good.objective
+        AND bad.binding IS NOT DISTINCT FROM good.binding
+        AND (good.binding IS NULL OR (bad.phase='baseline' AND good.phase='outcome'
+             AND bad.effective_at-bad.window_start=good.effective_at-good.window_start))
         AND bad.target=good.target AND NOT bad.healthy AND bad.effective_at <= good.window_start)
     GROUP BY good.investigation_id
 ), firsts AS (

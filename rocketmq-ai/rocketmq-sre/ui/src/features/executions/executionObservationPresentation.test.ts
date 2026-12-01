@@ -31,6 +31,17 @@ describe("execution read projections", () => {
     view.business_recovery = { state: "satisfied", source: "step_journal", reason_codes: ["result_recorded"] };
     expect(executionObservationMatches(view, owner)).toBe(false);
     view.business_recovery.source = "independent_business_observation";
+    expect(executionObservationMatches(view, owner)).toBe(false);
+    view.business_recovery.reason_codes = ["workload_objective_met_after_degradation"];
+    const attempt = view.steps[0].attempts[0];
+    Object.assign(attempt, { intended_at: "2026-11-17T09:21:00Z", result_at: "2026-11-17T09:22:00Z",
+      effect_state: "confirmed", fact: { source: "step_journal", state: "observed", reason_codes: ["result_recorded"] } });
+    const common = { investigation_id: view.binding.incident_id, plan_step_id: view.steps[0].plan_step_id, population_ref: "billing",
+      objective_ref: "ack", source_ref: "sli/a", total: 100, target_basis_points: 9900 };
+    view.workload_evidence = [
+      { ...common, measurement_id: view.binding.plan_id, phase: "baseline", window_start: "2026-11-17T09:15:00Z", effective_at: "2026-11-17T09:20:00Z", good: 80 },
+      { ...common, measurement_id: view.binding.execution_id, phase: "outcome", window_start: "2026-11-17T09:25:00Z", effective_at: "2026-11-17T09:30:00Z", good: 99 },
+    ];
     expect(executionObservationMatches(view, owner)).toBe(true);
   });
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 mod api;
-mod measurements;
+pub(crate) mod measurements;
 mod model;
 mod repository;
 mod service;

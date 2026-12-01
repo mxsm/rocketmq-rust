@@ -69,13 +69,16 @@ function ExecutionSession({ executionId, auth, api }: ReturnType<typeof useSuper
     : `?cluster_id=${encodeURIComponent(view.binding.cluster_id)}`;
   return <ObjectScopeBoundary object={observationScopeObject(view)}>
     {!resource.error && !resource.loading && (
-      <ChangeDetailTool name="get_execution_observation" description="Read recorded execution attempts, verification, compensation and operator takeover observations."
+      <ChangeDetailTool name="get_execution_observation" description="Read recorded execution attempts, technical stability, compensation, takeover and independent workload measurements."
         binding={executionId} summary={{ observed_at: view.observed_at, valid_until: view.valid_until, stale: !current,
-          partial: view.timeline_partial || view.steps.some(step => step.partial), history: current ? view.history.state : null,
+          partial: Boolean(view.workload_evidence_partial) || view.timeline_partial || view.steps.some(step => step.partial), history: current ? view.history.state : null,
           reconciliation: current ? view.reconciliation.state : null, manual_takeover: current ? view.manual_takeover.state : null,
-          business_recovery: current ? view.business_recovery.state : null, steps: view.steps.map(step => ({
+          business_recovery: current ? view.business_recovery.state : null,
+          business_reasons: current ? view.business_recovery.reason_codes : [],
+          workload_evidence_partial: Boolean(view.workload_evidence_partial),
+          workload_evidence: current ? view.workload_evidence ?? [] : [], steps: view.steps.map(step => ({
             sequence: step.sequence, attempt_count: step.attempts.length, effect: current ? step.effect.state : null,
-            compensation: current ? step.compensation.state : null, latest_verification: step.verifications.at(-1)?.recorded_outcome ?? null,
+            compensation: current ? step.compensation.state : null, latest_verification: current ? step.verifications.at(-1)?.recorded_outcome ?? null : null,
             partial: step.partial,
           })) }} />
     )}

@@ -34,6 +34,20 @@ export function ExecutionTimeline({ view, transport, current }: {
         <ExecutionFact fact={view.business_recovery} current={current} />
       </article>
     </section>
+    {!!view.workload_evidence?.length && <section className="data-surface">
+      <header className="surface-heading"><h2>{m.workloadSamples}</h2></header>
+      {view.workload_evidence_partial && <p className="inline-alert warning">{m.partial}</p>}
+      <table className="enterprise-table"><thead><tr>
+        <th>{m.population}</th><th>{m.window}</th><th>{m.counts}</th><th>{m.threshold}</th><th>{m.source}</th>
+      </tr></thead><tbody>{view.workload_evidence.map(row => <tr key={row.measurement_id}>
+        <th scope="row">{row.population_ref} / {row.objective_ref}</th>
+        <td>{row.phase === "not_applicable" ? m.notApplicable : row.phase === "baseline" ? m.baseline : m.outcome}
+          {row.window_start && <> · {formatDateTime(row.window_start)} – </>}{formatDateTime(row.effective_at)}</td>
+        <td>{row.total == null ? "—" : `${row.good} / ${row.total}`}</td>
+        <td>{row.target_basis_points == null ? "—" : `${row.target_basis_points / 100}%`}</td>
+        <td><code>{row.source_ref}</code></td>
+      </tr>)}</tbody></table>
+    </section>}
     <section className="data-surface execution-recorded-timeline">
       <header className="surface-heading"><div><h2>{m.timeline}</h2><p>{m.timelineHint}</p><p>{m.updateHint}</p></div>
         <Badge variant="secondary">{m.transport} · {transport.toUpperCase()}</Badge>

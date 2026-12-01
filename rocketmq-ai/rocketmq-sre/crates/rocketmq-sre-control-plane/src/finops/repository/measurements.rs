@@ -59,12 +59,33 @@ impl FinOpsRepository {
         if independent || kind == "operator_time" {
             let incompatible = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT FROM investigation_measurements WHERE investigation_id=$1 AND recorded_by=$2
-                 AND ((kind='operator_time' AND $3) OR (kind IN ('useful_evidence','workload_sli','actionability') AND NOT $3)))")
+                 AND ((kind='operator_time' AND $3) OR (kind IN ('useful_evidence','workload_sli','workload_inapplicable','actionability') AND NOT $3)))")
                 .bind(request.investigation_id.as_uuid()).bind(&auth.subject).bind(independent).fetch_one(&mut *tx).await?;
             if incompatible || (independent && owner == auth.subject) {
                 return Err(ControlPlaneRequestFailure::forbidden(
                     "independent_measurement_required",
                     "reviewer must be independent of the investigation owner and recorded work",
+                ));
+            }
+        }
+        if let Some(binding) = request.fact.execution_binding() {
+            if !valid_reference(&binding.population_ref) {
+                return Err(invalid_measurement());
+            }
+            let scoped: bool = sqlx::query_scalar(include_str!("execution_measurement_scope.sql"))
+                .bind(auth.tenant_id.as_uuid())
+                .bind(request.cluster_id.as_uuid())
+                .bind(binding.execution_id.as_uuid())
+                .bind(request.investigation_id.as_uuid())
+                .bind(&auth.subject)
+                .bind(binding.plan_step_id.to_string())
+                .bind(matches!(&request.fact, MeasurementFact::WorkloadInapplicable { .. }))
+                .fetch_one(&mut *tx)
+                .await?;
+            if !scoped {
+                return Err(ControlPlaneRequestFailure::forbidden(
+                    "independent_execution_measurement_required",
+                    "an independent recorder and a case-linked accepted execution step are required",
                 ));
             }
         }
@@ -85,6 +106,7 @@ impl FinOpsRepository {
             }
             MeasurementFact::WorkloadSli {
                 objective_ref,
+                execution: _,
                 window_start,
                 window_end,
                 good,
@@ -132,6 +154,12 @@ impl FinOpsRepository {
                     ));
                 }
                 (None, *as_of)
+            }
+            MeasurementFact::WorkloadInapplicable { objective_ref, .. } => {
+                if !valid_reference(objective_ref) {
+                    return Err(invalid_measurement());
+                }
+                (None, now)
             }
             MeasurementFact::Actionability { .. } => (None, now),
         };

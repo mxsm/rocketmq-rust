@@ -110,6 +110,7 @@ async fn postgres_independent_measurements_preserve_coverage_and_provenance() {
             case,
             id,
             MeasurementFact::WorkloadSli {
+                execution: None,
                 objective_ref: objective.to_owned(),
                 window_start: opened + Duration::minutes(start),
                 window_end: opened + Duration::minutes(end),
