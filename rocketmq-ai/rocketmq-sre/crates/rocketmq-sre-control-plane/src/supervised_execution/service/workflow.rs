@@ -14,6 +14,7 @@
 
 use rocketmq_sre_contracts::ExecutionState;
 
+use super::super::model::StoredExecutionProjection;
 use super::*;
 
 impl SupervisedExecutionService {
@@ -256,11 +257,10 @@ impl SupervisedExecutionService {
             return self.reconcile_submission(auth, request, existing).await;
         }
         let id = ExecutionId::new();
-        match self.submit_new_execution(auth, request, correlation_id, id).await {
-            Ok(accepted) => Ok(accepted),
+        let (stored, audit) = match self.prepare_submission(auth, request, correlation_id, id).await {
+            Ok(prepared) => prepared,
             Err(error) => {
                 // A competing request can commit between the initial lookup and a preflight check.
-                // Reconcile only that other request. Preserve a lost response for our own signed ID.
                 if let Ok(Some(existing)) = self
                     .repository
                     .supervised_execution_by_idempotency(auth, &request.idempotency_key)
@@ -269,18 +269,24 @@ impl SupervisedExecutionService {
                 {
                     return self.reconcile_submission(auth, request, existing).await;
                 }
-                Err(error)
+                return Err(error);
             }
+        };
+        // A failed Executor submission has an unknown outcome. Only a new client request may retry it.
+        if stored.request.id != id {
+            return self.reconcile_submission(auth, request, stored).await;
         }
+        self.publish_audits(std::slice::from_ref(&audit));
+        self.dispatch_submission(auth, stored).await
     }
 
-    async fn submit_new_execution(
+    async fn prepare_submission(
         &self,
         auth: &AuthContext,
         request: &SubmitExecutionRequest,
         correlation_id: CorrelationId,
         id: ExecutionId,
-    ) -> Result<ExecutionSubmissionView, ControlPlaneRequestFailure> {
+    ) -> Result<(StoredExecutionProjection, AuditEvent), ControlPlaneRequestFailure> {
         let projection = self.repository.supervised_plan(auth, request.plan_id).await?;
         let persisted_risk = projection.risk;
         let plan = projection.plan;
@@ -407,18 +413,23 @@ impl SupervisedExecutionService {
                 &admission,
             )
             .await?;
-        if stored.request.id != id {
-            return self.reconcile_submission(auth, request, stored).await;
-        }
-        self.publish_audits(std::slice::from_ref(&audit));
+        Ok((stored, audit))
+    }
+
+    async fn dispatch_submission(
+        &self,
+        auth: &AuthContext,
+        stored: StoredExecutionProjection,
+    ) -> Result<ExecutionSubmissionView, ControlPlaneRequestFailure> {
+        let id = stored.request.id;
         let receipt = match self.executor.submit(&stored.request).await {
             Ok(receipt) => receipt,
             Err(error) if error.is_definitive_rejection() => {
                 let rejected_at = self.now();
                 let rejection_audit = audit_event(
                     auth,
-                    plan.cluster_id,
-                    correlation_id,
+                    stored.request.cluster_id,
+                    stored.request.correlation_id,
                     AuditEventKind::StateChanged,
                     "executor",
                     "execution",

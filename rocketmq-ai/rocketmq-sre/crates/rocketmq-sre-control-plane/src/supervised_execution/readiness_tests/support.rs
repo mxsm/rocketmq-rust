@@ -56,6 +56,23 @@ pub(super) struct ReadObserver {
     pub(super) accept_and_lose_reply: Arc<std::sync::atomic::AtomicBool>,
     pub(super) accepted: Arc<Mutex<Option<ExecutionRequest>>>,
     pub(super) reconciliations: Arc<AtomicUsize>,
+    next_submission: Arc<Mutex<Option<SubmissionGate>>>,
+}
+
+struct SubmissionGate {
+    arrived: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl ReadObserver {
+    pub(super) fn pause_next_submission(
+        &self,
+    ) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (arrived, waiting) = tokio::sync::oneshot::channel();
+        let (resume, release) = tokio::sync::oneshot::channel();
+        *self.next_submission.lock().unwrap() = Some(SubmissionGate { arrived, release });
+        (waiting, resume)
+    }
 }
 
 async fn precondition(
@@ -83,6 +100,11 @@ async fn execution(
     State(observer): State<ReadObserver>,
     Json(request): Json<ExecutionRequest>,
 ) -> axum::response::Response {
+    let gate = observer.next_submission.lock().unwrap().take();
+    if let Some(gate) = gate {
+        gate.arrived.send(()).unwrap();
+        gate.release.await.unwrap();
+    }
     let mut accepted = observer.accepted.lock().unwrap();
     if accepted.as_ref() == Some(&request) {
         observer.reconciliations.fetch_add(1, Ordering::SeqCst);
@@ -385,6 +407,7 @@ async fn start_observer(sample_at: DateTime<Utc>) -> (ExecutorSubmissionClient, 
         accept_and_lose_reply: Arc::default(),
         accepted: Arc::new(Mutex::new(None)),
         reconciliations: Arc::new(AtomicUsize::new(0)),
+        next_submission: Arc::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
