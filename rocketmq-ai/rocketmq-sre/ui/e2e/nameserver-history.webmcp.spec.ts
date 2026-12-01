@@ -51,13 +51,40 @@ test("historical NameServer route table and native incident summary share the sa
     await expect(page.getByText(/Stable route difference|持续路由差异/)).toBeVisible();
     await expect.poll(async () => (await snapshot(page))?.nameserver_route_history).toEqual({
       state: history.state, sample_count: 1, peer_count: 2, current_peer_count: null, truncated: false,
+      window, latest_historical: {...point, peer_count: 2, peers_truncated: false}, current: null,
       retained_from: history.retained_from, retained_until: history.retained_until,
     });
     expect(reads.length).toBeGreaterThan(0);
     expect(Object.fromEntries(reads.at(-1)!.searchParams)).toEqual({cluster_id: DEMO_CLUSTER_ID, topic, ...window});
     const before = reads.length;
-    expect(JSON.stringify(await snapshot(page))).not.toContain("ns-private-east");
+    await snapshot(page);
     expect(reads).toHaveLength(before);
+  } finally { await http.dispose(); }
+});
+
+test("historical NameServer projection bounds both source lists and isolates the independent recent point", async ({page, baseURL}) => {
+  const http = await installWebMcpData(page, baseURL!);
+  const rows = ["ns-a", "ns-b", "172.16.42.1:9876", "ns-d", "ns-e"].map((peer_id, index) => ({
+    ...peer, peer_id, generation: String(index + 1), endpoint: "broker.internal.lan", instance: "sha256:private-attestation",
+  }));
+  const latest = { ...point, evidence_id: "75000000-0000-4000-8000-000000000002", observed_at: "2026-07-27T11:00:00Z", peers: rows };
+  const recent = { ...latest, evidence_id: "75000000-0000-4000-8000-000000000003", observed_at: "2026-07-30T23:58:00Z",
+    peers: rows.map((row, i) => ({ ...row, peer_id: "recent-" + i, generation: "16" })) };
+  await page.route("**/nameserver-route-history?*", route => route.fulfill({json: {
+    ...history, state: "incomplete", points: [point, latest], current: recent,
+  }}));
+  try {
+    await open(page, baseURL!, "topic/" + topic);
+    await expect.poll(async () => (await snapshot(page))?.nameserver_route_history?.state).toBe("incomplete");
+    const result = (await snapshot(page)).nameserver_route_history;
+    expect(result).toMatchObject({window, sample_count: 2, peer_count: 7, current_peer_count: 5,
+      latest_historical: {evidence_id:latest.evidence_id, observed_at:latest.observed_at, peer_count:5, peers_truncated:true},
+      current: {evidence_id:recent.evidence_id, observed_at:recent.observed_at, peer_count:5, peers_truncated:true}});
+    expect(result.latest_historical.peers.map((row: {peer_id: string | null}) => row.peer_id)).toEqual(["ns-a","ns-b",null,"ns-d"]);
+    expect(result.current.peers.map((row: {peer_id: string}) => row.peer_id)).toEqual(["recent-0","recent-1","recent-2","recent-3"]);
+    expect(result.latest_historical.peers[0].generation).toBe("1");
+    expect(result.current.peers[0].generation).toBe("16");
+    expect(JSON.stringify(result)).not.toMatch(/172\.16|broker\.internal|private-attestation/);
   } finally { await http.dispose(); }
 });
 
