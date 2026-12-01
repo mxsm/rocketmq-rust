@@ -494,7 +494,7 @@ where
                     drop(request);
                     return registry_lifecycle_outcome(kind);
                 }
-                return registry_failure_outcome(kind, DeferredRegistryRecovery::Request(request));
+                return registration_result_from_registry_failure(kind, DeferredRegistryRecovery::Request(request));
             }
         };
         if let Err(request) = self.inner.store_prepared_from_shell(id, request) {
@@ -505,7 +505,7 @@ where
                 drop(request);
                 return registry_lifecycle_outcome(kind);
             }
-            return registry_failure_outcome(
+            return registration_result_from_registry_failure(
                 RegistryFailure::RegistryInvariant,
                 DeferredRegistryRecovery::Request(*request),
             );
@@ -574,7 +574,10 @@ where
                     drop(parts);
                     return registry_lifecycle_outcome(kind);
                 }
-                return registry_failure_outcome(kind, DeferredRegistryRecovery::Builder { builder, parts });
+                return registration_result_from_registry_failure(
+                    kind,
+                    DeferredRegistryRecovery::Builder { builder, parts },
+                );
             }
         };
         if !self.inner.transition_to_building(id) {
@@ -584,7 +587,7 @@ where
                 drop(parts);
                 return registry_lifecycle_outcome(kind);
             }
-            return registry_failure_outcome(
+            return registration_result_from_registry_failure(
                 RegistryFailure::RegistryInvariant,
                 DeferredRegistryRecovery::Builder { builder, parts },
             );
@@ -612,7 +615,7 @@ where
                             drop(request);
                             return registry_lifecycle_outcome(kind);
                         }
-                        return registry_failure_outcome(
+                        return registration_result_from_registry_failure(
                             RegistryFailure::RegistryInvariant,
                             DeferredRegistryRecovery::Request(*request),
                         );
@@ -957,11 +960,11 @@ fn registry_lifecycle_outcome<R, E, F>(kind: RegistryFailure) -> DeferredRegistr
         RegistryFailure::ParentCancelled => DeferredRegistrationResult::ParentCancelled,
         RegistryFailure::SessionClosed => DeferredRegistrationResult::SessionClosed,
         RegistryFailure::DeadlineExpired => DeferredRegistrationResult::DeadlineExpired,
-        _ => registry_failure_outcome(kind, DeferredRegistryRecovery::None),
+        _ => registration_result_from_registry_failure(kind, DeferredRegistryRecovery::None),
     }
 }
 
-fn registry_failure_outcome<R, E, F>(
+fn registration_result_from_registry_failure<R, E, F>(
     kind: RegistryFailure,
     recovery: DeferredRegistryRecovery<R, F>,
 ) -> DeferredRegistrationResult<R, E, F> {
