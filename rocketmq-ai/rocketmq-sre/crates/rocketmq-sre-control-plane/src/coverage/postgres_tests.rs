@@ -544,7 +544,7 @@ pub(super) async fn seed_revision(
     seed_revision_with_pack(repository, auth, cluster, ids, ("consumer-lag.v2", "2.0.0")).await
 }
 
-async fn seed_revision_with_pack(
+pub(super) async fn seed_revision_with_pack(
     repository: &PostgresRepository,
     auth: &AuthContext,
     cluster: ClusterId,

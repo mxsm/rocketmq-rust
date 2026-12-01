@@ -51,6 +51,7 @@ mod tests {
         "/v1/autonomy/transitions",
         "/v1/capabilities",
         "/v1/capabilities/coverage",
+        "/v1/capabilities/evidence-tasks",
         "/v1/capabilities/phase2-contract",
         "/v1/clusters",
         "/v1/clusters/onboard",

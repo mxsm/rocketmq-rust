@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import type { InvestigationPackResult, InvestigationRun } from "@/api/types";
 import { DataSurface } from "@/components/Phase1Primitives";
+import { EvidenceTasks, taskSummary, useEvidenceTasks } from "@/features/capabilities/EvidenceTasks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
@@ -177,11 +178,13 @@ function RunRevisionBody({
   );
   const resource = useAsyncResource(load);
   const revision = resource.error ? undefined : resource.data;
+  const gaps = useEvidenceTasks(readable && revision ? scope.cluster_id : undefined, scope.investigation_id, id);
   usePageSnapshot("get_investigation_summary", "Read the selected investigation run and saved diagnosis revision, including progress and evidence coverage.",
     JSON.stringify([runId, id]), readable && revision && !resource.loading && sameRunScope(scope, run.effective_scope) ? {
       id: scope.investigation_id, run_id: runId, status: run.status, updated_at: run.updated_at,
       revision_id: revision.id, diagnosis_status: revision.status, partial: revision.partial,
       evidence_count: revision.evidence_ids.length, required_evidence_quality: result.required_evidence_quality,
+      ...taskSummary(gaps.data),
     } : undefined);
   const [drawer, setDrawer] = useState<{
     id: string;
@@ -327,6 +330,7 @@ function RunRevisionBody({
               {revision.scope.time_range.end}
             </p>
           </details>
+          <EvidenceTasks page={gaps.data} loading={gaps.loading}/>
           {drawer && (
             <EvidenceDrawer
               evidenceId={drawer.id}

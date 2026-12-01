@@ -29,6 +29,8 @@ import type {
   ConversationTurnView,
   CoverageMatrix,
   CoverageRevisionBinding,
+  EvidenceTaskPage,
+  EvidenceTaskStoredRead,
   CreateConversationRequest,
   CreatePostmortemRequest,
   CreateInspectionRequest,
@@ -407,6 +409,7 @@ export interface SreApi extends KnowledgeSreApi {
     signal?: AbortSignal,
   ) => Promise<Phase2ContractManifest>;
   getCoverage: (signal?: AbortSignal, clusterId?: string, binding?: CoverageRevisionBinding) => Promise<CoverageMatrix>;
+  getEvidenceTasks: (clusterId: string, binding?: CoverageRevisionBinding, signal?: AbortSignal, window?: EvidenceTaskPage["counting_window"]) => Promise<EvidenceTaskPage>;
   getHealth: (signal?: AbortSignal) => Promise<ServiceStatus>;
   getReadiness: (signal?: AbortSignal) => Promise<ServiceStatus>;
   getClusterSlo: (
@@ -630,6 +633,7 @@ export interface SreApi extends KnowledgeSreApi {
   listEvidence: (
     clusterId: string,
     signal?: AbortSignal,
+    target?: EvidenceTaskStoredRead,
   ) => Promise<CollectionEnvelope<EvidenceRecord>>;
   getEvidence: (
     id: string,
@@ -732,6 +736,9 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         "/v1/capabilities/phase2-contract",
         signal,
       ),
+    getEvidenceTasks: (clusterId, binding, signal, window) =>
+      get<EvidenceTaskPage>(apiQuery("/v1/capabilities/evidence-tasks", { cluster_id: clusterId, investigation_id: binding?.investigationId,
+        revision_id: binding?.revisionId, window_start: window?.start, window_end: window?.end }), signal),
     getCoverage: (signal, clusterId, binding) =>
       get<CoverageMatrix>(apiQuery("/v1/capabilities/coverage", { cluster_id: clusterId, investigation_id: binding?.investigationId, revision_id: binding?.revisionId }), signal),
     getHealth: (signal) => get<ServiceStatus>("/healthz", signal),
@@ -1010,10 +1017,11 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
-    listEvidence: async (clusterId, signal) =>
+    listEvidence: async (clusterId, signal, target) =>
       evidenceCollection(
         await get<EvidencePage | EvidenceRecord[]>(
-          apiQuery("/v1/evidence", { cluster_id: clusterId }),
+          apiQuery("/v1/evidence", { cluster_id: clusterId, source: target?.source, resource: target?.resource,
+            observed_from: target?.window.start, observed_to: target?.window.end, limit: target?.limit.toString() }),
           signal,
         ),
       ),

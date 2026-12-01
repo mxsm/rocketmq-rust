@@ -117,6 +117,7 @@ impl InspectionService {
         self.workflow.ensure_operator(auth)?;
         let run = self.repository.claim_inspection(auth, id).await?;
         let query = EvidenceListQuery {
+            target: Default::default(),
             cluster_id: run.cluster_id,
             incident_id: None,
             source: None,

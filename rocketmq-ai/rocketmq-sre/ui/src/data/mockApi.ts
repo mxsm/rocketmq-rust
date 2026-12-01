@@ -326,6 +326,11 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         ],
       };
     },
+    getEvidenceTasks: async (clusterId, _binding, signal) => {
+      await wait(signal);
+      scope(clusterId);
+      return unavailable("persisted evidence collection tasks");
+    },
     getCoverage: async (signal, clusterId, binding) => {
       await wait(signal);
       if (clusterId) scope(clusterId);

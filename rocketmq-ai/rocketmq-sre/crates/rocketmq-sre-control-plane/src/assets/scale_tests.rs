@@ -149,6 +149,7 @@ async fn postgres_inventory_profiles_twenty_thousand_assets_and_evidence_queries
             .expect("qualification evidence");
     }
     let evidence_query = EvidenceListQuery {
+        target: Default::default(),
         cluster_id,
         incident_id: None,
         source: Some("qualification".to_owned()),

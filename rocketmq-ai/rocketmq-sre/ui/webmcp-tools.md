@@ -31,7 +31,7 @@
 | 路由 | 工具或处置 | 页面、数据来源及输出 | 约束与人工操作 |
 | --- | --- | --- | --- |
 | `/investigations` | `list_visible_investigations` | InvestigationsPage；listInvestigations 共用当前服务端页、局部过滤和已绑定窗口。 | 只返回可见页的 ID、状态、更新时间及是否还有候选；不要自动翻完所有页。 |
-| `/investigations/:investigationId` | `get_investigation_summary` | InvestigationWorkspacePage；getInvestigation，按已选择 run/修订投影阶段、证据覆盖、缺口及最近进度。 | 详情、run、revision 三级绑定。创建、推进、恢复或取消 run 留在工作区操作。 |
+| `/investigations/:investigationId` | `get_investigation_summary` | 所选对话诊断或 run 修订的进度和补采任务，包括负责组件、对象、来源代际、观测窗口、已关联事件数和有界的已存样本查询参数。 | 绑定租户、集群、调查和修订。手动复验会再次鉴权，工具调用仅读取页面快照。 |
 | `/ask` | `list_visible_conversations` | WorkflowPages::AskSrePage；listConversations 只列当前可见会话标识与更新时间。 | 不发送问题、创建会话、调用模型或触发 SSE turn。 |
 | `/conversations/:conversationId` | `get_conversation_status` | WorkflowPages::ConversationDetailPage；getConversation / listConversationTurns，返回状态、轮次数及最近更新时间。 | 绑定所属集群；对话原文、提示词、完整模型回答不进入工具输出。 |
 | `/assets` | `list_visible_assets` | AssetsTopologyPages；listAssets，按页面类型及搜索筛选，输出资产标识、种类及受控状态。 | 不要展开属性包、地址、凭据引用或整份配置。 |
@@ -66,7 +66,7 @@
 | `/inspections` | `list_visible_inspections` | WorkflowPages::InspectionsPage；listInspections 当前集群结果，返回巡检 ID、状态、观察时间。 | 不创建、启动巡检或接受建议。 |
 | `/inspections/:inspectionId` | `get_inspection_summary` | WorkflowPages::InspectionDetailPage；getInspection / 已加载 getInspectionReport，投影建议数、阶段及缺证情况。 | 已有报告缺失时返回未知；不执行建议、不获取原始报告文件。 |
 | `/forecasts` | `get_forecast_summary` | ForecastPage；getClusterForecasts 或已展示的预测快照，返回维度、预测区间、就绪报告时间和缺口。 | 目标版本、区域和场景从页面绑定；模拟与就绪报告生成不作为工具执行。 |
-| `/coverage` | `get_coverage_summary` | CoverageMatrixPage；useCapabilityQuality 结果按当前场景、可选 investigation_id/revision_id 投影覆盖状态与验证缺口。 | 分别标记目标观测、测试验证和生产验证；已有观测不能推断支持执行。 |
+| `/coverage` | `get_coverage_summary` | 当前场景或修订的覆盖状态和补采任务。独立事件、未关联调查、统计窗口及部分结果分别显示。 | 每次最多 24 项任务。来源未提供代际时返回 null，读取失败时任务列表为 null。 |
 
 ### 知识 · 1 个路由
 

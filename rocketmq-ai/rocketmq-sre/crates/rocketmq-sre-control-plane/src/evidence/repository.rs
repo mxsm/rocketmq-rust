@@ -323,6 +323,8 @@ impl PostgresRepository {
                ))
                AND ($4::TEXT IS NULL OR e.source = $4)
                AND ($5::UUID IS NULL OR e.id < $5)
+               AND ($7::TEXT IS NULL OR e.resource = $7)
+               AND ($8::TIMESTAMPTZ IS NULL OR e.observed_at BETWEEN $8 AND $9)
              ORDER BY e.id DESC LIMIT $6",
         ))
         .bind(auth.tenant_id.as_uuid())
@@ -331,6 +333,9 @@ impl PostgresRepository {
         .bind(query.source.as_deref())
         .bind(cursor)
         .bind(i64::from(limit) + 1)
+        .bind(query.target.resource.as_deref())
+        .bind(query.target.observed_from)
+        .bind(query.target.observed_to)
         .fetch_all(&self.pool)
         .await?;
         let has_more = rows.len() > limit as usize;

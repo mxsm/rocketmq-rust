@@ -1,8 +1,9 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
-import { DEMO_CLUSTER_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
+import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
 import { correlationId, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
 import { oidcUser } from "./fixtures/evidenceData";
 import { demoOperationsReport, demoShiftHandoff } from "../src/data/phase2OperationsDemo";
+import { demoCapabilityQuality } from "../src/data/evidenceQualityDemo";
 
 interface DiscoveredTool {
   name: string;
@@ -89,6 +90,49 @@ async function expectRevoked(page: Page, old: JSHandle<DiscoveredTool>) {
     }
   }, old)).toBe(true);
 }
+
+test("native coverage task matches the desktop and manual recheck is bounded", async ({ page, baseURL }) => {
+  const http = await installWebMcpData(page, baseURL!);
+  const window = { start: "2026-07-27T12:00:00Z", end: "2026-07-27T12:05:00Z" };
+  const read = { source: "prometheus", resource: "send-latency/orders", window, limit: 5 };
+  const task = { pack: "send-latency.v2", field: "send-latency.proxy_exact_topic_latency", owner: "Proxy",
+    object: read.resource, source_generation: null, observation_window: window, status: "stale", next_read: read,
+    known_incidents: 2, unlinked_investigations: 1 };
+  const reads: URL[] = [];
+  await page.route("**/v1/capabilities/coverage?*", route => route.fulfill({ json: { quality:
+    demoCapabilityQuality(DEMO_CLUSTER_ID, DEMO_TENANT_ID, []) } }));
+  await page.route("**/v1/capabilities/evidence-tasks?*", route => route.fulfill({ json: {
+    tenant_id: DEMO_TENANT_ID, cluster_id: DEMO_CLUSTER_ID, investigation_id: null, revision_id: null,
+    counting_window: { start: "2026-07-27T00:00:00Z", end: "2026-07-28T00:00:00Z" },
+    partial: true, tasks: [task] } }));
+  await page.route("**/v1/evidence?*", route => {
+    reads.push(new URL(route.request().url()));
+    return route.fulfill({ json: { items: [], partial: false } });
+  });
+  try {
+    await page.goto(routeUrl("/coverage", true));
+    const row = page.getByRole("row").filter({ hasText: task.field });
+    await expect(row).toContainText("2 · 1 unlinked");
+    await expect(row).toContainText("Proxy");
+    await expect(row).toContainText("Unknown");
+    await waitForTool(page, "get_coverage_summary");
+    const snapshot = await page.evaluate(async () => {
+      const context = (document as ToolDocument).modelContext;
+      const tool = (await context.getTools()).find(t => t.name === "get_coverage_summary")!;
+      const calls = (globalThis as unknown as { __sreHttpSignals: object[] }).__sreHttpSignals;
+      const count = calls.length;
+      return { result: JSON.parse(await context.executeTool(tool, {})), extraRequests: calls.length - count };
+    });
+    expect(snapshot.extraRequests).toBe(0);
+    expect(snapshot.result).toMatchObject({ collection_tasks_partial: true, collection_tasks: [expect.objectContaining({
+      field: task.field, owner: task.owner, known_incidents: 2, unlinked_investigations: 1, next_read: read })] });
+    expect(reads).toHaveLength(0);
+    await row.getByRole("button", { name: "Check stored samples" }).click();
+    await expect(row).toContainText("Returned 0");
+    expect(Object.fromEntries(reads[0].searchParams)).toEqual({ cluster_id: DEMO_CLUSTER_ID, source: read.source,
+      resource: read.resource, observed_from: window.start, observed_to: window.end, limit: "5" });
+  } finally { await http.dispose(); }
+});
 
 for (const [route, name, expected, mode] of cases) {
   test(name + " on " + route, async ({ page, baseURL }) => {

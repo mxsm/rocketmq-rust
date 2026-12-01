@@ -1309,6 +1309,50 @@
         "operationId": "listEvidence",
         "parameters": [
           {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resource",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "observed_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "observed_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 200
+            }
+          },
+          {
             "$ref": "#/components/parameters/ClusterId"
           }
         ],
@@ -1823,6 +1867,77 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/capabilities/evidence-tasks": {
+      "get": {
+        "operationId": "getEvidenceTasks",
+        "summary": "Rank evidence gaps by distinct linked incidents over seven days. Bind both IDs for one saved revision.",
+        "parameters": [
+          {
+            "name": "window_start",
+            "in": "query",
+            "description": "Inclusive cluster counting window. Windows over seven days are clipped and marked partial.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "window_end",
+            "in": "query",
+            "description": "Inclusive completed window end. A revision uses its saved creation time instead.",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "cluster_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "investigation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded collection tasks for the authorized cluster",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceTaskPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cluster access denied"
+          },
+          "404": {
+            "description": "Scoped revision not found"
           }
         }
       }
@@ -15896,6 +16011,192 @@
       }
     },
     "schemas": {
+      "EvidenceTaskWindow": {
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "EvidenceTaskStoredRead": {
+        "type": "object",
+        "required": [
+          "source",
+          "resource",
+          "window",
+          "limit"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "window": {
+            "$ref": "#/components/schemas/EvidenceTaskWindow"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "EvidenceCollectionTask": {
+        "type": "object",
+        "required": [
+          "pack",
+          "field",
+          "owner",
+          "object",
+          "source_generation",
+          "status",
+          "observation_window",
+          "next_read",
+          "known_incidents",
+          "unlinked_investigations"
+        ],
+        "properties": {
+          "pack": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "object": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "partial",
+              "stale",
+              "expired",
+              "unsupported",
+              "unauthorized",
+              "rejected",
+              "unavailable",
+              "unknown"
+            ]
+          },
+          "observation_window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceTaskWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_read": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceTaskStoredRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "known_incidents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unlinked_investigations": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "EvidenceTaskPage": {
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "investigation_id",
+          "revision_id",
+          "counting_window",
+          "partial",
+          "tasks"
+        ],
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counting_window": {
+            "$ref": "#/components/schemas/EvidenceTaskWindow"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceCollectionTask"
+            },
+            "maxItems": 24
+          }
+        }
+      },
       "JsonObject": {
         "type": "object",
         "additionalProperties": true

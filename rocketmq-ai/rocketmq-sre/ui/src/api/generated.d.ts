@@ -892,6 +892,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/capabilities/evidence-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rank evidence gaps by distinct linked incidents over seven days. Bind both IDs for one saved revision. */
+        get: operations["getEvidenceTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/capabilities/phase2-contract": {
         parameters: {
             query?: never;
@@ -3098,6 +3115,42 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        EvidenceTaskWindow: {
+            /** Format: date-time */
+            start: string;
+            /** Format: date-time */
+            end: string;
+        };
+        EvidenceTaskStoredRead: {
+            source: string;
+            resource: string;
+            window: components["schemas"]["EvidenceTaskWindow"];
+            limit: number;
+        };
+        EvidenceCollectionTask: {
+            pack: string;
+            field: string;
+            owner: string;
+            object: string | null;
+            source_generation: string | null;
+            /** @enum {string} */
+            status: "missing" | "partial" | "stale" | "expired" | "unsupported" | "unauthorized" | "rejected" | "unavailable" | "unknown";
+            observation_window: components["schemas"]["EvidenceTaskWindow"] | null;
+            next_read: components["schemas"]["EvidenceTaskStoredRead"] | null;
+            known_incidents: number;
+            unlinked_investigations: number;
+        };
+        EvidenceTaskPage: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            investigation_id: string | null;
+            revision_id: string | null;
+            counting_window: components["schemas"]["EvidenceTaskWindow"];
+            partial: boolean;
+            tasks: components["schemas"]["EvidenceCollectionTask"][];
+        };
         JsonObject: {
             [key: string]: unknown;
         };
@@ -12988,6 +13041,11 @@ export interface operations {
     listEvidence: {
         parameters: {
             query: {
+                source?: string;
+                resource?: string;
+                observed_from?: string;
+                observed_to?: string;
+                limit?: number;
                 cluster_id: components["parameters"]["ClusterId"];
             };
             header?: never;
@@ -13390,6 +13448,48 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    getEvidenceTasks: {
+        parameters: {
+            query: {
+                /** @description Inclusive cluster counting window. Windows over seven days are clipped and marked partial. */
+                window_start?: string;
+                /** @description Inclusive completed window end. A revision uses its saved creation time instead. */
+                window_end?: string;
+                cluster_id: string;
+                investigation_id?: string;
+                revision_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded collection tasks for the authorized cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceTaskPage"];
+                };
+            };
+            /** @description Cluster access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Scoped revision not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
