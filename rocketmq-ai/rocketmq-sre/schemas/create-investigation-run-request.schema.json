@@ -5,6 +5,56 @@
       "format": "uuid",
       "type": "string"
     },
+    "ConversationAnswerRevisionId": {
+      "description": "Stable identifier for an immutable conversation answer revision.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "ConversationId": {
+      "description": "Stable identifier for an operator conversation.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "ConversationTurnId": {
+      "description": "Stable identifier for an operator conversation turn.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "EvidenceId": {
+      "description": "Stable identifier for an evidence snapshot.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "InvestigationAnswerSource": {
+      "additionalProperties": false,
+      "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+      "properties": {
+        "answer_revision_id": {
+          "$ref": "#/$defs/ConversationAnswerRevisionId"
+        },
+        "conversation_id": {
+          "$ref": "#/$defs/ConversationId"
+        },
+        "evidence_ids": {
+          "items": {
+            "$ref": "#/$defs/EvidenceId"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "type": "array"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/ConversationTurnId"
+        }
+      },
+      "required": [
+        "conversation_id",
+        "turn_id",
+        "answer_revision_id",
+        "evidence_ids"
+      ],
+      "type": "object"
+    },
     "InvestigationBudget": {
       "additionalProperties": false,
       "description": "Hard limits: retries are admissions and cannot create a fresh budget.",
@@ -209,8 +259,18 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "Proposed creation body. D13 exports a contract, not an HTTP operation.",
+  "description": "Bounded creation command, optionally continuing a persisted conversation answer.",
   "properties": {
+    "answer_source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InvestigationAnswerSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "budget": {
       "$ref": "#/$defs/InvestigationBudget"
     },

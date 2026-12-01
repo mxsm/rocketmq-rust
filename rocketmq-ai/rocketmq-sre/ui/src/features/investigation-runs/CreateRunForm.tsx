@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type {
-  CreateInvestigationRunRequest,
+  AnswerInvestigationPreview, CreateInvestigationRunRequest,
   InvestigationRunListPage,
 } from "@/api/types";
 import { ApiError } from "@/api/client";
@@ -38,10 +38,14 @@ const labels = {
 
 export function CreateRunForm({
   page,
+  answerPreview,
+  onAnswerConflict,
   onClose,
   onCreated,
 }: {
   page: InvestigationRunListPage;
+  answerPreview?: AnswerInvestigationPreview;
+  onAnswerConflict?: () => void;
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
@@ -50,6 +54,13 @@ export function CreateRunForm({
   const auth = useAuth();
   const scope = useWorkspaceScope();
   const options = page.creation;
+  const window = answerPreview?.window ?? scope.window;
+  const resource = answerPreview?.resource ?? options.parent_resource;
+  const source = answerPreview ? {
+    conversation_id: answerPreview.conversation_id, turn_id: answerPreview.turn_id,
+    answer_revision_id: answerPreview.answer_revision_id,
+    evidence_ids: answerPreview.evidence.flatMap(item => item.state === "available" && item.evidence_id ? [item.evidence_id] : []),
+  } : undefined;
   const [packs, setPacks] = useState(options.compiled_packs.slice(0, 1));
   const [budget, setBudget] = useState(() =>
     structuredClone(options.default_budget),
@@ -87,8 +98,8 @@ export function CreateRunForm({
       [duration, options.max_duration_seconds, 1],
     ];
     if (
-      !packs.length ||
-      Date.parse(scope.window.end) - Date.parse(scope.window.start) >
+      !packs.length || (source && (!source.evidence_ids.length || source.evidence_ids.length > budget.limit.evidence_items)) ||
+      Date.parse(window.end) - Date.parse(window.start) >
         options.max_window_seconds * 1000 ||
       !values.every(
         ([value, max, min]) =>
@@ -105,12 +116,13 @@ export function CreateRunForm({
       schema_version: "rocketmq-sre.investigation-run.v1",
       run_id: crypto.randomUUID(),
       idempotency_key: crypto.randomUUID(),
+      ...(source ? {answer_source: source} : {}),
       scope: {
         tenant_id: page.tenant_id,
         cluster_id: page.cluster_id,
         investigation_id: page.investigation_id,
-        resource: options.parent_resource,
-        time_range: { start: scope.window.start, end: scope.window.end },
+        resource,
+        time_range: window,
       },
       packs,
       budget,
@@ -133,6 +145,13 @@ export function CreateRunForm({
       if (
         response.idempotency_key !== request.idempotency_key ||
         response.actor_subject !== auth.session?.subject ||
+        (!!request.answer_source && (
+          response.run.answer_source?.conversation_id !== request.answer_source.conversation_id ||
+          response.run.answer_source?.turn_id !== request.answer_source.turn_id ||
+          response.run.answer_source?.answer_revision_id !== request.answer_source.answer_revision_id ||
+          response.run.answer_source.evidence_ids.length !== request.answer_source.evidence_ids.length ||
+          !response.run.answer_source.evidence_ids.every((id,i) => id === request.answer_source?.evidence_ids[i])
+        )) ||
         !sameRunScope(response.run.initial_scope, request.scope)
       )
         throw new Error("Invalid creation receipt");
@@ -146,6 +165,7 @@ export function CreateRunForm({
             : m.commandFailure,
         );
         setRetry(true);
+        if (answerPreview && reason instanceof ApiError && reason.status === 409) onAnswerConflict?.();
       }
     } finally {
       submitting.current = false;
@@ -162,13 +182,14 @@ export function CreateRunForm({
         }}
       >
         <p>{m.createHint}</p>
+        {answerPreview && source && <p>承接回答修订 #{answerPreview.revision} · {source.evidence_ids.length} 条可用证据</p>}
         <p className="run-scope-caption">
           {m.actualResource}:{" "}
-          {options.parent_resource
-            ? `${options.parent_resource.kind} · ${options.parent_resource.key}`
+          {resource
+            ? `${resource.kind} · ${resource.key}`
             : page.cluster_id}
           <br />
-          {scope.window.start} → {scope.window.end}
+          {window.start} → {window.end}
         </p>
         <fieldset disabled={busy}>
           <legend>{m.packs}</legend>

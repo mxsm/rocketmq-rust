@@ -20,6 +20,19 @@ import {
 } from "./runPresentation";
 import { useRunLabel } from "./runLabels";
 
+function lineageAndAssessment(run: InvestigationRun) {
+  const assessment = run.assessments.filter(item => item.control_epoch === run.control_epoch).at(-1);
+  return {
+    answer_source: run.answer_source ? {
+      conversation_id: run.answer_source.conversation_id, turn_id: run.answer_source.turn_id,
+      answer_revision_id: run.answer_source.answer_revision_id, evidence_ids: run.answer_source.evidence_ids.slice(0,32),
+    } : null,
+    assessment_id: assessment?.id ?? null, conclusion: assessment?.conclusion.kind ?? null,
+    counter_evidence_count: assessment?.conclusion.kind === "root_cause" ? assessment.conclusion.counter_evidence_ids.length : 0,
+    missing_requirement_count: assessment?.conclusion.kind === "inconclusive" ? assessment.conclusion.missing_requirements.length : 0,
+  };
+}
+
 export function RunRevision({
   run,
   readable,
@@ -46,7 +59,7 @@ export function RunRevision({
     run.id, readable && !selected && !revisionId ? {
       id: run.effective_scope.investigation_id, run_id: run.id, status: run.status,
       revision_id: null, updated_at: run.updated_at, evidence_count: run.evidence_ids.length,
-      diagnosis_status: null, partial: null,
+      diagnosis_status: null, partial: null, ...lineageAndAssessment(run),
     } : undefined);
   return (
     <DataSurface title={m.revisions} description={m.advisory}>
@@ -184,7 +197,7 @@ function RunRevisionBody({
       id: scope.investigation_id, run_id: runId, status: run.status, updated_at: run.updated_at,
       revision_id: revision.id, diagnosis_status: revision.status, partial: revision.partial,
       evidence_count: revision.evidence_ids.length, required_evidence_quality: result.required_evidence_quality,
-      ...taskSummary(gaps.data),
+      ...taskSummary(gaps.data), ...lineageAndAssessment(run),
     } : undefined);
   const [drawer, setDrawer] = useState<{
     id: string;

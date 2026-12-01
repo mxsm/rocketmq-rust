@@ -179,6 +179,7 @@ pub(super) fn create_request(
     packs: &[InvestigationPackRef],
 ) -> CreateInvestigationRunRequest {
     CreateInvestigationRunRequest {
+        answer_source: None,
         schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
         run_id: InvestigationRunId::new(),
         scope: case.scope.clone(),

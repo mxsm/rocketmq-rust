@@ -273,6 +273,7 @@ mod tests {
             visible_evidence: vec![],
         };
         let request = CreateInvestigationRunRequest {
+            answer_source: None,
             schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
             run_id: InvestigationRunId::new(),
             scope,

@@ -36030,6 +36030,51 @@
         "title": "InvestigationRunControls",
         "type": "object"
       },
+      "InvestigationRunControls__ConversationAnswerRevisionId": {
+        "description": "Stable identifier for an immutable conversation answer revision.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRunControls__ConversationId": {
+        "description": "Stable identifier for an operator conversation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRunControls__ConversationTurnId": {
+        "description": "Stable identifier for an operator conversation turn.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRunControls__InvestigationAnswerSource": {
+        "additionalProperties": false,
+        "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+        "properties": {
+          "answer_revision_id": {
+            "$ref": "#/components/schemas/InvestigationRunControls__ConversationAnswerRevisionId"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/InvestigationRunControls__ConversationId"
+          },
+          "evidence_ids": {
+            "items": {
+              "$ref": "#/components/schemas/InvestigationRunControls__EvidenceId"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "turn_id": {
+            "$ref": "#/components/schemas/InvestigationRunControls__ConversationTurnId"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "answer_revision_id",
+          "evidence_ids"
+        ],
+        "type": "object"
+      },
       "InvestigationRunControls__ClusterId": {
         "description": "Internal identifier for an onboarded cluster.",
         "format": "uuid",
@@ -36463,6 +36508,16 @@
         "additionalProperties": false,
         "description": "Durable read model for bounded read-only work. No deployed run route exists in D13.",
         "properties": {
+          "answer_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvestigationRunControls__InvestigationAnswerSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "assessments": {
             "items": {
               "$ref": "#/components/schemas/InvestigationRunControls__HypothesisAssessment"
@@ -37688,6 +37743,16 @@
         "additionalProperties": false,
         "description": "Durable read model for bounded read-only work. No deployed run route exists in D13.",
         "properties": {
+          "answer_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvestigationRun__InvestigationAnswerSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "assessments": {
             "items": {
               "$ref": "#/components/schemas/InvestigationRun__HypothesisAssessment"
@@ -37804,6 +37869,51 @@
           "updated_at"
         ],
         "title": "InvestigationRun",
+        "type": "object"
+      },
+      "InvestigationRun__ConversationAnswerRevisionId": {
+        "description": "Stable identifier for an immutable conversation answer revision.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRun__ConversationId": {
+        "description": "Stable identifier for an operator conversation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRun__ConversationTurnId": {
+        "description": "Stable identifier for an operator conversation turn.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRun__InvestigationAnswerSource": {
+        "additionalProperties": false,
+        "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+        "properties": {
+          "answer_revision_id": {
+            "$ref": "#/components/schemas/InvestigationRun__ConversationAnswerRevisionId"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/InvestigationRun__ConversationId"
+          },
+          "evidence_ids": {
+            "items": {
+              "$ref": "#/components/schemas/InvestigationRun__EvidenceId"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "turn_id": {
+            "$ref": "#/components/schemas/InvestigationRun__ConversationTurnId"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "answer_revision_id",
+          "evidence_ids"
+        ],
         "type": "object"
       },
       "InvestigationRun__ClusterId": {
@@ -38641,8 +38751,18 @@
       },
       "CreateInvestigationRunRequest": {
         "additionalProperties": false,
-        "description": "Proposed creation body. D13 exports a contract, not an HTTP operation.",
+        "description": "Bounded creation command, optionally continuing a persisted conversation answer.",
         "properties": {
+          "answer_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreateInvestigationRunRequest__InvestigationAnswerSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "budget": {
             "$ref": "#/components/schemas/CreateInvestigationRunRequest__InvestigationBudget"
           },
@@ -38679,6 +38799,56 @@
           "idempotency_key"
         ],
         "title": "CreateInvestigationRunRequest",
+        "type": "object"
+      },
+      "CreateInvestigationRunRequest__ConversationAnswerRevisionId": {
+        "description": "Stable identifier for an immutable conversation answer revision.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunRequest__ConversationId": {
+        "description": "Stable identifier for an operator conversation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunRequest__ConversationTurnId": {
+        "description": "Stable identifier for an operator conversation turn.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunRequest__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunRequest__InvestigationAnswerSource": {
+        "additionalProperties": false,
+        "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+        "properties": {
+          "answer_revision_id": {
+            "$ref": "#/components/schemas/CreateInvestigationRunRequest__ConversationAnswerRevisionId"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/CreateInvestigationRunRequest__ConversationId"
+          },
+          "evidence_ids": {
+            "items": {
+              "$ref": "#/components/schemas/CreateInvestigationRunRequest__EvidenceId"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "turn_id": {
+            "$ref": "#/components/schemas/CreateInvestigationRunRequest__ConversationTurnId"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "answer_revision_id",
+          "evidence_ids"
+        ],
         "type": "object"
       },
       "CreateInvestigationRunRequest__ClusterId": {
@@ -38915,6 +39085,51 @@
           "replayed"
         ],
         "title": "CreateInvestigationRunResponse",
+        "type": "object"
+      },
+      "CreateInvestigationRunResponse__ConversationAnswerRevisionId": {
+        "description": "Stable identifier for an immutable conversation answer revision.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunResponse__ConversationId": {
+        "description": "Stable identifier for an operator conversation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunResponse__ConversationTurnId": {
+        "description": "Stable identifier for an operator conversation turn.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "CreateInvestigationRunResponse__InvestigationAnswerSource": {
+        "additionalProperties": false,
+        "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+        "properties": {
+          "answer_revision_id": {
+            "$ref": "#/components/schemas/CreateInvestigationRunResponse__ConversationAnswerRevisionId"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/CreateInvestigationRunResponse__ConversationId"
+          },
+          "evidence_ids": {
+            "items": {
+              "$ref": "#/components/schemas/CreateInvestigationRunResponse__EvidenceId"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "turn_id": {
+            "$ref": "#/components/schemas/CreateInvestigationRunResponse__ConversationTurnId"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "answer_revision_id",
+          "evidence_ids"
+        ],
         "type": "object"
       },
       "CreateInvestigationRunResponse__ClusterId": {
@@ -39350,6 +39565,16 @@
         "additionalProperties": false,
         "description": "Durable read model for bounded read-only work. No deployed run route exists in D13.",
         "properties": {
+          "answer_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreateInvestigationRunResponse__InvestigationAnswerSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "assessments": {
             "items": {
               "$ref": "#/components/schemas/CreateInvestigationRunResponse__HypothesisAssessment"
@@ -41848,6 +42073,51 @@
         "title": "InvestigationRunEventPage",
         "type": "object"
       },
+      "InvestigationRunEventPage__ConversationAnswerRevisionId": {
+        "description": "Stable identifier for an immutable conversation answer revision.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRunEventPage__ConversationId": {
+        "description": "Stable identifier for an operator conversation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRunEventPage__ConversationTurnId": {
+        "description": "Stable identifier for an operator conversation turn.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "InvestigationRunEventPage__InvestigationAnswerSource": {
+        "additionalProperties": false,
+        "description": "Persisted final answer and the ordered set of evidence accepted from its preview.",
+        "properties": {
+          "answer_revision_id": {
+            "$ref": "#/components/schemas/InvestigationRunEventPage__ConversationAnswerRevisionId"
+          },
+          "conversation_id": {
+            "$ref": "#/components/schemas/InvestigationRunEventPage__ConversationId"
+          },
+          "evidence_ids": {
+            "items": {
+              "$ref": "#/components/schemas/InvestigationRunEventPage__EvidenceId"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "turn_id": {
+            "$ref": "#/components/schemas/InvestigationRunEventPage__ConversationTurnId"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "answer_revision_id",
+          "evidence_ids"
+        ],
+        "type": "object"
+      },
       "InvestigationRunEventPage__ClusterId": {
         "description": "Internal identifier for an onboarded cluster.",
         "format": "uuid",
@@ -42299,6 +42569,16 @@
         "additionalProperties": false,
         "description": "Durable read model for bounded read-only work. No deployed run route exists in D13.",
         "properties": {
+          "answer_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvestigationRunEventPage__InvestigationAnswerSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "assessments": {
             "items": {
               "$ref": "#/components/schemas/InvestigationRunEventPage__HypothesisAssessment"
@@ -46898,6 +47178,17 @@
           "observed_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "continuation_run_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

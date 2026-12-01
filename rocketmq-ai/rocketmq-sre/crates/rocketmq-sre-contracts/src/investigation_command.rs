@@ -25,13 +25,41 @@ use crate::{
     canonical_sha256,
 };
 
-/// Proposed creation body. D13 exports a contract, not an HTTP operation.
+/// Persisted final answer and the ordered set of evidence accepted from its preview.
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvestigationAnswerSource {
+    pub conversation_id: crate::ConversationId,
+    pub turn_id: crate::ConversationTurnId,
+    pub answer_revision_id: crate::ConversationAnswerRevisionId,
+    #[schemars(length(min = 1, max = 32))]
+    pub evidence_ids: Vec<EvidenceId>,
+}
+
+impl InvestigationAnswerSource {
+    pub(crate) fn validate(&self) -> Result<(), InvestigationRunFailure> {
+        if self.conversation_id.as_uuid().is_nil()
+            || self.turn_id.as_uuid().is_nil()
+            || self.answer_revision_id.as_uuid().is_nil()
+            || self.evidence_ids.is_empty()
+            || !crate::investigation_run_error::unique_run_ids(&self.evidence_ids, 32)
+            || self.evidence_ids.iter().any(|id| id.as_uuid().is_nil())
+        {
+            return Err(InvestigationRunFailure::InvalidInput);
+        }
+        Ok(())
+    }
+}
+
+/// Bounded creation command, optionally continuing a persisted conversation answer.
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInvestigationRunRequest {
     pub schema_version: String,
     pub run_id: InvestigationRunId,
     pub scope: InvestigationRunScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_source: Option<InvestigationAnswerSource>,
     pub packs: Vec<InvestigationPackRef>,
     pub budget: InvestigationBudget,
     pub deadline: DateTime<Utc>,
@@ -113,6 +141,12 @@ impl CreateInvestigationRunRequest {
         context.authorize(&self.scope)?;
         self.scope.validate()?;
         self.budget.validate()?;
+        if let Some(source) = &self.answer_source {
+            source.validate()?;
+            if source.evidence_ids.len() > self.budget.limit.evidence_items as usize {
+                return Err(InvestigationRunFailure::InvalidInput);
+            }
+        }
         validate_packs(&self.packs)?;
         if self.schema_version != INVESTIGATION_RUN_SCHEMA_VERSION
             || self.run_id.as_uuid().is_nil()
@@ -161,10 +195,17 @@ impl InvestigationRun {
         {
             return Err(InvestigationRunFailure::InvalidInput);
         }
+        let evidence_ids = if let Some(source) = &request.answer_source {
+            context.evidence_visible(&source.evidence_ids, &request.scope)?;
+            source.evidence_ids.clone()
+        } else {
+            Vec::new()
+        };
         let run = Self {
             schema_version: INVESTIGATION_RUN_SCHEMA_VERSION.to_owned(),
             id: request.run_id,
             initial_scope: request.scope.clone(),
+            answer_source: request.answer_source.clone(),
             effective_scope: request.scope.clone(),
             initial_packs: request.packs.clone(),
             effective_packs: request.packs.clone(),
@@ -174,8 +215,8 @@ impl InvestigationRun {
             budget: request.budget.clone(),
             deadline: request.deadline,
             steps: Vec::new(),
-            evidence_ids: Vec::new(),
-            supplied_evidence_ids: Vec::new(),
+            evidence_ids: evidence_ids.clone(),
+            supplied_evidence_ids: evidence_ids,
             assessments: Vec::new(),
             pack_results: Vec::new(),
             stop_reason: None,

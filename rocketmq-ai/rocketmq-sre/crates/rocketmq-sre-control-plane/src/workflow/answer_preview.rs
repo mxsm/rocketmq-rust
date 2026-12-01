@@ -68,6 +68,7 @@ pub(crate) struct AnswerPreview {
     pub window: Option<TimeRange>,
     pub evidence: Vec<PreviewEvidence>,
     pub evidence_truncated: bool,
+    pub continuation_run_id: Option<rocketmq_sre_contracts::InvestigationRunId>,
     pub partial: bool,
     pub observed_at: DateTime<Utc>,
 }
@@ -103,7 +104,7 @@ pub(super) async fn resolve(
         "SELECT a.revision, to_jsonb(a.mode) AS mode, a.partial, cardinality(a.evidence_ids) AS refs,
                 c.cluster_id, c.investigation_id, t.id AS turn_id,
                 COALESCE(t.resource, c.resource, t.query_intent->>'resource') AS source_resource,
-                transaction_timestamp() AS observed_at
+                statement_timestamp() AS observed_at
          FROM conversation_answer_revisions a JOIN conversation_turns t ON t.id=a.turn_id AND t.conversation_id=a.conversation_id
          JOIN conversations c ON c.id=t.conversation_id AND c.tenant_id=t.tenant_id AND c.cluster_id=t.cluster_id
          WHERE c.tenant_id=$1 AND c.cluster_id=ANY($2) AND c.id=$3 AND a.id=$4
@@ -125,6 +126,7 @@ pub(super) async fn resolve(
     let mut resource = raw_resource
         .as_deref()
         .and_then(|value| resource_subject(value, cluster_id));
+    let saved_subject = resource.clone();
     if let Some(id) = parent {
         let raw = sqlx::query_scalar::<_, Option<String>>(
             "SELECT resource FROM investigations WHERE id=$1 AND tenant_id=$2 AND cluster_id=$3",
@@ -159,7 +161,16 @@ pub(super) async fn resolve(
     for entry in evidence_rows {
         let id = entry.try_get::<Option<Uuid>, _>("id")?.map(EvidenceId::from_uuid);
         let expired: bool = entry.try_get("expired")?;
-        let verified: bool = entry.try_get("verified")?;
+        // A newly chosen parent cannot give unrelated evidence a subject missing from the saved answer.
+        let reference_resource: Option<String> = entry.try_get("resource")?;
+        let subject_matches = resource.is_none()
+            || saved_subject == resource
+            || bound.is_some()
+            || reference_resource
+                .as_deref()
+                .and_then(|value| resource_subject(value, cluster_id))
+                == resource;
+        let verified = entry.try_get::<bool, _>("verified")? && subject_matches;
         let state = match (id, verified, expired) {
             (Some(_), true, true) => EvidenceState::Expired,
             (Some(_), true, false) => EvidenceState::Available,
@@ -194,6 +205,21 @@ pub(super) async fn resolve(
         || window.is_none()
         || evidence_truncated
         || evidence.iter().any(|item| item.state != EvidenceState::Available);
+    let continuation_run_id = if let Some(id) = parent {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM investigation_runs WHERE tenant_id=$1 AND cluster_id=$2 AND investigation_id=$3
+             AND run_snapshot ? 'answer_source' AND run_snapshot #>> '{answer_source,answer_revision_id}' = $4",
+        )
+        .bind(auth.tenant_id.as_uuid())
+        .bind(cluster_id.as_uuid())
+        .bind(id.as_uuid())
+        .bind(answer.to_string())
+        .fetch_optional(&mut *conn)
+        .await?
+        .map(rocketmq_sre_contracts::InvestigationRunId::from_uuid)
+    } else {
+        None
+    };
     Ok(AnswerPreview {
         tenant_id: auth.tenant_id,
         cluster_id,
@@ -208,6 +234,7 @@ pub(super) async fn resolve(
         window,
         evidence,
         evidence_truncated,
+        continuation_run_id,
         partial,
         observed_at,
     })
