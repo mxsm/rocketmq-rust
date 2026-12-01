@@ -504,7 +504,7 @@ fn select_pack(incident: &IncidentView) -> &'static str {
     } else if symptom.contains("store-integrity") || symptom.contains("recovery") {
         "store-integrity.v1"
     } else if symptom.contains("store-pressure") || symptom.contains("disk") {
-        "store-pressure.v1"
+        "store-pressure.v3"
     } else if symptom.contains("broker-ha") || symptom.contains("replica") {
         "broker-ha.v1"
     } else if symptom.contains("controller") || symptom.contains("quorum") {
@@ -798,6 +798,8 @@ mod tests {
     fn pack_selection_is_deterministic_and_read_only() {
         for (symptom, expected) in [
             ("consumer lag is rising", "consumer-lag.v2"),
+            ("store pressure", "store-pressure.v3"),
+            ("disk pressure", "store-pressure.v3"),
             ("rocksdb read amplification", "rocksdb-health.v1"),
             ("controller quorum lost", "controller-ha.v1"),
             ("POP revive delay", "pop-revive.v1"),
