@@ -40,6 +40,7 @@ struct State {
 pub(super) fn run(
     case: &InvestigationReplayCase,
     arm: ReplayArm,
+    trial: Option<&comparison::ModelTreatment>,
 ) -> Result<InvestigationReplayArm, InvestigationReplayRejection> {
     let packs = match arm {
         ReplayArm::SinglePack => vec![case.baseline_pack.clone()],
@@ -74,7 +75,11 @@ pub(super) fn run(
     // Match the dispatcher decision-loop guard. The pure admission caps remain
     // authoritative; reaching this guard persists a typed no-progress stop.
     for _ in 0..64 {
-        let decision = plan_investigation(&registry, input(case, &state, &bindings))?;
+        let mut planning = input(case, &state, &bindings);
+        if trial.is_some() {
+            planning.explanation = InvestigationExplanationPolicy::ExplainOnce;
+        }
+        let decision = plan_investigation(&registry, planning)?;
         match decision {
             InvestigationPlanDecision::Collect(plan) => {
                 state.collect(case, plan)?;
@@ -95,7 +100,7 @@ pub(super) fn run(
                 }
             }
             InvestigationPlanDecision::Explain(plan) => {
-                state.explain(case, plan)?;
+                state.explain(case, plan, trial)?;
                 // The runtime preserves the unknown model reservation and
                 // finalizes actual saved rules instead of losing their result.
                 if state.run.status == InvestigationRunStatus::NeedsEvidence {

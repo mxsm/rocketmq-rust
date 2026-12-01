@@ -27,6 +27,9 @@ use rocketmq_sre_contracts::InvestigationId;
 use rocketmq_sre_contracts::ModelInvocationId;
 use rocketmq_sre_contracts::ModelProfileId;
 use rocketmq_sre_contracts::TenantId;
+pub(super) use rocketmq_sre_contracts::{
+    CitedModelAnswer as StructuredConversationAnswer, contains_sensitive_model_output as contains_sensitive_answer,
+};
 use rocketmq_sre_core::postmortem::PostmortemAssembly;
 use rocketmq_sre_model_gateway::ModelToolCall;
 use rocketmq_sre_model_gateway::ProviderProfile;
@@ -121,51 +124,6 @@ pub(crate) struct ConversationAnswerDecision {
     pub(crate) answer: String,
     pub(crate) cited_evidence_ids: Vec<EvidenceId>,
     pub(crate) invocation_id: ModelInvocationId,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct StructuredConversationAnswer {
-    pub(super) answer: String,
-    pub(super) cited_evidence_ids: Vec<EvidenceId>,
-}
-
-impl StructuredConversationAnswer {
-    pub(super) fn validate(&self, allowed_evidence_ids: &[EvidenceId]) -> bool {
-        !self.answer.trim().is_empty()
-            && self.answer.chars().count() <= 8_000
-            && !contains_sensitive_answer(&self.answer)
-            && !self.cited_evidence_ids.is_empty()
-            && self.cited_evidence_ids.len() <= 32
-            && self
-                .cited_evidence_ids
-                .iter()
-                .enumerate()
-                .all(|(index, evidence_id)| !self.cited_evidence_ids[..index].contains(evidence_id))
-            && self
-                .cited_evidence_ids
-                .iter()
-                .all(|evidence_id| allowed_evidence_ids.contains(evidence_id))
-    }
-}
-
-pub(super) fn contains_sensitive_answer(value: &str) -> bool {
-    let normalized = value.to_ascii_lowercase();
-    [
-        "token=",
-        "secret=",
-        "password=",
-        "api_key=",
-        "apikey=",
-        "authorization:",
-        "-----begin private key-----",
-        "-----begin rsa private key-----",
-    ]
-    .iter()
-    .any(|marker| normalized.contains(marker))
-        || value
-            .split(|character: char| !character.is_ascii_alphanumeric() && !matches!(character, '-' | '_'))
-            .any(|word| word.starts_with("sk-") && word.len() >= 20)
 }
 
 #[derive(Clone, Debug, PartialEq)]

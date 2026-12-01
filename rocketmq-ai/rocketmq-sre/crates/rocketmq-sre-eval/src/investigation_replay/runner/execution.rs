@@ -235,13 +235,42 @@ impl State {
         &mut self,
         case: &InvestigationReplayCase,
         plan: InvestigationPlannedExplanation,
+        trial: Option<&comparison::ModelTreatment>,
     ) -> Result<(), InvestigationReplayRejection> {
         let admission = self.admit(case, plan.spec, plan.reservation, None)?;
         self.model_callbacks = self
             .model_callbacks
             .checked_add(1)
             .ok_or(InvestigationReplayRejection::ContractRejected)?;
-        match case.model {
+        let model = match trial {
+            Some(comparison::ModelTreatment::RecordedSuccess { response, output_bytes }) => {
+                let InvestigationStepKind::ExplainEvidence { evidence_ids } = &admission.spec.work else {
+                    return Err(InvestigationReplayRejection::ContractRejected);
+                };
+                if !response.validate(evidence_ids) || *output_bytes > admission.reservation.output_bytes {
+                    return Err(InvestigationReplayRejection::InvalidEvidence);
+                }
+                json_len(response, *output_bytes)?;
+                self.model_invocations += 1;
+                return self.settle_known(
+                    case,
+                    &admission,
+                    ReplayStepCompletion::succeeded(
+                        vec![],
+                        InvestigationBudgetCost {
+                            model_calls: 1,
+                            output_bytes: *output_bytes,
+                            ..Default::default()
+                        },
+                    ),
+                );
+            }
+            Some(comparison::ModelTreatment::NoEligibleProvider) => ReplayModel::NoEligibleProvider,
+            Some(comparison::ModelTreatment::InvokedFailure) => ReplayModel::InvokedFailure,
+            Some(comparison::ModelTreatment::OutcomeUnknown) => ReplayModel::OutcomeUnknown,
+            None => case.model,
+        };
+        match model {
             ReplayModel::Disabled => Err(InvestigationReplayRejection::ContractRejected),
             ReplayModel::NoEligibleProvider => self.settle_known(
                 case,

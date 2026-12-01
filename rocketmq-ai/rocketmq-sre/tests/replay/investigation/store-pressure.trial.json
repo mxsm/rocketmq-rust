@@ -1,0 +1,19 @@
+{
+  "schema_version": "rocketmq-sre.investigation-model-trial.v1",
+  "case_digest": "sha256:166c2062bb26a92317da3ebc61f652172c900fb45d54420f298b1e7ea5a550b2",
+  "rules_observation_digest": "sha256:7fc9a03bae7ab0a9b3c53dd2e3d6e194e910f7850144688bb3f1528bd477e06b",
+  "provenance": {
+    "kind": "synthetic_fixture",
+    "fixture_ref": "reviewed-store-pressure-explanation"
+  },
+  "treatment": {
+    "kind": "recorded_success",
+    "response": {
+      "answer": "The broker crossed its disk pressure threshold. Inspect successive samples of write and flush progress before attributing disk pressure to an I/O stall.",
+      "cited_evidence_ids": [
+        "699c6674-cc6b-4ce0-833b-0c81dc71ff28"
+      ]
+    },
+    "output_bytes": 509
+  }
+}

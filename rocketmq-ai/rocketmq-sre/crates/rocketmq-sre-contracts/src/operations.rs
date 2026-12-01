@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod cited_answer;
+
+pub use cited_answer::{CitedModelAnswer, contains_sensitive_model_output};
+
 use chrono::DateTime;
 use chrono::Utc;
 use schemars::JsonSchema;

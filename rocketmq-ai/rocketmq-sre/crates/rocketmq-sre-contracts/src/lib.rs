@@ -494,6 +494,7 @@ pub use operations::TimelineEvent;
 pub use operations::TopologyEdge;
 pub use operations::TopologyRelation;
 pub use operations::WorkflowActor;
+pub use operations::{CitedModelAnswer, contains_sensitive_model_output};
 pub use operator_workbench::IncidentOperationRequest;
 pub use operator_workbench::IncidentOperationResult;
 pub use operator_workbench::IncidentOperationsState;

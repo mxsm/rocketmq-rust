@@ -72,6 +72,38 @@ pub fn replay_files(
     let replay = replay_pair(&case).map_err(Error::Replay)?;
     let adjudication = adjudicate_pair(&replay, &annotations).map_err(Error::Replay)?;
     let report = FileReport { replay, adjudication };
+    write_report(&report, output_path)
+}
+
+/// Exports a blinded review packet, or scores submitted reviews against the same
+/// frozen case, recorded treatment, and coordinator key. Empty reviews leave
+/// every arm unadjudicated.
+///
+/// # Errors
+/// Rejects existing output paths, oversized inputs, evidence outside the cutoff,
+/// mismatched case or observation digests, and stale or duplicated reviews.
+pub fn compare_files(
+    case_path: &Path,
+    trial_path: &Path,
+    key_path: &Path,
+    reviews_path: Option<&Path>,
+    output_path: &Path,
+) -> Result<(), InvestigationReplayFileRejection> {
+    use InvestigationReplayFileRejection as Error;
+    let case = read_json(case_path, 16 * 1024 * 1024)?;
+    let trial = read_json(trial_path, 128 * 1024)?;
+    let key: String = read_json(key_path, 128)?;
+    let comparison = comparison::Comparison::run(&case, &trial, &key).map_err(Error::Replay)?;
+    if let Some(path) = reviews_path {
+        let decisions = read_json(path, 16 * 1024 * 1024)?;
+        write_report(&comparison.adjudicate(decisions).map_err(Error::Replay)?, output_path)
+    } else {
+        write_report(&comparison.review_packet(&case), output_path)
+    }
+}
+
+fn write_report(report: &impl Serialize, output_path: &Path) -> Result<(), InvestigationReplayFileRejection> {
+    use InvestigationReplayFileRejection as Error;
     validation::json_len(&report, 32 * 1024 * 1024).map_err(Error::Replay)?;
     let encoded = serde_json::to_vec_pretty(&report).map_err(|_| Error::OutputUnavailable)?;
     let mut output = OpenOptions::new()

@@ -129,3 +129,82 @@ budget/no-progress stops, temporal qualification, checkpoint hydration and
 annotation binding. Their provenance is synthetic; passing them is not a real
 target acceptance record. Keep generated reports and temporary input captures
 outside the repository.
+
+## Model-on comparison and blind review
+
+Use the same incident-time case for three conditions: the declared single pack
+with rules only, all selected packs with rules only, and those same packs with
+one allowed model explanation. All three runs share the case's evidence,
+budget, deadline, and clock. The model arm goes through planner admission,
+citation validation and settlement. Advisory text is shown to the reviewer;
+deterministic findings and the assessment remain authoritative.
+
+The coordinator freezes a case with `model: "disabled"` and runs the existing
+pair command. Record its `replay.case_digest` and
+`replay.multi_pack.observation_digest` in a separate
+`rocketmq-sre.investigation-model-trial.v1` input. A changed clock, budget,
+pack selection, saved evidence, or deterministic observation invalidates the
+trial. A snapshot observed after the case's `as_of` is ineligible even if its
+requested window overlaps the incident. Publish no hindsight notes in the
+case or captured answer. The reviewer may consult independently retained
+later resolution evidence and reference it in their decision.
+
+The trial supplies the origin of the treatment (`synthetic_fixture` or
+`redacted_capture`) and one of the following outcomes:
+
+| Treatment kind | Required replay material |
+| --- | --- |
+| `recorded_success` | The final accepted response with `answer` and `cited_evidence_ids`, and the bounded observed provider response size in `output_bytes`. Reuse only a response recorded against these rule observations. |
+| `no_eligible_provider` | No invocation took place. |
+| `invoked_failure` | A known failed invocation used a model call. |
+| `outcome_unknown` | The attempt retains its unknown consumption reservation. |
+
+A recorded response must satisfy the same size, sensitive-marker and citation
+checks as the Control Plane. A successful fixture invocation or supplied
+capture measures offline behavior. It does not perform inference or verify a
+provider's origin. If the planner cannot admit a model call, the reviewer sees
+the rules result. The private scorecard retains actual invocation counts.
+
+From the SRE workspace in the Docker build environment, exercise the checked-in
+synthetic baseline and trial as follows. The key is a new, secret 32-byte random
+value encoded as a JSON hex string. Retain it privately with the frozen inputs.
+Use new output paths on each run.
+
+```sh
+case_file=tests/replay/investigation/store-pressure.case.json
+trial_file=tests/replay/investigation/store-pressure.trial.json
+umask 077
+printf '"%s"\n' "$(openssl rand -hex 32)" > /tmp/operator-review-key.json
+cargo run --locked -p rocketmq-sre-eval --bin investigation-replay -- \
+  --case "$case_file" --trial "$trial_file" --review-key /tmp/operator-review-key.json \
+  --output /tmp/review-packet.json
+```
+
+Give the reviewer only the packet and independent reference evidence. The
+packet uses the same output fields for all arms and a secret-dependent order.
+It omits arm names, counters, trial provenance, and raw evidence content.
+The results themselves can differ visibly. For each answer the reviewer
+actually rated, return a JSON array item with these fields:
+
+| Field | Value |
+| --- | --- |
+| `answer` | The complete, unchanged answer object from the packet, including its opaque `review_id`. |
+| `verdict` | `correct`, `wrong`, `wrong_strong_conclusion`, or `reasonable_inconclusive`. Use the explicit strong-error verdict when the prose makes a confident unsupported claim. |
+| `rationale` | Brief redacted reasoning for the verdict. |
+| `provenance` | `{"kind":"externally_supplied","adjudicator_ref":"…","source_ref":"…"}` for a supplied review, or `synthetic_fixture` with a `fixture_ref` for maintenance examples. |
+
+The coordinator then recomputes the comparison and binds decisions to the exact
+material seen by the reviewer. A different key, stale case, duplicate decision
+or edited answer is rejected. An empty array is valid and leaves all arms
+unadjudicated.
+
+```sh
+cargo run --locked -p rocketmq-sre-eval --bin investigation-replay -- \
+  --case "$case_file" --trial "$trial_file" --review-key /tmp/operator-review-key.json \
+  --reviews /tmp/operator-decisions.json --output /tmp/private-scorecard.json
+```
+
+The scorecard distinguishes unadjudicated arms, fixture verdicts and externally
+supplied verdicts. Counts refer to arms in this case. `wrong_strong_conclusion`
+is a subset of `wrong`. A valid independent field judgment requires a real
+reviewer and authorized incident material; synthetic examples stay synthetic.

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_sre_eval::investigation_replay::replay_files;
+use rocketmq_sre_eval::investigation_replay::{compare_files, replay_files};
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -20,13 +20,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut case = None;
     let mut annotations = None;
     let mut output = None;
+    let mut trial = None;
+    let mut key = None;
+    let mut reviews = None;
     while let Some(argument) = arguments.next() {
         let target = match argument.to_str() {
             Some("--case") => &mut case,
             Some("--annotations") => &mut annotations,
             Some("--output") => &mut output,
+            Some("--trial") => &mut trial,
+            Some("--review-key") => &mut key,
+            Some("--reviews") => &mut reviews,
             _ => return Err(
-                "Usage: investigation-replay --case CASE.json [--annotations ANNOTATIONS.json] --output REPORT.json"
+                "Usage: investigation-replay --case CASE.json [--annotations FILE | --trial FILE --review-key FILE [--reviews FILE]] --output FILE"
                     .into(),
             ),
         };
@@ -37,6 +43,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let case = case.ok_or("Missing --case")?;
     let output = output.ok_or("Missing --output")?;
-    replay_files(&case, annotations.as_deref(), &output)?;
+    match (trial, key, reviews, annotations) {
+        (None, None, None, annotations) => replay_files(&case, annotations.as_deref(), &output)?,
+        (Some(trial), Some(key), reviews, None) => compare_files(&case, &trial, &key, reviews.as_deref(), &output)?,
+        _ => {
+            return Err(
+                "Trial comparison requires --trial and --review-key; --annotations applies to legacy pairs".into(),
+            );
+        }
+    }
     Ok(())
 }

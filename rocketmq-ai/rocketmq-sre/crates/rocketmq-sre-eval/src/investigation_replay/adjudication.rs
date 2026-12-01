@@ -46,33 +46,15 @@ pub fn adjudicate_pair(
             || annotation.observation != observed.observation
             || annotation.observation_digest != observed.observation_digest
             || canonical_sha256(&annotation.observation).map_err(|_| Invalid)? != annotation.observation_digest
-            || !text(&annotation.rationale, 4096)
         {
             return Err(Invalid);
         }
-        let provenance_valid = match &annotation.provenance {
-            AdjudicationProvenance::SyntheticFixture { fixture_ref } => text(fixture_ref, 512),
-            AdjudicationProvenance::ExternallySupplied {
-                adjudicator_ref,
-                source_ref,
-            } => text(adjudicator_ref, 512) && text(source_ref, 512),
-        };
-        if !provenance_valid {
-            return Err(Invalid);
-        }
-        let inconclusive = match observed.observation.conclusion {
-            Some(HypothesisAssessmentConclusion::Inconclusive { .. }) => true,
-            None => {
-                observed.observation.status == InvestigationRunStatus::NeedsEvidence
-                    && observed.observation.stop_reason.is_some()
-            }
-            Some(HypothesisAssessmentConclusion::RootCause { .. } | HypothesisAssessmentConclusion::Healthy { .. }) => {
-                false
-            }
-        };
-        if annotation.verdict == ReplayVerdict::ReasonableInconclusive && !inconclusive {
-            return Err(Invalid);
-        }
+        validate_verdict(
+            &observed.observation,
+            annotation.verdict,
+            &annotation.rationale,
+            &annotation.provenance,
+        )?;
         *target = ReplayAdjudication::Supplied {
             verdict: annotation.verdict,
             rationale: annotation.rationale.clone(),
@@ -84,4 +66,37 @@ pub fn adjudicate_pair(
         baseline,
         multi_pack,
     })
+}
+
+pub(super) fn validate_verdict(
+    observation: &ReplayObservation,
+    verdict: ReplayVerdict,
+    rationale: &str,
+    provenance: &AdjudicationProvenance,
+) -> Result<(), InvestigationReplayRejection> {
+    use InvestigationReplayRejection::InvalidAdjudication as Invalid;
+    if !text(rationale, 4096) {
+        return Err(Invalid);
+    }
+    let provenance_valid = match provenance {
+        AdjudicationProvenance::SyntheticFixture { fixture_ref } => text(fixture_ref, 512),
+        AdjudicationProvenance::ExternallySupplied {
+            adjudicator_ref,
+            source_ref,
+        } => text(adjudicator_ref, 512) && text(source_ref, 512),
+    };
+    if !provenance_valid {
+        return Err(Invalid);
+    }
+    let inconclusive = match observation.conclusion {
+        Some(HypothesisAssessmentConclusion::Inconclusive { .. }) => true,
+        None => observation.status == InvestigationRunStatus::NeedsEvidence && observation.stop_reason.is_some(),
+        Some(HypothesisAssessmentConclusion::RootCause { .. } | HypothesisAssessmentConclusion::Healthy { .. }) => {
+            false
+        }
+    };
+    if verdict == ReplayVerdict::ReasonableInconclusive && !inconclusive {
+        return Err(Invalid);
+    }
+    Ok(())
 }

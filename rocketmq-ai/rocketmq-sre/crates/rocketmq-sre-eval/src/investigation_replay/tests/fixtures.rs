@@ -52,88 +52,10 @@ pub(super) fn snapshot(
 }
 
 pub(in crate::investigation_replay) fn case() -> InvestigationReplayCase {
-    let at = "2026-11-14T12:00:00Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap();
-    let scope = InvestigationRunScope {
-        tenant_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
-        cluster_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
-        investigation_id: "00000000-0000-4000-8000-000000000003".parse().unwrap(),
-        resource: Some(InvestigationResource {
-            kind: ResourceKind::Broker,
-            key: "broker-a".to_owned(),
-        }),
-        time_range: TimeRange::new(at - chrono::Duration::minutes(10), at).unwrap(),
-    };
-    let packs = ["store-pressure.v1", "store-integrity.v1"].map(|id| InvestigationPackRef {
-        pack_id: id.to_owned(),
-        pack_version: "1.0.0".to_owned(),
-    });
-    let mut bindings = vec![];
-    for (pack, requirement, source, resource) in [
-        (&packs[0], "store-pressure", "admin-query", "store-pressure/broker-a"),
-        (&packs[1], "store-integrity", "admin-query", "store-integrity/broker-a"),
-        (&packs[0], "store-trend", "prometheus", "store-trend/broker-a"),
-        (&packs[1], "store-trend", "prometheus", "store-trend/broker-a"),
-    ] {
-        bindings.push(ReplayBinding {
-            requirement: InvestigationRequirementRef {
-                pack: pack.clone(),
-                requirement_id: requirement.to_owned(),
-            },
-            source: source.to_owned(),
-            resource: resource.to_owned(),
-        });
-    }
-    let reads = [
-        (
-            "admin-query",
-            "store-pressure/broker-a",
-            json!({"disk_pressure":true,"flush_or_dispatch_stalled":false,"tiered_wal_pressure":false}),
-        ),
-        (
-            "admin-query",
-            "store-integrity/broker-a",
-            json!({"offset_inconsistent":false,"recovery_incomplete":false,"index_rebuild_failed":false}),
-        ),
-        ("prometheus", "store-trend/broker-a", json!({"counter_signal":false})),
-    ]
-    .into_iter()
-    .map(|(source, resource, content)| ReplayRead {
-        source: source.to_owned(),
-        resource: resource.to_owned(),
-        outcomes: vec![ReplayReadOutcome::SavedEvidence {
-            snapshot: snapshot(&scope, source, resource, at, content),
-        }],
-    })
-    .collect();
-    InvestigationReplayCase {
-        schema_version: INVESTIGATION_REPLAY_SCHEMA_VERSION.to_owned(),
-        case_id: "synthetic-store-disk-pressure".to_owned(),
-        provenance: ReplayProvenance::SyntheticFixture {
-            fixture_ref: "compiled-store-rules/pressure-and-integrity".to_owned(),
-        },
-        scope,
-        packs: packs.to_vec(),
-        baseline_pack: packs[0].clone(),
-        as_of: at,
-        deadline: at + chrono::Duration::minutes(15),
-        budget: InvestigationBudget {
-            limit: InvestigationBudgetCost {
-                read_queries: 12,
-                model_calls: 8,
-                evidence_items: 32,
-                output_bytes: 4_194_304,
-            },
-            max_steps: 32,
-            max_in_flight: 2,
-            max_attempts_per_step: 3,
-            max_query_retries: 2,
-        },
-        bindings,
-        reads,
-        model: ReplayModel::Disabled,
-        checkpoint: ReplayCheckpoint::None,
-        refinement: ReplayRefinement::None,
-    }
+    serde_json::from_str(include_str!(
+        "../../../../../tests/replay/investigation/store-pressure.case.json"
+    ))
+    .unwrap()
 }
 
 pub(super) fn counter_case() -> InvestigationReplayCase {
