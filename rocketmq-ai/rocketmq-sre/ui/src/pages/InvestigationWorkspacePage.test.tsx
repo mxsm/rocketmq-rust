@@ -9,6 +9,7 @@ import type {
   InvestigationView,
 } from "@/api/types";
 import { demoClusters, demoCoverage } from "@/data/demo";
+import { createMockSreApi } from "@/data/mockApi";
 import {
   DEMO_CLUSTER_ID,
   DEMO_TENANT_ID,
@@ -124,6 +125,7 @@ describe("investigation workspace and evidence navigation", () => {
     window.localStorage.clear();
     window.sessionStorage.clear();
     state.api = {
+      ...createMockSreApi(),
       getInvestigation: vi.fn().mockResolvedValue(fixture()),
       getCoverage: vi.fn().mockResolvedValue(demoCoverage),
       getEvidence: vi.fn().mockResolvedValue(evidence()),
