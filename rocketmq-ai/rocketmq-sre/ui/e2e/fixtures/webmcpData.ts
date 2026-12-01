@@ -45,6 +45,16 @@ export async function installWebMcpData(page: Page, baseURL: string) {
       if (pathname === "/v1/clusters") return { body: demoClusters };
       if (pathname === "/v1/incidents" && call.url.searchParams.get("cluster_id") === DEMO_CLUSTER_ID)
         return { body: phase1Incidents };
+      if (pathname === "/v1/incidents/" + incidentId) {
+        const view = phase1Incidents.items[0];
+        const base = { ...view.timeline[0], event_type: "notification_delivery",
+          actor: { subject: "system:notification-outbox" }, summary: "synthetic-private-notification", incident_id: incidentId };
+        return { body: { ...view, timeline: [...view.timeline,
+          { ...base, id: "email", details: { status: "failed", error_code: "channel_transport_unavailable" } },
+          { ...base, id: "webhook", details: { status: "delivered", channel: "signed_webhook", http_status: 204 } },
+          { ...base, id: "legacy", details: { status: "delivered" } },
+        ] } };
+      }
       if (pathname === "/v1/postmortems/" + postmortemId) return { body: postmortem };
       if (pathname === "/v1/plans/" + planId) return { body: planView };
       if (pathname === "/v1/plans/" + planId + "/executions") return { body: execution.page };

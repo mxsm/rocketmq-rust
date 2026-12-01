@@ -25,7 +25,8 @@ type Scenario = [string, string, Record<string, unknown>, "http"?];
 const cases: Scenario[] = [
   ["/", "get_duty_overview", { incident_count: 2, items: list }],
   ["/incidents", "list_incident_queue", { incidents: [expect.objectContaining({ id: incidentId }), expect.any(Object)] }, "http"],
-  ["/incidents/" + incidentId, "get_incident_summary", { id: incidentId, revision_count: 1, evidence_count: 2 }],
+  ["/incidents/" + incidentId, "get_incident_summary", { id: incidentId, revision_count: 1, evidence_count: 2,
+    notification_attempts: { receiver_accepted: 1, failed: 1, retry_scheduled: 0, unverified: 1 } }, "http"],
   ["/incidents/" + incidentId + "/postmortem", "get_postmortem_inputs", { id: incidentId, evidence_count: 2 }],
   ["/postmortems/" + postmortemId, "get_postmortem_status", { id: postmortemId, status: "draft" }, "http"],
   ["/operations", "get_shift_handoff_summary", { unresolved_incident_count: count, report: expect.any(Object) }],
@@ -110,6 +111,11 @@ for (const [route, name, expected, mode] of cases) {
       expect(result.encoded).not.toMatch(/synthetic-private|vault:\/\/|s3:\/\/|"(?:access_token|idempotency_key|precondition_hash|plan_hash|signature|endpoint|secret_reference|message_body|content_hash)"\s*:/i);
       const snapshot = JSON.parse(result.encoded);
       expect(snapshot).toMatchObject(expected);
+      if (name === "get_incident_summary") {
+        await expect(page.getByText("Webhook 接收端已受理（HTTP 204）")).toBeVisible();
+        await expect(page.getByText("通知渠道未接通，未发送")).toBeVisible();
+        await expect(page.getByText("通知送达未核实")).toBeVisible();
+      }
       for (const value of Object.values(snapshot)) if (Array.isArray(value)) expect(value.length).toBeLessThanOrEqual(25);
       if (name === "list_incident_queue") {
         expect(result.calls).toEqual(["/v1/incidents?cluster_id=" + DEMO_CLUSTER_ID]);

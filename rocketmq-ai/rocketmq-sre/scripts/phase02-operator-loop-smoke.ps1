@@ -7,7 +7,10 @@ param(
     [string]$Target = 'Kind',
 
     [ValidatePattern('^[a-z0-9][a-z0-9-]{0,39}$')]
-    [string]$ClusterName = 'rocketmq-sre-phase00'
+    [string]$ClusterName = 'rocketmq-sre-phase00',
+
+    # An enabled, controlled signed webhook target in this smoke cluster.
+    [Guid]$SignedWebhookTargetId = [Guid]::Empty
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,12 +25,13 @@ $kubeconfigPath = Join-Path $kindArtifactRoot 'kubeconfig'
 $kubeContext = "kind-$ClusterName"
 $clusterId = '00000000-0000-4000-8000-000000000001'
 $tenantId = '00000000-0000-4000-8000-000000000002'
-$notificationTargetId = '00000000-0000-4000-8000-000000000202'
+$emailTargetId = '00000000-0000-4000-8000-000000000202'
+$pagerTargetId = '00000000-0000-4000-8000-000000000203'
 $notificationTargetName = 'phase02-operator-loop-smoke'
 $controlPlaneUrl = $null
 $internalToken = $null
 $portForwardProcesses = [Collections.Generic.List[Diagnostics.Process]]::new()
-$notificationTargetEnabled = $false
+$enabledSmokeTargets = @{}
 
 function Require-Command([string]$Name) {
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
@@ -243,14 +247,14 @@ function Assert-Equal([object]$Actual, [object]$Expected, [string]$Message) {
     }
 }
 
-function Enable-SmokeNotificationTarget {
+function Enable-SmokeNotificationTarget([Guid]$TargetId, [string]$Name, [ValidateSet('email','pager')][string]$Channel) {
     $sql = @"
 INSERT INTO notification_targets (
     id, tenant_id, cluster_id, name, channel, endpoint,
     secret_reference, enabled, created_at, updated_at
 ) VALUES (
-    '$notificationTargetId', '$tenantId', '$clusterId',
-    '$notificationTargetName', 'email', 'phase02-local-sink',
+    '$TargetId', '$tenantId', '$clusterId',
+    '$Name', '$Channel', 'phase02-local-sink',
     NULL, TRUE, NOW(), NOW()
 )
 ON CONFLICT (id) DO UPDATE
@@ -262,26 +266,26 @@ WHERE notification_targets.tenant_id = EXCLUDED.tenant_id
 RETURNING id;
 "@
     $result = Invoke-Postgres $sql
-    Assert-True ($result -match [regex]::Escape($notificationTargetId)) `
+    Assert-True ($result -match [regex]::Escape($TargetId.ToString())) `
         'The reserved Phase 2 notification target could not be enabled safely.'
-    $script:notificationTargetEnabled = $true
+    $enabledSmokeTargets[$TargetId] = $Name
 }
 
-function Disable-SmokeNotificationTarget {
+function Disable-SmokeNotificationTarget([Guid]$TargetId, [string]$Name) {
     $sql = @"
 UPDATE notification_targets
 SET enabled = FALSE, updated_at = NOW()
-WHERE id = '$notificationTargetId'
+WHERE id = '$TargetId'
   AND tenant_id = '$tenantId'
   AND cluster_id = '$clusterId'
-  AND name = '$notificationTargetName';
+  AND name = '$Name';
 "@
     Invoke-Postgres $sql | Out-Null
-    $script:notificationTargetEnabled = $false
 }
 
-function Wait-NotificationDelivered(
+function Wait-UnsupportedNotification(
     [string]$IncidentId,
+    [Guid]$TargetId,
     [string]$ForbiddenMarker,
     [int]$Seconds = 90
 ) {
@@ -290,33 +294,65 @@ function Wait-NotificationDelivered(
     do {
         $sql = @"
 SELECT status || '|' || attempt_count || '|' ||
-       COALESCE(last_error_code, '') || '|' || sanitized_summary
+       COALESCE(last_error_code, '') || '|' ||
+       (delivered_at IS NULL AND next_attempt_at IS NULL)::text || '|' || sanitized_summary
 FROM notification_outbox
 WHERE incident_id = '$IncidentId'
-  AND target_id = '$notificationTargetId'
+  AND target_id = '$TargetId'
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
 "@
         $row = Invoke-Postgres $sql
         if (-not [string]::IsNullOrWhiteSpace($row)) {
-            $lastState = $row
-            $parts = $row.Split('|', 4)
-            if ($parts.Count -eq 4 -and $parts[0] -eq 'delivered') {
-                Assert-Equal ([int]$parts[1]) 1 'Notification delivery was not exactly-once on its first attempt.'
-                Assert-True ([string]::IsNullOrWhiteSpace($parts[2])) `
-                    "Delivered notification retained an error code '$($parts[2])'."
-                Assert-True ($parts[3].IndexOf($ForbiddenMarker, [StringComparison]::Ordinal) -lt 0) `
+            $parts = $row.Split('|', 5)
+            $lastState = $parts[0]
+            if ($lastState -eq 'delivered' -or $lastState -eq 'retry_scheduled') {
+                throw "Unsupported notification channel reached unexpected state '$lastState'."
+            }
+            if ($parts.Count -eq 5 -and $lastState -eq 'failed') {
+                Assert-Equal ([int]$parts[1]) 1 'An unavailable channel must terminate on its first attempt.'
+                Assert-Equal $parts[2] 'channel_transport_unavailable' 'Unexpected channel error code.'
+                Assert-Equal $parts[3] 'true' 'An unavailable channel retained a delivery or retry time.'
+                Assert-True ($parts[4].IndexOf($ForbiddenMarker, [StringComparison]::Ordinal) -lt 0) `
                     'Notification summary exposed an arbitrary upstream annotation.'
                 return [pscustomobject]@{
                     Status = $parts[0]
                     AttemptCount = [int]$parts[1]
-                    SanitizedSummary = $parts[3]
                 }
             }
         }
         Start-Sleep -Seconds 1
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Notification outbox did not reach delivered state (last=$lastState)."
+    throw "Unsupported notification did not reach terminal failure (last=$lastState)."
+}
+
+function Test-SignedWebhookAcceptance([Guid]$IncidentId, [Guid]$TargetId) {
+    $scope = Invoke-Postgres @"
+SELECT COUNT(*) FROM notification_targets
+WHERE id = '$TargetId' AND tenant_id = '$tenantId' AND cluster_id = '$clusterId'
+  AND enabled AND channel = 'signed_webhook';
+"@
+    Assert-Equal $scope '1' 'The signed webhook target must be enabled in the smoke cluster.'
+    $queued = Invoke-PublicApi Post '/v1/integrations/webhook/test' @{
+        incident_id = $IncidentId.ToString()
+        target_id = $TargetId.ToString()
+        cluster_id = $clusterId
+    }
+    $deliveryId = [Guid]::Parse($queued.delivery_id)
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+        $status = Invoke-Postgres @"
+SELECT o.status || '|' || COALESCE(e.details->>'http_status', '')
+FROM notification_outbox o LEFT JOIN incident_timeline e
+  ON e.incident_id=o.incident_id AND e.event_type='notification_delivery'
+  AND e.details->>'delivery_id'=o.id::text AND e.details->>'status'='delivered'
+WHERE o.id='$deliveryId' AND o.target_id='$TargetId' AND o.incident_id='$IncidentId';
+"@
+        if ($status -match '^delivered\|2[0-9]{2}$') { return $deliveryId }
+        if ($status -match '^(delivered|failed)\|') { throw "Webhook acceptance could not be verified ($status)." }
+        Start-Sleep -Seconds 1
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Webhook receiver acceptance timed out for delivery $deliveryId."
 }
 
 function Initialize-Compose {
@@ -429,7 +465,8 @@ try {
         'Control-plane development token was not available.'
     Wait-Http "$controlPlaneUrl/readyz" | Out-Null
 
-    Enable-SmokeNotificationTarget
+    Enable-SmokeNotificationTarget $emailTargetId $notificationTargetName 'email'
+    Enable-SmokeNotificationTarget $pagerTargetId "$notificationTargetName-pager" 'pager'
 
     $health = Invoke-PublicApi Get "/v1/clusters/$clusterId/health" $null
     Assert-Equal $health.schema_version 'rocketmq-sre.cluster-health.v1' `
@@ -530,7 +567,11 @@ try {
     Assert-Equal $simulation.execution_eligible $false `
         'Phase 2 simulation unexpectedly became executable.'
 
-    $notification = Wait-NotificationDelivered $incidentId $forbiddenMarker
+    $notification = Wait-UnsupportedNotification $incidentId $emailTargetId $forbiddenMarker
+    $pager = Wait-UnsupportedNotification $incidentId $pagerTargetId $forbiddenMarker
+    $acceptedWebhook = if ($SignedWebhookTargetId -ne [Guid]::Empty) {
+        Test-SignedWebhookAcceptance $incidentId $SignedWebhookTargetId
+    }
 
     $postmortem = Invoke-PublicApi Post `
         "/v1/incidents/$incidentId/postmortems" `
@@ -574,6 +615,8 @@ try {
         simulation_status = [string]$simulation.status
         notification_status = $notification.Status
         notification_attempts = $notification.AttemptCount
+        pager_status = $pager.Status
+        signed_webhook_accepted_delivery_id = $acceptedWebhook
         postmortem_id = [string]$postmortem.postmortem.id
         action_item_count = @($postmortem.action_items).Count
         execution_eligible = $false
@@ -582,9 +625,9 @@ try {
     }
 }
 finally {
-    if ($notificationTargetEnabled) {
+    foreach ($targetId in $enabledSmokeTargets.Keys) {
         try {
-            Disable-SmokeNotificationTarget
+            Disable-SmokeNotificationTarget $targetId $enabledSmokeTargets[$targetId]
         }
         catch {
             Write-Warning "Could not disable the reserved Phase 2 notification target: $($_.Exception.Message)"

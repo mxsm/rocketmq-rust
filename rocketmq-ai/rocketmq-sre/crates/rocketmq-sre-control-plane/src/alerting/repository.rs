@@ -52,6 +52,7 @@ use super::model::NotificationClaim;
 use super::model::notification_summary;
 use super::model::resource_kind_name;
 use super::model::severity_name;
+use super::notification::NotificationDeliveryFailure;
 use crate::ControlPlaneError;
 use crate::ControlPlaneRequestFailure;
 use crate::PostgresRepository;
@@ -616,22 +617,32 @@ impl PostgresRepository {
     pub(super) async fn finish_notification(
         &self,
         claim: &NotificationClaim,
-        result: Result<(), &'static str>,
+        result: Result<reqwest::StatusCode, NotificationDeliveryFailure>,
     ) -> Result<(), ControlPlaneError> {
         let mut transaction = self.pool.begin().await?;
         let next_attempt = claim.attempt_count.saturating_add(1);
-        let (status, next_attempt_at, error_code, delivered_at) = match result {
-            Ok(()) => ("delivered", None, None, Some(Utc::now())),
-            Err(code) if next_attempt < NOTIFICATION_MAX_ATTEMPTS => {
+        let http_status = result.as_ref().ok().map(reqwest::StatusCode::as_u16);
+        let (status, summary, next_attempt_at, error_code, delivered_at) = match result {
+            Ok(_) => (
+                "delivered",
+                "Notification accepted by webhook receiver",
+                None,
+                None,
+                Some(Utc::now()),
+            ),
+            Err(NotificationDeliveryFailure::Retryable(code)) if next_attempt < NOTIFICATION_MAX_ATTEMPTS => {
                 let delay_seconds = 30_i64.saturating_mul(1_i64 << next_attempt.min(5));
                 (
                     "retry_scheduled",
+                    "Notification delivery deferred",
                     Some(Utc::now() + Duration::seconds(delay_seconds.min(900))),
                     Some(code),
                     None,
                 )
             }
-            Err(code) => ("failed", None, Some(code), None),
+            Err(NotificationDeliveryFailure::Permanent(code) | NotificationDeliveryFailure::Retryable(code)) => {
+                ("failed", "Notification delivery failed", None, Some(code), None)
+            }
         };
         let updated = sqlx::query(
             "UPDATE notification_outbox
@@ -662,13 +673,11 @@ impl PostgresRepository {
                  ON CONFLICT (event_id) DO NOTHING",
             )
             .bind(event_id)
-            .bind(if status == "delivered" {
-                "Notification delivered"
-            } else {
-                "Notification delivery deferred"
-            })
+            .bind(summary)
             .bind(json!({
                 "delivery_id": claim.delivery_id,
+                "channel": claim.channel,
+                "http_status": http_status,
                 "status": status,
                 "attempt_count": next_attempt,
                 "error_code": error_code,
@@ -1491,6 +1500,8 @@ fn to_u16(value: i32, _field: &'static str) -> Result<u16, ControlPlaneError> {
 
 #[cfg(test)]
 mod tests {
+    mod worker;
+
     use std::collections::BTreeSet;
 
     use super::*;
@@ -1823,7 +1834,10 @@ mod tests {
             .find(|claim| claim.delivery_id == delivery.id)
             .expect("delivery claim");
         repository
-            .finish_notification(&claim, Err("transport_unavailable"))
+            .finish_notification(
+                &claim,
+                Err(NotificationDeliveryFailure::Retryable("transport_unavailable")),
+            )
             .await
             .expect("schedule retry");
         let (status, attempt_count): (String, i32) =
@@ -1834,6 +1848,36 @@ mod tests {
                 .expect("retry state");
         assert_eq!(status, "retry_scheduled");
         assert_eq!(attempt_count, 1);
+        sqlx::query("UPDATE notification_outbox SET next_attempt_at = NOW() WHERE id = $1")
+            .bind(delivery.id.as_uuid())
+            .execute(&repository.pool)
+            .await
+            .unwrap();
+        let next_claim = repository
+            .claim_notifications(8)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|candidate| candidate.delivery_id == delivery.id)
+            .unwrap();
+        assert_ne!(claim.claim_token, next_claim.claim_token);
+        repository
+            .finish_notification(&claim, Ok(reqwest::StatusCode::NO_CONTENT))
+            .await
+            .unwrap();
+        let still_owned: bool = sqlx::query_scalar(
+            "SELECT status = 'delivering' AND claim_token = $2 AND delivered_at IS NULL FROM notification_outbox WHERE id = $1"
+        )
+            .bind(delivery.id.as_uuid()).bind(next_claim.claim_token)
+            .fetch_one(&repository.pool).await.unwrap();
+        assert!(still_owned);
+        repository
+            .finish_notification(
+                &next_claim,
+                Err(NotificationDeliveryFailure::Permanent("channel_transport_unavailable")),
+            )
+            .await
+            .unwrap();
         let incident_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sre_incidents WHERE id = $1")
             .bind(incident_id.as_uuid())
             .fetch_one(&repository.pool)

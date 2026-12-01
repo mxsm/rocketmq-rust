@@ -20,7 +20,7 @@
 | --- | --- | --- | --- |
 | `/` | `get_duty_overview` | OverviewPage / DutyQueue；用页面已授权的调查、事件与聚合状态，返回待跟进数、补证数、最近观测时间。 | 保留待补证优先、组内更新时间排序和 8 条可见上限；单来源失败时相应计数未知。 |
 | `/incidents` | `list_incident_queue` | WorkflowPages::IncidentsPage；保留现有 listIncidents、页面日期和过滤器，最多 25 项，输出 id、severity、status、updated_at、partial、stale，以及队列的 observed_at、partial、has_more。 | 既有工具；不要静默扩大筛选口径或分页披露范围。 |
-| `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订与证据计数。 | 绑定已匹配的当前事件；诊断、确认和升级由人触发。 |
+| `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订、证据计数及时间线中通知尝试数（HTTP 受理、失败、等待重试、未核实）。 | 仅统计同租户、集群及事件的尝试；HTTP 受理不表示人工接手。诊断、确认和升级由人触发。 |
 | `/incidents/:incidentId/postmortem` | `get_postmortem_inputs` | PostmortemPages；从已读 getIncident 提取状态、证据数、诊断修订数。 | 无草稿也可查看输入是否齐备；创建草稿由人发起。 |
 | `/postmortems/:postmortemId` | `get_postmortem_status` | PostmortemPages；getPostmortem 投影复盘状态、修订号、行动项数。 | 编辑、发布与归档保留人工操作；不返回操作笔记原文。 |
 | `/operations` | `get_shift_handoff_summary` | OperationsPage；按页面选择的单集群或全部授权集群，投影 getShiftHandoff 的当前交接快照和 getOperationsReport 的日报/周报。 | 绑定报表自身期间；下载报表、静默及重新打开事件由人操作。 |
