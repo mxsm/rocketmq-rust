@@ -214,10 +214,10 @@ fn assessment(snapshot: &EvidenceSnapshot) -> Assessment {
             }
             if old["cursor_source_epoch"].as_u64().is_none()
                 || old["cursor_source_epoch"] != t["cursor_source_epoch"]
-                || !old["cursor_next_offset"]
+                || old["cursor_next_offset"]
                     .as_u64()
                     .zip(t["cursor_next_offset"].as_u64())
-                    .is_some_and(|(a, b)| a <= b)
+                    .is_none_or(|(a, b)| a > b)
             {
                 result.gap("tiered_cursor_progress");
             } else if old["cursor_next_offset"] != t["cursor_next_offset"] {

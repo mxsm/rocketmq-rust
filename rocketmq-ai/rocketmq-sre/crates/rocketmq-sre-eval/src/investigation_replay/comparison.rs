@@ -283,10 +283,10 @@ fn available_by_cutoff(case: &InvestigationReplayCase) -> bool {
         }
         if let EvidenceContent::Inline(content) = &snapshot.content
             && let Some(source_collection) = content.get("collected_at")
-            && !source_collection
+            && source_collection
                 .as_str()
                 .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok())
-                .is_some_and(|source_time| source_time <= *collected_at)
+                .is_none_or(|source_time| source_time > *collected_at)
         {
             return false;
         }

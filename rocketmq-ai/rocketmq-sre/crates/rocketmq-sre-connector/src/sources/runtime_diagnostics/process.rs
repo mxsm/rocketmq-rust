@@ -102,15 +102,15 @@ impl History {
             context.subject.to_owned(),
             process,
         );
-        if !self.samples.contains_key(&key) && self.samples.len() >= MAX_SCOPES {
-            if let Some(old) = self
+        if !self.samples.contains_key(&key)
+            && self.samples.len() >= MAX_SCOPES
+            && let Some(old) = self
                 .samples
                 .iter()
                 .min_by_key(|(_, series)| series.rows.last().map(|s| s.observed_at))
                 .map(|(k, _)| k.clone())
-            {
-                self.samples.remove(&old);
-            }
+        {
+            self.samples.remove(&old);
         }
         let series = self.samples.entry(key).or_default();
         let rows = &mut series.rows;
