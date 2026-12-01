@@ -85,13 +85,13 @@ mod tests {
         let command = DecodeMessageIdSubCommand::try_parse_from([
             "decodeMessageId",
             "-i",
-            " 7F0000010007D8260BF075769D36C348 ",
+            " 7F0000010000D8260BF075769D36C348 ",
             " ",
         ])
         .unwrap();
 
         let request = command.request().unwrap();
 
-        assert_eq!(request.message_ids(), ["7F0000010007D8260BF075769D36C348"]);
+        assert_eq!(request.message_ids(), ["7F0000010000D8260BF075769D36C348"]);
     }
 }

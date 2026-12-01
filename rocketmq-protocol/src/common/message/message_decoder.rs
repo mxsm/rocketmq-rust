@@ -624,16 +624,24 @@ pub fn validate_message_id(msg_id: &str) -> Result<(), String> {
         return Err("Message ID cannot be empty".to_string());
     }
 
-    let len = msg_id.len();
-    if len != MSG_ID_IPV4_LEN && len != MSG_ID_IPV6_LEN {
-        return Err(format!(
-            "Invalid message ID length: {len}. Expected {MSG_ID_IPV4_LEN} characters (IPv4) or {MSG_ID_IPV6_LEN} \
-             characters (IPv6)"
-        ));
-    }
+    let port_start = match msg_id.len() {
+        MSG_ID_IPV4_LEN => 8,
+        MSG_ID_IPV6_LEN => 32,
+        len => {
+            return Err(format!(
+                "Invalid message ID length: {len}. Expected {MSG_ID_IPV4_LEN} characters (IPv4) or {MSG_ID_IPV6_LEN} \
+                 characters (IPv6)"
+            ));
+        }
+    };
 
     if !msg_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Message ID must be a valid hexadecimal string".to_string());
+    }
+
+    // The wire port is four bytes, but only its low two bytes fit in a socket address.
+    if !msg_id[port_start..].starts_with("0000") {
+        return Err("Message ID port must be in the range 0..=65535".to_string());
     }
 
     Ok(())
@@ -1361,7 +1369,7 @@ mod tests {
 
     #[test]
     fn decode_message_id_ipv4() {
-        let msg_id = "7F0000010007D8260BF075769D36C348";
+        let msg_id = "7F0000010000D8260BF075769D36C348";
         let message_id = decode_message_id(msg_id).unwrap();
         assert_eq!(message_id.address, "127.0.0.1:55334".parse().unwrap());
         assert_eq!(message_id.offset, 860316681131967304);
@@ -1577,6 +1585,30 @@ mod tests {
     fn validate_message_id_ipv6_56_chars() {
         let result = validate_message_id("20010db800000000000000000000000100002A9F0000000000000001");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn message_id_rejects_out_of_range_ports() {
+        for ip in ["7F000001", "20010DB8000000000000000000000001"] {
+            for port in ["00010000", "FFFFFFFF"] {
+                let id = format!("{ip}{port}0000000000000001");
+                assert!(decode_message_id(&id).is_err(), "decoded port {port} in {id}");
+                assert!(validate_message_id(&id).is_err(), "accepted port {port} in {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn message_id_accepts_port_boundaries() {
+        for ip in ["7F000001", "20010DB8000000000000000000000001"] {
+            for port in [0, u16::MAX] {
+                let id = format!("{ip}{port:08X}0000000000000001");
+                validate_message_id(&id).unwrap();
+                let message_id = decode_message_id(&id).unwrap();
+                assert_eq!(message_id.address.port(), port);
+                assert_eq!(message_id.offset, 1);
+            }
+        }
     }
 
     #[test]
