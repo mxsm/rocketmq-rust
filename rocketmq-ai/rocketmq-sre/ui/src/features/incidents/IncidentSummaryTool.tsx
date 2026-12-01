@@ -2,9 +2,12 @@ import { workflowSnapshot } from "@/features/release-management/GithubWorkflowCo
 import type { GithubWorkflowPage, IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { notificationAttempt } from "./notificationAttempt";
+import type { ActionReadinessView } from "@/api/types";
+import { loggerQualificationSummary } from "./actionReadinessPresentation";
 
 /** Mounted inside the incident's ObjectScopeBoundary after both object and route agree. */
-export function IncidentSummaryTool({ view, topology, timeline, handoffs, github }: {
+export function IncidentSummaryTool({ view, topology, timeline, handoffs, github, readiness }: {
+  readiness?: ActionReadinessView;
   handoffs?: IncidentHandoffPage;
   github?: GithubWorkflowPage;
   view: IncidentView;
@@ -35,6 +38,9 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs, github
       id: incident.id,
       status: incident.status,
       severity: incident.severity ?? null,
+      logger_qualification: readiness?.binding.incident_id === incident.id &&
+        readiness.binding.cluster_id === incident.cluster_id && readiness.binding.tenant_id === incident.tenant_id &&
+        readiness.binding.diagnosis_revision_id === latest?.id ? loggerQualificationSummary(readiness) : null,
       updated_at: incident.updated_at,
       revision_count: revisions.length,
       latest_revision: latest?.revision ?? null,

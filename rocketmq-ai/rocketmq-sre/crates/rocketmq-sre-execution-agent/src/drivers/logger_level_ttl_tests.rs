@@ -57,6 +57,7 @@ impl FakeLoggerClient {
     fn new(level: &str) -> Self {
         Self {
             state: Mutex::new(LoggerLevelState {
+                target_identity: None,
                 level: level.to_owned(),
                 active_operation_id: None,
                 last_completed_operation_id: None,

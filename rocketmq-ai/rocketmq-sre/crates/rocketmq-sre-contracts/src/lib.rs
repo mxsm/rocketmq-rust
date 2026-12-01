@@ -635,6 +635,7 @@ pub use agent::EXECUTION_AGENT_AUDIENCE;
 pub use agent::EXECUTION_AGENT_RECONCILE_AUDIENCE;
 pub use agent::EXECUTION_AGENT_SCHEMA_VERSION;
 pub use agent::ExecutionAgentCapabilities;
+pub use agent::LoggerTargetIdentity;
 pub use agent::ReconcileEffectRequest;
 pub use agent::ReconcileEffectResponse;
 pub use agent::ReconcileEffectState;

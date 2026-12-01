@@ -378,6 +378,7 @@ mod tests {
 
     fn resource(request: &VerificationCaptureRequest, observed_at: chrono::DateTime<Utc>) -> AgentReadResult {
         AgentReadResult {
+            logger_target: None,
             schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
             action: request.action,
             target: request.target.clone(),

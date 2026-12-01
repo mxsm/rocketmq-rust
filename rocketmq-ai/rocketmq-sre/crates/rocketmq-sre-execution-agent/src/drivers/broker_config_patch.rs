@@ -102,6 +102,7 @@ where
             })
             .map_err(|_| crate::ExecutionAgentRequestFailure::InvalidRequest)?;
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),

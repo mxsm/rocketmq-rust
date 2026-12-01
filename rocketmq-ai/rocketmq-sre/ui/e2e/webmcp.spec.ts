@@ -142,6 +142,13 @@ for (const [route, name, expected, mode] of cases) {
     try {
       await page.goto(routeUrl(route, mode === "http"));
       await waitForTool(page, name);
+      if (name === "get_plan_status") {
+        await expect.poll(() => page.evaluate(async () => {
+          const context = (document as ToolDocument).modelContext;
+          const tool = (await context.getTools()).find(t => t.name === "get_plan_status");
+          return tool && JSON.parse(await context.executeTool(tool, {})).logger_qualifications?.[0]?.qualification_state;
+        })).toBe("satisfied");
+      }
       const result = await page.evaluate(async (name) => {
         const mc = (document as ToolDocument).modelContext;
         const tool = (await mc.getTools()).find(candidate => candidate.name === name)!;
@@ -159,6 +166,13 @@ for (const [route, name, expected, mode] of cases) {
       expect(result.encoded).not.toMatch(/synthetic-private|vault:\/\/|s3:\/\/|"(?:access_token|idempotency_key|precondition_hash|plan_hash|signature|endpoint|secret_reference|message_body|content_hash)"\s*:/i);
       const snapshot = JSON.parse(result.encoded);
       expect(snapshot).toMatchObject(expected);
+      if (name === "get_plan_status") {
+        expect(snapshot.logger_qualifications).toEqual([{
+          step_id: expect.any(String), target_state: expect.any(String), qualification_state: "satisfied",
+          compensation_state: "satisfied", source: "independent_logger_drill",
+          observed_at: expect.any(String), valid_until: expect.any(String),
+        }]);
+      }
       if (name === "get_incident_summary") {
         await expect(page.getByText(/未决问题.*synthetic-private-handoff-question/)).toBeVisible();
         expect(result.encoded).not.toContain("synthetic-private-handoff");

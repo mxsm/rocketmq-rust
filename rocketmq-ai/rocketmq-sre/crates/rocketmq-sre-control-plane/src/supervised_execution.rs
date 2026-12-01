@@ -15,6 +15,7 @@
 mod api;
 mod catalog;
 mod executor_client;
+pub(crate) mod logger_qualification;
 mod model;
 mod policy;
 mod repository;

@@ -31,8 +31,8 @@ The nine fixed stages are:
 | `evidence` | Exact linked Evidence IDs and content hashes, checked age, preparation origin and candidate binding. |
 | `policy` | Server policy, diagnosis basis, quarantine, active changes and maintenance window. |
 | `approval` | Applicable immutable Plan and current service-issued approval grant. |
-| `qualification` | Independent qualification for the action, target and software version. No source is currently wired, so this stays unknown. |
-| `compensation` | Observed compensation support. A descriptor's declared method alone is insufficient, so unobserved support stays unknown. |
+| `qualification` | For logger TTL, the latest independent drill must match the signed preparation's target scope, controller generation, workload instance, binary version and descriptor. |
+| `compensation` | For that same target, the verifier observed the override and the original level restored with the matching completed operation. Other actions retain unknown support until a source is available. |
 
 States are `satisfied`, `blocked`, `unknown`, and `not_applicable`, with closed
 reason codes and applicable source references and times. The logger handler's
@@ -207,12 +207,30 @@ revision invalidates progression of older unfinished automatic candidates.
 Previously approved Plans that have not yet been submitted also receive the
 new first-admission readiness check.
 
-Independent action/target qualification and observed compensation are currently
-unknown. New first submission therefore fails closed with
-`action_readiness_blocked`, including after human approval. Completing the
-separate qualification source and target-version validation is required before
-that state can advance; enabling a handler or changing UI state cannot supply
-those facts.
+### Verifying a logger target
+
+Set `ROCKETMQ_SRE_BROKER_INSTANCE_ID` from an immutable deployment identifier,
+such as a Pod UID. Use a distinct value for each target. At startup the Broker
+logger controller also generates a random incarnation. Its read operation returns
+both values with the compiled binary version and the effective logger state.
+Older Brokers and deployments without an instance ID yield unknown qualification.
+
+A workload with the dedicated OIDC role `logger_qualification_verifier` can submit
+a report to `POST /internal/v1/logger-target-qualifications` on the private listener.
+The verifier independently observes the exercise operator, baseline and overriding
+levels, active operation ID and apply time. After restoration, it checks the
+effective baseline, absence of an active override, matching last completed
+operation and restoration time. The report carries the tenant, cluster, descriptor
+version, exact target-scope digest, observed identity, report ID, SHA-256 report
+digest and observation time. A pass expires within seven days. Use a new report
+ID and the same target scope with `outcome.status=revoked` to withdraw it.
+
+PostgreSQL keeps each report, including revocations. A repeated identical report
+reuses the same ID. A conflicting retry is rejected. The latest observation wins,
+with revocation winning ties. An expired report, a verifier who is also the candidate
+requester, or a changed instance, generation or version cannot establish readiness.
+The read projection supplies the stage state, independent source and deadline.
+First submission continues to require a separate dispatch decision and current approval.
 
 Existing plain Agent Evidence remains readable history; it cannot stand in for
 a new bound preparation. Immutable Plan strings and hashes are not rewritten.

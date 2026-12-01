@@ -400,6 +400,13 @@ fn logger_state(state: BrokerLogFilterState) -> Result<LoggerLevelState, crate::
         return Err(crate::ExecutionAgentRequestFailure::DriverFailed);
     }
     Ok(LoggerLevelState {
+        target_identity: state
+            .target_identity
+            .map(|target| rocketmq_sre_contracts::LoggerTargetIdentity {
+                instance_id: target.instance_id,
+                generation: target.generation,
+                software_version: target.software_version,
+            }),
         level: state
             .level
             .ok_or(crate::ExecutionAgentRequestFailure::DriverFailed)?

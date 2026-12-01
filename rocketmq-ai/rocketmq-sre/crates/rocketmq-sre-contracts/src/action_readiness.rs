@@ -170,6 +170,7 @@ pub enum ActionReadinessSource {
     PolicyEvaluation,
     StoredApproval,
     QualificationUnavailable,
+    IndependentLoggerDrill,
     NotObserved,
 }
 

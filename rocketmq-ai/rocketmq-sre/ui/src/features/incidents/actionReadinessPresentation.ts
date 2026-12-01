@@ -131,6 +131,19 @@ export function readinessExpired(view: ActionReadinessView | undefined, now = Da
   return Boolean(view?.valid_until && Date.parse(view.valid_until) <= now);
 }
 
+export function loggerQualificationSummary(view?: ActionReadinessView) {
+  if (view?.binding.action_id !== "observability.logger_level_ttl.v1" || !view.valid_until || readinessExpired(view)) return null;
+  const { target, qualification, compensation } = view.stages;
+  return {
+    target_state: target.state,
+    qualification_state: qualification.state,
+    compensation_state: compensation.state,
+    source: qualification.source,
+    observed_at: qualification.observed_at ?? null,
+    valid_until: view.valid_until,
+  };
+}
+
 export function preparedEvidenceMatches(
   value: unknown,
   request: ActionReadinessRequest,

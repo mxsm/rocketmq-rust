@@ -102,6 +102,7 @@ where
             .map_err(|_| crate::ExecutionAgentRequestFailure::InvalidRequest)?;
             let override_active = live_state.active_operation_id.is_some();
             Ok(AgentReadResult {
+                logger_target: live_state.target_identity.clone(),
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),

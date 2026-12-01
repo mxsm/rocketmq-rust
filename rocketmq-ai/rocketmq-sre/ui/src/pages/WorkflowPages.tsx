@@ -29,6 +29,7 @@ import type {
   ConversationStreamEvent,
   ConversationTurnStatus,
   IncidentView,
+  ActionReadinessView,
   InspectionReport,
   InspectionTemplate,
   InvestigationStatus,
@@ -1305,6 +1306,7 @@ export function IncidentDetailPage() {
   const readinessMessages = useActionReadinessMessages();
   const [dispatch, setDispatch] = useState<string>();
   const [dispatching, setDispatching] = useState(false);
+  const [candidateReadiness, setCandidateReadiness] = useState<ActionReadinessView>();
   const load = useCallback(
     (signal: AbortSignal) => api.getIncident(incidentId, signal),
     [api, incidentId],
@@ -1360,7 +1362,9 @@ export function IncidentDetailPage() {
     <div className="page">
       {resource.data?.incident.id === incidentId && !resource.error && !resource.loading &&
         !handoffs.loading && !handoffDenied && !topology.loading && !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) && (
-          <IncidentSummaryTool view={resource.data} github={github.page} handoffs={page} topology={topology.error ? undefined : topology.data} timeline={timeline} />
+          <IncidentSummaryTool view={resource.data} github={github.page} handoffs={page}
+            readiness={candidateReadiness?.binding.actor_subject === session?.subject ? candidateReadiness : undefined}
+            topology={topology.error ? undefined : topology.data} timeline={timeline} />
         )}
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
@@ -1440,6 +1444,7 @@ export function IncidentDetailPage() {
               setCursor({scope: handoffScope, before: next, newerHandoffs});
             }} reload={handoffs.reload} />
           <SupervisedDiagnosisPanel
+            onReadiness={setCandidateReadiness}
             incident={resource.data.incident}
             onChanged={resource.reload}
             revisions={resource.data.diagnosis_revisions}

@@ -44,6 +44,7 @@ fn ttl_rounds_up_and_rejects_expired_or_unbounded_windows() {
 #[test]
 fn admin_state_requires_supported_bounded_level() {
     let supported = logger_state(BrokerLogFilterState {
+        target_identity: None,
         schema_version: "rocketmq-admin.broker-log-filter-state.v1".to_owned(),
         supported: true,
         logger: "rocketmq_broker::processor".to_owned(),
@@ -58,6 +59,7 @@ fn admin_state_requires_supported_bounded_level() {
 
     assert!(
         logger_state(BrokerLogFilterState {
+            target_identity: None,
             schema_version: "rocketmq-admin.broker-log-filter-state.v1".to_owned(),
             supported: false,
             logger: "rocketmq_broker::processor".to_owned(),
@@ -104,6 +106,7 @@ async fn logger_journal_is_append_only_and_idempotent() {
     ));
 
     let observed = LoggerLevelState {
+        target_identity: None,
         level: "DEBUG".to_owned(),
         active_operation_id: Some(before.forward_operation_id.clone()),
         last_completed_operation_id: None,
@@ -163,6 +166,15 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .live_logger_state(COMPONENT, &broker_addr, logger)
         .await
         .expect("read logger state");
+    if let Ok(expected) = std::env::var("ROCKETMQ_SRE_TEST_LOGGER_INSTANCE_ID") {
+        let identity = before
+            .target_identity
+            .as_ref()
+            .expect("Broker exposes its configured deployment identity");
+        assert_eq!(identity.instance_id, expected);
+        assert_ne!(u128::from_str_radix(&identity.generation, 16).unwrap(), 0);
+        assert!(!identity.software_version.is_empty());
+    }
     let execution_id = ExecutionId::new();
     let plan_step_id = PlanStepId::new();
     let forward_operation = format!("phase4-logger-forward-{}", Uuid::new_v4());
@@ -185,6 +197,7 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .expect("verify logger TTL");
     assert_eq!(active.level, "DEBUG");
     assert_eq!(active.active_operation_id.as_deref(), Some(forward_operation.as_str()));
+    assert_eq!(active.target_identity, before.target_identity);
 
     let restore_operation = format!("phase4-logger-restore-{}", Uuid::new_v4());
     client
@@ -203,6 +216,7 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .await
         .expect("verify logger restoration");
     assert_eq!(restored.level, before.level);
+    assert_eq!(restored.target_identity, before.target_identity);
     assert_eq!(restored.active_operation_id, None);
     assert_eq!(
         restored.last_completed_operation_id.as_deref(),

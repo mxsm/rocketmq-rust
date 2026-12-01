@@ -250,6 +250,13 @@ impl SupervisedExecutionService {
         let mut precondition_evidence = None;
         let mut precondition_hash = None;
         let mut preparation_valid = false;
+        let mut qualification = fact(
+            State::Unknown,
+            Reason::ActionTargetQualificationUnavailable,
+            Source::QualificationUnavailable,
+        );
+        let mut compensation = fact(State::Unknown, Reason::CompensationNotObserved, Source::NotObserved);
+        let mut qualification_id = None;
         if let Some(id) = selected_proof {
             // An arbitrary ID may not be used to read another Incident's record.
             if !self
@@ -290,6 +297,40 @@ impl SupervisedExecutionService {
                     }
                     if valid.proof.agent_result.ready && valid.proof.agent_result.reason_codes.is_empty() {
                         preparation_valid = true;
+                        if request.action_id
+                            == rocketmq_sre_contracts::ExecutionAction::ObservabilityLoggerLevelTtl.id()
+                            && let (Some(identity), Some(scope)) =
+                                (&valid.proof.agent_result.logger_target, target_scope_digest.as_deref())
+                            && let Some(drill) = super::super::logger_qualification::current(
+                                &self.repository,
+                                auth,
+                                request.cluster_id,
+                                scope,
+                                &request.descriptor_version,
+                                identity,
+                                proof_actor,
+                                now,
+                            )
+                            .await?
+                        {
+                            target = observed_fact(
+                                State::Satisfied,
+                                Reason::ObservationAvailable,
+                                id,
+                                observed,
+                                valid.valid_until,
+                            );
+                            qualification = fact(
+                                State::Satisfied,
+                                Reason::ObservationAvailable,
+                                Source::IndependentLoggerDrill,
+                            );
+                            qualification.observed_at = Some(drill.observed_at);
+                            qualification.valid_until = Some(drill.valid_until);
+                            compensation = qualification.clone();
+                            valid_until = valid_until.min(drill.valid_until);
+                            qualification_id = Some(drill.id);
+                        }
                         evidence = observed_fact(
                             State::Satisfied,
                             Reason::ObservationAvailable,
@@ -470,7 +511,10 @@ impl SupervisedExecutionService {
             plan_hash: plan.as_ref().map(|plan| plan.plan_hash.clone()),
             binding_digest: String::new(),
         };
-        binding.binding_digest = digest(&binding)?;
+        binding.binding_digest = match qualification_id {
+            Some(report_id) => digest(&(&binding, report_id))?,
+            None => digest(&binding)?,
+        };
         let stages = ActionReadinessStages {
             descriptor,
             handler,
@@ -479,12 +523,8 @@ impl SupervisedExecutionService {
             evidence,
             policy,
             approval,
-            qualification: fact(
-                State::Unknown,
-                Reason::ActionTargetQualificationUnavailable,
-                Source::QualificationUnavailable,
-            ),
-            compensation: fact(State::Unknown, Reason::CompensationNotObserved, Source::NotObserved),
+            qualification,
+            compensation,
         };
         let execution_readiness = if [
             &stages.descriptor,
