@@ -7608,6 +7608,151 @@
           }
         }
       }
+    },
+    "/integrations/github-actions/{source_id}/webhook": {
+      "post": {
+        "operationId": "ingestGithubWorkflow",
+        "summary": "Ingest a provider-signed workflow_run observation",
+        "security": [
+          {
+            "GithubRawSignature": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-GitHub-Event",
+            "required": true,
+            "schema": {
+              "const": "workflow_run"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-GitHub-Delivery",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GithubWorkflowPayload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durably stored or replayed delivery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubWorkflowDelivery"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid signature"
+          },
+          "403": {
+            "description": "Unmapped provider identity"
+          },
+          "404": {
+            "description": "Unknown source"
+          },
+          "409": {
+            "description": "Conflicting delivery or semantic replay"
+          },
+          "413": {
+            "description": "Body exceeds 256 KiB"
+          },
+          "422": {
+            "description": "Unsupported workflow delivery"
+          }
+        }
+      }
+    },
+    "/v1/integrations/github-actions/observations": {
+      "get": {
+        "operationId": "getGithubWorkflowContext",
+        "summary": "Read exact-resource workflow context for one authorized existing incident or investigation",
+        "parameters": [
+          {
+            "name": "cluster_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "investigation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded observations in the case source-time window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubWorkflowPage"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Cluster outside scope"
+          },
+          "404": {
+            "description": "Case outside scope"
+          },
+          "422": {
+            "description": "Select exactly one incident or investigation"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7626,6 +7771,12 @@
         "in": "header",
         "name": "X-RocketMQ-SRE-Receipt-Signature",
         "description": "sha256=<lowercase hex HMAC-SHA256>. Sign the UTF-8 prefix rocketmq-sre.notification-receipt.v1 followed by LF and the exact JSON bytes, with the configured delivery signing key. Use a fresh signed_at within five minutes."
+      },
+      "GithubRawSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Hub-Signature-256",
+        "description": "GitHub raw-body HMAC-SHA256 for this configured source."
       }
     },
     "parameters": {
@@ -22911,6 +23062,314 @@
             "type": "boolean"
           }
         }
+      },
+      "GithubWorkflowObservation": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mapping_revision": {
+            "type": "integer"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "workflow_path": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "run_attempt": {
+            "type": "integer"
+          },
+          "head_sha": {
+            "type": "string"
+          },
+          "head_branch": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "type": "string"
+          },
+          "lifecycle": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "in_progress",
+              "completed",
+              "conflict"
+            ]
+          },
+          "conclusion": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_id",
+          "mapping_revision",
+          "repository",
+          "workflow_path",
+          "environment",
+          "run_id",
+          "run_attempt",
+          "head_sha",
+          "head_branch",
+          "trigger_kind",
+          "lifecycle",
+          "conclusion",
+          "source_at",
+          "received_at",
+          "source_url"
+        ]
+      },
+      "GithubWorkflowPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "object_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "object_kind": {
+            "type": "string",
+            "enum": [
+              "incident",
+              "investigation"
+            ]
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "window_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/GithubWorkflowObservation"
+            }
+          },
+          "partial": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "object_id",
+          "object_kind",
+          "resource",
+          "window_start",
+          "window_end",
+          "items",
+          "partial"
+        ]
+      },
+      "GithubWorkflowDelivery": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "observation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "observation_id",
+          "duplicate"
+        ]
+      },
+      "GithubWorkflowPayload": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "requested",
+              "in_progress",
+              "completed"
+            ]
+          },
+          "repository": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "full_name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "full_name"
+            ]
+          },
+          "workflow": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "path"
+            ]
+          },
+          "workflow_run": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "workflow_id": {
+                "type": "integer"
+              },
+              "run_attempt": {
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              },
+              "conclusion": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "head_branch": {
+                "type": "string"
+              },
+              "head_sha": {
+                "type": "string"
+              },
+              "event": {
+                "type": "string"
+              },
+              "repository": {
+                "type": "object",
+                "additionalProperties": true,
+                "properties": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "full_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "full_name"
+                ]
+              },
+              "head_repository": {
+                "type": "object",
+                "additionalProperties": true,
+                "properties": {
+                  "id": {
+                    "type": "integer"
+                  },
+                  "full_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "full_name"
+                ]
+              },
+              "updated_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "required": [
+              "id",
+              "workflow_id",
+              "run_attempt",
+              "status",
+              "conclusion",
+              "head_branch",
+              "head_sha",
+              "event",
+              "repository",
+              "head_repository",
+              "updated_at"
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "repository",
+          "workflow",
+          "workflow_run"
+        ]
       }
     }
   },

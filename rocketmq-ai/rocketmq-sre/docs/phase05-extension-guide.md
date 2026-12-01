@@ -120,6 +120,42 @@ DiagnosticPack 应保持规则优先、证据可解释：
 - 外部审批仍必须校验内部 scope、plan hash、step-up、有效期和职责分离。
 - health、last delivery、disable、secret reference rotate 都要有审计。
 
+### GitHub Actions 工作流观测
+
+控制面启动时读取 `ROCKETMQ_SRE_GITHUB_ACTIONS_MAPPINGS`。默认没有启用的来源。
+每个来源分配稳定的 UUID 和独立签名密钥。将 GitHub 仓库的 webhook 配置为仅订阅
+`workflow_run`，使用 JSON 和同一签名密钥，投递到
+`/integrations/github-actions/{source_id}/webhook`。配置示例中的环境名与资源均由管理员维护。
+
+```json
+[{
+  "id": "10000000-0000-4000-8000-000000000001",
+  "revision": 1,
+  "tenant_id": "20000000-0000-4000-8000-000000000001",
+  "cluster_id": "30000000-0000-4000-8000-000000000001",
+  "resource": "deployment/production/proxy",
+  "environment": "production",
+  "repository_id": 102,
+  "repository": "example/edge-proxy",
+  "workflow_id": 204,
+  "workflow_path": ".github/workflows/build.yml",
+  "branch": "main",
+  "trigger": "push",
+  "secret_reference": "env:ROCKETMQ_SRE_GITHUB_PROXY_WEBHOOK_KEY"
+}]
+```
+
+配置变更时递增 `revision`。事件保留接收时的映射版本和资源。入站处理按原始请求字节
+验证 `X-Hub-Signature-256`，绑定仓库和工作流的数值 ID、文件路径、分支和触发类型。
+首次持久化与重复投递都返回 HTTP 200。同一投递 ID 出现不同内容或相同事实使用新投递 ID 时返回 409。
+
+事件与调查页面按租户、集群和资源查询，在创建前 24 小时至最近更新后 1 小时的窗口内显示工作流。
+窗口结束时间最多取当前时刻。每个 run 显示最新尝试和阶段，相互矛盾的终态标记为
+`conflict`。缺少观测、起因未证实和部署尚未确认均应按各自证据判读。
+生产来源的验收需要保留实际 GitHub 投递 ID、对应运行链接和本系统接收结果。
+协议细节见 [GitHub 签名验证](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)
+与 [workflow_run 事件](https://docs.github.com/en/webhooks/webhook-events-and-payloads#workflow_run)。
+
 参考验证：
 
 ```powershell

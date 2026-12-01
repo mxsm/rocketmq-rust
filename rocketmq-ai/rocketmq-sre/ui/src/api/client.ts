@@ -45,6 +45,7 @@ import type {
   IncidentOperationResult,
   IncidentOperationsState,
   IncidentHandoffPage,
+  GithubWorkflowPage,
   IncidentHandoffCommand,
   IncidentHandoffVersion,
   IncidentView,
@@ -560,6 +561,7 @@ export interface SreApi extends KnowledgeSreApi {
     input: IncidentOperationRequest,
     signal?: AbortSignal,
   ) => Promise<IncidentOperationResult>;
+  getGithubWorkflowContext: (kind: "incident" | "investigation", id: string, cluster: string, signal?: AbortSignal) => Promise<GithubWorkflowPage>;
   getIncidentHandoffs: (id: string, before?: string, signal?: AbortSignal) => Promise<IncidentHandoffPage>;
   applyIncidentHandoff: (id: string, input: IncidentHandoffCommand, signal?: AbortSignal) => Promise<IncidentHandoffVersion>;
   getShiftHandoff: (
@@ -924,6 +926,10 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
+    getGithubWorkflowContext: (kind, id, cluster, signal) =>
+      get<GithubWorkflowPage>(apiQuery("/v1/integrations/github-actions/observations", {
+        cluster_id: cluster, incident_id: kind === "incident" ? id : undefined, investigation_id: kind === "investigation" ? id : undefined,
+      }), signal),
     getIncidentHandoffs: (id, before, signal) =>
       get<IncidentHandoffPage>(apiQuery(`/v1/incidents/${encodeURIComponent(id)}/shift-handoffs`, { before }), signal),
     applyIncidentHandoff: (id, input, signal) =>

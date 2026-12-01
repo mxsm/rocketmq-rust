@@ -563,6 +563,7 @@ fn parse_yaml(_name: &str, input: &str) -> Result<Value, ControlPlaneError> {
 
 #[derive(Clone)]
 pub(crate) struct AppState {
+    pub(crate) github_sources: crate::release_management::GithubSources,
     pub(crate) repository: PostgresRepository,
     pub(crate) documents: CapabilityDocuments,
     pub(crate) internal_token: Arc<str>,
@@ -732,6 +733,7 @@ fn build_routers_with_auth(
         .route("/internal/v1/connectors/v1/clusters/{id}", get(connector_cluster_state));
     let (observability, sre_metrics) = SreObservability::with_prometheus_metrics();
     let state = AppState {
+        github_sources: crate::release_management::GithubSources::from_env()?,
         repository,
         documents,
         internal_token,
@@ -789,6 +791,8 @@ fn build_routers_with_auth(
         .merge(crate::automation::routes())
         .merge(crate::change_management::routes())
         .merge(crate::release_management::routes())
+        .merge(crate::release_management::github_read_routes())
+        .merge(crate::release_management::github_provider_routes())
         .merge(crate::execution_authority::routes())
         .merge(crate::execution_verification::routes())
         .merge(crate::fleet::routes())

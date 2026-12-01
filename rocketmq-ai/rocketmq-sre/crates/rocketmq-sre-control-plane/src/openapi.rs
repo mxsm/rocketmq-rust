@@ -35,6 +35,8 @@ mod tests {
     use super::*;
 
     const REQUIRED_PUBLIC_PATHS: &[&str] = &[
+        "/integrations/github-actions/{source_id}/webhook",
+        "/v1/integrations/github-actions/observations",
         "/healthz",
         "/readyz",
         "/v1/action-items",
