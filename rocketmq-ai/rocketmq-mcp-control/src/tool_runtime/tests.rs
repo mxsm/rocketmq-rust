@@ -1924,13 +1924,13 @@ fn an_operation_bound_response_is_audited_by_what_its_one_target_says() {
         })
     };
 
-    let begun = audit_outcome(&response(Some(state(tools::OperationHolder::None)), true, None));
+    let begun = extract_mutation_audit_evidence(&response(Some(state(tools::OperationHolder::None)), true, None));
     assert_eq!(begun.changed, Some(true));
     assert_eq!(begun.target_results, counts(1, 0, 0, 0));
     assert!(begun.before_digest.is_some());
     assert_eq!(terminal_audit(&response(None, true, None)).0, AuditResult::Applied);
 
-    let repeated = audit_outcome(&response(
+    let repeated = extract_mutation_audit_evidence(&response(
         Some(state(tools::OperationHolder::ThisOperation)),
         false,
         None,
@@ -1943,7 +1943,10 @@ fn an_operation_bound_response_is_audited_by_what_its_one_target_says() {
         false,
         Some(tools::FailureCode::Conflict),
     );
-    assert_eq!(audit_outcome(&held).target_results, counts(0, 0, 1, 0));
+    assert_eq!(
+        extract_mutation_audit_evidence(&held).target_results,
+        counts(0, 0, 1, 0)
+    );
     assert_eq!(
         terminal_audit(&held),
         (
@@ -1956,7 +1959,7 @@ fn an_operation_bound_response_is_audited_by_what_its_one_target_says() {
 
     // A Proxy that could not be read leaves no state to digest, and the failure is not settled.
     let unread = response(None, false, Some(tools::FailureCode::Unavailable));
-    let outcome = audit_outcome(&unread);
+    let outcome = extract_mutation_audit_evidence(&unread);
     assert_eq!(outcome.before_digest, None);
     assert_eq!(outcome.target_results, counts(0, 0, 0, 1));
     assert!(!is_settled(&unread));

@@ -546,7 +546,12 @@ impl ToolRuntime {
             .await;
             let (audit_result, error_code) = terminal_audit(&result);
             let terminal = audit
-                .terminal(&task_invocation, audit_result, error_code, &audit_outcome(&result))
+                .terminal(
+                    &task_invocation,
+                    audit_result,
+                    error_code,
+                    &extract_mutation_audit_evidence(&result),
+                )
                 .await;
             if terminal.is_err() {
                 signals.audit_failed(AuditStage::Terminal);
@@ -616,7 +621,7 @@ fn is_settled(result: &Result<MutationToolResponse, ControlError>) -> bool {
 ///
 /// An attempt without a result reports nothing: after a timeout or an adapter error the record
 /// does not claim to know whether a write happened.
-fn audit_outcome(result: &Result<MutationToolResponse, ControlError>) -> MutationAuditEvidence {
+fn extract_mutation_audit_evidence(result: &Result<MutationToolResponse, ControlError>) -> MutationAuditEvidence {
     let Ok(Ok(response)) = result.as_ref().map(serde_json::to_value) else {
         return MutationAuditEvidence::default();
     };
