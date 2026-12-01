@@ -20,6 +20,7 @@ import type {
   WhatIfSimulation,
   WhatIfSimulationRequest,
 } from "@/api/types";
+import { ForecastGate, forecastSnapshotRows, gateSnapshot } from "./ForecastGate";
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -248,6 +249,15 @@ export function ForecastWorkspace({
     item.tenant_id === session.tenantId && item.cluster_id === cluster.id;
   const forecasts = report.forecasts.filter(matches);
   const backlogs = report.backlog_etas.filter(matches);
+  // Reserve space for each family, then allocate the remaining bytes to observed workloads.
+  const observed = (rows: Array<Forecast | Backlog>) => rows.filter(row => row.warning_gate?.workloads.length).length;
+  const observedCapacity=observed(forecasts), observedBacklog=observed(backlogs);
+  const capacityBudget=3000+Math.round(8000*(observedCapacity+1)/(observedCapacity+observedBacklog+2));
+  const forecastRows = forecastSnapshotRows(forecasts.map(({ metric, window, status, sample_start, sample_end, inputs, warning_gate }) =>
+    ({ metric, window, status, sample_start, sample_end, warning_gate:gateSnapshot(warning_gate), inputs:forecastInputSummary(inputs) })), capacityBudget);
+  const backlogRows = forecastSnapshotRows(backlogs.map(({ backlog_kind, window, status, estimated_clear_at, inputs, warning_gate }) =>
+    ({ backlog_kind, window, status, estimated_clear_at, warning_gate:gateSnapshot(warning_gate), inputs:forecastInputSummary(inputs) })), 14000-capacityBudget);
+  const hasMore = forecastRows.length < forecasts.length || backlogRows.length < backlogs.length;
   const upgradeReport = upgrade && matches(upgrade) && upgrade.target_version === cluster.rocketmq_version ? upgrade : undefined;
   const drReport = dr && matches(dr) && dr.target_region === cluster.region ? dr : undefined;
   const scenario = simulation && matches(simulation) && simulation.kind === simulationKind ? simulation : undefined;
@@ -256,11 +266,8 @@ export function ForecastWorkspace({
     matches(report) ? {
       cluster_id: cluster.id, observed_at: report.observed_at,
       partial: report.partial || forecasts.length !== report.forecasts.length || backlogs.length !== report.backlog_etas.length ||
-        forecasts.length > 25 || backlogs.length > 25 || !upgradeReport || !drReport,
-      forecasts: forecasts.slice(0,25).map(({ metric, window, status, sample_start, sample_end, inputs }) =>
-        ({ metric, window, status, sample_start, sample_end, inputs: forecastInputSummary(inputs) })),
-      backlogs: backlogs.slice(0,25).map(({ backlog_kind,window,status,estimated_clear_at,inputs }) =>
-        ({ backlog_kind,window,status,estimated_clear_at,inputs:forecastInputSummary(inputs) })),
+        hasMore || !upgradeReport || !drReport,
+      has_more: hasMore, forecasts: forecastRows, backlogs: backlogRows,
       upgrade: upgradeReport ? { status: upgradeReport.status, observed_at: upgradeReport.observed_at, expires_at: upgradeReport.expires_at } : null,
       dr: drReport ? { status: drReport.status, observed_at: drReport.observed_at, expires_at: drReport.expires_at } : null,
       simulation: scenario ? { kind: scenario.kind, status: scenario.status, observed_at: scenario.created_at } : null,
@@ -272,7 +279,7 @@ export function ForecastWorkspace({
           icon={CalendarClock}
           label="阈值风险"
           value={`${summary.thresholdRisks}`}
-          detail="未来 30 天内预计到达阈值"
+          detail="在回测准入窗口内预计越过阈值"
           tone={summary.thresholdRisks > 0 ? "warning" : "normal"}
         />
         <SummaryCard
@@ -428,6 +435,7 @@ function ForecastRow({ forecast }: { forecast: Forecast }) {
       </div>
       <Sparkline points={forecast.points} />
       <ForecastInputs inputs={forecast.inputs} />
+      <ForecastGate gate={forecast.warning_gate} />
     </div>
   );
 }
@@ -476,6 +484,7 @@ function BacklogCard({ backlog }: { backlog: Backlog }) {
         </div>
       </dl>
       <ForecastInputs inputs={backlog.inputs} />
+      <ForecastGate gate={backlog.warning_gate} backlog />
       {backlog.status !== "ready" && (
         <p className="insufficient-note">
           insufficient_data：不生成排空结论

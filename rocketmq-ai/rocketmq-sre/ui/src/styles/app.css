@@ -487,6 +487,22 @@
   grid-column: 1 / -1;
 }
 
+.forecast-gate {
+  overflow-x: auto;
+}
+.forecast-gate table {
+  width: 100%;
+  margin-block: 8px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.forecast-gate th,
+.forecast-gate td {
+  padding: 6px 10px;
+  text-align: start;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border-subtle);
+}
 .forecast-inputs li {
   overflow-wrap: anywhere;
 }

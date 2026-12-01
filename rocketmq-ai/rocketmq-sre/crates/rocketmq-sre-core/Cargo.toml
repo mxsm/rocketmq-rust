@@ -24,6 +24,7 @@ rust-version.workspace = true
 description = "Core coordination and extension registry for RocketMQ Rust AI SRE"
 
 [dependencies]
+serde.workspace = true
 rocketmq-sre-contracts.workspace = true
 
 [dev-dependencies]

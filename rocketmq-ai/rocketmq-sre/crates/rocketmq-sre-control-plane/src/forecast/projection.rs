@@ -27,6 +27,7 @@ use rocketmq_sre_contracts::EvidenceId;
 use rocketmq_sre_contracts::ForecastId;
 use rocketmq_sre_contracts::ForecastPoint;
 use rocketmq_sre_contracts::ForecastStatus;
+#[cfg(test)]
 use rocketmq_sre_contracts::ForecastWindow;
 use rocketmq_sre_contracts::ResourceRef;
 use rocketmq_sre_contracts::TenantId;
@@ -104,6 +105,7 @@ pub(super) fn capacity_forecast(
     let (sample_start, sample_end) = sample_range(&evaluation, window, now)?;
     Ok(CapacityForecast {
         inputs: Vec::new(),
+        warning_gate: None,
         id: ForecastId::new(),
         tenant_id,
         cluster_id,
@@ -150,6 +152,7 @@ pub(super) fn backlog_forecast(
     let (sample_start, sample_end) = sample_range(&evaluation.trend, window, now)?;
     Ok(BacklogEta {
         inputs: Vec::new(),
+        warning_gate: None,
         id: ForecastId::new(),
         tenant_id,
         cluster_id,

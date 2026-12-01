@@ -335,3 +335,95 @@ async fn postgres_forecast_stores_three_independent_source_series_and_their_evid
     assert!(lag.inputs[1].generation.is_some());
     fixture.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires Docker PostgreSQL with ROCKETMQ_SRE_TEST_DATABASE_URL"]
+async fn postgres_forecast_gates_proactive_warnings_on_the_current_workload_generation() {
+    let fixture = Fixture::new().await;
+    let runtime = RuntimeContext::from_current("forecast-regime-integration");
+    let context = runtime.service_context("forecast-window");
+    let config = crate::forecast::ForecastConfiguration::embedded().unwrap();
+    let window = config
+        .windows
+        .iter()
+        .find(|w| w.window == ForecastWindow::ThirtyDays)
+        .unwrap();
+    let cluster = *fixture.auth.clusters.iter().next().unwrap();
+    for (index, category) in ["retry_backlog", "dlq_backlog", "timer_backlog"]
+        .into_iter()
+        .enumerate()
+    {
+        let target = config.targets.iter().find(|t| t.category == category).unwrap();
+        let eval = fixture
+            .service
+            .evaluate_target(context.task_group(), &fixture.auth, cluster, target, window);
+        let reply = async {
+            let query = fixture.query_at(index as i64).await;
+            let mut groups = std::collections::BTreeMap::<(&str, &str), Vec<serde_json::Value>>::new();
+            for hour in 0..=720 {
+                if (index == 1 && (240..480).contains(&hour)) || (index == 2 && (300..520).contains(&hour)) {
+                    continue;
+                }
+                let (generation, regime) = if index == 1 && hour >= 696 {
+                    ("b", "post_scale")
+                } else {
+                    ("a", if hour % 24 < 12 { "off_peak" } else { "peak" })
+                };
+                let value = if index == 2 {
+                    if regime == "peak" { 1600.0 } else { 1000.0 }
+                } else {
+                    1000.0 + hour as f64
+                };
+                groups.entry((generation, regime)).or_default().push(serde_json::json!({
+                    "observed_at":query.query.time_range.start+chrono::Duration::hours(hour),"value":value
+                }));
+            }
+            let series=groups.into_iter().map(|((generation,regime),samples)|serde_json::json!({"labels":{"consumer_group":"orders","source_generation":generation,"forecast_regime":regime},"samples":samples})).collect::<Vec<_>>();
+            fixture.respond_series(query, serde_json::json!(series)).await;
+        };
+        let (result, ()) = tokio::join!(eval, reply);
+        result.unwrap();
+    }
+    let report = fixture
+        .repository
+        .cluster_forecast_report(&fixture.auth, cluster)
+        .await
+        .unwrap();
+    let gate = |kind: &str| {
+        report
+            .backlog_etas
+            .iter()
+            .find(|b| b.backlog_kind == kind)
+            .unwrap()
+            .warning_gate
+            .as_ref()
+            .unwrap()
+    };
+    let stable = gate("retry_backlog");
+    assert!(stable.eligible && stable.warning, "{stable:?}");
+    assert!(
+        stable.workloads[0].regimes[0..2]
+            .iter()
+            .all(|r| r.evaluated > 35 && r.actionable_share == Some(1.0))
+    );
+    let reset = gate("dlq_backlog");
+    assert!(!reset.eligible && !reset.warning);
+    assert_eq!(reset.workloads[0].current_regime, ForecastRegime::PostScale);
+    assert!(reset.workloads[0].reasons.iter().any(|r| r == "new_generation"));
+    assert_eq!((stable.window_end - stable.window_start).num_hours(), 6);
+    let gaps = gate("timer_backlog");
+    assert!(!gaps.warning);
+    let w = &gaps.workloads[0];
+    assert!(w.reasons.iter().any(|r| r == "missing_intervals"));
+    assert!(
+        w.regimes
+            .iter()
+            .any(|r| r.regime == ForecastRegime::Peak && r.evaluated > 0 && r.previous_week_mae == Some(0.0))
+    );
+    assert!(
+        w.regimes
+            .iter()
+            .any(|r| r.regime == ForecastRegime::Unknown && r.abstained > 0)
+    );
+    fixture.close().await;
+}

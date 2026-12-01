@@ -21,6 +21,7 @@ use rocketmq_sre_contracts::Seasonality;
 use rocketmq_sre_core::prediction::baseline::BaselinePolicy;
 use rocketmq_sre_core::prediction::trend::ThresholdDirection;
 use rocketmq_sre_core::prediction::trend::TrendPolicy;
+use rocketmq_sre_core::prediction::trend::rolling::WarningPolicy;
 use serde::Deserialize;
 
 use crate::ControlPlaneError;
@@ -92,6 +93,7 @@ pub(crate) struct ForecastTarget {
 #[derive(Clone, Debug)]
 pub(crate) struct ForecastConfiguration {
     pub(crate) algorithm_version: String,
+    pub(crate) warning_policy: WarningPolicy,
     pub(crate) worker_interval: Duration,
     pub(crate) query_timeout: Duration,
     pub(crate) max_evaluations_per_run: usize,
@@ -110,6 +112,7 @@ impl ForecastConfiguration {
         if document.schema_version != SCHEMA_VERSION
             || document.algorithm_version.trim().is_empty()
             || document.worker_interval_seconds == 0
+            || !document.warning_policy.valid()
             || document.query_timeout_seconds == 0
             || document.query_timeout_seconds >= document.worker_interval_seconds
             || !(1..=64).contains(&document.max_evaluations_per_run)
@@ -259,6 +262,7 @@ impl ForecastConfiguration {
         }
         Ok(Self {
             algorithm_version: document.algorithm_version,
+            warning_policy: document.warning_policy,
             worker_interval: Duration::from_secs(document.worker_interval_seconds),
             query_timeout: Duration::from_secs(document.query_timeout_seconds),
             max_evaluations_per_run: document.max_evaluations_per_run,
@@ -276,6 +280,7 @@ impl ForecastConfiguration {
 struct ForecastConfigurationDocument {
     schema_version: String,
     algorithm_version: String,
+    warning_policy: WarningPolicy,
     worker_interval_seconds: u64,
     query_timeout_seconds: u64,
     max_evaluations_per_run: usize,
