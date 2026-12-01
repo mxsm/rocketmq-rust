@@ -20,6 +20,7 @@ pub mod mcp;
 pub mod namesrv;
 pub mod proxy;
 pub mod remoting;
+pub mod send_stage;
 pub mod span_names;
 pub mod store;
 

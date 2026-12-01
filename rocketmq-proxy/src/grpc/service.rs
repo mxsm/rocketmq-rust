@@ -1315,11 +1315,14 @@ where
             {
                 return adapter::error_send_message_response(ProxyStatusMapper::from_error(&error));
             }
-            match self
+            let forward_span = self.metrics.send_forward_span(&input);
+            let result = self
                 .processor
                 .send_message(&context.without_principal(), input.clone())
-                .await
-            {
+                .instrument(forward_span.clone())
+                .await;
+            forward_span.record("rocketmq.send.outcome",if result.is_ok() {"completed"} else {"error"});
+            match result {
                 Ok(plan) => {
                     if let Some(producer_group) =
                         self.processor.transaction_producer_group(&context.without_principal())

@@ -167,6 +167,7 @@ struct SharedTelemetryState {
     state: AtomicU8,
     metrics_runtime_policy: MetricsRuntimePolicy,
     trace_policy: TracePolicy,
+    trace_root_sampling_ppm: u32,
     metric_label_policy: MetricLabelPolicy,
     #[cfg(feature = "otel-metrics")]
     meters: Option<FixedMeters>,
@@ -238,6 +239,7 @@ impl TelemetryHandle {
                 state: AtomicU8::new(TelemetryState::Active as u8),
                 metrics_runtime_policy: MetricsRuntimePolicy::from_config(config),
                 trace_policy: TracePolicy::from_config(config),
+                trace_root_sampling_ppm: (config.traces.sample_ratio.clamp(0.0, 1.0) * 1_000_000.0).round() as u32,
                 metric_label_policy: MetricLabelPolicy::new(
                     config.metrics.cardinality_limit,
                     config.metrics.topic_label_enabled,
@@ -257,6 +259,7 @@ impl TelemetryHandle {
                 state: AtomicU8::new(TelemetryState::Active as u8),
                 metrics_runtime_policy: MetricsRuntimePolicy::from_config(config),
                 trace_policy: TracePolicy::from_config(config),
+                trace_root_sampling_ppm: (config.traces.sample_ratio.clamp(0.0, 1.0) * 1_000_000.0).round() as u32,
                 metric_label_policy: MetricLabelPolicy::new(
                     config.metrics.cardinality_limit,
                     config.metrics.topic_label_enabled,
@@ -308,6 +311,16 @@ impl TelemetryHandle {
         match &self.binding {
             TelemetryBinding::Shared(inner) if self.is_active() => inner.trace_policy,
             TelemetryBinding::Noop | TelemetryBinding::Shared(_) => TracePolicy::disabled(),
+        }
+    }
+
+    /// Configured head-sampling rate for root spans. Parent-based sampling may
+    /// retain a remote request at a different rate.
+    #[must_use]
+    pub fn trace_root_sampling_ppm(&self) -> Option<u32> {
+        match &self.binding {
+            TelemetryBinding::Shared(inner) if self.is_active() && inner.trace_policy.enabled => Some(inner.trace_root_sampling_ppm),
+            _ => None,
         }
     }
 
