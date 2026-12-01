@@ -23,5 +23,6 @@ mod imports;
 mod lexical;
 mod lifecycle;
 mod migration;
+mod relevance;
 mod scope;
 pub(crate) mod support;

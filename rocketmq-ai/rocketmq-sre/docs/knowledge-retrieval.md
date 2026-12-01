@@ -118,3 +118,37 @@ Focused regressions live under
 Their PostgreSQL corpus and relevance expectations are explicit synthetic
 engineering fixtures, not production qualification or general retrieval-quality
 certification.
+
+## Reproducing the bilingual relevance baseline
+
+The [versioned corpus](../tests/knowledge/bilingual-relevance.v1.json) contains
+ten documents and fourteen labeled queries. The benchmark imports the documents
+into disposable tenant and cluster scopes, then calls `KnowledgeService::search`
+as a viewer. Each query fixes a RocketMQ version, component, five result slots
+and the normal 1,024-candidate budget. Run from the SRE workspace against an
+isolated PostgreSQL database with the Control Plane migrations applied:
+
+```sh
+cargo test --locked -p rocketmq-sre-control-plane --lib postgres_reviewed_knowledge_relevance_report -- --ignored --nocapture
+```
+
+Set `ROCKETMQ_SRE_TEST_DATABASE_URL` to that database. To run locally maintained
+labels, set `ROCKETMQ_SRE_KNOWLEDGE_RELEVANCE_CORPUS` to a JSON file following
+the example, with `provenance.kind` set to `operator_supplied` and a label revision
+in `provenance.reference`. The benchmark writes synthetic knowledge records and
+historical chunks. Use a disposable database even for externally supplied labels.
+
+The `KNOWLEDGE_RELEVANCE` JSON line identifies the corpus, query class, misses,
+unexpected eligible results, ranked document labels, and per-query search time.
+Micro recall divides recovered eligible document labels by all relevant labels
+across the queries. Duplicate chunks count once per document. A class without
+relevant labels reports null recall. Empty responses and candidate exhaustion
+use the query count as their denominator and can overlap.
+
+On the original lexical implementation the engineering fixture recovered 4 of
+11 relevant document labels. Nine of fourteen queries had empty results, one
+of which exhausted the candidate budget. The version cases recovered 2/2, the
+literal cases 2/3, translations 0/3, abbreviations 0/1 and aliases 0/2.
+Compare latency percentiles on the same database and hardware. One Docker
+PostgreSQL 16 run measured a median of 2.2 ms and a p95 of 8.8 ms over these
+fourteen searches, including the historical-candidate case.
