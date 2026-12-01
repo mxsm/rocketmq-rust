@@ -1,14 +1,16 @@
+import { InputError, message } from '../../i18n/feedback';
+import { getFormatLocale, translate } from '../../i18n';
 import type { ClusterBrokerCardItem } from '../cluster/types/cluster.types';
 import type { ConsumerConfigView, ConsumerCreateOrUpdateRequest, ConsumerMutationResult, ConsumerTopicDetailItem } from './types/consumer.types';
 import { failedConsumerBrokers } from './mutation';
 
 export const consumerIdentity = (name: string) => name.replace(/^%SYS%/, '').trim();
 export function checkConsumerIdentity<T extends { consumerGroup: string }>(value: T, expected: string): T {
-    if (value.consumerGroup !== consumerIdentity(expected)) throw new Error('The returned Consumer group does not match the selected group.');
+    if (value.consumerGroup !== consumerIdentity(expected)) throw new InputError('The returned Consumer group does not match the selected group.');
     return value;
 }
-export const consumerTimestamp = (value: number) => Number.isFinite(value) && value > 0 ? new Date(value).toLocaleString() : 'Not reported';
-export const consumerCount = (value: number) => Number.isFinite(value) && value >= 0 ? value.toLocaleString() : 'Unknown';
+export const consumerTimestamp = (value: number) => Number.isFinite(value) && value > 0 ? new Date(value).toLocaleString(getFormatLocale()) : translate('Not reported');
+export const consumerCount = (value: number) => Number.isFinite(value) && value >= 0 ? value.toLocaleString(getFormatLocale()) : translate('Unknown');
 export function topicLagByBroker(topic: ConsumerTopicDetailItem): Map<string, number> {
     const values = new Map<string, number>();
     for (const queue of topic.queueStatInfoList) values.set(queue.brokerName, (values.get(queue.brokerName) ?? 0) + queue.diffTotal);
@@ -37,18 +39,18 @@ export function consumerDraftFromConfig(config: ConsumerConfigView): ConsumerCre
 }
 export function validateConsumerDraft(draft: ConsumerCreateOrUpdateRequest, targets: ClusterBrokerCardItem[]): ConsumerCreateOrUpdateRequest {
     const consumerGroup = draft.consumerGroup.trim();
-    if (!consumerGroup || consumerGroup.startsWith('%SYS%')) throw new Error('Enter a mutable Consumer group name.');
+    if (!consumerGroup || consumerGroup.startsWith('%SYS%')) throw new InputError('Enter a mutable Consumer group name.');
     const brokerNameList = [...new Set(draft.brokerNameList)];
-    if (!brokerNameList.length || brokerNameList.some(name => !targets.some(item => item.brokerName === name))) throw new Error('Select at least one currently available Broker.');
+    if (!brokerNameList.length || brokerNameList.some(name => !targets.some(item => item.brokerName === name))) throw new InputError('Select at least one currently available Broker.');
     for (const [field, label, min, max] of consumerNumberFields) {
-        if (!Number.isSafeInteger(draft[field]) || draft[field] < min || draft[field] > max) throw new Error(label + ' is outside its supported integer range.');
+        if (!Number.isSafeInteger(draft[field]) || draft[field] < min || draft[field] > max) throw new InputError('{label} is outside its supported integer range.', { label: message(label) });
     }
     // Cluster controls expand to explicit Brokers before review. Never expand again at dispatch.
     return { ...draft, consumerGroup, clusterNameList: [], brokerNameList };
 }
 export function reviewedFailedBrokers(receipt: ConsumerMutationResult, group: string, operation: ConsumerMutationResult['operation'], available: string[], submitted: string[]): string[] {
-    if (receipt.consumerGroup !== group || receipt.operation !== operation) throw new Error('The receipt does not match this operation.');
+    if (receipt.consumerGroup !== group || receipt.operation !== operation) throw new InputError('The receipt does not match this operation.');
     const failed = [...new Set(failedConsumerBrokers(receipt))];
-    if (!failed.length || failed.some(name => !available.includes(name) || !submitted.includes(name))) throw new Error('Failed targets changed or are no longer available. Reopen the operation to inspect current state.');
+    if (!failed.length || failed.some(name => !available.includes(name) || !submitted.includes(name))) throw new InputError('Failed targets changed or are no longer available. Reopen the operation to inspect current state.');
     return failed;
 }

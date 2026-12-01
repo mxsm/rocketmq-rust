@@ -1,3 +1,4 @@
+import { useLocalizedSnapshot } from '../i18n/feedback';
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { ConnectionStore } from '../services/connection.store';
 import { createOperationController } from './operationController';
@@ -11,7 +12,7 @@ export function useOperationOwner(revision: number, environmentId: string | null
         const current = ConnectionStore.getSnapshot();
         return current?.revision === revision && current.environmentId === environmentId && scope.current === expectedScope;
     }), [revision, environmentId, expectedScope]);
-    const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+    const state = useLocalizedSnapshot(controller);
     useLayoutEffect(() => { controller.start(); return controller.stop; }, [controller]);
     useEffect(() => controller.observeContext(), [controller, settings?.revision, settings?.environmentId, currentScope]);
     const contextChanged = state.contextChanged || settings?.revision !== revision || settings?.environmentId !== environmentId || currentScope !== expectedScope;

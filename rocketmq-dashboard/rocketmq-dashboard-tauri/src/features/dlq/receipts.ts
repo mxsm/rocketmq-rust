@@ -1,3 +1,4 @@
+import { displayFeedback, type Feedback } from '../../i18n/feedback';
 import type { DlqBatchResendMessageResponse, DlqMessageSummary, DlqResendMessageRequest, DlqResendMessageResult } from './types/dlq.types';
 
 export interface DlqReceipt {
@@ -7,7 +8,7 @@ export interface DlqReceipt {
     startedAt: number;
     completedAt: number;
     response: DlqBatchResendMessageResponse | null;
-    error: string;
+    error: Feedback;
 }
 export interface DlqReceiptRow {
     request: DlqResendMessageRequest;
@@ -42,6 +43,6 @@ export function dlqReceiptCsv(receipt: DlqReceipt) {
     const cell = (value: string) => '"' + (/^[\s]*[=+\-@\t\r\n]/.test(value) ? "'" + value : value).replace(/"/g, '""') + '"';
     const rows = [['Environment', 'Consumer group', 'Request ID', 'Client ID', 'Outcome', 'Original Topic', 'Original ID', 'Consume result', 'Message', 'Remark'],
         ...dlqReceiptRows(receipt).map(({ request, result, outcome }) => [receipt.environmentId ?? '', request.consumerGroup, request.messageId,
-            request.clientId ?? '', outcome, result?.topic ?? '', result?.msgId ?? '', result?.consumeResult ?? '', result?.message ?? receipt.error, result?.remark ?? ''])];
+            request.clientId ?? '', outcome, result?.topic ?? '', result?.msgId ?? '', result?.consumeResult ?? '', result?.message ?? displayFeedback(receipt.error, 'en'), result?.remark ?? ''])];
     return '\ufeff' + rows.map(row => row.map(cell).join(',')).join('\r\n');
 }

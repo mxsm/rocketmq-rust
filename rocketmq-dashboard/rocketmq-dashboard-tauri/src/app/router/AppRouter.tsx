@@ -1,3 +1,4 @@
+import { useTranslation } from '../../i18n';
 import React, { useSyncExternalStore } from 'react';
 import { ConnectionStore } from '../../services/connection.store';
 import {useAppStore} from '../../stores/app.store';
@@ -37,6 +38,7 @@ export const AppRouter = () => {
 };
 
 const RouteContent = () => {
+    const t = useTranslation();
     const {activeTab, currentUser} = useAppStore();
 
     switch (activeTab) {
@@ -76,8 +78,8 @@ const RouteContent = () => {
             return (
                 <div className="flex flex-col items-center justify-center h-full text-gray-400">
                     <Activity className="w-12 h-12 mb-4 opacity-20"/>
-                    <p className="text-lg font-medium">Coming Soon</p>
-                    <p className="text-sm">The {activeTab} view is under development.</p>
+                    <p className="text-lg font-medium">{t('Coming Soon')}</p>
+                    <p className="text-sm">{t('The {activeTab} view is under development.', { activeTab })}</p>
                 </div>
             );
     }

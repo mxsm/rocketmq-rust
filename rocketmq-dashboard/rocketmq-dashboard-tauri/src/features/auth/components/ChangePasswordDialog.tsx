@@ -1,3 +1,5 @@
+import { LanguageSelect } from '../../../i18n/LanguageSelect';
+import { useTranslation } from '../../../i18n';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { useAuth } from '../hooks/useAuth';
@@ -13,6 +15,7 @@ interface ChangePasswordDialogProps {
     onPasswordChanged?: () => void;
 }
 export function ChangePasswordDialog({ open = false, onOpenChange, onPasswordChanged }: ChangePasswordDialogProps) {
+    const t = useTranslation();
     const [oldPassword, setOldPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [confirmation, setConfirmation] = useState('');
@@ -29,7 +32,7 @@ export function ChangePasswordDialog({ open = false, onOpenChange, onPasswordCha
         clearError(); clearPasswords(); onOpenChange?.(false);
     };
     useEffect(() => { if (!isOpen) { clearError(); clearPasswords(); } }, [isOpen]);
-    const mismatch = confirmation && confirmation !== newPassword ? 'New password confirmation does not match.' : '';
+    const mismatch = confirmation && confirmation !== newPassword ? t('New password confirmation does not match.') : '';
     const submit = async (event: FormEvent) => {
         event.preventDefault();
         if (inFlight.current || !oldPassword || newPassword.length < 8 || confirmation !== newPassword) return;
@@ -38,7 +41,7 @@ export function ChangePasswordDialog({ open = false, onOpenChange, onPasswordCha
             const result = await changePassword({ oldPassword, newPassword });
             if (result.success) {
                 clearPasswords();
-                toast.success('Password updated. Sign in again with your new password.');
+                toast.success(t('Password updated. Sign in again with your new password.'));
                 onPasswordChanged?.(); onOpenChange?.(false);
             }
         } finally { inFlight.current = false; setOperation(null); }
@@ -53,16 +56,17 @@ export function ChangePasswordDialog({ open = false, onOpenChange, onPasswordCha
         <DialogContent showCloseButton={!required && !busy}
             onEscapeKeyDown={event => { if (required || inFlight.current) event.preventDefault(); }}
             onInteractOutside={event => { if (required || inFlight.current) event.preventDefault(); }}>
-            <DialogHeader><DialogTitle>{required ? 'Change initial password' : 'Change password'}</DialogTitle>
-                <DialogDescription>{required ? `${currentUser?.username ?? 'This account'} must update the initial password before entering the dashboard.` : 'Changing your password signs out all sessions, including this one.'}</DialogDescription>
+            <DialogHeader><DialogTitle>{required ? t('Change initial password') : t('Change password')}</DialogTitle>
+                <DialogDescription>{required ? t('{username} must update the initial password before entering the dashboard.', { username: currentUser?.username ?? t('This account') }) : t('Changing your password signs out all sessions, including this one.')}</DialogDescription>
             </DialogHeader>
+            {required && <LanguageSelect />}
             <form className="ops-auth-password-form" onSubmit={submit}>
-                <Input label="Current password" type="password" autoComplete="current-password" required disabled={busy} value={oldPassword} onChange={event => setOldPassword(event.target.value)} />
-                <Input label="New password" type="password" autoComplete="new-password" required minLength={8} placeholder="At least 8 characters" disabled={busy} value={newPassword} onChange={event => setNewPassword(event.target.value)} />
-                <Input label="Confirm new password" type="password" autoComplete="new-password" required minLength={8} disabled={busy} value={confirmation} error={mismatch || undefined} onChange={event => setConfirmation(event.target.value)} />
-                {error && <PageState kind="error" title="Password change failed" description={error} />}
-                <DialogFooter><Button variant="outline" disabled={busy} onClick={required ? () => { void signOut(); } : close}>{operation === 'logout' ? 'Signing out…' : required ? 'Sign out' : 'Cancel'}</Button>
-                    <Button type="submit" disabled={busy || Boolean(mismatch)}>{operation === 'change' ? 'Updating password…' : 'Update password'}</Button></DialogFooter>
+                <Input label={t('Current password')} type="password" autoComplete="current-password" required disabled={busy} value={oldPassword} onChange={event => setOldPassword(event.target.value)} />
+                <Input label={t('New password')} type="password" autoComplete="new-password" required minLength={8} placeholder={t('At least 8 characters')} disabled={busy} value={newPassword} onChange={event => setNewPassword(event.target.value)} />
+                <Input label={t('Confirm new password')} type="password" autoComplete="new-password" required minLength={8} disabled={busy} value={confirmation} error={mismatch || undefined} onChange={event => setConfirmation(event.target.value)} />
+                {error && <PageState kind="error" title={t('Password change failed')} description={error} />}
+                <DialogFooter><Button variant="outline" disabled={busy} onClick={required ? () => { void signOut(); } : close}>{operation === 'logout' ? t('Signing out…') : required ? t('Sign out') : t('Cancel')}</Button>
+                    <Button type="submit" disabled={busy || Boolean(mismatch)}>{operation === 'change' ? t('Updating password…') : t('Update password')}</Button></DialogFooter>
             </form>
         </DialogContent>
     </Dialog>;

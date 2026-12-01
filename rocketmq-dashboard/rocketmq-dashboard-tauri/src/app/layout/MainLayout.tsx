@@ -1,3 +1,4 @@
+import { useTranslation } from '../../i18n';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
@@ -11,6 +12,7 @@ import { PageHeadingActions, PageToolbarProvider } from './pageToolbar';
 import { pageDescriptions } from './navigation';
 
 export function MainLayout({ children }: { children: ReactNode }) {
+    const t = useTranslation();
     const { activeTab, pageTitle, navigation, canGoBack, goBack } = useAppStore();
     const settings = useSyncExternalStore(ConnectionStore.subscribe, ConnectionStore.getSnapshot, () => null);
     const { logout } = useAuth();
@@ -32,7 +34,7 @@ export function MainLayout({ children }: { children: ReactNode }) {
         setSigningOut(true);
         try {
             await logout();
-            toast.success('Signed out');
+            toast.success(t('Signed out'));
         } finally {
             setSigningOut(false);
             setConfirmSignOut(false);
@@ -46,8 +48,8 @@ export function MainLayout({ children }: { children: ReactNode }) {
                 <EnvironmentToolbar settings={settings} />
                 <main ref={contentRef} className="desktop-content" id="main-content" tabIndex={-1}>
                     <div className="desktop-page-heading">
-                        {canGoBack && <button type="button" className="desktop-back" onClick={goBack} aria-label="Back"><ArrowLeft /></button>}
-                        <div><h1>{pageTitle}</h1><p>{pageDescriptions[activeTab]}</p>
+                        {canGoBack && <button type="button" className="desktop-back" onClick={goBack} aria-label={t('Back')}><ArrowLeft /></button>}
+                        <div><h1>{pageTitle}</h1><p>{t(pageDescriptions[activeTab])}</p>
                             {targetName && <p className="desktop-target" title={targetName}>{target?.kind}: {targetName}</p>}
                         </div>
                         <PageHeadingActions />
@@ -56,8 +58,8 @@ export function MainLayout({ children }: { children: ReactNode }) {
                 </main>
             </section>
             <SignOutConfirmDialog open={confirmSignOut} isSubmitting={signingOut}
-                title="Sign out of RocketMQ-Rust Dashboard?"
-                description="This ends the local dashboard session on this workstation."
+                title={t('Sign out of RocketMQ-Rust Dashboard?')}
+                description={t('This ends the local dashboard session on this workstation.')}
                 onCancel={() => { if (!signingOut) setConfirmSignOut(false); }}
                 onConfirm={() => void handleSignOut()} />
         </div>

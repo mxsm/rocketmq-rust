@@ -1,3 +1,4 @@
+import { useTranslation } from '../../../i18n';
 import React from 'react';
 import { LogOut } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
@@ -19,8 +20,10 @@ interface SignOutConfirmDialogProps {
 }
 
 export const SignOutConfirmDialog = ({
-    open, title, description, isSubmitting = false, error, confirmLabel = 'Sign Out', onConfirm, onCancel,
-}: SignOutConfirmDialogProps) => (
+    open, title, description, isSubmitting = false, error, confirmLabel, onConfirm, onCancel,
+}: SignOutConfirmDialogProps) => {
+    const t = useTranslation();
+    return (
     <AlertDialog open={open} onOpenChange={nextOpen => { if (!nextOpen && !isSubmitting) onCancel(); }}>
         <AlertDialogContent aria-busy={isSubmitting}
             onOpenAutoFocus={event => {
@@ -35,15 +38,16 @@ export const SignOutConfirmDialog = ({
                 <AlertDialogTitle>{title}</AlertDialogTitle>
                 <AlertDialogDescription>{description}</AlertDialogDescription>
             </AlertDialogHeader>
-            {error && <PageState kind="error" title="Sign out was not confirmed" description={error} />}
+            {error && <PageState kind="error" title={t('Sign out was not confirmed')} description={error} />}
             <AlertDialogFooter>
-                <AlertDialogCancel disabled={isSubmitting}>Cancel</AlertDialogCancel>
+                <AlertDialogCancel disabled={isSubmitting}>{t('Cancel')}</AlertDialogCancel>
                 <Button variant="destructive" disabled={isSubmitting} aria-busy={isSubmitting}
                     onClick={() => { if (!isSubmitting) void onConfirm(); }}>
                     <LogOut aria-hidden="true" />
-                    {isSubmitting ? 'Signing Out...' : confirmLabel}
+                    {isSubmitting ? t('Signing Out...') : (confirmLabel ?? t('Sign Out'))}
                 </Button>
             </AlertDialogFooter>
         </AlertDialogContent>
     </AlertDialog>
-);
+    );
+};

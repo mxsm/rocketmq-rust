@@ -1,11 +1,13 @@
+import { InputError } from '../../i18n/feedback';
+import { getFormatLocale, translate } from '../../i18n';
 import type { MessageDetail, MessageSummary } from './types/message.types';
 
 export const messageIdentity = (message: MessageSummary) => JSON.stringify([message.topic, message.msgId, message.queryMsgId || message.msgId]);
 export function messageTimestamp(value?: number | null) {
     const date = value != null && value > 0 ? new Date(value) : null;
-    return date && Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Not reported';
+    return date && Number.isFinite(date.getTime()) ? date.toLocaleString(getFormatLocale()) : translate('Not reported');
 }
-export const messageNumber = (value?: number | null) => value != null && Number.isFinite(value) ? value.toLocaleString() : 'Not reported';
+export const messageNumber = (value?: number | null) => value != null && Number.isFinite(value) ? value.toLocaleString(getFormatLocale()) : translate('Not reported');
 export const messageLookup = (message: MessageSummary) => ({ topic: message.topic, messageId: message.queryMsgId || message.msgId });
 
 // Preserve the exact clipboard value; display control characters so payload text cannot conceal identity.
@@ -15,12 +17,12 @@ export function visibleMessageText(value: string) {
 }
 
 export function checkMessageDetail(detail: MessageDetail, message: MessageSummary) {
-    if (detail.topic !== message.topic) throw new Error('The returned message belongs to a different Topic.');
+    if (detail.topic !== message.topic) throw new InputError('The returned message belongs to a different Topic.');
     const queryId = messageLookup(message).messageId;
     // Physical lookups must resolve exactly. Unique-ID lookups may return a physical ID,
     // but the returned message must carry the queried unique identity.
     if (detail.msgId !== queryId && detail.properties.UNIQ_KEY !== queryId) {
-        throw new Error('The returned message does not match the selected message ID.');
+        throw new InputError('The returned message does not match the selected message ID.');
     }
     return detail;
 }

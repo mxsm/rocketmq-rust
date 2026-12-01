@@ -46,9 +46,9 @@
 .ops-topic-detail-panels .ops-topic-table-scroll table { min-width: 460px; }
 .ops-topic-properties { margin: 0; font-size: 14px; line-height: 1.4; }
 .ops-topic-properties > div { display: grid; grid-template-columns: minmax(100px, 38%) minmax(0, 1fr); gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--ops-border); }
-.ops-topic-detail-panels [aria-label="Topic Broker routes"] table { min-width: 600px; }
-.ops-topic-detail-panels [aria-label="Topic Broker routes"] th:first-child { width: 25%; }
-.ops-topic-detail-panels [aria-label="Topic Broker routes"] th:nth-child(2) { width: 30%; }
+.ops-topic-detail-panels [data-table="routes"] table { min-width: 600px; }
+.ops-topic-detail-panels [data-table="routes"] th:first-child { width: 25%; }
+.ops-topic-detail-panels [data-table="routes"] th:nth-child(2) { width: 30%; }
 .ops-topic-properties > div:last-child { border-bottom: 0; }
 .ops-topic-properties dt { color: var(--ops-muted); overflow-wrap: anywhere; }
 .ops-topic-properties dd { margin: 0; max-height: 240px; overflow: auto; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -60,7 +60,7 @@
 .ops-topic-action-target strong { max-height: 96px; overflow: auto; }
 .ops-topic-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
 .ops-topic-copy button { white-space: normal; height: auto; text-align: left; }
-.ops-topic-detail-panels [aria-label="Topic queue offsets"] table { min-width: 760px; }
+.ops-topic-detail-panels [data-table="offsets"] table { min-width: 760px; }
 .ops-topic-action-form { display: flex; flex-direction: column; gap: 16px; min-height: 0; }
 .ops-topic-action-body { display: grid; gap: 16px; overflow: auto; min-height: 0; padding: 2px; font-size: 14px; }
 .ops-topic-action-body h3 { font-size: 16px; margin: 0 0 10px; overflow-wrap: anywhere; }
@@ -72,9 +72,9 @@
 .ops-topic-targets label, .ops-topic-check { display: flex; align-items: start; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
 .ops-topic-targets input, .ops-topic-check input { flex-shrink: 0; margin-top: 4px; accent-color: var(--ops-accent-strong); }
 .ops-topic-receipt { padding: 14px; border: 1px solid var(--ops-border); border-radius: 8px; background: var(--ops-panel-soft); }
-.ops-topic-action [aria-label="Topic operation receipt"] { margin: 0; max-height: none; overflow: visible; border-color: var(--ops-border); }
-.ops-topic-action [aria-label="Topic operation receipt"] table { min-width: 460px; }
-.ops-topic-action [aria-label="Topic operation receipt"] td { overflow-wrap: anywhere; vertical-align: top; }
+.ops-topic-action .ops-topic-receipt { margin: 0; max-height: none; overflow: visible; border-color: var(--ops-border); }
+.ops-topic-action .ops-topic-receipt table { min-width: 460px; }
+.ops-topic-action .ops-topic-receipt td { overflow-wrap: anywhere; vertical-align: top; }
 @media (max-width: 1160px) {
     .ops-topic-workspace { grid-template-columns: minmax(0, 1fr); }
     .ops-topic-directory { min-height: 0; }

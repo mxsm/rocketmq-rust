@@ -1,3 +1,4 @@
+import { useTranslation } from '../../../i18n';
 import { useCallback, useState, type ReactNode } from 'react';
 import { ConnectionStore } from '../../../services/connection.store';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
@@ -11,12 +12,13 @@ import { TopicOffsetForm } from './TopicOffsetForm';
 import '../topic.css';
 
 interface ActionRequest { action: TopicAction; revision: number; environmentId: string | null; onClosed: () => void; trigger: HTMLElement | null; }
-const titles: Record<TopicAction['kind'], string> = {
+const titles = {
     create: 'Create Topic', edit: 'Edit Topic', send: 'Send message', delete: 'Delete Topic',
     delete_broker: 'Delete Topic from Broker', reset: 'Reset Consumer offset', skip: 'Skip accumulated messages',
-};
+} as const satisfies Record<TopicAction['kind'], string>;
 
 function TopicActionDialog({ request, onClose }: { request: ActionRequest; onClose: () => void }) {
+    const t = useTranslation();
     const owner = useTopicOperation(request.revision, request.environmentId);
     const { action } = request;
     return <Dialog open onOpenChange={open => { if (!open && !owner.busy) onClose(); }}>
@@ -28,10 +30,10 @@ function TopicActionDialog({ request, onClose }: { request: ActionRequest; onClo
                 if (request.trigger?.isConnected) request.trigger.focus();
                 else document.getElementById('main-content')?.focus();
             }}>
-            <DialogHeader><DialogTitle>{titles[action.kind]}</DialogTitle>
-                <DialogDescription>Review the target and keep the operation result for verification.</DialogDescription></DialogHeader>
-            <div className="ops-topic-action-target"><strong tabIndex={action.kind !== 'create' && action.topic.topic.length > 200 ? 0 : undefined}>{action.kind === 'create' ? 'New Topic' : action.topic.topic}</strong>
-                <span>Environment {request.environmentId ?? 'Not configured'} · Connection revision {request.revision}</span></div>
+            <DialogHeader><DialogTitle>{t(titles[action.kind])}</DialogTitle>
+                <DialogDescription>{t('Review the target and keep the operation result for verification.')}</DialogDescription></DialogHeader>
+            <div className="ops-topic-action-target"><strong tabIndex={action.kind !== 'create' && action.topic.topic.length > 200 ? 0 : undefined}>{action.kind === 'create' ? t('New Topic') : action.topic.topic}</strong>
+                <span>{t('Environment {environmentId} · Connection revision {revision}', { environmentId: request.environmentId ?? t('Not configured'), revision: request.revision })}</span></div>
             {(action.kind === 'create' || action.kind === 'edit') && <TopicEditorForm action={action} owner={owner} onClose={onClose} />}
             {(action.kind === 'delete' || action.kind === 'delete_broker') && <TopicDeleteForm action={action} owner={owner} onClose={onClose} />}
             {action.kind === 'send' && <TopicSendForm topic={action.topic} owner={owner} onClose={onClose} />}

@@ -1,3 +1,4 @@
+import { getFormatLocale, translate } from '../../i18n';
 import type { ClusterBrokerCardItem, ClusterHomePageResponse } from '../cluster/types/cluster.types';
 import type { OverviewMetric } from './types/dashboard.types';
 
@@ -48,12 +49,12 @@ export function throughputMetric(data: ClusterHomePageResponse | null): Overview
 }
 
 export const formatMetric = (value: number | null, decimals = 0) => value === null
-    ? 'Unknown'
-    : value.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+    ? translate('Unknown')
+    : value.toLocaleString(getFormatLocale(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 
 export const qualityDescription = (metric: OverviewMetric) => {
-    if (metric.value === null || metric.quality === 'unknown') return 'Unavailable in this observation';
-    if (metric.quality === 'partial') return 'Partial observation; some targets are missing';
-    if (metric.quality === 'reported') return 'Reported; coverage unknown';
-    return 'Complete observation';
+    if (metric.value === null || metric.quality === 'unknown') return translate('Unavailable in this observation');
+    if (metric.quality === 'partial') return translate('Partial observation; some targets are missing');
+    if (metric.quality === 'reported') return translate('Reported; coverage unknown');
+    return translate('Complete observation');
 };
