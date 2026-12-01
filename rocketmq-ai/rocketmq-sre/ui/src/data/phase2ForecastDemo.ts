@@ -112,6 +112,10 @@ export function demoForecastReport(
           display_name: "consumer_lag",
         },
         backlog_kind: "consumer_lag",
+        warning_gate: {
+          eligible:false,warning:false,window_start:OBSERVED_AT,window_end:"2026-07-27T15:00:00Z",
+          minimum_lead_seconds:7200,horizon_seconds:21600,reasons:["unknown_workload"],workloads:[],truncated:false,
+        },
         window: "seven_days",
         trend: "decreasing",
         current_value: 18_240,

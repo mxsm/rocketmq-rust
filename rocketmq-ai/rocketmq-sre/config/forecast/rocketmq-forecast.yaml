@@ -2,7 +2,18 @@
 # Licensed under the Apache License, Version 2.0.
 
 schema_version: rocketmq-sre.forecast-config.v1
-algorithm_version: rocketmq-sre.explainable-forecast.v2
+algorithm_version: rocketmq-sre.explainable-forecast.v3
+# Forecast admission groups hourly observations by workload, source_generation and forecast_regime
+# (off_peak, peak or post_scale). Same-generation weekly comparisons need more than seven days.
+# At each six-hour origin the model uses the preceding day. Calibration uses completed, disjoint horizons.
+warning_policy:
+  horizon_seconds: 21600
+  minimum_lead_seconds: 7200
+  minimum_folds: 4
+  maximum_abstention: 0.25
+  maximum_false_alarms: 0.20
+  minimum_coverage: 0.75
+  minimum_actionable_share: 0.50
 worker_interval_seconds: 60
 query_timeout_seconds: 20
 max_evaluations_per_run: 8

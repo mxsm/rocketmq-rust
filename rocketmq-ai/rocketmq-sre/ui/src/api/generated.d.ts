@@ -3974,6 +3974,7 @@ export interface components {
             trend: components["schemas"]["CapacityForecast__ForecastTrend"];
             /** Format: double */
             volatility?: number | null;
+            warning_gate?: components["schemas"]["CapacityForecast__ForecastWarningGate"] | null;
             window: components["schemas"]["CapacityForecast__ForecastWindow"];
         };
         /**
@@ -4144,6 +4145,7 @@ export interface components {
             status: components["schemas"]["ClusterForecastReport__ForecastStatus"];
             tenant_id: components["schemas"]["ClusterForecastReport__TenantId"];
             trend: components["schemas"]["ClusterForecastReport__ForecastTrend"];
+            warning_gate?: components["schemas"]["ClusterForecastReport__ForecastWarningGate"] | null;
             window: components["schemas"]["ClusterForecastReport__ForecastWindow"];
         };
         /**
@@ -4184,6 +4186,7 @@ export interface components {
             trend: components["schemas"]["ClusterForecastReport__ForecastTrend"];
             /** Format: double */
             volatility?: number | null;
+            warning_gate?: components["schemas"]["ClusterForecastReport__ForecastWarningGate"] | null;
             window: components["schemas"]["ClusterForecastReport__ForecastWindow"];
         };
         /** @description Non-causal change point emitted as an investigation hint. */
@@ -4335,6 +4338,7 @@ export interface components {
             status: components["schemas"]["BacklogEta__ForecastStatus"];
             tenant_id: components["schemas"]["BacklogEta__TenantId"];
             trend: components["schemas"]["BacklogEta__ForecastTrend"];
+            warning_gate?: components["schemas"]["BacklogEta__ForecastWarningGate"] | null;
             window: components["schemas"]["BacklogEta__ForecastWindow"];
         };
         /**
@@ -12871,6 +12875,195 @@ export interface components {
          * @enum {string}
          */
         ClusterForecastReport__ForecastInputOrigin: "measured" | "derived" | "unknown";
+        /**
+         * @description A historical operating regime declared by the metric source.
+         * @enum {string}
+         */
+        BacklogEta__ForecastRegime: "off_peak" | "peak" | "post_scale" | "unknown";
+        /** @description Rolling out-of-sample results. All comparable strategies use identical forecast origins. */
+        BacklogEta__ForecastRegimeScore: {
+            /** Format: uint32 */
+            abstained: number;
+            /** Format: double */
+            abstention_rate?: number | null;
+            /** Format: uint32 */
+            actionable_events: number;
+            /** Format: double */
+            actionable_share?: number | null;
+            /** Format: uint32 */
+            attempted: number;
+            /** Format: double */
+            current_rate_mae?: number | null;
+            /** Format: uint32 */
+            evaluated: number;
+            /** Format: double */
+            false_alarm_ratio?: number | null;
+            /** Format: uint32 */
+            false_alarms: number;
+            /** Format: double */
+            interval_coverage?: number | null;
+            /** Format: double */
+            mean_lead_seconds?: number | null;
+            /** Format: double */
+            model_mae?: number | null;
+            /** Format: double */
+            previous_week_mae?: number | null;
+            /** Format: uint32 */
+            realized_events: number;
+            regime: components["schemas"]["BacklogEta__ForecastRegime"];
+            /** Format: uint32 */
+            warnings: number;
+        };
+        BacklogEta__ForecastWarningGate: {
+            eligible: boolean;
+            /** Format: uint64 */
+            horizon_seconds: number;
+            /** Format: uint64 */
+            minimum_lead_seconds: number;
+            reasons: string[];
+            truncated: boolean;
+            warning: boolean;
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+            workloads: components["schemas"]["BacklogEta__WorkloadForecastGate"][];
+        };
+        BacklogEta__WorkloadForecastGate: {
+            current_regime: components["schemas"]["BacklogEta__ForecastRegime"];
+            eligible: boolean;
+            generation?: string | null;
+            reasons: string[];
+            regimes: components["schemas"]["BacklogEta__ForecastRegimeScore"][];
+            warning: boolean;
+            workload: string;
+        };
+        /**
+         * @description A historical operating regime declared by the metric source.
+         * @enum {string}
+         */
+        CapacityForecast__ForecastRegime: "off_peak" | "peak" | "post_scale" | "unknown";
+        /** @description Rolling out-of-sample results. All comparable strategies use identical forecast origins. */
+        CapacityForecast__ForecastRegimeScore: {
+            /** Format: uint32 */
+            abstained: number;
+            /** Format: double */
+            abstention_rate?: number | null;
+            /** Format: uint32 */
+            actionable_events: number;
+            /** Format: double */
+            actionable_share?: number | null;
+            /** Format: uint32 */
+            attempted: number;
+            /** Format: double */
+            current_rate_mae?: number | null;
+            /** Format: uint32 */
+            evaluated: number;
+            /** Format: double */
+            false_alarm_ratio?: number | null;
+            /** Format: uint32 */
+            false_alarms: number;
+            /** Format: double */
+            interval_coverage?: number | null;
+            /** Format: double */
+            mean_lead_seconds?: number | null;
+            /** Format: double */
+            model_mae?: number | null;
+            /** Format: double */
+            previous_week_mae?: number | null;
+            /** Format: uint32 */
+            realized_events: number;
+            regime: components["schemas"]["CapacityForecast__ForecastRegime"];
+            /** Format: uint32 */
+            warnings: number;
+        };
+        CapacityForecast__ForecastWarningGate: {
+            eligible: boolean;
+            /** Format: uint64 */
+            horizon_seconds: number;
+            /** Format: uint64 */
+            minimum_lead_seconds: number;
+            reasons: string[];
+            truncated: boolean;
+            warning: boolean;
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+            workloads: components["schemas"]["CapacityForecast__WorkloadForecastGate"][];
+        };
+        CapacityForecast__WorkloadForecastGate: {
+            current_regime: components["schemas"]["CapacityForecast__ForecastRegime"];
+            eligible: boolean;
+            generation?: string | null;
+            reasons: string[];
+            regimes: components["schemas"]["CapacityForecast__ForecastRegimeScore"][];
+            warning: boolean;
+            workload: string;
+        };
+        /**
+         * @description A historical operating regime declared by the metric source.
+         * @enum {string}
+         */
+        ClusterForecastReport__ForecastRegime: "off_peak" | "peak" | "post_scale" | "unknown";
+        /** @description Rolling out-of-sample results. All comparable strategies use identical forecast origins. */
+        ClusterForecastReport__ForecastRegimeScore: {
+            /** Format: uint32 */
+            abstained: number;
+            /** Format: double */
+            abstention_rate?: number | null;
+            /** Format: uint32 */
+            actionable_events: number;
+            /** Format: double */
+            actionable_share?: number | null;
+            /** Format: uint32 */
+            attempted: number;
+            /** Format: double */
+            current_rate_mae?: number | null;
+            /** Format: uint32 */
+            evaluated: number;
+            /** Format: double */
+            false_alarm_ratio?: number | null;
+            /** Format: uint32 */
+            false_alarms: number;
+            /** Format: double */
+            interval_coverage?: number | null;
+            /** Format: double */
+            mean_lead_seconds?: number | null;
+            /** Format: double */
+            model_mae?: number | null;
+            /** Format: double */
+            previous_week_mae?: number | null;
+            /** Format: uint32 */
+            realized_events: number;
+            regime: components["schemas"]["ClusterForecastReport__ForecastRegime"];
+            /** Format: uint32 */
+            warnings: number;
+        };
+        ClusterForecastReport__ForecastWarningGate: {
+            eligible: boolean;
+            /** Format: uint64 */
+            horizon_seconds: number;
+            /** Format: uint64 */
+            minimum_lead_seconds: number;
+            reasons: string[];
+            truncated: boolean;
+            warning: boolean;
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+            workloads: components["schemas"]["ClusterForecastReport__WorkloadForecastGate"][];
+        };
+        ClusterForecastReport__WorkloadForecastGate: {
+            current_regime: components["schemas"]["ClusterForecastReport__ForecastRegime"];
+            eligible: boolean;
+            generation?: string | null;
+            reasons: string[];
+            regimes: components["schemas"]["ClusterForecastReport__ForecastRegimeScore"][];
+            warning: boolean;
+            workload: string;
+        };
     };
     responses: {
         /** @description Successful scoped response */

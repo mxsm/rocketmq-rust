@@ -530,13 +530,15 @@ pub use prediction::CapacityForecast;
 pub use prediction::ChangePoint;
 pub use prediction::ClusterForecastReport;
 pub use prediction::ForecastAccuracy;
-pub use prediction::ForecastBacktest;
 pub use prediction::ForecastPoint;
 pub use prediction::ForecastQuality;
 pub use prediction::ForecastStatus;
 pub use prediction::ForecastTrend;
 pub use prediction::ForecastWindow;
 pub use prediction::Seasonality;
+pub use prediction::{
+    ForecastBacktest, ForecastRegime, ForecastRegimeScore, ForecastWarningGate, WorkloadForecastGate,
+};
 pub use prediction::{ForecastInput, ForecastInputOrigin};
 pub use readiness::DrReadinessReport;
 pub use readiness::ReadinessFinding;

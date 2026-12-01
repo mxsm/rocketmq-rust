@@ -510,6 +510,7 @@ mod tests {
         let projected_at = observed_at + Duration::hours(1);
         let forecast = CapacityForecast {
             inputs: Vec::new(),
+            warning_gate: None,
             id: ForecastId::new(),
             tenant_id,
             cluster_id,

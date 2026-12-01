@@ -16,7 +16,9 @@ use super::policy::{ForecastAggregation, ForecastTarget, ForecastWindowPolicy};
 use crate::ControlPlaneRequestFailure;
 use chrono::{DateTime, Utc};
 use rocketmq_sre_contracts::{BacklogEta, EvidenceId, ForecastWindow};
+use rocketmq_sre_contracts::{ForecastRegime, ForecastStatus, ForecastWarningGate};
 use rocketmq_sre_core::prediction::trend::ObservedPoint;
+use rocketmq_sre_core::prediction::trend::rolling::{self, Observation, WarningEvent, WarningPolicy};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -27,11 +29,75 @@ pub(super) struct ForecastSeries {
     pub points: Vec<ObservedPoint>,
     pub generation: Option<String>,
     pub workload: Option<String>,
+    histories: BTreeMap<String, Vec<Observation>>,
+    truncated: bool,
     pub partial: bool,
     pub evidence: Option<EvidenceId>,
 }
 
 impl ForecastSeries {
+    pub(super) fn warning_gate(
+        &self,
+        target: &ForecastTarget,
+        window: &ForecastWindowPolicy,
+        policy: WarningPolicy,
+        status: ForecastStatus,
+        now: DateTime<Utc>,
+    ) -> ForecastWarningGate {
+        let event = match target.threshold.zip(target.threshold_direction) {
+            Some((limit, direction)) => WarningEvent::Threshold(limit, direction),
+            None => WarningEvent::PersistentBacklog,
+        };
+        let start = self
+            .points
+            .last()
+            .and_then(|p| DateTime::from_timestamp(p.at_seconds, 0))
+            .unwrap_or(now);
+        let mut reasons = Vec::new();
+        if self.workload.is_none() || self.histories.is_empty() {
+            reasons.push("unknown_workload".into());
+        }
+        if self.partial || self.evidence.is_none() || status != ForecastStatus::Ready {
+            reasons.push("signal_incomplete".into());
+        }
+        if self.truncated {
+            reasons.push("workload_limit".into());
+        }
+        // A threshold on a sum cannot safely be applied to its individual contributors.
+        if self.histories.len() > 1 && target.aggregation == ForecastAggregation::Sum && target.threshold.is_some() {
+            reasons.push("aggregate_threshold".into());
+        }
+        let workloads: Vec<_> = self
+            .histories
+            .iter()
+            .map(|(name, rows)| {
+                rolling::evaluate(
+                    name.clone(),
+                    rows,
+                    event,
+                    window.trend.expected_interval_seconds,
+                    now.timestamp(),
+                    policy,
+                )
+            })
+            .collect();
+        if workloads.iter().any(|w| !w.eligible) {
+            reasons.push("workload_suspended".into());
+        }
+        let eligible = reasons.is_empty();
+        ForecastWarningGate {
+            eligible,
+            warning: eligible && workloads.iter().any(|w| w.warning),
+            reasons,
+            window_start: start,
+            window_end: start + chrono::Duration::seconds(policy.horizon_seconds as i64),
+            minimum_lead_seconds: policy.minimum_lead_seconds,
+            horizon_seconds: policy.horizon_seconds,
+            workloads,
+            truncated: self.truncated,
+        }
+    }
+
     pub fn describe(
         &self,
         role: &str,
@@ -111,16 +177,27 @@ pub(super) fn parse_prometheus_points(
     }
     let mut members = BTreeMap::<i64, Vec<usize>>::new();
     let mut identities = Vec::new();
+    let mut histories = BTreeMap::<String, Vec<Observation>>::new();
+    let mut truncated = false;
     for raw_series in series {
         let labels = raw_series.get("labels").and_then(Value::as_object);
         let mut workload = BTreeMap::new();
         let mut generation = None;
+        let mut regime = ForecastRegime::Unknown;
         if let Some(labels) = labels {
             for (key, value) in labels {
                 let Some(value) = value.as_str() else { continue };
                 match key.as_str() {
                     "source_generation" | "broker_generation" | "process_start_time_seconds" => {
                         generation = Some(value.to_owned())
+                    }
+                    "forecast_regime" => {
+                        regime = match value {
+                            "off_peak" => ForecastRegime::OffPeak,
+                            "peak" => ForecastRegime::Peak,
+                            "post_scale" => ForecastRegime::PostScale,
+                            _ => ForecastRegime::Unknown,
+                        }
                     }
                     "__name__" => (),
                     _ => {
@@ -129,8 +206,22 @@ pub(super) fn parse_prometheus_points(
                 }
             }
         }
-        let member = identities.len();
-        identities.push((workload, generation));
+        let workload_id = (!workload.is_empty())
+            .then(|| rocketmq_sre_contracts::canonical_sha256(&workload).ok())
+            .flatten();
+        let generation_id = generation
+            .as_ref()
+            .and_then(|g| rocketmq_sre_contracts::canonical_sha256(g).ok());
+        let identity = (workload, generation);
+        let member = if identity.0.is_empty() {
+            None
+        } else {
+            identities.iter().position(|known| known == &identity)
+        }
+        .unwrap_or_else(|| {
+            identities.push(identity);
+            identities.len() - 1
+        });
         let samples = raw_series
             .get("samples")
             .and_then(Value::as_array)
@@ -159,11 +250,22 @@ pub(super) fn parse_prometheus_points(
                 continue;
             }
             let indices = members.entry(at).or_default();
-            if indices.last() == Some(&member) {
+            if indices.contains(&member) {
                 return Err(invalid_evidence());
             }
             indices.push(member);
             grouped.entry(at).or_default().add(value);
+            if let Some(id) = &workload_id {
+                if histories.contains_key(id) || histories.len() < 16 {
+                    histories.entry(id.clone()).or_default().push(Observation {
+                        point: ObservedPoint { at_seconds: at, value },
+                        regime,
+                        generation: generation_id.clone(),
+                    });
+                } else {
+                    truncated = true;
+                }
+            }
         }
     }
     // Keep the latest contiguous source population. A restart or missing scrape must not become a fitted slope.
@@ -174,7 +276,8 @@ pub(super) fn parse_prometheus_points(
         let Some(value) = aggregate.finish(aggregation) else {
             continue;
         };
-        let current = members.remove(&at).unwrap_or_default();
+        let mut current = members.remove(&at).unwrap_or_default();
+        current.sort_unstable();
         if previous_at.is_some_and(|p: i64| at.saturating_sub(p) > interval.saturating_mul(2))
             || current != previous_members
         {
@@ -200,7 +303,12 @@ pub(super) fn parse_prometheus_points(
     let generation = (!selected.is_empty() && selected.iter().all(|(_, generation)| generation.is_some()))
         .then(|| rocketmq_sre_contracts::canonical_sha256(&selected).ok())
         .flatten();
+    for rows in histories.values_mut() {
+        rows.sort_by_key(|o| o.point.at_seconds);
+    }
     Ok(ForecastSeries {
+        histories,
+        truncated,
         points,
         workload,
         generation,

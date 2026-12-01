@@ -201,6 +201,21 @@ impl ForecastService {
                     forecast.status = rocketmq_sre_contracts::ForecastStatus::InsufficientData;
                     forecast.exhaustion_at = None;
                 }
+                let mut gate = series.warning_gate(target, window, self.config.warning_policy, forecast.status, now);
+                gate.warning &= forecast.exhaustion_at.is_some_and(|at| {
+                    at > now
+                        && at <= gate.window_end
+                        && at >= now + chrono::Duration::seconds(gate.minimum_lead_seconds as i64)
+                });
+                if !gate.warning {
+                    forecast.advisories.retain(|a| {
+                        !matches!(
+                            a.as_str(),
+                            "review_capacity_before_projected_threshold" | "rotate_or_review_before_expiry"
+                        )
+                    });
+                }
+                forecast.warning_gate = Some(gate);
                 self.repository.store_capacity_forecast(&forecast).await?;
             }
             ForecastTargetKind::Backlog => {
@@ -233,6 +248,8 @@ impl ForecastService {
                 if cancellation.is_cancelled() {
                     return Ok(());
                 }
+                forecast.warning_gate =
+                    Some(series.warning_gate(target, window, self.config.warning_policy, forecast.status, now));
                 self.repository.store_backlog_eta(&forecast).await?;
             }
         }

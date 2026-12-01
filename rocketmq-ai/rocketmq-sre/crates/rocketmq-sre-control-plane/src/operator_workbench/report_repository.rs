@@ -258,23 +258,27 @@ impl OperationsReportRepository {
         expiry_only: bool,
     ) -> Result<ReportSection, ControlPlaneRequestFailure> {
         let rows = sqlx::query(
-            "SELECT f.cluster_id, f.metric, f.status, f.exhaustion_at,
-                    f.coverage_ratio, f.observed_at, c.owner_name
-             FROM capacity_forecasts f
+            "WITH candidates AS (
+                SELECT DISTINCT ON (cluster_id, metric, resource, (report->>'window'))
+                    cluster_id, metric, status, exhaustion_at, coverage_ratio, observed_at, report, false AS backlog
+                FROM capacity_forecasts WHERE tenant_id = $1 AND cluster_id = ANY($2)
+                ORDER BY cluster_id, metric, resource, (report->>'window'), observed_at DESC, id DESC
+             ), backlog_candidates AS (
+                SELECT DISTINCT ON (cluster_id, backlog_kind, resource, (report->>'window'))
+                    cluster_id, backlog_kind AS metric, status,
+                    (report #>> '{warning_gate,window_end}')::timestamptz AS exhaustion_at,
+                    coverage_ratio, observed_at, report, true AS backlog
+                FROM backlog_eta_forecasts WHERE NOT $3 AND tenant_id = $1 AND cluster_id = ANY($2)
+                ORDER BY cluster_id, backlog_kind, resource, (report->>'window'), observed_at DESC, id DESC
+             )
+             SELECT f.cluster_id, f.metric, f.status, f.exhaustion_at, f.coverage_ratio, f.observed_at, f.backlog, c.owner_name
+             FROM (SELECT * FROM candidates UNION ALL SELECT * FROM backlog_candidates) f
              JOIN clusters c ON c.id = f.cluster_id
-             WHERE f.tenant_id = $1 AND f.cluster_id = ANY($2)
-               AND (
-                   ($3 AND f.metric IN (
-                       'certificate_expiry', 'secret_expiry', 'jwks_expiry'
-                   ) AND f.exhaustion_at <= $4 + INTERVAL '30 days')
-                   OR
-                   (NOT $3 AND f.metric NOT IN (
-                       'certificate_expiry', 'secret_expiry', 'jwks_expiry'
-                   ) AND (
-                       f.exhaustion_at <= $4 + INTERVAL '30 days'
-                       OR f.status IN ('stale', 'unstable_trend')
-                   ))
-               )
+             WHERE ($3 = (f.metric IN ('rocketmq_certificate_seconds_until_expiry','rocketmq_secret_seconds_until_expiry',
+                    'rocketmq_jwks_seconds_until_expiry','certificate_expiry','secret_expiry','jwks_expiry')))
+               AND ((f.report #>> '{warning_gate,warning}' = 'true' AND f.exhaustion_at > $4
+                     AND (f.report #>> '{warning_gate,window_end}')::timestamptz > $4)
+                     OR (NOT $3 AND NOT f.backlog AND f.status IN ('stale','unstable_trend')))
              ORDER BY f.exhaustion_at NULLS LAST, f.observed_at DESC
              LIMIT $5",
         )
@@ -296,19 +300,30 @@ impl OperationsReportRepository {
                 let metric: String = row.try_get("metric")?;
                 let status: String = row.try_get("status")?;
                 let exhaustion: Option<DateTime<Utc>> = row.try_get("exhaustion_at")?;
+                let backlog: bool = row.try_get("backlog")?;
+                let quality_gap = matches!(status.as_str(), "stale" | "unstable_trend");
                 Ok(OperationsFinding {
-                    category: if expiry_only {
+                    category: if quality_gap {
+                        "forecast_quality".to_owned()
+                    } else if expiry_only {
                         "expiring_certificate".to_owned()
+                    } else if backlog {
+                        "backlog_risk".to_owned()
                     } else {
                         "capacity_risk".to_owned()
                     },
-                    severity: if exhaustion.is_some_and(|at| at <= now + Duration::days(7)) {
+                    severity: if !backlog && !quality_gap && exhaustion.is_some_and(|at| at <= now + Duration::days(7))
+                    {
                         "critical".to_owned()
                     } else {
                         "warning".to_owned()
                     },
-                    title: if expiry_only {
+                    title: if quality_gap {
+                        format!("{metric} forecast quality requires review")
+                    } else if expiry_only {
                         format!("{metric} requires rotation review")
+                    } else if backlog {
+                        format!("{metric} is projected to persist through the action window")
                     } else {
                         format!("{metric} capacity runway is constrained")
                     },
@@ -316,7 +331,8 @@ impl OperationsReportRepository {
                     incident_id: None,
                     resource: Some(metric),
                     detail: format!(
-                        "status={status}; exhaustion={}; coverage={:.0}%",
+                        "status={status}; {}={}; coverage={:.0}%",
+                        if backlog { "window_end" } else { "exhaustion" },
                         exhaustion.map_or_else(|| "unknown".to_owned(), |value| value.to_rfc3339()),
                         row.try_get::<f64, _>("coverage_ratio")? * 100.0
                     ),

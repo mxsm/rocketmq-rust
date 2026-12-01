@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod rolling;
+
 use std::collections::BTreeMap;
 
 use rocketmq_sre_contracts::ForecastBacktest;
@@ -330,38 +332,32 @@ fn project(latest: ObservedPoint, slope_per_hour: f64, policy: TrendPolicy) -> V
 }
 
 fn backtest(points: &[ObservedPoint]) -> ForecastBacktest {
-    let holdout = (points.len() / 5).max(2);
-    let train_len = points.len().saturating_sub(holdout);
-    if train_len < 3 {
-        return ForecastBacktest {
-            evaluated_points: 0,
-            mean_absolute_error: None,
-            bias: None,
-            interval_coverage_ratio: None,
+    // One-step accuracy is a separate summary from workload alert admission.
+    let mut examined = 0;
+    let mut covered = 0;
+    let (mut total, mut absolute) = (0.0, 0.0);
+    let stride = (points.len() / 128).max(1);
+    for end in (3..points.len()).step_by(stride) {
+        let Some(fit) = linear_fit(&points[end.saturating_sub(24)..end]) else {
+            continue;
         };
+        let point = points[end];
+        let hours = (point.at_seconds - fit.origin_seconds) as f64 / SECONDS_PER_HOUR;
+        let error = fit.intercept + fit.slope_per_hour * hours - point.value;
+        if !error.is_finite() {
+            continue;
+        }
+        examined += 1;
+        covered += u32::from(error.abs() <= (fit.rmse * 1.96).max(point.value.abs().max(1.0) * 1e-10));
+        total += error;
+        absolute += error.abs();
     }
-    let Some(fit) = linear_fit(&points[..train_len]) else {
-        return ForecastBacktest {
-            evaluated_points: 0,
-            mean_absolute_error: None,
-            bias: None,
-            interval_coverage_ratio: None,
-        };
-    };
-    let interval = (fit.rmse * 1.96).max(f64::EPSILON);
-    let errors = points[train_len..]
-        .iter()
-        .map(|point| {
-            let hours = (point.at_seconds - fit.origin_seconds) as f64 / SECONDS_PER_HOUR;
-            fit.intercept + fit.slope_per_hour * hours - point.value
-        })
-        .collect::<Vec<_>>();
-    let count = errors.len() as f64;
+    let average = |value: f64| (examined > 0).then(|| value / f64::from(examined));
     ForecastBacktest {
-        evaluated_points: u32::try_from(errors.len()).unwrap_or(u32::MAX),
-        mean_absolute_error: Some(errors.iter().map(|error| error.abs()).sum::<f64>() / count),
-        bias: Some(errors.iter().sum::<f64>() / count),
-        interval_coverage_ratio: Some(errors.iter().filter(|error| error.abs() <= interval).count() as f64 / count),
+        evaluated_points: examined,
+        mean_absolute_error: average(absolute),
+        bias: average(total),
+        interval_coverage_ratio: average(f64::from(covered)),
     }
 }
 

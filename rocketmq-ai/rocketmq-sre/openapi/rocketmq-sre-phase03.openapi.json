@@ -10007,6 +10007,16 @@
               "null"
             ]
           },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityForecast__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "window": {
             "$ref": "#/components/schemas/CapacityForecast__ForecastWindow"
           }
@@ -10521,6 +10531,16 @@
           "trend": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastTrend"
           },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterForecastReport__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "window": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastWindow"
           }
@@ -10654,6 +10674,16 @@
             "type": [
               "number",
               "null"
+            ]
+          },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterForecastReport__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "window": {
@@ -11058,6 +11088,16 @@
           },
           "trend": {
             "$ref": "#/components/schemas/BacklogEta__ForecastTrend"
+          },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BacklogEta__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "window": {
             "$ref": "#/components/schemas/BacklogEta__ForecastWindow"
@@ -23860,6 +23900,660 @@
           "unknown"
         ],
         "type": "string"
+      },
+      "BacklogEta__ForecastRegime": {
+        "description": "A historical operating regime declared by the metric source.",
+        "enum": [
+          "off_peak",
+          "peak",
+          "post_scale",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "BacklogEta__ForecastRegimeScore": {
+        "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+        "properties": {
+          "abstained": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "abstention_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "actionable_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "actionable_share": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_rate_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evaluated": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "false_alarm_ratio": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "false_alarms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mean_lead_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "previous_week_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "realized_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regime": {
+            "$ref": "#/components/schemas/BacklogEta__ForecastRegime"
+          },
+          "warnings": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "regime",
+          "attempted",
+          "evaluated",
+          "abstained",
+          "warnings",
+          "false_alarms",
+          "realized_events",
+          "actionable_events"
+        ],
+        "type": "object"
+      },
+      "BacklogEta__ForecastWarningGate": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "horizon_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minimum_lead_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/BacklogEta__WorkloadForecastGate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "warning",
+          "window_start",
+          "window_end",
+          "reasons",
+          "minimum_lead_seconds",
+          "horizon_seconds",
+          "workloads",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "BacklogEta__WorkloadForecastGate": {
+        "properties": {
+          "current_regime": {
+            "$ref": "#/components/schemas/BacklogEta__ForecastRegime"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/BacklogEta__ForecastRegimeScore"
+            },
+            "type": "array"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "current_regime",
+          "eligible",
+          "warning",
+          "reasons",
+          "regimes"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__ForecastRegime": {
+        "description": "A historical operating regime declared by the metric source.",
+        "enum": [
+          "off_peak",
+          "peak",
+          "post_scale",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "CapacityForecast__ForecastRegimeScore": {
+        "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+        "properties": {
+          "abstained": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "abstention_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "actionable_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "actionable_share": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_rate_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evaluated": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "false_alarm_ratio": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "false_alarms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mean_lead_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "previous_week_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "realized_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regime": {
+            "$ref": "#/components/schemas/CapacityForecast__ForecastRegime"
+          },
+          "warnings": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "regime",
+          "attempted",
+          "evaluated",
+          "abstained",
+          "warnings",
+          "false_alarms",
+          "realized_events",
+          "actionable_events"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__ForecastWarningGate": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "horizon_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minimum_lead_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/CapacityForecast__WorkloadForecastGate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "warning",
+          "window_start",
+          "window_end",
+          "reasons",
+          "minimum_lead_seconds",
+          "horizon_seconds",
+          "workloads",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__WorkloadForecastGate": {
+        "properties": {
+          "current_regime": {
+            "$ref": "#/components/schemas/CapacityForecast__ForecastRegime"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/CapacityForecast__ForecastRegimeScore"
+            },
+            "type": "array"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "current_regime",
+          "eligible",
+          "warning",
+          "reasons",
+          "regimes"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__ForecastRegime": {
+        "description": "A historical operating regime declared by the metric source.",
+        "enum": [
+          "off_peak",
+          "peak",
+          "post_scale",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ClusterForecastReport__ForecastRegimeScore": {
+        "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+        "properties": {
+          "abstained": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "abstention_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "actionable_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "actionable_share": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_rate_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evaluated": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "false_alarm_ratio": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "false_alarms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mean_lead_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "previous_week_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "realized_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regime": {
+            "$ref": "#/components/schemas/ClusterForecastReport__ForecastRegime"
+          },
+          "warnings": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "regime",
+          "attempted",
+          "evaluated",
+          "abstained",
+          "warnings",
+          "false_alarms",
+          "realized_events",
+          "actionable_events"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__ForecastWarningGate": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "horizon_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minimum_lead_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__WorkloadForecastGate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "warning",
+          "window_start",
+          "window_end",
+          "reasons",
+          "minimum_lead_seconds",
+          "horizon_seconds",
+          "workloads",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__WorkloadForecastGate": {
+        "properties": {
+          "current_regime": {
+            "$ref": "#/components/schemas/ClusterForecastReport__ForecastRegime"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__ForecastRegimeScore"
+            },
+            "type": "array"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "current_regime",
+          "eligible",
+          "warning",
+          "reasons",
+          "regimes"
+        ],
+        "type": "object"
       }
     }
   },

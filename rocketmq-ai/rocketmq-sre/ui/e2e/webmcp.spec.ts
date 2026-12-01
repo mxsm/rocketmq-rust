@@ -61,7 +61,7 @@ const cases: Scenario[] = [
   ["/inspections", "list_visible_inspections", { inspections: expect.arrayContaining([expect.objectContaining({ id: inspection.id })]), partial }],
   ["/inspections/" + inspection.id, "get_inspection_summary", { id: inspection.id, status: inspection.status }],
   ["/forecasts", "get_forecast_summary", { cluster_id: DEMO_CLUSTER_ID, partial, backlogs: expect.arrayContaining([
-    expect.objectContaining({backlog_kind:"consumer_lag",inputs:expect.arrayContaining([
+    expect.objectContaining({backlog_kind:"consumer_lag",warning_gate:expect.objectContaining({warning:false,minimum_lead_seconds:7200,reasons:["unknown_workload"]}),inputs:expect.arrayContaining([
       expect.objectContaining({role:"net_drain",origin:"derived",unit:"messages_per_second"}),
       expect.objectContaining({role:"arrival",origin:"unknown",value:null})])})]) }],
   ["/coverage", "get_coverage_summary", { execution_eligible: false }],

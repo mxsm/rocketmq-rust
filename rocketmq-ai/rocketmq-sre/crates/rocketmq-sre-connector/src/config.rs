@@ -728,6 +728,7 @@ fn load_source_limits(
             "topic",
             "le",
             "consumer_group",
+            "forecast_regime",
             "source_generation",
             "broker_generation",
             "process_start_time_seconds",

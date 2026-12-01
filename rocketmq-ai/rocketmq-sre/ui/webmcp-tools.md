@@ -70,7 +70,7 @@
 | `/fleet/dr` | `get_dr_summary` | DrCenterPage；投影已加载 DR 计划、演练和行动项的状态与观测时间。 | 不运行演练、登记恢复操作或开启跨区访问。 |
 | `/inspections` | `list_visible_inspections` | WorkflowPages::InspectionsPage；listInspections 当前集群结果，返回巡检 ID、状态、观察时间。 | 不创建、启动巡检或接受建议。 |
 | `/inspections/:inspectionId` | `get_inspection_summary` | WorkflowPages::InspectionDetailPage；getInspection / 已加载 getInspectionReport，投影建议数、阶段及缺证情况。 | 已有报告缺失时返回未知；不执行建议、不获取原始报告文件。 |
-| `/forecasts` | `get_forecast_summary` | ForecastPage；getClusterForecasts 或已展示的预测快照，返回维度、预测区间、就绪报告时间和缺口。 | 目标版本、区域和场景从页面绑定；模拟与就绪报告生成不作为工具执行。  容量和积压输入含来源、单位、代际和样本覆盖，独立速率缺失时显示未知。 |
+| `/forecasts` | `get_forecast_summary` | ForecastPage；getClusterForecasts 或已展示的预测快照，返回维度、预测区间、就绪报告时间和缺口。 | 目标版本、区域和场景从页面绑定；模拟与就绪报告生成不作为工具执行。  容量和积压输入含来源、单位、代际和样本覆盖，独立速率缺失时显示未知。warning_gate 带有已保存的准入结论、提醒窗口、降级原因、每种负载状态下的模型和基线误差、误报率、覆盖与有效提前量。容量和积压各保留输出预算，优先显示当前提醒和有回测的工作负载。单项最多四个工作负载，超限设置 truncated；整行被截断时返回 has_more。 |
 | `/coverage` | `get_coverage_summary` | 当前场景或修订的覆盖状态和补采任务。独立事件、未关联调查、统计窗口及部分结果分别显示。 | 每次最多 24 项任务。来源未提供代际时返回 null，读取失败时任务列表为 null。 |
 
 ### 知识 · 1 个路由
