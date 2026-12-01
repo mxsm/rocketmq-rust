@@ -21,6 +21,22 @@
 | `domains` | 必填数组。可选 `duty`、`investigations`、`changes`、`reliability`、`knowledge` 和 `settings`。采用侧栏所属域，含其详情和深链。 |
 | `tenants` | 必填的 UUID 数组。新工具只对域和租户均命中的已认证会话开放。空数组不授予试点资格。 |
 | `legacyIncidentQueue` | 可选布尔值，缺省为 `false`。设为 `true` 时，保留值班台既有的 `list_incident_queue` 读取；总开关优先。 |
+| `tenantDomains` | 可选数组，按租户进一步缩小站点的域名单。每项含 `tenant`（必须已在 `tenants` 中）与 `domains`。租户未列入此数组时沿用站点域名单。租户域与站点域的交集生效，空数组可关闭该租户的新增工具。原队列例外仍由 `legacyIncidentQueue` 控制。 |
+
+同一站点可以给两个试点团队开放不同的域。以下策略允许第一个租户读值班台，第二个租户读调查。要即时撤回调查域，从站点 `domains` 中移除 `investigations` 即可。租户条目按 UUID 忽略大小写去重，未知租户、重复条目或无效域会让整份策略失效。策略文件上限为 32,768 个字符。
+
+```json
+{
+  "enabled": true,
+  "domains": ["duty", "investigations"],
+  "tenants": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+  "tenantDomains": [
+    {"tenant": "00000000-0000-4000-8000-000000000001", "domains": ["duty"]},
+    {"tenant": "00000000-0000-4000-8000-000000000002", "domains": ["investigations"]}
+  ],
+  "legacyIncidentQueue": false
+}
+```
 
 未知字段、未知域、类型错误、重复项、通配符或多于 512 个租户会使整份策略失效。文件对可访问 UI 的浏览器可见，只包含发布选择值。策略文件不得包含凭据或其他租户资料。
 

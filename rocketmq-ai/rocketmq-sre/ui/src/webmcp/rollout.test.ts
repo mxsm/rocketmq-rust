@@ -32,6 +32,26 @@ describe("WebMCP rollout policy", () => {
     }
   });
 
+  it("intersects tenant restrictions with site domains and preserves unlisted tenants' existing grants", () => {
+    const other = "abcdef00-0000-4000-8000-000000000099";
+    const third = "00000000-0000-4000-8000-000000000003";
+    const raw = { enabled: true, tenants: [tenant, other.toUpperCase(), third], domains: ["duty", "knowledge"],
+      tenantDomains: [{ tenant, domains: ["duty", "settings"] }, { tenant: other, domains: [] }] };
+    const policy = parsePolicy(raw);
+    expect(permitsTool(policy, "duty", tenant, "get_duty_overview")).toBe(true);
+    expect(permitsTool(policy, "knowledge", tenant, "get_knowledge_matches")).toBe(false);
+    expect(permitsTool(policy, "settings", tenant, "get_system_status")).toBe(false);
+    expect(permitsTool(policy, "duty", other.toUpperCase(), "list_incident_queue")).toBe(false);
+    expect(permitsTool(policy, "knowledge", third, "get_knowledge_matches")).toBe(true);
+    expect(permitsTool(parsePolicy({ ...raw, legacyIncidentQueue: true }), "duty", other, "list_incident_queue")).toBe(true);
+    expect(permitsTool(parsePolicy({ ...raw, enabled: false, legacyIncidentQueue: true }), "duty", other, "list_incident_queue")).toBe(false);
+    for (const entries of [null, {}, [null], [{ tenant: "outside", domains: [] }],
+      [{ tenant, domains: ["*"] }], [{ tenant, domains: ["duty", "duty"] }], [{ tenant, unexpected: true, domains: [] }],
+      [{ tenant: other.toUpperCase(), domains: [] }, { tenant: other, domains: [] }], Array(4).fill({ tenant, domains: [] })]) {
+      expect(parsePolicy({ ...raw, tenantDomains: entries })).toBeUndefined();
+    }
+  });
+
   it("refreshes on focus and poll, revokes on malformed responses and refuses a late superseded result", async () => {
     vi.useFakeTimers();
     let finish!: (response: Response) => void;
