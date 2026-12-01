@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { extendBoundedAutonomySettings } from "./openapi/bounded_autonomy_settings.mjs";
 import { extendModelCapabilities } from "./openapi/model_capabilities.mjs";
 import { extendInspectionTemplates } from "./openapi/inspection_templates.mjs";
+import { extendNameserverHistory } from "./openapi/nameserver_history.mjs";
 import { extendActionReadiness } from "./openapi/action_readiness.mjs";
 import { extendExecutionObservation } from "./openapi/execution_observation.mjs";
 import { extendKnowledge } from "./openapi/knowledge.mjs";
@@ -275,6 +276,7 @@ function validateDocument() {
 
 extendInspectionTemplates({ document,
   schema: JSON.parse(readFileSync(join(root, "schemas", "inspection-template.schema.json"), "utf8")) });
+extendNameserverHistory(document);
 extendActionReadiness({ document, readSchema: (filename) =>
   JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")) });
 extendExecutionObservation({ document, readSchema: (filename) =>

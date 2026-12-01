@@ -7753,6 +7753,81 @@
           }
         }
       }
+    },
+    "/v1/incidents/{id}/nameserver-route-history": {
+      "get": {
+        "operationId": "getNameserverRouteHistory",
+        "summary": "Replay retained NameServer observations for one authorized incident, cluster, topic and time window",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "cluster_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discrete observations and separately labeled current context",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NameserverRouteHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or unbounded interval"
+          },
+          "403": {
+            "description": "Cluster outside scope"
+          },
+          "404": {
+            "description": "Incident or topic outside scope"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -24661,6 +24736,234 @@
         "description": "Stable identifier for a multi-step investigation.",
         "format": "uuid",
         "type": "string"
+      },
+      "NameserverRouteHistoryPeer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "peer_id",
+          "state",
+          "generation",
+          "published_at",
+          "sampled_at",
+          "oldest_broker_refresh_at",
+          "newest_broker_refresh_at",
+          "broker_endpoints"
+        ],
+        "properties": {
+          "peer_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "observed",
+              "changed",
+              "unknown"
+            ]
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sampled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "oldest_broker_refresh_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "newest_broker_refresh_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "broker_endpoints": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "NameserverRouteHistoryPoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "observed_at",
+          "comparison",
+          "peers"
+        ],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "comparison": {
+            "type": "string",
+            "enum": [
+              "compared_equal",
+              "stable_observed_difference",
+              "transient_change_observed",
+              "incomparable"
+            ]
+          },
+          "peers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameserverRouteHistoryPeer"
+            }
+          }
+        }
+      },
+      "NameserverRouteHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "incident_id",
+          "topic",
+          "window",
+          "retained_from",
+          "retained_until",
+          "retention_days",
+          "state",
+          "truncated",
+          "points",
+          "current"
+        ],
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "incident_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "topic": {
+            "type": "string"
+          },
+          "window": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "start",
+              "end"
+            ],
+            "properties": {
+              "start": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "end": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          },
+          "retained_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "retained_until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "retention_days": {
+            "type": "integer",
+            "enum": [
+              30
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "equal",
+              "stable_difference",
+              "transient_change",
+              "incomplete",
+              "current_only",
+              "history_expired",
+              "no_observations"
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "points": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/NameserverRouteHistoryPoint"
+            }
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NameserverRouteHistoryPoint"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       }
     }
   },

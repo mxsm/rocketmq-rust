@@ -266,6 +266,25 @@ pub(super) async fn collect<R: NamesrvPeerReader>(
             let reply = read(reader, &request, context).await?;
             let finished = Utc::now();
             budget.accept(&reply)?;
+            let origin = if let Some(origin) = reply.route.as_ref().and_then(|route| route.origin.as_ref()) {
+                let instance = config.key.identify(
+                    context.tenant_id,
+                    context.cluster_id,
+                    "nameserver-incarnation",
+                    &origin.incarnation,
+                )?;
+                Some(json!({
+                    "instance": instance,
+                    "generation": origin.generation,
+                    "published_at_ms": origin.published_at_ms,
+                    "sampled_at_ms": origin.sampled_at_ms,
+                    "oldest_broker_refresh_ms": origin.oldest_broker_refresh_ms,
+                    "newest_broker_refresh_ms": origin.newest_broker_refresh_ms,
+                    "broker_endpoints": origin.broker_endpoints
+                }))
+            } else {
+                None
+            };
             let mut mapping_error = None;
             let normalized = reply.route.map(|route| {
                 route.into_pseudonymized(|endpoint| {
@@ -296,6 +315,11 @@ pub(super) async fn collect<R: NamesrvPeerReader>(
                 NameserverObservationStatus::TooLarge | NameserverObservationStatus::RowLimit => "too_large",
             };
             row["route"] = json!({"status":status,"reason_code":reply.status.reason_code(),"started_at":at,"finished_at":finished,"received_body_bytes":reply.received_body_bytes,"normalized":normalized});
+            if status == "found"
+                && let Some(origin) = origin
+            {
+                row["route"]["source_origin_v1"] = origin;
+            }
         }
         rounds.push(json!({"round":number,"started_at":round_started,"finished_at":Utc::now(),"peers":peers}));
     }

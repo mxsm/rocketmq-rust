@@ -2,11 +2,29 @@ import { workflowSnapshot } from "@/features/release-management/GithubWorkflowCo
 import type { GithubWorkflowPage, IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { notificationAttempt } from "./notificationAttempt";
-import type { ActionReadinessView } from "@/api/types";
+import type { ActionReadinessView, NameserverRouteHistory } from "@/api/types";
 import { loggerQualificationSummary } from "./actionReadinessPresentation";
 
+function routePointSummary(point: NameserverRouteHistory["current"] | undefined) {
+  if (!point) return null;
+  const peers = point.peers.slice(0, 4).map(peer => ({
+    // Only the configured opaque peer label may leave the page. Endpoints and instance attestations stay private.
+    peer_id: /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u.test(peer.peer_id) ? peer.peer_id : null,
+    state: peer.state,
+    generation: peer.generation,
+    published_at: peer.published_at,
+    sampled_at: peer.sampled_at,
+    oldest_broker_refresh_at: peer.oldest_broker_refresh_at,
+    newest_broker_refresh_at: peer.newest_broker_refresh_at,
+    broker_endpoints: peer.broker_endpoints,
+  }));
+  return { evidence_id: point.evidence_id, observed_at: point.observed_at, comparison: point.comparison,
+    peer_count: point.peers.length, peers_truncated: point.peers.length > peers.length, peers };
+}
+
 /** Mounted inside the incident's ObjectScopeBoundary after both object and route agree. */
-export function IncidentSummaryTool({ view, topology, timeline, handoffs, github, readiness }: {
+export function IncidentSummaryTool({ view, topology, timeline, handoffs, github, readiness, routeHistory }: {
+  routeHistory?: NameserverRouteHistory;
   readiness?: ActionReadinessView;
   handoffs?: IncidentHandoffPage;
   github?: GithubWorkflowPage;
@@ -32,7 +50,7 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs, github
     if (outcome) attempts[outcome]++;
   }
   usePageSnapshot("get_incident_summary",
-    "Read the open incident's status, diagnosis revisions, evidence counts, topology and recorded notification attempts and handoffs.",
+    "Read the open incident's status, diagnosis revisions, evidence counts, topology, notifications, handoffs and scoped NameServer historical and recent source samples.",
     incident.id,
     {
       id: incident.id,
@@ -45,6 +63,18 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs, github
       revision_count: revisions.length,
       latest_revision: latest?.revision ?? null,
       evidence_count: new Set(revisions.flatMap((revision) => revision.evidence_ids)).size,
+      ...(routeHistory && { nameserver_route_history: {
+        state: routeHistory.state,
+        window: {start: routeHistory.window.start, end: routeHistory.window.end},
+        sample_count: routeHistory.points.length,
+        peer_count: new Set(routeHistory.points.flatMap(point => point.peers.map(peer => peer.peer_id))).size,
+        current_peer_count: routeHistory.current?.peers.length ?? null,
+        truncated: routeHistory.truncated,
+        retained_from: routeHistory.retained_from,
+        retained_until: routeHistory.retained_until,
+        latest_historical: routePointSummary(routeHistory.points.at(-1)),
+        current: routePointSummary(routeHistory.current),
+      } }),
       topology_nodes: graph?.nodes.length ?? null,
       topology_edges: graph?.edges.length ?? null,
       notification_attempts: attempts,

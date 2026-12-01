@@ -3247,6 +3247,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/incidents/{id}/nameserver-route-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Replay retained NameServer observations for one authorized incident, cluster, topic and time window */
+        get: operations["getNameserverRouteHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -13121,6 +13138,52 @@ export interface components {
          * @description Stable identifier for a multi-step investigation.
          */
         ExecutionObservationView__InvestigationId: string;
+        NameserverRouteHistoryPeer: {
+            peer_id: string;
+            /** @enum {string} */
+            state: "observed" | "changed" | "unknown";
+            generation: string | null;
+            published_at: string | null;
+            sampled_at: string | null;
+            oldest_broker_refresh_at: string | null;
+            newest_broker_refresh_at: string | null;
+            broker_endpoints: number | null;
+        };
+        NameserverRouteHistoryPoint: {
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: date-time */
+            observed_at: string;
+            /** @enum {string} */
+            comparison: "compared_equal" | "stable_observed_difference" | "transient_change_observed" | "incomparable";
+            peers: components["schemas"]["NameserverRouteHistoryPeer"][];
+        };
+        NameserverRouteHistory: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            incident_id: string;
+            topic: string;
+            window: {
+                /** Format: date-time */
+                start: string;
+                /** Format: date-time */
+                end: string;
+            };
+            /** Format: date-time */
+            retained_from: string;
+            /** Format: date-time */
+            retained_until: string;
+            /** @enum {integer} */
+            retention_days: 30;
+            /** @enum {string} */
+            state: "equal" | "stable_difference" | "transient_change" | "incomplete" | "current_only" | "history_expired" | "no_observations";
+            truncated: boolean;
+            points: components["schemas"]["NameserverRouteHistoryPoint"][];
+            current: components["schemas"]["NameserverRouteHistoryPoint"] | null;
+        };
     };
     responses: {
         /** @description Successful scoped response */
@@ -25784,6 +25847,54 @@ export interface operations {
             };
             /** @description Select exactly one incident or investigation */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getNameserverRouteHistory: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                topic: string;
+                start: string;
+                end: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discrete observations and separately labeled current context */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameserverRouteHistory"];
+                };
+            };
+            /** @description Invalid or unbounded interval */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cluster outside scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Incident or topic outside scope */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

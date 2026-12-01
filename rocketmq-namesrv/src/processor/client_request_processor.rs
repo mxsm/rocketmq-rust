@@ -259,11 +259,27 @@ impl ClientRequestProcessor {
         };
         metrics.record_route_response_bytes(content.len());
         route_span.record("result", "success");
-        Ok(Some(
-            self.command_factory
-                .create_response_command_with_code(ResponseCode::Success)
-                .set_body(content),
-        ))
+        let mut response = self
+            .command_factory
+            .create_response_command_with_code(ResponseCode::Success)
+            .set_body(content);
+        use rocketmq_protocol::protocol::route::NAMESERVER_ROUTE_ORIGIN_V1;
+        if !zone_filtered
+            && !route_config.order_message_enable
+            && !route_config.cluster_test
+            && request.ext_field(NAMESERVER_ROUTE_ORIGIN_V1) == Some("1")
+        {
+            if let Some(origin) = self
+                .name_server_runtime_handle
+                .route_info_manager()
+                .observation_origin(request_header.topic.as_str(), &topic_route_view)
+            {
+                if let Ok(value) = serde_json::to_string(&origin) {
+                    response.add_ext_field(NAMESERVER_ROUTE_ORIGIN_V1, value);
+                }
+            }
+        }
+        Ok(Some(response))
     }
 }
 

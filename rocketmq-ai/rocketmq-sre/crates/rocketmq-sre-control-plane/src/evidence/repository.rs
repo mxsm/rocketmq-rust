@@ -41,7 +41,7 @@ use crate::PostgresRepository;
 use crate::auth::AuthContext;
 use crate::{ControlPlaneError, ControlPlaneRequestFailure};
 
-const EVIDENCE_RETENTION_DAYS: i64 = 30;
+pub(super) const EVIDENCE_RETENTION_DAYS: i64 = 30;
 
 impl PostgresRepository {
     pub(crate) async fn message_journey_evidence(

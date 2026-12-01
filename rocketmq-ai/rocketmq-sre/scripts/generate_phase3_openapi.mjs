@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { extendPhase3ReleaseManagement } from "./openapi/phase3_release_management.mjs";
 import { extendInspectionTemplates } from "./openapi/inspection_templates.mjs";
+import { extendNameserverHistory } from "./openapi/nameserver_history.mjs";
 import { extendActionReadiness } from "./openapi/action_readiness.mjs";
 import { extendExecutionObservation } from "./openapi/execution_observation.mjs";
 import { extendKnowledge } from "./openapi/knowledge.mjs";
@@ -931,6 +932,7 @@ document["x-rocketmq-phase3-contracts"] = Object.keys(contractSchemas);
 
 extendInspectionTemplates({ document,
   schema: JSON.parse(readFileSync(join(root, "schemas", "inspection-template.schema.json"), "utf8")) });
+extendNameserverHistory(document);
 extendActionReadiness({ document, readSchema: (filename) =>
   JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")) });
 extendExecutionObservation({ document, readSchema: (filename) =>

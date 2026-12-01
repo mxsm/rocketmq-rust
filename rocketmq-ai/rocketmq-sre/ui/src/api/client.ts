@@ -45,6 +45,7 @@ import type {
   IncidentOperationResult,
   IncidentOperationsState,
   IncidentHandoffPage,
+  NameserverRouteHistory,
   GithubWorkflowPage,
   IncidentHandoffCommand,
   IncidentHandoffVersion,
@@ -552,6 +553,11 @@ export interface SreApi extends KnowledgeSreApi {
     id: string,
     signal?: AbortSignal,
   ) => Promise<IncidentTopologyView>;
+  getNameserverRouteHistory: (
+    incidentId: string,
+    query: { cluster_id: string; topic: string; start: string; end: string },
+    signal?: AbortSignal,
+  ) => Promise<NameserverRouteHistory>;
   getIncidentOperations: (
     id: string,
     signal?: AbortSignal,
@@ -910,6 +916,8 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
       ),
     getIncident: (id, signal) =>
       get<IncidentView>(`/v1/incidents/${encodeURIComponent(id)}`, signal),
+    getNameserverRouteHistory: (id, query, signal) =>
+      get<NameserverRouteHistory>(apiQuery(`/v1/incidents/${encodeURIComponent(id)}/nameserver-route-history`, query), signal),
     getIncidentTopology: (id, signal) =>
       get<IncidentTopologyView>(
         `/v1/incidents/${encodeURIComponent(id)}/topology`,

@@ -44,6 +44,7 @@ pub struct NameserverReadReply {
     pub status: NameserverReplyStatus,
     pub received_body_bytes: usize,
     body: Vec<u8>,
+    pub route_origin: Option<rocketmq_protocol::protocol::route::NameserverRouteOrigin>,
 }
 
 impl NameserverReadReply {
@@ -51,6 +52,7 @@ impl NameserverReadReply {
         Self {
             status,
             received_body_bytes,
+            route_origin: None,
             body,
         }
     }
