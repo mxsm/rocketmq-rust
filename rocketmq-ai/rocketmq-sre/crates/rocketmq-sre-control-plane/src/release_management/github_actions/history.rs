@@ -50,6 +50,29 @@ pub(super) struct RunObservation {
     received_at: DateTime<Utc>,
     source_url: String,
 }
+#[derive(Serialize, FromRow)]
+pub(super) struct DeploymentEvidence {
+    event_id: Uuid,
+    target_id: Uuid,
+    event_kind: String,
+    occurred_at: DateTime<Utc>,
+    artifact: String,
+    repository: Option<String>,
+    run_id: Option<String>,
+    run_attempt: Option<i32>,
+    head_sha: Option<String>,
+    observation_id: Option<Uuid>,
+    resource: Option<String>,
+    observed_at: Option<DateTime<Utc>>,
+    previous_at: Option<DateTime<Utc>>,
+    previous_digest: Option<String>,
+    assessment: String,
+    peer_id: Option<Uuid>,
+    peer_resource: Option<String>,
+    peer_at: Option<DateTime<Utc>>,
+    same_rollout: bool,
+}
+
 #[derive(Serialize)]
 pub(super) struct WorkflowPage {
     tenant_id: Uuid,
@@ -60,6 +83,8 @@ pub(super) struct WorkflowPage {
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
     items: Vec<RunObservation>,
+    deployments: Vec<DeploymentEvidence>,
+    deployments_partial: bool,
     partial: bool,
 }
 
@@ -113,6 +138,23 @@ pub(super) async fn observations(
     };
     let partial = items.len() > limit as usize;
     items.truncate(limit as usize);
+    let mut deployments = match resource.as_deref() {
+        Some(resource) => {
+            sqlx::query_as::<_, DeploymentEvidence>(include_str!("deployments.sql"))
+                .bind(auth.tenant_id.as_uuid())
+                .bind(q.cluster_id.as_uuid())
+                .bind(resource)
+                .bind(window_start)
+                .bind(window_end)
+                .bind(created)
+                .bind(limit + 1)
+                .fetch_all(&state.repository.pool)
+                .await?
+        }
+        None => Vec::new(),
+    };
+    let deployments_partial = deployments.len() > limit as usize;
+    deployments.truncate(limit as usize);
     Ok(Json(WorkflowPage {
         tenant_id: auth.tenant_id.as_uuid(),
         cluster_id: q.cluster_id,
@@ -123,5 +165,10 @@ pub(super) async fn observations(
         window_end,
         items,
         partial,
+        deployments,
+        deployments_partial,
     }))
 }
+
+#[cfg(test)]
+mod tests;

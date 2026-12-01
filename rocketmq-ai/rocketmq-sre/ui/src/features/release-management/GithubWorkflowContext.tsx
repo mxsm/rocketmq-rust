@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { GithubWorkflowPage } from "@/api/types";
 import { useAuth } from "@/auth/AuthContext";
 import { DataSurface } from "@/components/Phase1Primitives";
+import { DeploymentEvidencePanel } from "./DeploymentEvidencePanel";
 import { useSreData } from "@/data/SreDataContext";
 
 type ObjectKind = GithubWorkflowPage["object_kind"];
@@ -30,16 +31,23 @@ export function useGithubWorkflowContext(kind: ObjectKind, object?: Case): Conte
   return result?.key === key ? result : {};
 }
 
+const SNAPSHOT_ROWS = 5;
+
 export function workflowSnapshot(page?: GithubWorkflowPage) {
   if (!page) return null;
-  return {window_start:page.window_start,window_end:page.window_end,resource_known:!!page.resource,partial:page.partial,
-    runs:page.items.map(({id,run_id,run_attempt,lifecycle,conclusion,source_at,received_at}) =>
+  return {window_start:page.window_start,window_end:page.window_end,resource_known:!!page.resource,partial:page.partial || page.items.length > SNAPSHOT_ROWS,
+    deployment_evidence: page.deployments ? {partial:page.deployments_partial || page.deployments.length > SNAPSHOT_ROWS, items:page.deployments.slice(0, SNAPSHOT_ROWS).map(row => ({
+      event_id:row.event_id, assessment:row.assessment, artifact:row.artifact, run_id:row.run_id, head_sha:row.head_sha,
+      observation_id:row.observation_id, resource:row.resource, observed_at:row.observed_at,
+      previous_at:row.previous_at, peer_id:row.peer_id, peer_resource:row.peer_resource, peer_at:row.peer_at, same_rollout:row.same_rollout
+    }))} : null,
+    runs:page.items.slice(0, SNAPSHOT_ROWS).map(({id,run_id,run_attempt,lifecycle,conclusion,source_at,received_at}) =>
       ({id,run_id,run_attempt,lifecycle,conclusion,source_at,received_at}))};
 }
 
 export function GithubWorkflowPanel({context}: {context: Context}) {
   const {page,failed} = context;
-  return <DataSurface title="GitHub Actions 工作流" description="同一资源在事件时间窗口内的 CI 观测。">
+  return <><DataSurface title="GitHub Actions 工作流" description="同一资源在事件时间窗口内的 CI 观测。">
     {!page ? <p>{failed ? "工作流观测暂不可用。" : "正在读取工作流观测…"}</p> :
       !page.resource ? <p>事件缺少可匹配的资源。</p> :
       !page.items.length ? <p>此时间窗口内没有匹配的工作流记录。</p> :
@@ -52,5 +60,5 @@ export function GithubWorkflowPanel({context}: {context: Context}) {
         </div>)}
       </div>}
     {page?.partial && <p>还有更早的匹配记录。</p>}
-  </DataSurface>;
+  </DataSurface>{page?.resource && <DeploymentEvidencePanel page={page} />}</>;
 }
