@@ -122,12 +122,19 @@ async fn postgres_logger_dispatch_rechecks_locked_facts_and_reconciles_lost_repl
                 }
                 "duplicate" => {
                     f.observer.accept_and_lose_reply.store(true, Ordering::SeqCst);
+                    let (original_arrived, resume_original) = f.observer.pause_next_submission();
                     let duplicate = f.call("/v1/executions", &f.auth, request.clone());
-                    let unlock = async {
-                        super::races::wait_for_incident_locks(&f.repository, pid, 2).await;
-                        tx.commit().await.unwrap();
-                    };
-                    return Some(tokio::join!(duplicate, unlock).0);
+                    tokio::pin!(duplicate);
+                    tokio::select! {
+                        _ = &mut duplicate => panic!("duplicate bypassed the incident lock"),
+                        _ = super::races::wait_for_incident_locks(&f.repository, pid, 2) => {}
+                    }
+                    tx.commit().await.unwrap();
+                    // Let the intent owner reach HTTP, then accept the competing request first and lose its reply.
+                    original_arrived.await.unwrap();
+                    let response = duplicate.await;
+                    resume_original.send(()).unwrap();
+                    return Some(response);
                 }
                 _ => unreachable!(),
             }
@@ -141,18 +148,12 @@ async fn postgres_logger_dispatch_rechecks_locked_facts_and_reconciles_lost_repl
             .await
             .unwrap();
         if let Some(second) = second {
-            let responses = [first, second];
             assert_eq!(count, 1);
-            assert_eq!(
-                responses.iter().filter(|r| r.0 == StatusCode::OK).count(),
-                1,
-                "{responses:?}"
-            );
+            assert_eq!(first.0, StatusCode::OK);
+            assert_eq!(second.0, StatusCode::CONFLICT);
+            assert_eq!(second.1["code"], "executor_unavailable");
             let accepted = f.observer.accepted.lock().unwrap().clone().unwrap();
-            assert_eq!(
-                responses.iter().find(|r| r.0 == StatusCode::OK).unwrap().1["execution"]["id"],
-                json!(accepted.id)
-            );
+            assert_eq!(first.1["execution"]["id"], json!(accepted.id));
             let (status, _) = f.call(&format!("/v1/plans/{}/reject",plan.id), &f.approver(),
                 json!({"plan_hash":plan.plan_hash,"precondition_hash":plan.compute_precondition_hash().unwrap(),"reason":"Withdraw after the original intent"})).await;
             assert_eq!(status, StatusCode::CONFLICT);
