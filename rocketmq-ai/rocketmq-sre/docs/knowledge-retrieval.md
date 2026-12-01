@@ -14,9 +14,17 @@ attestation from it. Tenant-wide material remains readable alongside material
 for the requested cluster.
 
 PostgreSQL `simple` full-text ranking is combined with a case-insensitive,
-literal whole-query substring fallback. This covers measured Chinese substring
-cases without promising semantic, synonym or embedding retrieval. Punctuation
-in the fallback is literal, including `%`, `_` and backslash.
+literal whole-query substring fallback. Punctuation in the fallback is literal,
+including `%`, `_` and backslash.
+
+Five complete query spellings also search measured aliases. Broker documents
+match `DLQ` and `死信队列` through the phrase `dead letter queue`, and
+`副本复制延迟` through `replication lag`. Consumer documents match `消费积压`
+through `consumer lag`, and `consumer backlog` through either expression.
+The additional matches use English word order or a literal Chinese substring.
+Direct matches precede alias-only matches inside each eligibility class.
+The response binding retains the submitted spelling. Longer, unrelated and
+component-mismatched queries keep their direct lookup behavior.
 
 The server materializes at most 1024 candidates plus one sentinel after the
 tenant, scope, component and review-inclusion filters. It applies version and
@@ -152,3 +160,12 @@ literal cases 2/3, translations 0/3, abbreviations 0/1 and aliases 0/2.
 Compare latency percentiles on the same database and hardware. One Docker
 PostgreSQL 16 run measured a median of 2.2 ms and a p95 of 8.8 ms over these
 fourteen searches, including the historical-candidate case.
+
+The controlled alias comparison used the same 14 queries and the same label
+revision on Docker PostgreSQL 16. It recovered 11/11 relevant document labels
+with zero unexpected eligible labels, four empty responses and one exhausted
+candidate budget. In two separate runs on this host, median/p95 latency was
+2.4/9.9 ms for the original lexical search and 3.0/13.3 ms with aliases.
+These timings include the exhaustion query. The sample measures local query
+cost and the labeled use cases; target workloads need their own latency and
+relevance measurements.
