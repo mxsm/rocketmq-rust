@@ -810,6 +810,7 @@ fn build_routers_with_auth(
         .merge(connector_control_routes)
         .merge(crate::phase1_api::connector_ingest_routes())
         .merge(crate::coverage::verification_routes())
+        .merge(crate::supervised_execution::logger_qualification::routes())
         .with_state(state);
     Ok(ControlPlaneRouters {
         #[cfg(test)]

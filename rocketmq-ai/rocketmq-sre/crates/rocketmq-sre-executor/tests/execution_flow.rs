@@ -267,6 +267,7 @@ impl ExecutionAgentClient for TestAgent {
     fn precheck<'a>(&'a self, request: &'a AgentReadRequest) -> TestFuture<'a, AgentReadResult> {
         Box::pin(async move {
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),

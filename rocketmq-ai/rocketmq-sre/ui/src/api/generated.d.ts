@@ -11389,7 +11389,7 @@ export interface components {
          * @description The actual kind of source used for a stage; registration is not qualification.
          * @enum {string}
          */
-        ActionReadinessView__ActionReadinessSource: "descriptor_catalog" | "executor_configuration" | "target_scope_configuration" | "stored_preparation" | "current_diagnosis" | "policy_evaluation" | "stored_approval" | "qualification_unavailable" | "not_observed";
+        ActionReadinessView__ActionReadinessSource: "descriptor_catalog" | "executor_configuration" | "target_scope_configuration" | "stored_preparation" | "current_diagnosis" | "policy_evaluation" | "stored_approval" | "qualification_unavailable" | "independent_logger_drill" | "not_observed";
         /** @description Fixed stage names prevent omitted or duplicated readiness gates. */
         ActionReadinessView__ActionReadinessStages: {
             approval: components["schemas"]["ActionReadinessView__ActionReadinessFact"];

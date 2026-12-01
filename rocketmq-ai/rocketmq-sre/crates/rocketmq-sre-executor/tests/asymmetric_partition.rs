@@ -108,6 +108,7 @@ impl AgentActionHandler for CountingDriver {
     fn read_state<'a>(&'a self, request: &'a AgentReadRequest) -> DriverFuture<'a, AgentReadResult> {
         Box::pin(async move {
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: rocketmq_sre_contracts::EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),

@@ -117,6 +117,7 @@ const sources: Record<Source, [string, string]> = {
   current_diagnosis: ["当前诊断", "Current diagnosis"],
   policy_evaluation: ["服务端策略", "Server policy"],
   stored_approval: ["保存的计划审批", "Saved plan approval"],
+  independent_logger_drill: ["独立验证的日志恢复演练", "Independently verified logger restore drill"],
   qualification_unavailable: ["资格来源缺失", "Qualification source unavailable"],
   target_scope_configuration: ["目标范围授权声明", "Target-scope authorization declaration"],
   not_observed: ["尚未观测", "Not observed"],

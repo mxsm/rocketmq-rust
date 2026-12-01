@@ -104,6 +104,7 @@ mod tests {
                 valid_until: now + Duration::seconds(120),
             },
             agent_result: AgentReadResult {
+                logger_target: None,
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: ExecutionAction::ObservabilityLoggerLevelTtl,
                 target: "broker/example".to_owned(),

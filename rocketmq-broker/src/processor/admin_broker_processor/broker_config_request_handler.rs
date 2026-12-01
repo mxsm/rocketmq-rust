@@ -886,6 +886,14 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
         runtime_info.insert("authCredentialRotationSupported".to_string(), "false".to_string());
         if let Some(control) = self.broker_runtime_inner.log_filter_control() {
             let status = control.status();
+            if let Some((instance, generation)) = control.target_identity() {
+                runtime_info.insert("sreLoggerTargetInstance".to_owned(), instance.to_owned());
+                runtime_info.insert("sreLoggerTargetGeneration".to_owned(), format!("{generation:032x}"));
+                runtime_info.insert(
+                    "sreLoggerSoftwareVersion".to_owned(),
+                    env!("CARGO_PKG_VERSION").to_owned(),
+                );
+            }
             runtime_info.insert("sreLogFilterControlSupported".to_string(), "true".to_string());
             runtime_info.insert("sreLogFilterEffective".to_string(), status.effective_filter);
             if let Some(operation_id) = status.active_operation_id {
