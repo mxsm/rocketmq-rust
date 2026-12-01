@@ -332,7 +332,7 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
         report,
         HistoryAppendReport {
             outcome: HistorySampleRetentionStatus::Retained,
-            write: HistoryWriteOutcome::Committed
+            write: HistoryCommitStatus::Committed
         }
     );
     let report = store
@@ -343,7 +343,7 @@ pub(crate) async fn exercise_contract(store: &DashboardStore, peer: &DashboardSt
         report,
         HistoryAppendReport {
             outcome: HistorySampleRetentionStatus::NotRetained,
-            write: HistoryWriteOutcome::Unchanged
+            write: HistoryCommitStatus::Unchanged
         }
     );
     assert!(store

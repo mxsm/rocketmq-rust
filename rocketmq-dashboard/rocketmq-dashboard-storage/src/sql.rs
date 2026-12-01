@@ -22,7 +22,7 @@ use sqlx::{ConnectOptions, QueryBuilder, Row};
 
 use crate::{
     session::SessionDocument, CollectionLease, DatabaseConnection, DesktopDocument, DesktopSnapshot,
-    HistoryAppendReport, HistoryDocument, HistoryReadOrigin, HistoryReadReport, HistoryWriteOutcome, ImportSnapshot,
+    HistoryAppendReport, HistoryCommitStatus, HistoryDocument, HistoryReadOrigin, HistoryReadReport, ImportSnapshot,
     SessionId, SessionPage, SessionQuery, SessionRecord, StorageEngine, StorageError, StorageErrorKind,
     StorageRevision, StorageStatus,
 };
