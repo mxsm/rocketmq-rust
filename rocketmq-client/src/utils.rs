@@ -12,4 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ClientError;
+
 pub mod message_util;
+
+pub(crate) fn timestamp_to_java_long(operation: &'static str, timestamp: u64) -> crate::ClientResult<i64> {
+    i64::try_from(timestamp)
+        .map_err(|_| ClientError::illegal_argument(format!("{operation} timestamp exceeds Java long range")))
+}
+
+pub(crate) fn java_long_to_u64_field(
+    operation: &'static str,
+    field: &'static str,
+    value: i64,
+) -> crate::ClientResult<u64> {
+    u64::try_from(value).map_err(|_| {
+        ClientError::illegal_argument(format!(
+            "{operation} {field} is negative and cannot be represented as Rust u64"
+        ))
+    })
+}

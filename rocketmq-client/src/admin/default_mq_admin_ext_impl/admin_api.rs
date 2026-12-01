@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use crate::implementation::mq_client_api_impl::cluster_names_for_topic_route;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 
 use super::broker::*;
 use super::group::*;
@@ -2402,7 +2404,7 @@ impl OffsetAdmin for DefaultMQAdminExtImpl {
                 timeout_millis,
             )
             .await?;
-        java_long_to_u64("searchOffset", "offset", offset)
+        java_long_to_u64_field("searchOffset", "offset", offset)
     }
 
     async fn min_offset(

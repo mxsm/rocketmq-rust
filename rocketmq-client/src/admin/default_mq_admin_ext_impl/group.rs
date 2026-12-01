@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::utils::java_long_to_u64_field;
 use crate::MQClientException;
 pub(super) fn get_system_group_set() -> &'static HashSet<CheetahString> {
     SYSTEM_GROUP_SET.get_or_init(|| {
@@ -47,19 +48,6 @@ pub(super) fn offset_to_java_long(operation: &'static str, offset: u64) -> crate
         .map_err(|_| ClientError::illegal_argument(format!("{operation} offset exceeds Java long range")))
 }
 
-pub(super) fn timestamp_to_java_long(operation: &'static str, timestamp: u64) -> crate::ClientResult<i64> {
-    i64::try_from(timestamp)
-        .map_err(|_| ClientError::illegal_argument(format!("{operation} timestamp exceeds Java long range")))
-}
-
-pub(super) fn java_long_to_u64(operation: &'static str, field: &'static str, value: i64) -> crate::ClientResult<u64> {
-    u64::try_from(value).map_err(|_| {
-        ClientError::illegal_argument(format!(
-            "{operation} {field} is negative and cannot be represented as Rust u64"
-        ))
-    })
-}
-
 pub(super) fn merge_consume_status_result(
     target: &mut HashMap<CheetahString, HashMap<MessageQueue, u64>>,
     source: HashMap<CheetahString, HashMap<MessageQueue, i64>>,
@@ -67,7 +55,7 @@ pub(super) fn merge_consume_status_result(
     for (client_id, offsets) in source {
         let target_offsets = target.entry(client_id).or_default();
         for (mq, offset) in offsets {
-            target_offsets.insert(mq, java_long_to_u64("getConsumeStatus", "offset", offset)?);
+            target_offsets.insert(mq, java_long_to_u64_field("getConsumeStatus", "offset", offset)?);
         }
     }
     Ok(())

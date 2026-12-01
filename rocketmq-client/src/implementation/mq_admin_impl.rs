@@ -29,6 +29,8 @@ use crate::common::retry_policy::RetryPolicy;
 use crate::factory::mq_client_instance;
 use crate::factory::mq_client_instance::MQClientInstance;
 use crate::implementation::mq_client_api_impl::MQClientAPIImpl;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_error::fields;
@@ -202,19 +204,6 @@ impl MQAdminImpl {
             index_type: Some(CheetahString::from_static_str(index_type)),
             last_key: None,
             topic_request_header: None,
-        })
-    }
-
-    fn timestamp_to_java_long(operation: &'static str, timestamp: u64) -> crate::ClientResult<i64> {
-        i64::try_from(timestamp)
-            .map_err(|_| ClientError::illegal_argument(format!("{operation} timestamp exceeds Java long range")))
-    }
-
-    fn java_long_to_u64(operation: &'static str, field: &'static str, value: i64) -> crate::ClientResult<u64> {
-        u64::try_from(value).map_err(|_| {
-            ClientError::illegal_argument(format!(
-                "{operation} {field} is negative and cannot be represented as Rust u64"
-            ))
         })
     }
 }
@@ -418,7 +407,7 @@ impl MQAdminImpl {
     ///
     /// Returns an error if the broker address cannot be resolved or the remote call fails.
     pub async fn search_offset(&self, mq: &MessageQueue, timestamp: u64) -> crate::ClientResult<i64> {
-        let timestamp = Self::timestamp_to_java_long("searchOffset", timestamp)?;
+        let timestamp = timestamp_to_java_long("searchOffset", timestamp)?;
         let client = self.client()?;
         let broker_name = client.get_broker_name_from_message_queue(mq).await;
         let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
@@ -561,7 +550,7 @@ impl MQAdminImpl {
             .await
             {
                 Ok(Some((response_header, body))) => {
-                    let timestamp = Self::java_long_to_u64(
+                    let timestamp = java_long_to_u64_field(
                         "queryMessage",
                         "indexLastUpdateTimestamp",
                         response_header.index_last_update_timestamp,
@@ -927,11 +916,11 @@ mod tests {
     #[test]
     fn search_offset_timestamp_to_java_long_rejects_values_outside_java_range() {
         assert_eq!(
-            MQAdminImpl::timestamp_to_java_long("searchOffset", i64::MAX as u64).expect("max Java long is valid"),
+            timestamp_to_java_long("searchOffset", i64::MAX as u64).expect("max Java long is valid"),
             i64::MAX
         );
 
-        let error = MQAdminImpl::timestamp_to_java_long("searchOffset", i64::MAX as u64 + 1)
+        let error = timestamp_to_java_long("searchOffset", i64::MAX as u64 + 1)
             .expect_err("timestamp outside Java long range should fail");
 
         assert_invalid_argument(&error);
@@ -940,12 +929,12 @@ mod tests {
     #[test]
     fn query_message_index_timestamp_rejects_negative_java_long() {
         assert_eq!(
-            MQAdminImpl::java_long_to_u64("queryMessage", "indexLastUpdateTimestamp", 7)
+            java_long_to_u64_field("queryMessage", "indexLastUpdateTimestamp", 7)
                 .expect("positive Java long should convert"),
             7
         );
 
-        let error = MQAdminImpl::java_long_to_u64("queryMessage", "indexLastUpdateTimestamp", -1)
+        let error = java_long_to_u64_field("queryMessage", "indexLastUpdateTimestamp", -1)
             .expect_err("negative timestamp should not wrap");
 
         assert_invalid_argument(&error);

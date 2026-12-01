@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::group::java_long_to_u64;
 use super::group::offset_to_java_long;
 use super::group::sync_pull_result_missing;
-use super::group::timestamp_to_java_long;
 use super::*;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 
 pub(super) fn master_flush_offset_to_java_long(master_flush_offset: u64) -> crate::ClientResult<i64> {
     offset_to_java_long("resetMasterFlushOffset", master_flush_offset)
@@ -318,7 +318,7 @@ impl DefaultMQAdminExtImpl {
                         let msgs = MessageDecoder::decodes_batch(&mut body_bytes, true, true);
                         message_list.extend(msgs);
                     }
-                    let response_index_timestamp = java_long_to_u64(
+                    let response_index_timestamp = java_long_to_u64_field(
                         "queryMessage",
                         "indexLastUpdateTimestamp",
                         response_header.index_last_update_timestamp,
