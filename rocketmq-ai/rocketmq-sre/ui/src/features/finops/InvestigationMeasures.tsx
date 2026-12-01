@@ -13,6 +13,7 @@ const unknown = "缺少观测";
 const kinds = {
   useful_evidence: "首条有用证据",
   workload_sli: "工作负载 SLI",
+  workload_inapplicable: "隔离诊断目标无业务负载",
   operator_time: "实际人工投入",
   provider_invoice: "实付账单总额",
   actionability: "独立行动性裁决",
@@ -179,6 +180,8 @@ function describeFact(fact: MeasurementFact): string {
       return fact.evidence_id;
     case "workload_sli":
       return `${fact.objective_ref} · ${fact.good}/${fact.total} · 目标 ${fact.target_basis_points / 100}% · ${new Date(fact.window_start).toLocaleString()} – ${new Date(fact.window_end).toLocaleString()}`;
+    case "workload_inapplicable":
+      return `${fact.objective_ref} · ${fact.binding.population_ref} · ${fact.binding.execution_id}`;
     case "operator_time":
       return `${new Date(fact.from).toLocaleString()} – ${new Date(fact.to).toLocaleString()}`;
     case "provider_invoice":
@@ -200,6 +203,7 @@ function MeasurementForm({
   onSaved: () => Promise<void>;
 }) {
   const [kind, setKind] = useState<MeasurementFact["kind"]>("operator_time");
+  const [bindExecution, setBindExecution] = useState(false);
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -212,6 +216,9 @@ function MeasurementForm({
     setSaving(true);
     setMessage("");
     try {
+      const binding = {
+        execution_id: field("execution"), plan_step_id: field("step"), population_ref: field("population"),
+      };
       let fact: MeasurementFact;
       switch (kind) {
         case "useful_evidence":
@@ -224,12 +231,16 @@ function MeasurementForm({
           fact = {
             kind,
             objective_ref: field("objective"),
+            ...(bindExecution ? { execution: { binding, phase: field("phase") === "baseline" ? "baseline" as const : "outcome" as const } } : {}),
             window_start: timestamp("start"),
             window_end: timestamp("end"),
             good: Number(field("good")),
             total: Number(field("total")),
             target_basis_points: Number(field("target")),
           };
+          break;
+        case "workload_inapplicable":
+          fact = { kind, binding, objective_ref: field("objective"), reason: "isolated_diagnostic_target" };
           break;
         case "provider_invoice":
           fact = { kind, as_of: timestamp("end"), usd_micros: Number(field("amount")) };
@@ -245,6 +256,7 @@ function MeasurementForm({
         fact,
       });
       form.reset();
+      setBindExecution(false);
       setKind("operator_time");
       setMessage("已记录");
       await onSaved();
@@ -263,6 +275,7 @@ function MeasurementForm({
           <select
             value={kind}
             onChange={(e) => {
+              setBindExecution(false);
               setKind(e.target.value as MeasurementFact["kind"]);
               setMessage("");
             }}
@@ -299,11 +312,25 @@ function MeasurementForm({
             <input type="number" name="amount" min="0" max={Number.MAX_SAFE_INTEGER} required />
           </label>
         )}
+        {(kind === "workload_sli" || kind === "workload_inapplicable") && (
+          <label>工作负载目标编号 <input name="objective" required maxLength={160} /></label>
+        )}
+        {kind === "workload_sli" && (
+          <label><input type="checkbox" checked={bindExecution} onChange={e => setBindExecution(e.target.checked)} />关联执行步骤</label>
+        )}
+        {(kind === "workload_inapplicable" || (kind === "workload_sli" && bindExecution)) && (
+          <fieldset>
+            <legend>执行步骤与工作负载</legend>
+            <label>执行 ID <input name="execution" required maxLength={36} /></label>
+            <label>计划步骤 ID <input name="step" required maxLength={36} /></label>
+            <label>流量群组编号 <input name="population" required maxLength={160} /></label>
+            {kind === "workload_sli" && <label>观测阶段 <select name="phase">
+              <option value="baseline">执行前基线</option><option value="outcome">执行后窗口</option>
+            </select></label>}
+          </fieldset>
+        )}
         {kind === "workload_sli" && (
           <>
-            <label>
-              工作负载目标编号 <input name="objective" required maxLength={160} />
-            </label>
             <label>
               合格请求数 <input type="number" name="good" min="0" required />
             </label>

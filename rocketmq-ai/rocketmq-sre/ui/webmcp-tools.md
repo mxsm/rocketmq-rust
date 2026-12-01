@@ -57,7 +57,7 @@
 | `/changes/releases/:releaseId` | `get_release_status` | ReleaseDetailPage；getRelease 投影阶段、验证、回滚及人工接管状态。 | 不开始验证、不启动/暂停/回滚发布，不记录外部观测。 |
 | `/changes/integrations` | `get_delivery_summary` | 读取已授权集群的桌面快照。`deliveries` 保留协作集成投递，`notification_attempts` 来自 `listNotificationAttempts`，可按页面的 `incident_id` 筛选。结果包含尝试次数、时间、传输状态和已记录的成功 HTTP 状态码。 | `configuration_checks` 表示登记目标的配置检查，`notification_targets.last_transport` 表示渠道最近的传输观测。缺少传输观测时为 `null`，无证据的历史成功为 `unverified`，已记录的签名 Webhook 2xx 为 `receiver_accepted`。`signed_received_at` 来自验签回执，`human_acknowledged_at` 来自首次人工接手，各自缺少记录时为 `null`。工具保留 `partial`，接手由操作者在桌面确认。 |
 | `/changes/plans/:planId` | `get_plan_status` | SupervisedExecutionPages / supervisedClient；getPlan，仅给状态、风险级别、所需门禁及已见审批状态。 | 不暴露完整 diff、计划哈希/幂等键或批准参数，不触发 Critic/审批。 |
-| `/changes/executions/:executionId` | `get_execution_observation` | ExecutionObservationPage；getExecutionObservation 输出当前阶段、已见尝试、验证/回滚状态及缺口。 | 绑定现有 execution ID。恢复查询保留请求者校验；不提交或重放执行。 |
+| `/changes/executions/:executionId` | `get_execution_observation` | ExecutionObservationPage；getExecutionObservation 输出已见尝试、目标效果、技术验证、补偿和接管状态，以及独立业务判断及其原因、观测编号、流量群组、基线/结果窗口、合格数、总数与目标。过期快照隐藏判断和样本。 | 绑定现有 execution ID。恢复查询保留请求者校验；不提交或重放执行。 |
 | `/changes/audit/:correlationId` | `get_scoped_audit_summary` | SupervisedExecutionPages；getAudit 逐条核对租户/授权集群，按类别计数和给出受限时间线。 | 过滤掉不匹配项时标记部分；旧 loader 接入前补取消或迟到结果拒收。 |
 | `/changes/quarantines` | `list_visible_quarantines` | SupervisedExecutionPages；listQuarantines 目前固定 includeCleared=true；复用页面租户、集群及非集群资源的 resource_key 过滤，只返回资源类别、状态及时间。 | 隔离解除和证据提交走人工审批链路。 |
 

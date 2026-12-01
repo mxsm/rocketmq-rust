@@ -70,14 +70,28 @@ pub(super) async fn store_terminal_with_key(fixture: &Fixture, request: &Executi
 }
 
 pub(super) async fn attempt(fixture: &Fixture, request: &ExecutionRequest, compensation: bool) -> StepIntent {
-    attempt_inner(fixture, request, compensation, false).await
+    attempt_inner(fixture, request, compensation, AttemptResult::Confirmed).await
 }
 
 pub(super) async fn bad_fence_attempt(fixture: &Fixture, request: &ExecutionRequest) -> StepIntent {
-    attempt_inner(fixture, request, false, true).await
+    attempt_inner(fixture, request, false, AttemptResult::InvalidFence).await
 }
 
-async fn attempt_inner(fixture: &Fixture, request: &ExecutionRequest, compensation: bool, bad: bool) -> StepIntent {
+pub(super) async fn failed_inverse(fixture: &Fixture, request: &ExecutionRequest) -> StepIntent {
+    attempt_inner(fixture, request, true, AttemptResult::ReconciledFailed).await
+}
+#[derive(PartialEq, Eq)]
+enum AttemptResult {
+    Confirmed,
+    InvalidFence,
+    ReconciledFailed,
+}
+async fn attempt_inner(
+    fixture: &Fixture,
+    request: &ExecutionRequest,
+    compensation: bool,
+    outcome: AttemptResult,
+) -> StepIntent {
     let now = *fixture.clock.lock().unwrap();
     let step = &request.plan.steps[0];
     let started = now - Duration::seconds(i64::try_from(step.verification.stable_window_seconds).unwrap() + 1);
@@ -106,7 +120,7 @@ async fn attempt_inner(fixture: &Fixture, request: &ExecutionRequest, compensati
             lease_id: lease,
             owner: "SyntheticFixture".to_owned(),
             cluster_id: request.cluster_id,
-            epoch: LeaseEpoch(u64::try_from(epoch).unwrap() + u64::from(bad)),
+            epoch: LeaseEpoch(u64::try_from(epoch).unwrap() + u64::from(outcome == AttemptResult::InvalidFence)),
             execution_id: request.id,
             step_id,
             plan_step_id: step.id,
@@ -124,7 +138,7 @@ async fn attempt_inner(fixture: &Fixture, request: &ExecutionRequest, compensati
         VALUES($1,$2,1,'intent',$3,$7,$4,$5,'fixture',$6)")
         .bind(request.id.as_uuid()).bind(step_id.as_uuid()).bind(lease.as_uuid()).bind(compensation)
         .bind(json!(intent)).bind(started).bind(epoch).execute(&fixture.repository.pool).await.unwrap();
-    let result = StepResult {
+    let mut result = StepResult {
         step_id,
         state: ExecutionState::Applying,
         agent_result: Some(AgentStepResult {
@@ -140,6 +154,11 @@ async fn attempt_inner(fixture: &Fixture, request: &ExecutionRequest, compensati
         reason_code: "agent_effect_confirmed".to_owned(),
         completed_at: now,
     };
+    if outcome == AttemptResult::ReconciledFailed {
+        result.state = ExecutionState::Escalated;
+        result.agent_result = None;
+        result.reason_code = "reconciled_failed".into();
+    }
     // The actual shared append_result writer has always stored FALSE here,
     // including compensation. The immutable intent is the authoritative role.
     sqlx::query("INSERT INTO execution_steps(execution_id,step_id,attempt,record_kind,compensation,result_snapshot,reason_code,occurred_at)

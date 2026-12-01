@@ -11562,6 +11562,8 @@ export interface components {
             timeline_partial: boolean;
             /** Format: date-time */
             valid_until: string;
+            workload_evidence?: components["schemas"]["ExecutionObservationView__ExecutionWorkloadEvidence"][];
+            workload_evidence_partial?: boolean;
         };
         /**
          * Format: uuid
@@ -11648,7 +11650,7 @@ export interface components {
          * @description Safe explanation codes; arbitrary stored/remote text is not a public reason.
          * @enum {string}
          */
-        ExecutionObservationView__ExecutionObservationReason: "accepted_receipt" | "receipt_not_observed" | "intent_recorded" | "result_recorded" | "effect_unknown" | "no_effect_result" | "reconciled_applied" | "reconciled_not_applied" | "reconciled_failed" | "reconciliation_required" | "verification_not_observed" | "legacy_window_proof_missing" | "window_proof_invalid" | "retained_proof_unavailable" | "policy_not_configured" | "target_version_not_observed" | "exact_sli_source_missing" | "source_missing" | "source_partial" | "source_stale" | "source_future" | "source_before_window" | "source_out_of_order" | "source_repeated" | "observation_gap" | "evidence_hash_invalid" | "evidence_scope_mismatch" | "read_deadline_exceeded" | "observation_budget_exhausted" | "observation_clock_invalid" | "observation_cancelled" | "known_condition_failed" | "stable_window_incomplete" | "policy_window_satisfied" | "compensation_not_observed" | "compensation_result_recorded" | "compensation_unknown" | "compensation_failed" | "manual_takeover_required" | "manual_takeover_not_recorded" | "independent_business_observation_missing" | "partial_history" | "recorded_state_change" | "recorded_verification" | "unrecognized_recorded_event";
+        ExecutionObservationView__ExecutionObservationReason: "accepted_receipt" | "receipt_not_observed" | "intent_recorded" | "result_recorded" | "effect_unknown" | "no_effect_result" | "reconciled_applied" | "reconciled_not_applied" | "reconciled_failed" | "reconciliation_required" | "verification_not_observed" | "legacy_window_proof_missing" | "window_proof_invalid" | "retained_proof_unavailable" | "policy_not_configured" | "target_version_not_observed" | "exact_sli_source_missing" | "source_missing" | "source_partial" | "source_stale" | "source_future" | "source_before_window" | "source_out_of_order" | "source_repeated" | "observation_gap" | "evidence_hash_invalid" | "evidence_scope_mismatch" | "read_deadline_exceeded" | "observation_budget_exhausted" | "observation_clock_invalid" | "observation_cancelled" | "known_condition_failed" | "stable_window_incomplete" | "policy_window_satisfied" | "compensation_not_observed" | "compensation_result_recorded" | "compensation_unknown" | "compensation_failed" | "manual_takeover_required" | "manual_takeover_not_recorded" | "independent_business_observation_missing" | "workload_objective_met_after_degradation" | "workload_objective_missed" | "workload_healthy_at_baseline" | "workload_traffic_missing" | "workload_baseline_missing" | "workload_window_incomparable" | "workload_observation_before_effect" | "workload_not_applicable" | "workload_measurement_conflict" | "partial_history" | "recorded_state_change" | "recorded_verification" | "unrecognized_recorded_event";
         /**
          * @description Source of a fact, independent of the fact's observed truth value.
          * @enum {string}
@@ -12593,6 +12595,30 @@ export interface components {
             good: number;
             total: number;
             target_basis_points: number;
+            execution?: {
+                binding: {
+                    /** Format: uuid */
+                    execution_id: string;
+                    /** Format: uuid */
+                    plan_step_id: string;
+                    population_ref: string;
+                };
+                /** @enum {unknown} */
+                phase: "baseline" | "outcome";
+            } | null;
+        } | {
+            /** @constant */
+            kind: "workload_inapplicable";
+            binding: {
+                /** Format: uuid */
+                execution_id: string;
+                /** Format: uuid */
+                plan_step_id: string;
+                population_ref: string;
+            };
+            objective_ref: string;
+            /** @constant */
+            reason: "isolated_diagnostic_target";
         } | {
             /** @constant */
             kind: "operator_time";
@@ -13064,6 +13090,37 @@ export interface components {
             warning: boolean;
             workload: string;
         };
+        /** @description Independent case evidence. An exemption has no SLI counts or measured window. */
+        ExecutionObservationView__ExecutionWorkloadEvidence: {
+            /** Format: date-time */
+            effective_at: string;
+            /** Format: uint32 */
+            good?: number | null;
+            investigation_id: components["schemas"]["ExecutionObservationView__InvestigationId"];
+            /** Format: uuid */
+            measurement_id: string;
+            objective_ref: string;
+            phase: components["schemas"]["ExecutionObservationView__ExecutionWorkloadPhase"];
+            plan_step_id: components["schemas"]["ExecutionObservationView__PlanStepId"];
+            population_ref: string;
+            source_ref: string;
+            /** Format: uint16 */
+            target_basis_points?: number | null;
+            /** Format: uint32 */
+            total?: number | null;
+            /** Format: date-time */
+            window_start?: string | null;
+        };
+        /**
+         * @description The measured interval relative to the selected execution effect.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionWorkloadPhase: "baseline" | "outcome" | "not_applicable";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        ExecutionObservationView__InvestigationId: string;
     };
     responses: {
         /** @description Successful scoped response */

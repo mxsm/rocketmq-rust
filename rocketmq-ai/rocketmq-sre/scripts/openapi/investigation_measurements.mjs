@@ -18,17 +18,21 @@ export function extendInvestigationMeasurements({ document, operation, pathParam
     properties,
   });
   const variant = (kind, fields) => object({ kind: { const: kind }, ...fields });
+  const binding = object({ execution_id: uuid, plan_step_id: uuid, population_ref: source });
+  const sli = variant("workload_sli", {
+    objective_ref: source,
+    window_start: stamp,
+    window_end: stamp,
+    good: uint,
+    total: uint,
+    target_basis_points: { type: "integer", minimum: 1, maximum: 10000 },
+  });
+  sli.properties.execution = nullable(object({ binding, phase: { enum: ["baseline", "outcome"] } }));
   schemas.InvestigationMeasurementFact = {
     oneOf: [
       variant("useful_evidence", { evidence_id: uuid }),
-      variant("workload_sli", {
-        objective_ref: source,
-        window_start: stamp,
-        window_end: stamp,
-        good: uint,
-        total: uint,
-        target_basis_points: { type: "integer", minimum: 1, maximum: 10000 },
-      }),
+      sli,
+      variant("workload_inapplicable", { binding, objective_ref: source, reason: { const: "isolated_diagnostic_target" } }),
       variant("operator_time", { from: stamp, to: stamp }),
       variant("provider_invoice", { as_of: stamp, usd_micros: amount }),
       variant("actionability", { actionable: bool }),

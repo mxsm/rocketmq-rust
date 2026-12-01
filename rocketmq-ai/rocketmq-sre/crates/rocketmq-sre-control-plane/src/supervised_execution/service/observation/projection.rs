@@ -25,6 +25,7 @@ use crate::{ControlPlaneRequestFailure, auth::AuthContext};
 
 mod attempts;
 mod verification;
+mod workload;
 
 impl SupervisedExecutionService {
     pub(crate) async fn execution_observation(
@@ -96,6 +97,13 @@ impl SupervisedExecutionService {
                 .iter()
                 .any(|event| event.kind == "manual_takeover_required");
         let observed_at = self.now();
+        let business_recovery = workload::project(
+            &steps,
+            &journal.workload,
+            journal.workload_partial,
+            partial,
+            observed_at,
+        );
         Ok(ExecutionObservationView {
             schema_version: EXECUTION_OBSERVATION_SCHEMA_VERSION.to_owned(),
             binding,
@@ -153,11 +161,9 @@ impl SupervisedExecutionService {
                     Reason::ManualTakeoverNotRecorded
                 },
             ),
-            business_recovery: fact(
-                State::Unknown,
-                Source::NotObserved,
-                Reason::IndependentBusinessObservationMissing,
-            ),
+            business_recovery,
+            workload_evidence: journal.workload,
+            workload_evidence_partial: journal.workload_partial,
         })
     }
 }

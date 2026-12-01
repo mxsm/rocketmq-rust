@@ -31,13 +31,14 @@ export function extendExecutionObservation({ document, readSchema }) {
   }
   for (const [name, filename] of Object.entries(EXECUTION_OBSERVATION_SCHEMA_FILES)) {
     const source = readSchema(filename);
-    for (const key of Object.keys(schemas)) {
-      if (key === name || key.startsWith(`${name}__`)) delete schemas[key];
-    }
-    schemas[name] = rewrite(source, name);
+    const imported = { [name]: rewrite(source, name) };
     for (const [key, definition] of Object.entries(source.$defs ?? {})) {
-      schemas[`${name}__${key}`] = rewrite(definition, name);
+      imported[`${name}__${key}`] = rewrite(definition, name);
     }
+    for (const key of Object.keys(schemas)) {
+      if (key.startsWith(`${name}__`) && !(key in imported)) delete schemas[key];
+    }
+    Object.assign(schemas, imported);
   }
   const contractList = document["x-rocketmq-phase3-contracts"];
   if (Array.isArray(contractList)) {

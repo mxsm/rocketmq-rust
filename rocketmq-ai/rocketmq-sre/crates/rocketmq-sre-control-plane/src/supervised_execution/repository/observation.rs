@@ -96,3 +96,5 @@ fn decode_receipt(row: &PgRow) -> Result<StoredExecutionProjection, ControlPlane
         submitted_at: row.try_get("started_at")?,
     })
 }
+
+mod workload;

@@ -28,13 +28,48 @@ pub(crate) struct RecordMeasurement {
     pub fact: MeasurementFact,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExecutionWorkloadBinding {
+    pub execution_id: rocketmq_sre_contracts::ExecutionId,
+    pub plan_step_id: rocketmq_sre_contracts::PlanStepId,
+    pub population_ref: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkloadWindowPhase {
+    Baseline,
+    Outcome,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExecutionMeasuredWindow {
+    pub binding: ExecutionWorkloadBinding,
+    pub phase: WorkloadWindowPhase,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WorkloadExemption {
+    IsolatedDiagnosticTarget,
+}
+
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MeasurementFact {
     UsefulEvidence {
         evidence_id: EvidenceId,
     },
+    WorkloadInapplicable {
+        binding: ExecutionWorkloadBinding,
+        objective_ref: String,
+        reason: WorkloadExemption,
+    },
     WorkloadSli {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<ExecutionMeasuredWindow>,
         objective_ref: String,
         window_start: DateTime<Utc>,
         window_end: DateTime<Utc>,
@@ -57,10 +92,19 @@ pub(crate) enum MeasurementFact {
 }
 
 impl MeasurementFact {
+    pub(super) fn execution_binding(&self) -> Option<&ExecutionWorkloadBinding> {
+        match self {
+            Self::WorkloadSli { execution, .. } => execution.as_ref().map(|window| &window.binding),
+            Self::WorkloadInapplicable { binding, .. } => Some(binding),
+            _ => None,
+        }
+    }
+
     pub(super) fn kind(&self) -> &'static str {
         match self {
             Self::UsefulEvidence { .. } => "useful_evidence",
             Self::WorkloadSli { .. } => "workload_sli",
+            Self::WorkloadInapplicable { .. } => "workload_inapplicable",
             Self::OperatorTime { .. } => "operator_time",
             Self::ProviderInvoice { .. } => "provider_invoice",
             Self::Actionability { .. } => "actionability",
@@ -70,12 +114,15 @@ impl MeasurementFact {
     pub(super) fn needs_independent_reviewer(&self) -> bool {
         matches!(
             self,
-            Self::UsefulEvidence { .. } | Self::WorkloadSli { .. } | Self::Actionability { .. }
+            Self::UsefulEvidence { .. }
+                | Self::WorkloadSli { .. }
+                | Self::WorkloadInapplicable { .. }
+                | Self::Actionability { .. }
         )
     }
 }
 
-pub(super) fn valid_reference(value: &str) -> bool {
+pub(crate) fn valid_reference(value: &str) -> bool {
     (1..=160).contains(&value.len())
         && value
             .bytes()

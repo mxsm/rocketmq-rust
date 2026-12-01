@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::atomic::Ordering};
 
 mod seed;
+mod workload;
 use seed::*;
 
 #[tokio::test]

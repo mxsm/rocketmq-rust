@@ -97,7 +97,7 @@ private report file where required. Running `--list`, compiling with
 
 | Target | Maintained test source | Observation boundary |
 | --- | --- | --- |
-| Broker logger and runtime CAS | [Broker driver tests](../crates/rocketmq-sre-execution-agent/src/drivers/production_broker_config_tests.rs) and the logger-level child tests | Actual authenticated apply/readback/restore and stale-generation refusal. Explicit restore does not establish natural TTL expiry. |
+| Broker logger and runtime CAS | [Broker driver tests](../crates/rocketmq-sre-execution-agent/src/drivers/production_broker_config_tests.rs) and the logger-level child tests | Actual apply/readback/restore and stale-generation refusal. The logger test also observes natural TTL expiry after restarting the adapter, reconciles from the original PostgreSQL entry, and checks that a stale inverse cannot overwrite a newer operation. |
 | Topic and subscription group | [Topic tests](../crates/rocketmq-sre-execution-agent/src/drivers/production_topic_config_tests.rs) and [group tests](../crates/rocketmq-sre-execution-agent/src/drivers/production_subscription_group_e2e_tests.rs) | Exact selected resources, observed version CAS and inverse readback. Missing retry routing is a fixture prerequisite failure. |
 | Proxy replacement with a missing exact SLI source | [Real Unknown/manual test](../crates/rocketmq-sre-execution-agent/src/drivers/production_proxy_restart_tests/live_unknown.rs) | One actual Proxy UID replacement; retained original operation; no second deletion on retry; irreversible UID restoration requires manual takeover. Operator annotation cleanup is separate from successful compensation. |
 | Collector | [Real Collector test](../crates/rocketmq-sre-execution-agent/src/drivers/production_telemetry_collector_restart_tests/live.rs) | Exact running image and Pod identity, rollout binding and template restoration. Observe an actual pipeline separately; Pod readiness alone is insufficient. |
@@ -156,3 +156,13 @@ cargo test --locked -p rocketmq-proxy --no-default-features \
   recovery::recover_original_secure_proxy_messages_without_sending \
   -- --ignored --exact --test-threads=1
 ```
+
+## Independent workload evidence
+
+A reviewer with the operator or FinOps role records observations in the investigation measurements form or through `POST /v1/finops/measurements`. Select the investigation linked to the execution incident. A case owner, work recorder, requestor, plan author or approver cannot attest its recovery. Use an opaque source record identifier for each observation. Reusing the identifier with identical facts is idempotent.
+
+A `workload_sli` fact can carry an `execution` object. Its `binding` contains `execution_id`, `plan_step_id` and `population_ref`. Set `phase` to `baseline` or `outcome`. Both facts name the same `objective_ref`, contain `window_start`, `window_end`, `good`, `total` and `target_basis_points`, and use equal window lengths and the same target. The baseline ends by the first intent. The outcome starts after the latest result, including a retry or compensation. A later attempt requires a fresh outcome.
+
+The execution observation page shows accepted request, target effects, technical verification and independent workload records separately. Zero requests, an absent baseline, partial history or incomparable windows leave recovery unknown. A failed workload remains visible after a technically successful operation. The `workload_inapplicable` fact requires a reviewer, the exact binding, an objective and reason `isolated_diagnostic_target`. It applies to logger diagnostics on a test or development cluster. Missing traffic alone never grants this exemption.
+
+The desktop tool `get_execution_observation` reads the same snapshot, safe source references, counts and reasons. Customer recovery requires measurements from the actual workload population. Controlled Docker records qualify the projection and physical Broker readbacks qualify the tested target.

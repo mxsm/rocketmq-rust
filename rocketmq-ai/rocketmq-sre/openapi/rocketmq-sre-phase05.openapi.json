@@ -44417,6 +44417,15 @@
           "valid_until": {
             "format": "date-time",
             "type": "string"
+          },
+          "workload_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionObservationView__ExecutionWorkloadEvidence"
+            },
+            "type": "array"
+          },
+          "workload_evidence_partial": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -44695,6 +44704,15 @@
           "manual_takeover_required",
           "manual_takeover_not_recorded",
           "independent_business_observation_missing",
+          "workload_objective_met_after_degradation",
+          "workload_objective_missed",
+          "workload_healthy_at_baseline",
+          "workload_traffic_missing",
+          "workload_baseline_missing",
+          "workload_window_incomparable",
+          "workload_observation_before_effect",
+          "workload_not_applicable",
+          "workload_measurement_conflict",
           "partial_history",
           "recorded_state_change",
           "recorded_verification",
@@ -47506,6 +47524,103 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 10000
+              },
+              "execution": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "binding",
+                      "phase"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "binding": {
+                        "type": "object",
+                        "required": [
+                          "execution_id",
+                          "plan_step_id",
+                          "population_ref"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "execution_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "plan_step_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "population_ref": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 160,
+                            "pattern": "^[A-Za-z0-9_./:-]+$"
+                          }
+                        }
+                      },
+                      "phase": {
+                        "enum": [
+                          "baseline",
+                          "outcome"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "binding",
+              "objective_ref",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "workload_inapplicable"
+              },
+              "binding": {
+                "type": "object",
+                "required": [
+                  "execution_id",
+                  "plan_step_id",
+                  "population_ref"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "execution_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "plan_step_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "population_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160,
+                    "pattern": "^[A-Za-z0-9_./:-]+$"
+                  }
+                }
+              },
+              "objective_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[A-Za-z0-9_./:-]+$"
+              },
+              "reason": {
+                "const": "isolated_diagnostic_target"
               }
             }
           },
@@ -49352,6 +49467,95 @@
           "regimes"
         ],
         "type": "object"
+      },
+      "ExecutionObservationView__ExecutionWorkloadEvidence": {
+        "additionalProperties": false,
+        "description": "Independent case evidence. An exemption has no SLI counts or measured window.",
+        "properties": {
+          "effective_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "good": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "investigation_id": {
+            "$ref": "#/components/schemas/ExecutionObservationView__InvestigationId"
+          },
+          "measurement_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "objective_ref": {
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/ExecutionObservationView__ExecutionWorkloadPhase"
+          },
+          "plan_step_id": {
+            "$ref": "#/components/schemas/ExecutionObservationView__PlanStepId"
+          },
+          "population_ref": {
+            "type": "string"
+          },
+          "source_ref": {
+            "type": "string"
+          },
+          "target_basis_points": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "measurement_id",
+          "investigation_id",
+          "plan_step_id",
+          "population_ref",
+          "objective_ref",
+          "source_ref",
+          "phase",
+          "effective_at"
+        ],
+        "type": "object"
+      },
+      "ExecutionObservationView__ExecutionWorkloadPhase": {
+        "description": "The measured interval relative to the selected execution effect.",
+        "enum": [
+          "baseline",
+          "outcome",
+          "not_applicable"
+        ],
+        "type": "string"
+      },
+      "ExecutionObservationView__InvestigationId": {
+        "description": "Stable identifier for a multi-step investigation.",
+        "format": "uuid",
+        "type": "string"
       }
     }
   },
