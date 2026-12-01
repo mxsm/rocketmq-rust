@@ -45,6 +45,7 @@ mod governance;
 mod hypothesis_assessment;
 mod ids;
 mod incident;
+mod incident_handoff;
 mod integration;
 mod investigation_command;
 mod investigation_counter;
@@ -402,6 +403,10 @@ pub use ids::{
 pub use incident::Incident;
 pub use incident::IncidentStatus;
 pub use incident::IncidentTransition;
+pub use incident_handoff::{
+    HandoffEventKind, HandoffNotes, HandoffNotificationTarget, HandoffRevision, HandoffRevisionKind,
+    IncidentHandoffCommand, IncidentHandoffPage, IncidentHandoffVersion,
+};
 pub use integration::CmdbSnapshot;
 pub use integration::ENTERPRISE_INTEGRATION_EVENT_SCHEMA_VERSION;
 pub use integration::EnterpriseIntegrationEvent;

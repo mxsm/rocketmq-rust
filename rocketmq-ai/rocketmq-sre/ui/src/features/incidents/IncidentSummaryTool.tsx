@@ -1,9 +1,10 @@
-import type { IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
+import type { IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { notificationAttempt } from "./notificationAttempt";
 
 /** Mounted inside the incident's ObjectScopeBoundary after both object and route agree. */
-export function IncidentSummaryTool({ view, topology, timeline }: {
+export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
+  handoffs?: IncidentHandoffPage;
   view: IncidentView;
   topology?: IncidentTopologyView;
   timeline: TimelineEvent[];
@@ -18,7 +19,7 @@ export function IncidentSummaryTool({ view, topology, timeline }: {
     if (outcome) attempts[outcome]++;
   }
   usePageSnapshot("get_incident_summary",
-    "Read the open incident's status, diagnosis revisions, evidence counts, topology and recorded notification attempts.",
+    "Read the open incident's status, diagnosis revisions, evidence counts, topology and recorded notification attempts and handoffs.",
     incident.id,
     {
       id: incident.id,
@@ -31,7 +32,14 @@ export function IncidentSummaryTool({ view, topology, timeline }: {
       topology_nodes: graph?.nodes.length ?? null,
       topology_edges: graph?.edges.length ?? null,
       notification_attempts: attempts,
-      partial: timeline.length !== view.timeline.length || !graph || graph.partial || !!latest?.partial ||
+      handoffs: handoffs?.versions.map((entry) => ({
+        handoff_id: entry.handoff_id, event_id: entry.event_id, version: entry.version, kind: entry.kind,
+        occurred_at: entry.occurred_at, next_check_at: entry.notes.next_check_at, accepted_at: entry.accepted_at ?? null,
+        revision_id: entry.basis?.revision_id ?? null, evidence_count: entry.basis?.evidence_ids.length ?? 0,
+        evidence_partial: entry.basis?.evidence_partial ?? null, notification_queued: !!entry.delivery_id,
+      })) ?? null,
+      handoff_history_has_more: handoffs ? !!handoffs.next_before : null,
+      partial: !handoffs || timeline.length !== view.timeline.length || !graph || graph.partial || !!latest?.partial ||
         revisions.length !== view.diagnosis_revisions.length,
     },
   );

@@ -141,6 +141,7 @@ mod tests {
         "/v1/incidents/{incident_id}/execution-preconditions",
         "/v1/incidents/{id}/notes",
         "/v1/incidents/{id}/operations",
+        "/v1/incidents/{id}/shift-handoffs",
         "/v1/incidents/{id}/postmortems",
         "/v1/incidents/{id}/timeline",
         "/v1/incidents/{id}/topology",
@@ -506,6 +507,9 @@ mod tests {
             "IncidentOperationRequest",
             "IncidentOperationResult",
             "IncidentOperationsState",
+            "IncidentHandoffCommand",
+            "IncidentHandoffPage",
+            "IncidentHandoffVersion",
             "ShiftHandoffSummary",
             "OperationsReport",
         ] {

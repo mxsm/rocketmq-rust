@@ -91,6 +91,9 @@ use rocketmq_sre_contracts::GovernanceImpact;
 use rocketmq_sre_contracts::GovernanceVersion;
 use rocketmq_sre_contracts::GrantVerification;
 use rocketmq_sre_contracts::Incident;
+use rocketmq_sre_contracts::IncidentHandoffCommand;
+use rocketmq_sre_contracts::IncidentHandoffPage;
+use rocketmq_sre_contracts::IncidentHandoffVersion;
 use rocketmq_sre_contracts::IncidentOperationRequest;
 use rocketmq_sre_contracts::IncidentOperationResult;
 use rocketmq_sre_contracts::IncidentOperationsState;
@@ -1006,6 +1009,18 @@ fn generated_schemas() -> Result<Vec<(&'static str, serde_json::Value)>, EvalErr
             serde_json::to_value(schema_for!(Phase2ContractManifest))?,
         ),
         (
+            "incident-handoff-command.schema.json",
+            serde_json::to_value(schema_for!(IncidentHandoffCommand))?,
+        ),
+        (
+            "incident-handoff-page.schema.json",
+            serde_json::to_value(schema_for!(IncidentHandoffPage))?,
+        ),
+        (
+            "incident-handoff-version.schema.json",
+            serde_json::to_value(schema_for!(IncidentHandoffVersion))?,
+        ),
+        (
             "incident-operation-request.schema.json",
             serde_json::to_value(schema_for!(IncidentOperationRequest))?,
         ),
@@ -1534,6 +1549,18 @@ signals:
             (
                 "phase2-contract-manifest.schema.json",
                 include_str!("../../../schemas/phase2-contract-manifest.schema.json"),
+            ),
+            (
+                "incident-handoff-command.schema.json",
+                include_str!("../../../schemas/incident-handoff-command.schema.json"),
+            ),
+            (
+                "incident-handoff-page.schema.json",
+                include_str!("../../../schemas/incident-handoff-page.schema.json"),
+            ),
+            (
+                "incident-handoff-version.schema.json",
+                include_str!("../../../schemas/incident-handoff-version.schema.json"),
             ),
             (
                 "incident-operation-request.schema.json",

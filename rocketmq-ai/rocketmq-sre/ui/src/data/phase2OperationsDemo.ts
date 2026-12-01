@@ -103,6 +103,8 @@ export const demoShiftHandoff: ShiftHandoffSummary = {
   generated_at: "2026-07-27T08:45:00Z",
   new_incidents: [incidentFinding],
   unresolved_incidents: [incidentFinding, unacknowledgedIncident],
+  assigned_transfers: [],
+  assigned_transfers_truncated: false,
   incident_activity: {
     ended_incidents: [],
     awaiting_acknowledgement: [unacknowledgedIncident],

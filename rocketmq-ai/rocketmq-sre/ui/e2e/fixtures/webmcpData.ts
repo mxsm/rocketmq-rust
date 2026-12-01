@@ -45,6 +45,13 @@ export async function installWebMcpData(page: Page, baseURL: string) {
       if (pathname === "/v1/clusters") return { body: demoClusters };
       if (pathname === "/v1/incidents" && call.url.searchParams.get("cluster_id") === DEMO_CLUSTER_ID)
         return { body: phase1Incidents };
+      if (pathname === "/v1/incidents/" + incidentId + "/shift-handoffs") {
+        return { body: { tenant_id: DEMO_TENANT_ID, cluster_id: DEMO_CLUSTER_ID, incident_id: incidentId,
+          current_basis: null, notification_targets: [], targets_truncated: false, next_before: null,
+          versions: [{ handoff_id: incidentId, event_id: incidentId, version: 1, kind: "created", occurred_at: now,
+            actor: "synthetic-private-handoff-author", notes: {owner: "next-shift", next_check_at: now,
+              open_questions: "synthetic-private-handoff-question", ruled_out: ""}, basis: null, accepted_at: null, delivery_id: null }] } };
+      }
       if (pathname === "/v1/incidents/" + incidentId) {
         const view = phase1Incidents.items[0];
         const base = { ...view.timeline[0], event_type: "notification_delivery",

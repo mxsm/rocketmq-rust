@@ -22,6 +22,7 @@ use rocketmq_sre_contracts::OperationsFinding;
 use rocketmq_sre_contracts::OperationsReport;
 use rocketmq_sre_contracts::OperationsReportWindow;
 use rocketmq_sre_contracts::ShiftHandoffSummary;
+use rocketmq_sre_contracts::{IncidentHandoffCommand, IncidentHandoffPage, IncidentHandoffVersion};
 
 use super::report_repository::OperationsReportRepository;
 use super::repository::OperatorWorkbenchRepository;
@@ -33,12 +34,14 @@ use crate::auth::AuthContext;
 pub(crate) struct OperatorWorkbenchService {
     incidents: OperatorWorkbenchRepository,
     reports: OperationsReportRepository,
+    handoffs: super::handoff_records::HandoffRepository,
 }
 
 impl OperatorWorkbenchService {
     pub(crate) fn new(repository: PostgresRepository) -> Self {
         Self {
             incidents: OperatorWorkbenchRepository::new(repository.pool.clone()),
+            handoffs: super::handoff_records::HandoffRepository(repository.pool.clone()),
             reports: OperationsReportRepository::new(repository.pool),
         }
     }
@@ -60,6 +63,25 @@ impl OperatorWorkbenchService {
     ) -> Result<IncidentOperationResult, ControlPlaneRequestFailure> {
         ensure_operator(auth)?;
         self.incidents.apply(auth, incident_id, request, correlation_id).await
+    }
+
+    pub(crate) async fn incident_handoffs(
+        &self,
+        auth: &AuthContext,
+        incident: IncidentId,
+        before: Option<uuid::Uuid>,
+    ) -> Result<IncidentHandoffPage, ControlPlaneRequestFailure> {
+        self.handoffs.page(auth, incident, before).await
+    }
+
+    pub(crate) async fn apply_handoff(
+        &self,
+        auth: &AuthContext,
+        incident: IncidentId,
+        command: &IncidentHandoffCommand,
+    ) -> Result<IncidentHandoffVersion, ControlPlaneRequestFailure> {
+        ensure_operator(auth)?;
+        self.handoffs.apply(auth, incident, command).await
     }
 
     pub(crate) async fn shift_handoff(

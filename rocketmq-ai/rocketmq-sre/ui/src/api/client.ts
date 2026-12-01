@@ -40,6 +40,9 @@ import type {
   IncidentOperationRequest,
   IncidentOperationResult,
   IncidentOperationsState,
+  IncidentHandoffPage,
+  IncidentHandoffCommand,
+  IncidentHandoffVersion,
   IncidentView,
   InspectionReport,
   InspectionView,
@@ -550,6 +553,8 @@ export interface SreApi extends KnowledgeSreApi {
     input: IncidentOperationRequest,
     signal?: AbortSignal,
   ) => Promise<IncidentOperationResult>;
+  getIncidentHandoffs: (id: string, before?: string, signal?: AbortSignal) => Promise<IncidentHandoffPage>;
+  applyIncidentHandoff: (id: string, input: IncidentHandoffCommand, signal?: AbortSignal) => Promise<IncidentHandoffVersion>;
   getShiftHandoff: (
     clusterId?: string,
     signal?: AbortSignal,
@@ -904,6 +909,10 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
+    getIncidentHandoffs: (id, before, signal) =>
+      get<IncidentHandoffPage>(apiQuery(`/v1/incidents/${encodeURIComponent(id)}/shift-handoffs`, { before }), signal),
+    applyIncidentHandoff: (id, input, signal) =>
+      post<IncidentHandoffVersion>(`/v1/incidents/${encodeURIComponent(id)}/shift-handoffs`, input, signal),
     getShiftHandoff: (clusterId, signal) =>
       get<ShiftHandoffSummary>(
         apiQuery("/v1/operations/shift-handoff", {

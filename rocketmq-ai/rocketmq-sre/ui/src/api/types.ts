@@ -1,6 +1,10 @@
 import type { components as GeneratedComponents } from "./generated";
 
 type ApiSchemas = GeneratedComponents["schemas"];
+export type IncidentHandoffPage = ApiSchemas["IncidentHandoffPage"];
+export type IncidentHandoffVersion = ApiSchemas["IncidentHandoffVersion"];
+export type IncidentHandoffCommand = ApiSchemas["IncidentHandoffCommand"];
+
 
 // Run transport is exposed through OpenAPI; this UI adds no run controls.
 export type SavedInvestigationRunRevision = ApiSchemas["SavedInvestigationRunRevision"];

@@ -57,6 +57,7 @@ import {
   IncidentInboxFilters,
 } from "@/features/incidents/IncidentInbox";
 import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
+import { IncidentHandoffPanel } from "@/features/incidents/IncidentHandoffPanel";
 import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
 import { scopedIncidentTimeline } from "@/features/incidents/notificationAttempt";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
@@ -1271,6 +1272,16 @@ export function IncidentDetailPage() {
     [api, incidentId],
   );
   const topology = useAsyncResource(topologyLoad);
+  const { session } = useAuth();
+  const handoffScope = JSON.stringify([incidentId, session?.tenantId, session?.subject, session?.clusterIds, session?.roles]);
+  const [cursor, setCursor] = useState<{scope: string; before?: string}>();
+  const before = cursor?.scope === handoffScope ? cursor.before : undefined;
+  const loadHandoffs = useCallback(async (signal: AbortSignal) => api.getIncidentHandoffs(incidentId, before, signal), [api, incidentId, before]);
+  const handoffs = useAsyncResource(loadHandoffs);
+  const incident = resource.data?.incident;
+  const page = !handoffs.loading && !handoffs.error && handoffs.data?.incident_id === incidentId &&
+    handoffs.data.tenant_id === incident?.tenant_id && handoffs.data.cluster_id === incident?.cluster_id ? handoffs.data : undefined;
+  const handoffDenied = handoffs.error instanceof ApiError && [401, 403].includes(handoffs.error.status);
   const timeline = resource.data ? scopedIncidentTimeline(resource.data) : [];
   const reloadIncident = resource.reload;
   const reloadTopology = topology.reload;
@@ -1303,8 +1314,8 @@ export function IncidentDetailPage() {
     <ObjectScopeBoundary object={resource.data?.incident}>
     <div className="page">
       {resource.data?.incident.id === incidentId && !resource.error && !resource.loading &&
-        !topology.loading && !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) && (
-          <IncidentSummaryTool view={resource.data} topology={topology.error ? undefined : topology.data} timeline={timeline} />
+        !handoffs.loading && !handoffDenied && !topology.loading && !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) && (
+          <IncidentSummaryTool view={resource.data} handoffs={page} topology={topology.error ? undefined : topology.data} timeline={timeline} />
         )}
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
@@ -1374,6 +1385,8 @@ export function IncidentDetailPage() {
                 ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
             />
           </section>
+          <IncidentHandoffPanel key={handoffScope} page={page} loading={handoffs.loading} before={before}
+            onPage={(next) => setCursor({scope: handoffScope, before: next})} reload={handoffs.reload} />
           <SupervisedDiagnosisPanel
             incident={resource.data.incident}
             onChanged={resource.reload}

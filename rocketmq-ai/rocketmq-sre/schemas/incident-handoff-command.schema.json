@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "HandoffNotes": {
+      "additionalProperties": false,
+      "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+      "properties": {
+        "next_check_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "open_questions": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "ruled_out": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "next_check_at",
+        "open_questions",
+        "ruled_out"
+      ],
+      "type": "object"
+    },
+    "NotificationTargetId": {
+      "description": "Stable identifier for a notification target.",
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "create",
+          "type": "string"
+        },
+        "event_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "expected_revision_id": {
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "$ref": "#/$defs/HandoffNotes"
+        },
+        "notification_target_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationTargetId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "event_id",
+        "notes"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "accept",
+          "type": "string"
+        },
+        "event_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "expected_version": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "handoff_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "event_id",
+        "handoff_id",
+        "expected_version"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "correct",
+          "type": "string"
+        },
+        "event_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "expected_version": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "handoff_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "notes": {
+          "$ref": "#/$defs/HandoffNotes"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "event_id",
+        "handoff_id",
+        "expected_version",
+        "notes",
+        "reason"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "IncidentHandoffCommand"
+}

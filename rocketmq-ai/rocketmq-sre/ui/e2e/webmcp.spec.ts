@@ -27,11 +27,12 @@ const cases: Scenario[] = [
   ["/", "get_duty_overview", { incident_count: 2, items: list }],
   ["/incidents", "list_incident_queue", { incidents: [expect.objectContaining({ id: incidentId }), expect.any(Object)] }, "http"],
   ["/incidents/" + incidentId, "get_incident_summary", { id: incidentId, revision_count: 1, evidence_count: 2,
+    handoffs: [expect.objectContaining({ event_id: incidentId, version: 1, kind: "created", notification_queued: false })],
     notification_attempts: { receiver_accepted: 1, failed: 1, retry_scheduled: 0, unverified: 1 } }, "http"],
   ["/incidents/" + incidentId + "/postmortem", "get_postmortem_inputs", { id: incidentId, evidence_count: 2 }],
   ["/postmortems/" + postmortemId, "get_postmortem_status", { id: postmortemId, status: "draft" }, "http"],
   ["/operations", "get_shift_handoff_summary", { new_incident_count: 1, unresolved_incident_count: 2,
-    ended_incident_count: 0, awaiting_acknowledgement_count: 1, truncated_groups: [], report: expect.any(Object) }],
+    ended_incident_count: 0, awaiting_acknowledgement_count: 1, assigned_transfer_ids: [], assigned_transfers_truncated: false, truncated_groups: [], report: expect.any(Object) }],
   ["/action-items", "list_visible_action_items", { items: list }],
   ["/investigations", "list_visible_investigations", { items: list, observed_at: expect.any(String) }],
   ["/investigations/" + investigation.id, "get_investigation_summary", { id: investigation.id, status: expect.any(String) }],
@@ -114,6 +115,8 @@ for (const [route, name, expected, mode] of cases) {
       const snapshot = JSON.parse(result.encoded);
       expect(snapshot).toMatchObject(expected);
       if (name === "get_incident_summary") {
+        await expect(page.getByText(/未决问题.*synthetic-private-handoff-question/)).toBeVisible();
+        expect(result.encoded).not.toContain("synthetic-private-handoff");
         await expect(page.getByText("Webhook 接收端已受理（HTTP 204）")).toBeVisible();
         await expect(page.getByText("通知渠道未接通，未发送")).toBeVisible();
         await expect(page.getByText("通知送达未核实")).toBeVisible();
