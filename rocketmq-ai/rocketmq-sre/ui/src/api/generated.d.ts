@@ -3178,6 +3178,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/finops/measurements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read measured outcomes for a scoped investigation cohort */
+        get: operations["getInvestigationMeasurementReport"];
+        put?: never;
+        /** Record a sourced investigation measurement */
+        post: operations["recordInvestigationMeasurement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/finops/measurements/{cluster_id}/{investigation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the cited observations for an authorized investigation */
+        get: operations["getInvestigationMeasurementHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -12370,6 +12405,113 @@ export interface components {
             partial: boolean;
             /** Format: date-time */
             observed_at: string;
+        };
+        InvestigationMeasurementFact: {
+            /** @constant */
+            kind: "useful_evidence";
+            /** Format: uuid */
+            evidence_id: string;
+        } | {
+            /** @constant */
+            kind: "workload_sli";
+            objective_ref: string;
+            /** Format: date-time */
+            window_start: string;
+            /** Format: date-time */
+            window_end: string;
+            good: number;
+            total: number;
+            target_basis_points: number;
+        } | {
+            /** @constant */
+            kind: "operator_time";
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+        } | {
+            /** @constant */
+            kind: "provider_invoice";
+            /** Format: date-time */
+            as_of: string;
+            usd_micros: number;
+        } | {
+            /** @constant */
+            kind: "actionability";
+            actionable: boolean;
+        };
+        RecordInvestigationMeasurement: {
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            investigation_id: string;
+            source_ref: string;
+            fact: components["schemas"]["InvestigationMeasurementFact"];
+        };
+        InvestigationMeasurementReceipt: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            investigation_id: string;
+            source_ref: string;
+            fact: components["schemas"]["InvestigationMeasurementFact"];
+            recorded_by: string;
+            /** Format: date-time */
+            effective_at: string;
+            /** Format: date-time */
+            recorded_at: string;
+        };
+        InvestigationMeasurementHistory: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            investigation_id: string;
+            items: components["schemas"]["InvestigationMeasurementReceipt"][];
+            truncated: boolean;
+        };
+        InvestigationCaseMeasures: {
+            /** Format: uuid */
+            investigation_id: string;
+            /** Format: date-time */
+            opened_at: string;
+            useful_after_seconds: number | null;
+            recovered_after_seconds: number | null;
+            operator_seconds: number | null;
+            billed_usd_micros: number | null;
+            actionable: boolean | null;
+        };
+        InvestigationMeasurementSummary: {
+            investigations: number;
+            useful_evidence_cases: number;
+            useful_p50_seconds: number | null;
+            useful_p90_seconds: number | null;
+            recovered_cases: number;
+            recovery_p50_seconds: number | null;
+            measured_effort_cases: number;
+            measured_operator_seconds: number | null;
+            adjudicated_cases: number;
+            actionable_cases: number;
+            actionable_cases_with_invoice: number;
+            billed_cases: number;
+            observed_billed_usd_micros: string | null;
+            usd_micros_per_actionable_case: string | null;
+        };
+        InvestigationMeasurementReport: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            /** Format: date-time */
+            observed_at: string;
+            summary: components["schemas"]["InvestigationMeasurementSummary"];
+            cases: components["schemas"]["InvestigationCaseMeasures"][];
+            cases_truncated: boolean;
         };
     };
     responses: {
@@ -24631,6 +24773,239 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnswerInvestigationPreview"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationMeasurementReport: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationMeasurementReport"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recordInvestigationMeasurement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordInvestigationMeasurement"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationMeasurementReceipt"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationMeasurementHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+                investigation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationMeasurementHistory"];
                 };
             };
             /** @description Sanitized stable error envelope */

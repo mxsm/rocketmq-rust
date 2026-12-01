@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod api;
+mod measurements;
 mod model;
 mod repository;
 mod service;

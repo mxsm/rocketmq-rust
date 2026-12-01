@@ -15,6 +15,7 @@
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::extract::Path;
 use axum::extract::Query;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -24,6 +25,9 @@ use rocketmq_sre_contracts::FinOpsBudget;
 use rocketmq_sre_contracts::FinOpsCostEntry;
 use rocketmq_sre_contracts::FinOpsReport;
 
+use super::measurements::{
+    MeasurementHistory, MeasurementReceipt, MeasurementReport, MeasurementWindow, RecordMeasurement,
+};
 use super::model::CreateFinOpsAllocationPolicyRequest;
 use super::model::CreateFinOpsBudgetRequest;
 use super::model::EvaluateFinOpsBudgetRequest;
@@ -63,6 +67,46 @@ pub(crate) fn routes() -> Router<AppState> {
                 .layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/v1/finops/report", get(report))
+        .route(
+            "/v1/finops/measurements",
+            get(measured_report)
+                .post(record_measurement)
+                .layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/v1/finops/measurements/{cluster_id}/{investigation_id}",
+            get(measurement_history),
+        )
+}
+
+async fn record_measurement(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RecordMeasurement>,
+) -> Result<Json<MeasurementReceipt>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, Some(request.cluster_id)).await?;
+    state.finops.record_measurement(&auth, &request).await.map(Json)
+}
+
+async fn measured_report(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(window): Query<MeasurementWindow>,
+) -> Result<Json<MeasurementReport>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, Some(window.cluster_id)).await?;
+    state.finops.measured_report(&auth, &window).await.map(Json)
+}
+
+async fn measurement_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((cluster, case)): Path<(
+        rocketmq_sre_contracts::ClusterId,
+        rocketmq_sre_contracts::InvestigationId,
+    )>,
+) -> Result<Json<MeasurementHistory>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, Some(cluster)).await?;
+    state.finops.measurement_history(&auth, cluster, case).await.map(Json)
 }
 
 async fn record_cost(

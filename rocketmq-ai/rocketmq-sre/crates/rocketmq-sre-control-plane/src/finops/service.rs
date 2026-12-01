@@ -41,6 +41,9 @@ use rocketmq_sre_contracts::FinOpsReport;
 use rocketmq_sre_contracts::FinOpsWorkClass;
 use rocketmq_sre_contracts::TenantId;
 
+use super::measurements::{
+    MeasurementHistory, MeasurementReceipt, MeasurementReport, MeasurementWindow, RecordMeasurement,
+};
 use super::model::CreateFinOpsAllocationPolicyRequest;
 use super::model::CreateFinOpsBudgetRequest;
 use super::model::EvaluateFinOpsBudgetRequest;
@@ -68,6 +71,37 @@ pub(crate) struct FinOpsService {
 }
 
 impl FinOpsService {
+    pub(crate) async fn record_measurement(
+        &self,
+        auth: &AuthContext,
+        request: &RecordMeasurement,
+    ) -> Result<MeasurementReceipt, ControlPlaneRequestFailure> {
+        require_finops_writer(auth)?;
+        require_cluster(auth, Some(request.cluster_id))?;
+        self.repository.record_measurement(auth, request, (self.clock)()).await
+    }
+
+    pub(crate) async fn measured_report(
+        &self,
+        auth: &AuthContext,
+        window: &MeasurementWindow,
+    ) -> Result<MeasurementReport, ControlPlaneRequestFailure> {
+        require_finops_read(auth)?;
+        require_cluster(auth, Some(window.cluster_id))?;
+        self.repository.measured_report(auth, window, (self.clock)()).await
+    }
+
+    pub(crate) async fn measurement_history(
+        &self,
+        auth: &AuthContext,
+        cluster: rocketmq_sre_contracts::ClusterId,
+        case: rocketmq_sre_contracts::InvestigationId,
+    ) -> Result<MeasurementHistory, ControlPlaneRequestFailure> {
+        require_finops_read(auth)?;
+        require_cluster(auth, Some(cluster))?;
+        self.repository.measurement_history(auth, cluster, case).await
+    }
+
     pub(crate) fn new(repository: PostgresRepository) -> Self {
         Self::new_with_clock(repository, Arc::new(Utc::now))
     }
