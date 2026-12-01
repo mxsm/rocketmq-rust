@@ -20,7 +20,7 @@
 | --- | --- | --- | --- |
 | `/` | `get_duty_overview` | OverviewPage / DutyQueue；用页面已授权的调查、事件与聚合状态，返回待跟进数、补证数、最近观测时间。 | 保留待补证优先、组内更新时间排序和 8 条可见上限；单来源失败时相应计数未知。 |
 | `/incidents` | `list_incident_queue` | WorkflowPages::IncidentsPage；保留现有 listIncidents、页面日期和过滤器，最多 25 项，输出 id、severity、status、updated_at、partial、stale，以及队列的 observed_at、partial、has_more。 | 既有工具；不要静默扩大筛选口径或分页披露范围。 |
-| `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订、证据计数及时间线中通知尝试数（HTTP 受理、失败、等待重试、未核实）。 | 仅统计同租户、集群及事件的尝试；HTTP 受理不表示人工接手。诊断、确认和升级由人触发。  当前页交班返回版本、检查与接手时间、诊断及证据数量；创建、接手和更正由值班员操作。 |
+| `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订、证据计数及时间线中通知尝试数（HTTP 受理、失败、等待重试、未核实）。 | 在当前事件范围内，签名回执及人工接手按各自关联的投递 ID 去重计数。诊断、确认和升级由人触发。  当前页交班返回版本、检查与接手时间、诊断及证据数量；创建、接手和更正由值班员操作。 |
 | `/incidents/:incidentId/postmortem` | `get_postmortem_inputs` | PostmortemPages；从已读 getIncident 提取状态、证据数、诊断修订数。 | 无草稿也可查看输入是否齐备；创建草稿由人发起。 |
 | `/postmortems/:postmortemId` | `get_postmortem_status` | PostmortemPages；getPostmortem 投影复盘状态、修订号、行动项数。 | 编辑、发布与归档保留人工操作；不返回操作笔记原文。 |
 | `/operations` | `get_shift_handoff_summary` | OperationsPage；按页面选择的单集群或全部授权集群，投影 getShiftHandoff 的当前交接快照和 getOperationsReport 的日报/周报。 | 返回班内新增、班内结束、未解决、待接手各组的可见数量、有界事件 ID 与服务端截断标记；旧版缺组为未知。另返回当前账号的具名交班事件 ID 和截断状态。报表绑定自身期间，下载、静默及重新打开事件由人操作。 |
@@ -50,7 +50,7 @@
 | `/changes/schedules/:scheduleId` | `get_schedule_summary` | ChangeScheduleDetailPage；getSchedule 及已读 Runbook 版本，输出步骤数、当前状态、人工门状态。 | 绑定当前版本；恢复、取消、协调、批准门禁均由人执行。 |
 | `/changes/releases` | `list_visible_releases` | ReleaseEscortPage；listReleases 沿用选中集群及发布状态，列 ID、阶段、最近变更时间。 | 保留空页/部分结果；创建发布由人发起。 |
 | `/changes/releases/:releaseId` | `get_release_status` | ReleaseDetailPage；getRelease 投影阶段、验证、回滚及人工接管状态。 | 不开始验证、不启动/暂停/回滚发布，不记录外部观测。 |
-| `/changes/integrations` | `get_delivery_summary` | IntegrationManagementPage；listIntegrationDescriptors / listIntegrationDeliveries 的安全状态、渠道类别、尝试数。 | 保留 `pending`、`delivering`、`delivered`、`retry_scheduled`、`failed` 原值。供应商受理和最终签收没有独立回执字段，维持未知；不重试投递。 |
+| `/changes/integrations` | `get_delivery_summary` | 读取已授权集群的桌面快照。`deliveries` 保留协作集成投递，`notification_attempts` 来自 `listNotificationAttempts`，可按页面的 `incident_id` 筛选。结果包含尝试次数、时间、传输状态和已记录的成功 HTTP 状态码。 | `configuration_checks` 表示登记目标的配置检查，`notification_targets.last_transport` 表示渠道最近的传输观测。缺少传输观测时为 `null`，无证据的历史成功为 `unverified`，已记录的签名 Webhook 2xx 为 `receiver_accepted`。`signed_received_at` 来自验签回执，`human_acknowledged_at` 来自首次人工接手，各自缺少记录时为 `null`。工具保留 `partial`，接手由操作者在桌面确认。 |
 | `/changes/plans/:planId` | `get_plan_status` | SupervisedExecutionPages / supervisedClient；getPlan，仅给状态、风险级别、所需门禁及已见审批状态。 | 不暴露完整 diff、计划哈希/幂等键或批准参数，不触发 Critic/审批。 |
 | `/changes/executions/:executionId` | `get_execution_observation` | ExecutionObservationPage；getExecutionObservation 输出当前阶段、已见尝试、验证/回滚状态及缺口。 | 绑定现有 execution ID。恢复查询保留请求者校验；不提交或重放执行。 |
 | `/changes/audit/:correlationId` | `get_scoped_audit_summary` | SupervisedExecutionPages；getAudit 逐条核对租户/授权集群，按类别计数和给出受限时间线。 | 过滤掉不匹配项时标记部分；旧 loader 接入前补取消或迟到结果拒收。 |

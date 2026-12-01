@@ -175,6 +175,96 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
         );
         stop.send(()).unwrap();
     });
+    let (delivery_id,target_id): (Uuid,Uuid) = sqlx::query_as("SELECT o.id,t.id FROM notification_outbox o JOIN notification_targets t ON t.id=o.target_id WHERE o.incident_id=$1 AND t.name='retry'")
+        .bind(incident.as_uuid()).fetch_one(&repository.pool).await.unwrap();
+    let now = Utc::now();
+    let receipt = json!({"tenant_id":tenant,"cluster_id":cluster,"incident_id":incident,"delivery_id":delivery_id,"target_id":target_id,
+        "receipt_id":Uuid::new_v4(),"received_at":now,"signed_at":now});
+    assert!(
+        !submit_receipt(&repository, &auth, delivery_id, &receipt, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        submit_receipt(&repository, &auth, delivery_id, &receipt, true)
+            .await
+            .unwrap()
+    );
+    let mut conflict = receipt.clone();
+    conflict["received_at"] = json!(now - chrono::Duration::seconds(1));
+    assert!(
+        submit_receipt(&repository, &auth, delivery_id, &conflict, true)
+            .await
+            .is_err()
+    );
+    conflict["receipt_id"] = json!(Uuid::new_v4());
+    assert!(
+        !submit_receipt(&repository, &auth, delivery_id, &conflict, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        submit_receipt(&repository, &auth, delivery_id, &receipt, false)
+            .await
+            .is_err()
+    );
+    let mut stale = receipt.clone();
+    stale["signed_at"] = json!(now - chrono::Duration::minutes(6));
+    assert!(
+        submit_receipt(&repository, &auth, delivery_id, &stale, true)
+            .await
+            .is_err()
+    );
+    for field in ["tenant_id", "cluster_id", "incident_id", "target_id", "delivery_id"] {
+        let mut foreign = receipt.clone();
+        foreign[field] = json!(Uuid::new_v4());
+        assert!(
+            submit_receipt(&repository, &auth, delivery_id, &foreign, true)
+                .await
+                .is_err()
+        );
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM incident_timeline WHERE incident_id=$1 AND event_type='notification_receiver_receipt'",
+    )
+    .bind(incident.as_uuid())
+    .fetch_one(&repository.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
+}
+
+async fn submit_receipt(
+    repository: &PostgresRepository,
+    auth: &AuthContext,
+    id: Uuid,
+    receipt: &Value,
+    valid: bool,
+) -> Result<bool, crate::ControlPlaneRequestFailure> {
+    let body = serde_json::to_vec(receipt).unwrap();
+    let key = if valid {
+        std::env::var("ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET").unwrap()
+    } else {
+        "wrong-receiver".into()
+    };
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(b"rocketmq-sre.notification-receipt.v1\n");
+    mac.update(&body);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-rocketmq-sre-receipt-signature",
+        format!(
+            "sha256={}",
+            rocketmq_sre_contracts::encode_lower_hex(mac.finalize().into_bytes())
+        )
+        .parse()
+        .unwrap(),
+    );
+    Ok(
+        crate::alerting::receipts::accept_receipt(repository, auth, id, &headers, &body)
+            .await?
+            .duplicate,
+    )
 }
 
 async fn assert_attempt(

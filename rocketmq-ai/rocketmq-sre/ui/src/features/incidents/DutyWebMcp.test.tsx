@@ -87,6 +87,8 @@ it("follows the duty workflow and reads only the authorized incident and evidenc
     ...incident, timeline: [
       ...incident.timeline,
       { ...event, id: "legacy", details: { status: "delivered" } },
+      { ...event, id: "receipt", event_type: "notification_receiver_receipt", actor: {subject: "system:notification-receipt"}, details: {delivery_id:"delivery"} },
+      { ...event, id: "ack", event_type: "incident_acknowledge", actor: {subject:"operator"}, details:{metadata:{delivery_id:"delivery"}} },
       { ...event, id: "accepted", details: { status: "delivered", channel: "signed_webhook", http_status: 204 } },
       { ...event, id: "unsupported", details: { status: "failed", error_code: "channel_transport_unavailable" } },
       { ...event, id: "foreign", cluster_id: "another-cluster", details: { status: "retry_scheduled" } },
@@ -112,9 +114,12 @@ it("follows the duty workflow and reads only the authorized incident and evidenc
   expect(await invoke(summary)).toMatchObject({
     id: incident.incident.id, status: incident.incident.status, revision_count: 1, evidence_count: 2,
     notification_attempts: { receiver_accepted: 1, failed: 1, retry_scheduled: 0, unverified: 1 }, partial: true,
+    signed_receipt_delivery_count: 1, human_acknowledged_delivery_count: 1,
   });
   expect(detail).toHaveBeenCalledTimes(initialReads);
   expect(screen.getByText("通知送达未核实")).toBeVisible();
+  expect(screen.getByText("已记录接收端签名回执")).toBeVisible();
+  expect(screen.getByText("值班人员已从通知接手事件")).toBeVisible();
   expect(screen.getByText("Webhook 接收端已受理（HTTP 204）")).toBeVisible();
   expect(screen.getByText("通知渠道未接通，未发送")).toBeVisible();
 

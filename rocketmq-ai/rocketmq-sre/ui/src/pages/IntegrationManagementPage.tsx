@@ -253,13 +253,29 @@ export function IntegrationManagementPage() {
     }
   };
 
+  const canAcknowledge = auth.session?.roles.some(role =>
+    ["operator", "diagnose", "sre-admin", "rocketmq:diagnose", "rocketmq:sre"].includes(role));
+  const acknowledge = async (id: string) => {
+    if (!api || !currentNotifications?.items.some(item => item.delivery_id === id && item.can_acknowledge)) return;
+    setSubmitting(true);
+    try {
+      await api.acknowledgeNotificationDelivery(id);
+      setMessage("已接手此通知关联的事件。");
+      setReloadKey(key => key + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "接手失败，请刷新当前事件。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
   const scopedDeliveries = deliveries.filter(item => item.tenant_id === auth.session?.tenantId && item.cluster_id === clusterId);
-  usePageSnapshot("get_delivery_summary", "Read scoped integration and incident notification attempts, configuration checks and observed transport. Recipient acknowledgement is unknown.", loaded?.key,
+  usePageSnapshot("get_delivery_summary", "Read scoped integration and incident notification attempts, configuration checks, transport, signed receiver receipts and delivery-linked human acknowledgement.", loaded?.key,
     loaded && !error && !loading ? {
       partial: loaded.partial || scopedDeliveries.length !== deliveries.length,
       incident_id: incidentId ?? null,
-      notification_attempts: currentNotifications?.items.map(({delivery_id, event_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at}) =>
-        ({delivery_id, event_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at, recipient_acknowledged: null})) ?? [],
+      notification_attempts: currentNotifications?.items.map(({delivery_id, event_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at, signed_received_at, human_acknowledged_at}) =>
+        ({delivery_id, event_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at, signed_received_at: signed_received_at ?? null,
+          human_acknowledged_at: human_acknowledged_at ?? null, recipient_acknowledged: human_acknowledged_at ? true : null})) ?? [],
       notification_targets: currentNotifications?.targets.map(({id, channel, enabled, selectable, last_transport}) => ({id, channel, enabled, selectable, last_transport})) ?? [],
       configuration_checks: currentNotifications?.config_checks ?? [],
       deliveries: scopedDeliveries.map(item => {
@@ -519,6 +535,7 @@ export function IntegrationManagementPage() {
       </div>
 
       <NotificationAttemptsPanel key={incidentId ?? ""} page={currentNotifications} incidentId={incidentId}
+        onAcknowledge={canAcknowledge ? acknowledge : undefined} submitting={submitting}
         onFilter={id => setParams(id ? {cluster_id: clusterId, incident_id: id} : {cluster_id: clusterId})}/>
       <section className="integration-delivery-panel">
         <header>

@@ -145,6 +145,7 @@ export type IntegrationTargetPage =
   ApiSchemas["IntegrationTargetPage"];
 export type IntegrationDelivery =
   ApiSchemas["IntegrationDelivery"];
+export type NotificationAcknowledgement = ApiSchemas["NotificationAcknowledgement"];
 export type NotificationAttemptPage = ApiSchemas["NotificationAttemptPage"];
 export type IntegrationDeliveryPage =
   ApiSchemas["IntegrationDeliveryPage"];

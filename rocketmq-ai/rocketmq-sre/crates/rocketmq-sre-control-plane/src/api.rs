@@ -782,6 +782,7 @@ fn build_routers_with_auth(
         .merge(crate::phase1_api::public_routes())
         .merge(crate::workflow::investigation_run_routes())
         .merge(crate::operator_workbench::routes())
+        .merge(crate::alerting::receipt_routes())
         .merge(crate::postmortem::routes())
         .merge(crate::supervised_execution::routes())
         .merge(crate::autonomy::routes())

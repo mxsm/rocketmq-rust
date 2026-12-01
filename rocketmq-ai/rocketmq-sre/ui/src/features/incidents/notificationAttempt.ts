@@ -20,6 +20,9 @@ export function notificationAttempt(event: TimelineEvent): NotificationAttempt |
 }
 
 export function timelineSummary(event: TimelineEvent) {
+  if (event.event_type === "notification_receiver_receipt" && event.actor.subject === "system:notification-receipt") return "已记录接收端签名回执";
+  if (event.event_type === "incident_acknowledge" && event.details.metadata && typeof event.details.metadata === "object" &&
+      "delivery_id" in event.details.metadata) return "值班人员已从通知接手事件";
   switch (notificationAttempt(event)) {
     case "receiver_accepted": return `Webhook 接收端已受理（HTTP ${event.details.http_status}）`;
     case "failed": return event.details.error_code === "channel_transport_unavailable"
