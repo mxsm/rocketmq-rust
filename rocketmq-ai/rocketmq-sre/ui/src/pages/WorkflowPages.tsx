@@ -1274,7 +1274,7 @@ export function IncidentDetailPage() {
   const topology = useAsyncResource(topologyLoad);
   const { session } = useAuth();
   const handoffScope = JSON.stringify([incidentId, session?.tenantId, session?.subject, session?.clusterIds, session?.roles]);
-  const [cursor, setCursor] = useState<{scope: string; before?: string}>();
+  const [cursor, setCursor] = useState<{scope: string; before?: string; newerHandoffs: Set<string>}>();
   const before = cursor?.scope === handoffScope ? cursor.before : undefined;
   const loadHandoffs = useCallback(async (signal: AbortSignal) => api.getIncidentHandoffs(incidentId, before, signal), [api, incidentId, before]);
   const handoffs = useAsyncResource(loadHandoffs);
@@ -1386,7 +1386,13 @@ export function IncidentDetailPage() {
             />
           </section>
           <IncidentHandoffPanel key={handoffScope} page={page} loading={handoffs.loading} before={before}
-            onPage={(next) => setCursor({scope: handoffScope, before: next})} reload={handoffs.reload} />
+            newerHandoffs={cursor?.scope === handoffScope ? cursor.newerHandoffs : undefined}
+            onPage={(next) => {
+              if (!next) { setCursor(undefined); return; }
+              const newerHandoffs = new Set(cursor?.scope === handoffScope ? cursor.newerHandoffs : []);
+              for (const row of page?.versions ?? []) newerHandoffs.add(row.handoff_id);
+              setCursor({scope: handoffScope, before: next, newerHandoffs});
+            }} reload={handoffs.reload} />
           <SupervisedDiagnosisPanel
             incident={resource.data.incident}
             onChanged={resource.reload}

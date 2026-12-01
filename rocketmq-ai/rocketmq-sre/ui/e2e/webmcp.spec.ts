@@ -149,6 +149,37 @@ for (const [route, name, expected, mode] of cases) {
   });
 }
 
+test("older handoff history keeps outstanding transfers actionable and superseded versions read-only", async ({page, baseURL}) => {
+  const http = await installWebMcpData(page, baseURL!);
+  const newer = "88000000-0000-4000-8000-000000000001";
+  const pending = "88000000-0000-4000-8000-000000000002";
+  const row = (id: string, version: number) => ({
+    handoff_id: id, event_id: crypto.randomUUID(), version, kind: version === 1 ? "created" : "corrected", occurred_at: demoShiftHandoff.generated_at,
+    actor: "previous", notes: { owner: "synthetic-reader", next_check_at: demoShiftHandoff.generated_at,
+      open_questions: id, ruled_out: "" }, accepted_at: null, basis: null,
+  });
+  try {
+    await page.route("**/v1/incidents/*/shift-handoffs*", route => {
+      const older = new URL(route.request().url()).searchParams.has("before");
+      return route.fulfill({json: { tenant_id: demoShiftHandoff.tenant_id, cluster_id: DEMO_CLUSTER_ID,
+        incident_id: incidentId, notification_targets: [], targets_truncated: false, current_basis: null,
+        next_before: older ? null : newer, versions: older ? [row(newer, 1), row(pending, 1)] : [row(newer, 2)] }});
+    });
+    await page.goto(routeUrl("/incidents/" + incidentId, true));
+    await page.getByRole("button", {name: "查看更早记录"}).click();
+    const history = page.locator("#shift-handoffs article");
+    await expect(history.filter({hasText: pending}).getByRole("button", {name: "确认接手"})).toBeVisible();
+    await expect(history.filter({hasText: newer}).getByRole("button", {name: "确认接手"})).toHaveCount(0);
+    await waitForTool(page, "get_incident_summary");
+    const snapshot = await page.evaluate(async () => {
+      const context = (document as ToolDocument).modelContext;
+      const tool = (await context.getTools()).find(item => item.name === "get_incident_summary")!;
+      return JSON.parse(await context.executeTool(tool, {}));
+    });
+    expect(snapshot.handoffs.map((item: {handoff_id: string}) => item.handoff_id)).toEqual([newer, pending]);
+  } finally { await http.dispose(); }
+});
+
 test("a legacy shift handoff keeps unavailable incident groups unknown", async ({ page, baseURL }) => {
   const http = await installWebMcpData(page, baseURL!);
   try {

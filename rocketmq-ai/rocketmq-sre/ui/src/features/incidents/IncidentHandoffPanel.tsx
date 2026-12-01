@@ -34,9 +34,9 @@ function localTime(value: string) {
 const kinds = { created: "已发起", accepted: "已接手", corrected: "已更正" };
 const operatorRoles = ["diagnose", "operator", "sre-admin", "rocketmq:diagnose", "rocketmq:sre"];
 
-export function IncidentHandoffPanel({ page, before, loading, reload, onPage }: {
+export function IncidentHandoffPanel({ page, before, newerHandoffs, loading, reload, onPage }: {
   page?: IncidentHandoffPage; before?: string; loading: boolean; reload: () => Promise<void>;
-  onPage: (before?: string) => void;
+  newerHandoffs?: ReadonlySet<string>; onPage: (before?: string) => void;
 }) {
   const { api, demoMode } = useSreData();
   const { session } = useAuth();
@@ -110,7 +110,7 @@ export function IncidentHandoffPanel({ page, before, loading, reload, onPage }: 
     </form>}
     {page && !page.versions.length && <p>{demoMode ? "演示数据没有持久交班记录。" : "此事件还没有交班记录。"}</p>}
     {page?.versions.map((row, index) => {
-      const latest = !before && page.versions.findIndex(item => item.handoff_id === row.handoff_id) === index;
+      const latest = !newerHandoffs?.has(row.handoff_id) && page.versions.findIndex(item => item.handoff_id === row.handoff_id) === index;
       return <article key={row.event_id} className="timeline-item">
         <h3>{kinds[row.kind]} · v{row.version}</h3>
         <p>{row.actor} · {formatTime(row.occurred_at)}</p>
