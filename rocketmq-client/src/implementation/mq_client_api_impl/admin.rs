@@ -4642,7 +4642,7 @@ pub(super) fn decode_cluster_acl_version_info_response_body(
         .map_err(|source| ClientError::response_process_source("decode ClusterAclVersionInfo", source))
 }
 
-pub(super) fn admin_message_matches_query(
+pub(in crate::implementation) fn admin_message_matches_query(
     topic: &CheetahString,
     key: &CheetahString,
     msg: &MessageExt,

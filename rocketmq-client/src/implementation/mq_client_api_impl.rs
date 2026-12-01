@@ -459,6 +459,7 @@ mod transaction;
 mod transport;
 mod transport_error;
 
+pub(super) use admin::admin_message_matches_query;
 #[cfg(feature = "admin-full")]
 pub(crate) use admin::cluster_names_for_topic_route;
 pub use admin::AdminClient;

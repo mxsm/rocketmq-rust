@@ -28,6 +28,7 @@ use crate::common::retry_policy::RetryOperation;
 use crate::common::retry_policy::RetryPolicy;
 use crate::factory::mq_client_instance;
 use crate::factory::mq_client_instance::MQClientInstance;
+use crate::implementation::mq_client_api_impl::admin_message_matches_query;
 use crate::implementation::mq_client_api_impl::MQClientAPIImpl;
 use crate::utils::java_long_to_u64_field;
 use crate::utils::timestamp_to_java_long;
@@ -39,11 +40,9 @@ use rocketmq_error::ErrorContext;
 use rocketmq_model::common::attribute::attribute_parser::AttributeParser;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::TopicFilterType;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -141,33 +140,6 @@ impl MQAdminImpl {
     fn encode_topic_attributes(attributes: HashMap<String, String>) -> Option<CheetahString> {
         let encoded = AttributeParser::parse_to_string(&attributes);
         (!encoded.is_empty()).then(|| CheetahString::from_string(encoded))
-    }
-
-    fn message_matches_query(
-        topic: &CheetahString,
-        key: &CheetahString,
-        msg: &MessageExt,
-        unique_key_flag: bool,
-    ) -> bool {
-        let topic_matches = msg.topic().as_str() == topic.as_str();
-        if !topic_matches {
-            return false;
-        }
-
-        if unique_key_flag {
-            if let Some(uniq_id) = MessageClientIDSetter::get_uniq_id(msg) {
-                if uniq_id.as_str() == key.as_str() {
-                    return true;
-                }
-            }
-            return msg.msg_id.as_str() == key.as_str();
-        }
-
-        let Some(keys) = MessageTrait::get_keys(msg) else {
-            return false;
-        };
-        keys.split_str(MessageConst::KEY_SEPARATOR)
-            .any(|candidate| candidate == key.as_str())
     }
 
     fn strip_namespace_from_message(client_config: &ClientConfig, msg: &mut MessageExt) {
@@ -558,7 +530,7 @@ impl MQAdminImpl {
                     index_last_update_timestamp = index_last_update_timestamp.max(timestamp);
                     if let Some(mut body) = body {
                         for mut msg in MessageDecoder::decodes_batch(&mut body, true, true) {
-                            if Self::message_matches_query(&query_topic, &query_key, &msg, unique_key_flag) {
+                            if admin_message_matches_query(&query_topic, &query_key, &msg, unique_key_flag) {
                                 Self::strip_namespace_from_message(&client.client_config, &mut msg);
                                 message_list.push(msg);
                             } else {
@@ -599,6 +571,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::command_custom_header::CommandCustomHeader;
@@ -950,19 +923,19 @@ mod tests {
             CheetahString::from_static_str("UNIQ-MSG-ID"),
         );
 
-        assert!(MQAdminImpl::message_matches_query(
+        assert!(admin_message_matches_query(
             &CheetahString::from_static_str("TopicA"),
             &CheetahString::from_static_str("UNIQ-MSG-ID"),
             &message,
             true
         ));
-        assert!(!MQAdminImpl::message_matches_query(
+        assert!(!admin_message_matches_query(
             &CheetahString::from_static_str("TopicA"),
             &CheetahString::from_static_str("OTHER-MSG-ID"),
             &message,
             true
         ));
-        assert!(!MQAdminImpl::message_matches_query(
+        assert!(!admin_message_matches_query(
             &CheetahString::from_static_str("OtherTopic"),
             &CheetahString::from_static_str("UNIQ-MSG-ID"),
             &message,
