@@ -12706,6 +12706,8 @@ export interface components {
             /** Format: date-time */
             window_end: string;
             items: components["schemas"]["GithubWorkflowObservation"][];
+            deployments: components["schemas"]["DeploymentEvidence"][];
+            deployments_partial: boolean;
             partial: boolean;
         };
         GithubWorkflowDelivery: {
@@ -12756,6 +12758,31 @@ export interface components {
             };
         } & {
             [key: string]: unknown;
+        };
+        DeploymentEvidence: {
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            target_id: string;
+            event_kind: string;
+            /** Format: date-time */
+            occurred_at: string;
+            artifact: string;
+            repository: string | null;
+            run_id: string | null;
+            run_attempt: number | null;
+            head_sha: string | null;
+            observation_id: string | null;
+            resource: string | null;
+            observed_at: string | null;
+            previous_at: string | null;
+            previous_digest: string | null;
+            /** @enum {string} */
+            assessment: "deployment_unverified" | "other_resource" | "after_case_opened" | "different_image_observed" | "no_baseline" | "already_running" | "baseline_outside_window" | "target_change_observed";
+            peer_id: string | null;
+            peer_resource: string | null;
+            peer_at: string | null;
+            same_rollout: boolean;
         };
     };
     responses: {
