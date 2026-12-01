@@ -25,9 +25,9 @@ use rocketmq_runtime::ChildServiceContext;
 
 use crate::{
     atomic_file::write_json_atomically, document, history, session::SessionDocument, store::now_ms, CollectionLease,
-    DesktopDocument, DesktopSnapshot, HistoryAppendReport, HistoryReadOrigin, HistoryReadReport,
-    HistorySampleRetentionStatus, HistoryWriteOutcome, ImportSnapshot, SessionId, SessionPage, SessionQuery,
-    SessionRecord, StorageEngine, StorageError, StorageErrorKind, StorageRevision, StorageStatus,
+    DesktopDocument, DesktopSnapshot, HistoryAppendReport, HistoryCommitStatus, HistoryReadOrigin, HistoryReadReport,
+    HistorySampleRetentionStatus, ImportSnapshot, SessionId, SessionPage, SessionQuery, SessionRecord, StorageEngine,
+    StorageError, StorageErrorKind, StorageRevision, StorageStatus,
 };
 
 /// Never replaced or removed, so every native instance locks the same file object.
@@ -384,7 +384,7 @@ impl FileStore {
             if sample.is_empty() {
                 return Ok(HistoryAppendReport {
                     outcome: HistorySampleRetentionStatus::NotRetained,
-                    write: HistoryWriteOutcome::Unchanged,
+                    write: HistoryCommitStatus::Unchanged,
                 });
             }
             let path = state.history_path.clone();
@@ -404,9 +404,9 @@ impl FileStore {
             let write = if history != before || migrated {
                 write_json_atomically(&path, &history)?;
                 state.wrote();
-                HistoryWriteOutcome::Committed
+                HistoryCommitStatus::Committed
             } else {
-                HistoryWriteOutcome::Unchanged
+                HistoryCommitStatus::Unchanged
             };
             Ok(HistoryAppendReport { outcome, write })
         })

@@ -24,7 +24,7 @@ use rocketmq_dashboard_common::{
 pub use rocketmq_dashboard_storage::HistorySampleRetentionStatus;
 #[cfg(test)]
 use rocketmq_dashboard_storage::{HISTORY_SCHEMA_VERSION, HistoryDocument};
-use rocketmq_dashboard_storage::{HistoryReadOrigin, HistoryWriteOutcome, StorageEngine, StorageIoOperation};
+use rocketmq_dashboard_storage::{HistoryCommitStatus, HistoryReadOrigin, StorageEngine, StorageIoOperation};
 use rocketmq_runtime::ChildServiceContext;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -315,7 +315,7 @@ impl HistoryStore {
         };
         match result {
             Ok(report) => {
-                if store.engine() == StorageEngine::File && report.write == HistoryWriteOutcome::Committed {
+                if store.engine() == StorageEngine::File && report.write == HistoryCommitStatus::Committed {
                     self.io_evidence.write().record_write(true);
                 }
                 Ok(report.outcome)

@@ -33,7 +33,7 @@ pub enum HistorySampleRetentionStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HistoryWriteOutcome {
+pub enum HistoryCommitStatus {
     Unchanged,
     Committed,
 }
@@ -42,7 +42,7 @@ pub enum HistoryWriteOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryAppendReport {
     pub outcome: HistorySampleRetentionStatus,
-    pub write: HistoryWriteOutcome,
+    pub write: HistoryCommitStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -243,9 +243,9 @@ impl SqlStore {
             Ok(HistoryAppendReport {
                 outcome,
                 write: if written {
-                    HistoryWriteOutcome::Committed
+                    HistoryCommitStatus::Committed
                 } else {
-                    HistoryWriteOutcome::Unchanged
+                    HistoryCommitStatus::Unchanged
                 },
             })
         })
