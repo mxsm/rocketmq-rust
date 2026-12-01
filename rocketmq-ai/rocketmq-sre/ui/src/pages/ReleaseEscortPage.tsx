@@ -1,3 +1,4 @@
+import { FleetReleasePanel } from "@/features/release-management/FleetReleasePanel";
 import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
@@ -105,6 +106,7 @@ export function ReleaseEscortPage() {
         : undefined,
     [auth.requestContext, demoMode],
   );
+  const [fleetOpen, setFleetOpen] = useState(false);
   const [clusterId, setClusterId] = useState("");
   const [status, setStatus] = useState<ReleaseStatus | "all">("all");
   const [releases, setReleases] = useState<ReleaseWorkflow[]>([]);
@@ -159,8 +161,8 @@ export function ReleaseEscortPage() {
   }, [acceptPage, api, clusterId, reloadKey, status]);
 
   const visibleReleases = releases.filter(item => item.tenant_id === auth.session?.tenantId && item.cluster_id === clusterId && (status === "all" || item.status === status));
-  usePageSnapshot("list_visible_releases", "List release IDs, phases and latest updates in the selected cluster.", loaded?.key,
-    loaded && !error && !loading ? {
+  usePageSnapshot("list_visible_releases", "List release IDs, phases and latest updates in the selected cluster.", fleetOpen ? undefined : loaded?.key,
+    !fleetOpen && loaded && !error && !loading ? {
       partial: loaded.partial || visibleReleases.length !== releases.length,
       releases: visibleReleases.map(({ id, status, updated_at }) => ({ id, status, updated_at })),
     } : undefined);
@@ -229,7 +231,7 @@ export function ReleaseEscortPage() {
         description="把升级准备、what-if、PDB/容量/Quorum/Store 门禁、Canary SLO、Synthetic Probe、验证与类型化回滚放在同一审计链。"
         actions={
           <div className="release-header-actions">
-            <ChangeClusterSelect
+            {!fleetOpen && <><ChangeClusterSelect
               clusters={clusters}
               value={clusterId}
               onValueChange={setClusterId}
@@ -255,7 +257,7 @@ export function ReleaseEscortPage() {
                   </SelectItem>
                 ))}
               </SelectContent>
-            </Select>
+            </Select></>}
             <Button
               aria-label="刷新发布状态"
               onClick={() => setReloadKey((current) => current + 1)}
@@ -267,6 +269,13 @@ export function ReleaseEscortPage() {
           </div>
         }
       />
+      <div className="release-header-actions" aria-label="发布视图" role="group">
+        <Button variant={fleetOpen ? "outline" : "default"} aria-pressed={!fleetOpen} onClick={() => setFleetOpen(false)}>单集群发布</Button>
+        <Button variant={fleetOpen ? "default" : "outline"} aria-pressed={fleetOpen} onClick={() => setFleetOpen(true)}>Fleet 跨集群发布</Button>
+      </div>
+      {fleetOpen ? (api && auth.session && <FleetReleasePanel
+        key={JSON.stringify([auth.session.subject, auth.session.tenantId, [...auth.session.clusterIds].sort()])}
+        api={api} session={auth.session} clusters={clusters} refresh={reloadKey} />) : <>
       <ReleaseSafetyBanner />
 
       <section className="release-summary-strip">
@@ -522,6 +531,7 @@ export function ReleaseEscortPage() {
           </form>
         </section>
       </div>
+      </>}
     </div>
   );
 }

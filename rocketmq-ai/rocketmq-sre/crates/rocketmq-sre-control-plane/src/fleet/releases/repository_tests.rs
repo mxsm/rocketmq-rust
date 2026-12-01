@@ -174,6 +174,26 @@ async fn postgres_two_region_release_denies_unready_target_and_pauses_on_canary_
         .await
         .expect("canary regression pause");
     assert_eq!(paused.release.status, FleetReleaseStatus::Paused);
+    let report = service
+        .fleet_report_response(
+            &auth,
+            created.release.id,
+            super::model::FleetReportOptions { include_pause: true },
+        )
+        .await
+        .expect("authorized pause evidence");
+    let pause = report.pause_event.expect("aggregate transition into paused");
+    assert_eq!(pause.reason_code, "fleet_release_canary_regression");
+    assert_eq!(
+        pause.occurred_at.timestamp_micros(),
+        paused.release.updated_at.timestamp_micros()
+    );
+    assert!(pause.operator_reason.is_none());
+    let legacy = service
+        .fleet_report_response(&auth, created.release.id, Default::default())
+        .await
+        .expect("legacy report");
+    assert!(serde_json::to_value(legacy).unwrap().get("pause_event").is_none());
     assert!(
         service
             .resume_fleet_release(

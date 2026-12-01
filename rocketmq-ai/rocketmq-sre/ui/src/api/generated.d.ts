@@ -7156,6 +7156,14 @@ export interface components {
             skipped_clusters: string[];
             /** Format: date-time */
             generated_at: string;
+            pause_event?: {
+                /** Format: uuid */
+                event_id: string;
+                reason_code: string;
+                operator_reason: string | null;
+                /** Format: date-time */
+                occurred_at: string;
+            };
         };
         FleetReleaseTargetSpec: {
             /** Format: uuid */
@@ -20761,7 +20769,9 @@ export interface operations {
     };
     getFleetReleaseReportV1: {
         parameters: {
-            query?: never;
+            query?: {
+                include_pause?: boolean;
+            };
             header?: never;
             path: {
                 id: string;

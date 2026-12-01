@@ -10359,6 +10359,14 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "include_pause",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -29342,6 +29350,35 @@
           "generated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "pause_event": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "reason_code",
+              "operator_reason",
+              "occurred_at"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason_code": {
+                "type": "string"
+              },
+              "operator_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "occurred_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
           }
         }
       },

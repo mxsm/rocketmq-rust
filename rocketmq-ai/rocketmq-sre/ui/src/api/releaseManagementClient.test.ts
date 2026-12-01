@@ -17,6 +17,26 @@ afterEach(() => {
 });
 
 describe("createReleaseManagementApi", () => {
+  it("loads Fleet listing, detail and report through authenticated reads", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response("{}", { headers: { "Content-Type": "application/json" } }));
+    const api = createReleaseManagementApi({ token: "test", tenantId: "tenant", clusterIds: ["one"], subject: "reader", roles: [] });
+    const signal = new AbortController().signal;
+    await api.listFleetReleases(20, 20, signal);
+    await api.getFleetRelease("release/one", signal);
+    await api.getFleetReleaseReport("release/one", signal);
+    const calls = fetchMock.mock.calls;
+    expect(calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining("/v1/fleet/releases?offset=20&limit=20"),
+      expect.stringContaining("/v1/fleet/releases/release%2Fone"),
+      expect.stringContaining("/v1/fleet/releases/release%2Fone/report?include_pause=true"),
+    ]);
+    for (const [, init] of calls) {
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(init?.signal).toBe(signal);
+    }
+  });
+
   it("uses the complete scoped integration and release escort surface", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

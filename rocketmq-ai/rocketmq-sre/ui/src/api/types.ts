@@ -33,6 +33,9 @@ export type InvestigationRunEventPage = ApiSchemas["InvestigationRunEventPage"];
 
 export type Phase2ContractManifest =
   ApiSchemas["Phase2ContractManifest"];
+export type FleetReleasePage = ApiSchemas["FleetReleasePage"];
+export type FleetReleaseView = ApiSchemas["FleetReleaseView"];
+export type FleetReleaseReport = ApiSchemas["FleetReleaseReport"];
 export type ClusterHealthReport = ApiSchemas["ClusterHealthReport"];
 export type FleetHealthReport = ApiSchemas["FleetHealthReport"];
 export type ClusterForecastReport =

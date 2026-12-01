@@ -6,7 +6,7 @@
 
 所有工具只接受空对象 `{}`。租户、用户、允许访问的集群和活动筛选均取自页面。路由、身份、集群、查询或所选对象变更时，旧绑定失效。详情页须验证对象所有者；尚未提交的表单和未加载的详情不构成快照。快照工具不得发起 HTTP 请求或读取 DOM 文本，只投影具名数据源已加载的类型化结果。缺失、空、过期和部分结果须分开表达。列表最多 25 项，快照编码预算为 16 KiB，截断应可见。
 
-只有 `list_incident_queue` 会按当前身份重新查询。Control Plane 的 [入口鉴权](../crates/rocketmq-sre-control-plane/src/phase1_api.rs)、[范围验证](../crates/rocketmq-sre-control-plane/src/workflow/service.rs) 和 [按租户、集群绑定的 SELECT](../crates/rocketmq-sre-control-plane/src/workflow/repository.rs) 共同约束这次读取。页面日期、搜索、状态、严重度和负责人筛选在该次读取后应用。其余 40 个工具只返回快照。两个人工入口及登录门不注册工具。
+只有 `list_incident_queue` 会按当前身份重新查询。Control Plane 的 [入口鉴权](../crates/rocketmq-sre-control-plane/src/phase1_api.rs)、[范围验证](../crates/rocketmq-sre-control-plane/src/workflow/service.rs) 和 [按租户、集群绑定的 SELECT](../crates/rocketmq-sre-control-plane/src/workflow/repository.rs) 共同约束这次读取。页面日期、搜索、状态、严重度和负责人筛选在该次读取后应用。其余 41 个工具只返回快照。两个人工入口及登录门不注册工具。
 
 集群健康读取在缓存过期时可能保存评估，[SLO 服务](../crates/rocketmq-sre-control-plane/src/slo/service.rs) 负责该路径。[升级与容灾就绪读取](../crates/rocketmq-sre-control-plane/src/forecast/service.rs) 也会持久化报告。工具不能重新执行这些读取，不能启动状态评估、投递、审批、执行或回滚。现有[读取审计](../crates/rocketmq-sre-control-plane/src/read_audit.rs)遵循服务端策略。
 
@@ -51,6 +51,7 @@
 | `/changes/schedules` | `list_visible_schedules` | ChangeSchedulesPage；listSchedules 的当前结果，输出排程 ID、时间、状态和可见冲突数。 | 表单尚未请求 preview 时不自动生成，更不能创建或暂停排程。 |
 | `/changes/schedules/:scheduleId` | `get_schedule_summary` | ChangeScheduleDetailPage；getSchedule 及已读 Runbook 版本，输出步骤数、当前状态、人工门状态。 | 绑定当前版本；恢复、取消、协调、批准门禁均由人执行。 |
 | `/changes/releases` | `list_visible_releases` | ReleaseEscortPage；listReleases 沿用选中集群及发布状态，列 ID、阶段、最近变更时间。 | 保留空页/部分结果；创建发布由人发起。 |
+| `/changes/releases` · Fleet 跨集群发布 | `get_fleet_release_summary` | 当前授权页最多 20 条发布，选中发布最多 12 个区域批次和 16 个目标，记录金丝雀、就绪原因码、回归及暂停事件原因码，超限标明部分结果。 | 仅展示调用者有权查看全部目标的发布。按主体、租户和集群集合绑定，换页、撤权或离开 Fleet 视图即丢弃旧结果。 |
 | `/changes/releases/:releaseId` | `get_release_status` | ReleaseDetailPage；getRelease 投影阶段、验证、回滚及人工接管状态。 | 不开始验证、不启动/暂停/回滚发布，不记录外部观测。 |
 | `/changes/integrations` | `get_delivery_summary` | 读取已授权集群的桌面快照。`deliveries` 保留协作集成投递，`notification_attempts` 来自 `listNotificationAttempts`，可按页面的 `incident_id` 筛选。结果包含尝试次数、时间、传输状态和已记录的成功 HTTP 状态码。 | `configuration_checks` 表示登记目标的配置检查，`notification_targets.last_transport` 表示渠道最近的传输观测。缺少传输观测时为 `null`，无证据的历史成功为 `unverified`，已记录的签名 Webhook 2xx 为 `receiver_accepted`。`signed_received_at` 来自验签回执，`human_acknowledged_at` 来自首次人工接手，各自缺少记录时为 `null`。工具保留 `partial`，接手由操作者在桌面确认。 |
 | `/changes/plans/:planId` | `get_plan_status` | SupervisedExecutionPages / supervisedClient；getPlan，仅给状态、风险级别、所需门禁及已见审批状态。 | 不暴露完整 diff、计划哈希/幂等键或批准参数，不触发 Critic/审批。 |
