@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useLocalizedSnapshot } from '../../../i18n/feedback';
+import { useCallback, useEffect, useMemo } from 'react';
 import { ProducerService } from '../../../services/producer.service';
 import { ConnectionStore } from '../../../services/connection.store';
 import { useNavigationState } from '../../../stores/app.store';
@@ -17,7 +18,7 @@ export function useProducerConnections() {
             return current?.revision === original?.revision && current?.environmentId === original?.environmentId;
         });
     }, []);
-    const lookup = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+    const lookup = useLocalizedSnapshot(controller);
     useEffect(() => { controller.start(); return controller.stop; }, [controller]);
     const setSelectedTopic = (value: string) => { controller.reset(); storeTopic(value); };
     const setProducerGroup = (value: string) => { controller.reset(); storeGroup(value); };

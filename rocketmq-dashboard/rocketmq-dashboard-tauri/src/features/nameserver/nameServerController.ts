@@ -1,5 +1,7 @@
+import { displayFeedback, localizedSnapshot, type Feedback } from '../../i18n/feedback';
+import { translate } from '../../i18n';
 import type { ConnectionSettingsView } from '../../services/connection.store';
-import { dashboardErrorMessage, isDashboardClientError } from '../../services/invoke';
+import { dashboardFeedback, isDashboardClientError } from '../../services/invoke';
 import { NameServerService } from '../../services/nameserver.service';
 import type { NameServerStatusItem } from './types/nameserver.types';
 
@@ -13,8 +15,8 @@ interface NameServerState {
     refreshing: boolean;
     pendingChange: NameServerChange | null;
     needsReview: boolean;
-    loadError: string;
-    changeError: string;
+    loadError: Feedback;
+    changeError: Feedback;
     failedChange: NameServerChange | null;
     receipt: { message: string; revision: number } | null;
 }
@@ -24,11 +26,11 @@ const configurationConflict = (error: unknown) =>
 
 export function describeNameServerChange(change: NameServerChange): string {
     switch (change.kind) {
-        case 'add': return `Add ${change.address}`;
-        case 'switch': return `Use ${change.address}`;
-        case 'delete': return `Delete ${change.address}`;
-        case 'vip': return `${change.enabled ? 'Enable' : 'Disable'} VIP channel`;
-        case 'tls': return `${change.enabled ? 'Enable' : 'Disable'} TLS`;
+        case 'add': return translate('Add {address}', { address: change.address });
+        case 'switch': return translate('Use {address}', { address: change.address });
+        case 'delete': return translate('Delete {address}', { address: change.address });
+        case 'vip': return translate('{enabled} VIP channel', { enabled: change.enabled ? translate('Enable') : translate('Disable') });
+        case 'tls': return `${change.enabled ? translate('Enable') : translate('Disable')} TLS`;
     }
 }
 
@@ -74,7 +76,7 @@ export function createNameServerController(service: Omit<typeof NameServerServic
             } catch (error) {
                 if (active && request === generation) {
                     publish({
-                        loadError: dashboardErrorMessage(error, 'Could not refresh NameServer settings.'),
+                        loadError: dashboardFeedback(error, 'Could not refresh NameServer settings.'),
                         ...(configurationConflict(error) ? { needsReview: true, observation: null } : {}),
                     });
                 }
@@ -118,7 +120,7 @@ export function createNameServerController(service: Omit<typeof NameServerServic
             if (active && request === generation) {
                 publish({
                     pendingChange: null, failedChange: change,
-                    changeError: dashboardErrorMessage(error, 'The NameServer change could not be completed.'),
+                    changeError: dashboardFeedback(error, 'The NameServer change could not be completed.'),
                     ...(configurationConflict(error) ? { needsReview: true, observation: null } : {}),
                 });
             }
@@ -127,7 +129,7 @@ export function createNameServerController(service: Omit<typeof NameServerServic
     };
 
     return {
-        getSnapshot: () => state,
+        getSnapshot: localizedSnapshot(() => state, value => ({ ...value, loadError: displayFeedback(value.loadError), changeError: displayFeedback(value.changeError) })),
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };

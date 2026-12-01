@@ -1,4 +1,5 @@
-import { dashboardErrorMessage, isDashboardClientError } from '../../services/invoke';
+import { message, type Feedback } from '../../i18n/feedback';
+import { dashboardFeedback, isDashboardClientError } from '../../services/invoke';
 import { captureMonitorTarget, type MonitorContext, type MonitorReceipt, type MonitorTarget } from './monitorModel';
 
 interface Snapshot { pending: MonitorTarget | null; receipt: MonitorReceipt | null }
@@ -20,24 +21,24 @@ export function createMonitorActions(current: () => MonitorContext | null, dispa
             const request = ++generation;
             publish({ ...state, pending: target });
             let outcome: MonitorReceipt['outcome'] = 'unconfirmed';
-            let message = 'The write was not confirmed. Read the original environment before deciding whether another change is needed.';
+            let feedback: Feedback = message('The write was not confirmed. Read the original environment before deciding whether another change is needed.');
             try {
                 const result = await dispatch(target);
                 // The local command emits this receipt only after committing both the rule and its audit record.
                 if (result && typeof result === 'object' && 'message' in result && result.message === 'Monitor rule saved.') {
                     outcome = 'success';
-                    message = target.kind === 'delete' ? 'Rule deletion committed.' : 'Rule change committed.';
+                    feedback = target.kind === 'delete' ? message('Rule deletion committed.') : message('Rule change committed.');
                 }
             } catch (error) {
                 if (isDashboardClientError(error) && error.code === 'dashboard.monitor_conflict') {
                     outcome = 'conflict';
-                    message = 'The rule changed or was deleted. Your draft is retained for review.';
+                    feedback = message('The rule changed or was deleted. Your draft is retained for review.');
                 } else {
-                    message = dashboardErrorMessage(error, message);
+                    feedback = dashboardFeedback(error, feedback);
                 }
             }
             if (!active || generation !== request) return null;
-            const receipt = { target, outcome, message, completedAt: Date.now() };
+            const receipt = { target, outcome, message: feedback, completedAt: Date.now() };
             publish({ pending: null, receipt });
             return receipt;
         },

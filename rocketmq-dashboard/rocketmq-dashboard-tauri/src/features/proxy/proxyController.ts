@@ -1,5 +1,7 @@
+import { displayFeedback, localizedSnapshot, type Feedback } from '../../i18n/feedback';
+import { translate } from '../../i18n';
 import type { ConnectionSettingsView } from '../../services/connection.store';
-import { dashboardErrorMessage, isDashboardClientError } from '../../services/invoke';
+import { dashboardFeedback, isDashboardClientError } from '../../services/invoke';
 import { ProxyService } from '../../services/proxy.service';
 
 export interface ProxyChange {
@@ -13,8 +15,8 @@ interface ProxyState {
     refreshedAt: number | null;
     pendingChange: ProxyChange | null;
     needsReview: boolean;
-    loadError: string;
-    changeError: string;
+    loadError: Feedback;
+    changeError: Feedback;
     failedChange: ProxyChange | null;
     receipt: { change: ProxyChange; message: string; revision: number } | null;
 }
@@ -23,7 +25,7 @@ const isConflict = (error: unknown) =>
     isDashboardClientError(error) && error.code === 'dashboard.configuration_conflict';
 
 export function describeProxyChange(change: ProxyChange): string {
-    const verbs = { add: 'Add', switch: 'Use', delete: 'Delete' };
+    const verbs = { add: translate('Add'), switch: translate('Use'), delete: translate('Delete') };
     return `${verbs[change.kind]} ${change.address}`;
 }
 
@@ -70,7 +72,7 @@ export function createProxyController(service: Omit<typeof ProxyService, 'protot
                 return true;
             } catch (error) {
                 if (active && request === generation) publish({
-                    loadError: dashboardErrorMessage(error, 'Could not refresh Proxy settings.'),
+                    loadError: dashboardFeedback(error, 'Could not refresh Proxy settings.'),
                     ...(isConflict(error) ? { needsReview: true, refreshedAt: null } : {}),
                 });
                 return false;
@@ -111,7 +113,7 @@ export function createProxyController(service: Omit<typeof ProxyService, 'protot
         } catch (error) {
             if (active && request === generation) publish({
                 pendingChange: null, failedChange: change,
-                changeError: dashboardErrorMessage(error, 'The Proxy change could not be completed.'),
+                changeError: dashboardFeedback(error, 'The Proxy change could not be completed.'),
                 needsReview: isConflict(error) || knownRevision > revision,
             });
             return false;
@@ -119,7 +121,7 @@ export function createProxyController(service: Omit<typeof ProxyService, 'protot
     };
 
     return {
-        getSnapshot: () => state,
+        getSnapshot: localizedSnapshot(() => state, value => ({ ...value, loadError: displayFeedback(value.loadError), changeError: displayFeedback(value.changeError) })),
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };

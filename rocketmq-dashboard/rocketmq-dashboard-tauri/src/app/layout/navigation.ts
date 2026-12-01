@@ -25,7 +25,7 @@ export const navigationSections = [
     ] },
 ] as const;
 
-export const pageDescriptions: Record<Tab, string> = {
+export const pageDescriptions = {
     Dashboard: 'Operational overview of your RocketMQ cluster',
     NameServer: 'Manage routing endpoints and connection settings',
     Proxy: 'Manage endpoints for scoped Consumer queries',
@@ -42,4 +42,4 @@ export const pageDescriptions: Record<Tab, string> = {
     Audit: 'Review actions and their recorded outcomes',
     Sessions: 'Manage your local dashboard sessions',
     Account: 'Local account details and password settings',
-};
+} as const satisfies Record<Tab, string>;

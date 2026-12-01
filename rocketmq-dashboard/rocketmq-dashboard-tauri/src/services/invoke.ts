@@ -1,3 +1,4 @@
+import { displayFeedback, message, type Feedback, type LocalMessage } from '../i18n/feedback';
 import { ConnectionStore, type ConnectionSettingsView } from './connection.store';
 import { invoke } from '@tauri-apps/api/core';
 import { SessionStorageService } from './session.storage';
@@ -25,8 +26,8 @@ export class DashboardClientError extends Error {
     readonly retryable: boolean;
     readonly field?: string;
 
-    constructor(payload: CommandErrorPayload) {
-        super(payload.message);
+    constructor(payload: CommandErrorPayload, readonly localMessage?: LocalMessage) {
+        super(localMessage ? displayFeedback(localMessage) : payload.message);
         this.name = 'DashboardClientError';
         this.code = payload.code;
         this.category = payload.category;
@@ -59,14 +60,19 @@ const normalizeCommandError = (error: unknown): DashboardClientError => {
         message: 'The dashboard could not complete the operation.',
         category: 'internal',
         retryable: false,
-    });
+    }, message('The dashboard could not complete the operation.'));
 };
 
 export const isDashboardClientError = (error: unknown): error is DashboardClientError =>
     error instanceof DashboardClientError;
 
+export function dashboardFeedback(error: unknown, fallback: Feedback): Feedback {
+    if (isDashboardClientError(error) && error.message.trim()) return error.localMessage ?? error.message;
+    return typeof fallback === 'string' ? { key: fallback } : fallback;
+}
+
 export const dashboardErrorMessage = (error: unknown, fallback: string): string =>
-    isDashboardClientError(error) && error.message.trim().length > 0 ? error.message : fallback;
+    displayFeedback(dashboardFeedback(error, fallback));
 
 const auditWarningListeners = new Set<(message: string) => void>();
 export const subscribeAuditWarning = (listener: (message: string) => void): (() => void) => {
@@ -133,7 +139,7 @@ const ensureSettings = (token: string): Promise<ConnectionSettingsView> => {
     pendingSettings.set(token, loading);
     return loading;
 };
-const configurationChanged = () => new DashboardClientError({ code: 'dashboard.configuration_conflict', category: 'validation', retryable: false, message: 'Connection settings changed. Refresh and review the current configuration.' });
+const configurationChanged = () => new DashboardClientError({ code: 'dashboard.configuration_conflict', category: 'validation', retryable: false, message: 'Connection settings changed. Refresh and review the current configuration.' }, message('Connection settings changed. Refresh and review the current configuration.'));
 
 export const invokeAuthenticatedCommand = async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
     const sessionId = SessionStorageService.getSessionId();
@@ -145,7 +151,7 @@ export const invokeAuthenticatedCommand = async <T>(command: string, args?: Reco
                 message: 'Your session is no longer valid. Sign in again.',
                 category: 'authentication',
                 retryable: false,
-            }),
+            }, message('Your session is no longer valid. Sign in again.')),
         );
     }
 

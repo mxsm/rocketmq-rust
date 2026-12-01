@@ -1,5 +1,7 @@
 "use client";
 
+import { useTranslation } from '../../i18n';
+
 import * as React from "react";
 import * as SheetPrimitive from "@radix-ui/react-dialog@1.1.6";
 import { XIcon } from "lucide-react@0.487.0";
@@ -54,6 +56,7 @@ function SheetContent({
   side?: "top" | "right" | "bottom" | "left";
   showCloseButton?: boolean;
 }) {
+    const t = useTranslation();
   const focusReturn = useDialogFocusReturn(onOpenAutoFocus, onCloseAutoFocus);
   return (
     <SheetPortal>
@@ -79,7 +82,7 @@ function SheetContent({
         {children}
         {showCloseButton && <SheetPrimitive.Close data-slot="sheet-dismiss" className="ring-offset-background focus:ring-ring data-[state=open]:bg-secondary absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none">
           <XIcon className="size-4" />
-          <span className="sr-only">Close</span>
+          <span className="sr-only">{t('Close')}</span>
         </SheetPrimitive.Close>}
       </SheetPrimitive.Content>
     </SheetPortal>

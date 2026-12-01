@@ -1,3 +1,4 @@
+import { InputError } from '../../../i18n/feedback';
 import { useCallback, useMemo, useState } from 'react';
 import { useReadResource } from '../../../hooks/useReadResource';
 import { ConsumerService } from '../../../services/consumer.service';
@@ -17,7 +18,7 @@ export function useConsumerCatalog(scope: ConsumerQueryScope) {
         try {
             return await state.read(async previous => {
                 const item = await ConsumerService.refreshConsumerGroup({ consumerGroup, scope: stableScope });
-                if (item.rawGroupName !== consumerGroup) throw new Error('Unexpected Consumer response');
+                if (item.rawGroupName !== consumerGroup) throw new InputError('Unexpected Consumer response');
                 return { ...previous!, items: previous!.items.map(value => value.rawGroupName === consumerGroup ? item : value) };
             });
         } finally { setRefreshingGroup(''); }

@@ -1,3 +1,4 @@
+import { InputError } from '../../i18n/feedback';
 import { DlqService } from '../../services/dlq.service';
 import { buildMessageQuery, createMessageQueryController, type MessageQueryDraft } from '../message/messageQuery';
 import { checkMessageDetail } from '../message/messageModel';
@@ -6,7 +7,7 @@ export interface DlqQueryDraft extends Omit<MessageQueryDraft, 'topic'> { consum
 
 export function dlqGroup(value: string) {
     const group = value.trim().replace(/^%DLQ%/, '').trim();
-    if (!group) throw new Error('Enter a Consumer group.');
+    if (!group) throw new InputError('Enter a Consumer group.');
     return group;
 }
 
