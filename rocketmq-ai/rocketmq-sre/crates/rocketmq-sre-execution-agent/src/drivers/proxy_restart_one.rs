@@ -127,6 +127,7 @@ where
                     && drain.operation_id.is_none()
             });
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),

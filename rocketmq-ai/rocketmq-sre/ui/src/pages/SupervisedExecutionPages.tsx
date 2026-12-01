@@ -25,7 +25,7 @@ import { supportedPlanReview } from "@/features/plans/planActionReview";
 import { PlanActionReadiness } from "@/features/plans/PlanActionReadiness";
 import { firstReadinessExpiry, planApprovalChecksPass, planNavigationSearch, planReadinessSatisfied, planScopeObject } from "@/features/plans/planReadinessPresentation";
 import { useReadinessExpiry } from "@/features/incidents/useReadinessExpiry";
-import { ActionReadinessScopeError } from "@/features/incidents/actionReadinessPresentation";
+import { ActionReadinessScopeError, loggerQualificationSummary } from "@/features/incidents/actionReadinessPresentation";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { ChangeDetailTool } from "@/features/change-management/ChangeDetailTool";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
@@ -203,6 +203,10 @@ function PlanPageSession({ planId, auth, api, identityKey }: ReturnType<typeof u
       <ChangeDetailTool name="get_plan_status" description="Read the current plan state, risk, critic gate and recorded approval decision."
         binding={JSON.stringify([planId, view.plan.version])} summary={{ id: planId, status: view.plan.status,
           version: view.plan.version, risk: view.risk, critic: view.critic_state,
+          logger_qualifications: !expired && snapshots ? snapshots.flatMap(row => {
+            const summary = loggerQualificationSummary(row);
+            return summary ? [{ step_id: row.binding.plan_step_id, ...summary }] : [];
+          }) : null,
           approval: view.latest_approval?.plan_id === planId && view.latest_approval.tenant_id === tenantId &&
             view.latest_approval.cluster_id === view.plan.cluster_id && view.latest_approval.plan_hash === view.plan.plan_hash
             ? view.latest_approval.decision : null, expires_at: view.plan.expires_at }} />

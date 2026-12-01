@@ -26,6 +26,8 @@ use crate::ExecutionAgentRequestFailure;
 /// Sanitized logger state used by precheck and effect reconciliation.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct LoggerLevelState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_identity: Option<rocketmq_sre_contracts::LoggerTargetIdentity>,
     pub level: String,
     pub active_operation_id: Option<String>,
     pub last_completed_operation_id: Option<String>,

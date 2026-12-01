@@ -341,6 +341,7 @@
         "policy_evaluation",
         "stored_approval",
         "qualification_unavailable",
+        "independent_logger_drill",
         "not_observed"
       ],
       "type": "string"

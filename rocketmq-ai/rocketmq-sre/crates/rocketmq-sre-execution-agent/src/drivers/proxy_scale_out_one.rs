@@ -108,6 +108,7 @@ where
             .map_err(|_| crate::ExecutionAgentRequestFailure::InvalidRequest)?;
             let target_replicas = parameters.expected_replicas.saturating_add(1);
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),

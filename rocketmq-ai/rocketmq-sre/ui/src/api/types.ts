@@ -148,6 +148,7 @@ export type IntegrationTargetPage =
 export type IntegrationDelivery =
   ApiSchemas["IntegrationDelivery"];
 export type NotificationAcknowledgement = ApiSchemas["NotificationAcknowledgement"];
+export type GithubWorkflowPage = ApiSchemas["GithubWorkflowPage"];
 export type NotificationAttemptPage = ApiSchemas["NotificationAttemptPage"];
 export type IntegrationDeliveryPage =
   ApiSchemas["IntegrationDeliveryPage"];

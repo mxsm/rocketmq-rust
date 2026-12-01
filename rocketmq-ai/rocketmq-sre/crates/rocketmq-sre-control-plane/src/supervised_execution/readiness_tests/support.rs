@@ -49,6 +49,7 @@ const RSA_MODULUS: &str = "yRE6rHuNR0QbHO3H3Kt2pOKGVhQqGZXInOduQNxXzuKlvQTLUTv4l
 
 #[derive(Clone)]
 pub(super) struct ReadObserver {
+    pub(super) logger_target: Arc<Mutex<Option<LoggerTargetIdentity>>>,
     pub(super) reads: Arc<AtomicUsize>,
     pub(super) writes: Arc<AtomicUsize>,
     pub(super) sample_at: Arc<Mutex<DateTime<Utc>>>,
@@ -62,6 +63,7 @@ async fn precondition(
 ) -> Json<AgentReadResult> {
     observer.reads.fetch_add(1, Ordering::SeqCst);
     Json(AgentReadResult {
+        logger_target: observer.logger_target.lock().unwrap().clone(),
         schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
         action: request.action,
         target: request.target,
@@ -367,6 +369,7 @@ async fn start_observer(sample_at: DateTime<Utc>) -> (ExecutorSubmissionClient, 
     let runtime = RuntimeContext::from_current("d18-readiness-regression");
     let group = runtime.service_context("executor-observer").task_group().clone();
     let observer = ReadObserver {
+        logger_target: Arc::default(),
         reads: Arc::new(AtomicUsize::new(0)),
         writes: Arc::new(AtomicUsize::new(0)),
         sample_at: Arc::new(Mutex::new(sample_at)),

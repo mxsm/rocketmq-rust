@@ -1,5 +1,5 @@
 import { ArrowRight, CheckCircle2, FileCheck2, Radar } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
@@ -32,6 +32,7 @@ interface Props {
   incident: Incident;
   revisions: DiagnosisRevision[];
   onChanged: () => void | Promise<void>;
+  onReadiness?: (view?: ActionReadinessView) => void;
 }
 
 type Operation = "read" | "confirm" | "precondition" | "plan";
@@ -62,7 +63,7 @@ export function SupervisedDiagnosisPanel(props: Props) {
 }
 
 function SupervisedDiagnosisSession({
-  incident, revisions, onChanged, scopeValid,
+  incident, revisions, onChanged, onReadiness, scopeValid,
 }: Props & { scopeValid: boolean }) {
   const { auth, api } = useSupervisedApi();
   const navigate = useNavigate();
@@ -107,6 +108,11 @@ function SupervisedDiagnosisSession({
   const scopeAllowed = scopeValid && auth.status === "authenticated" &&
     auth.session?.tenantId === incident.tenant_id && auth.hasClusterScope(incident.cluster_id) &&
     (!latest || latest.incident_id === incident.id);
+
+  useLayoutEffect(() => {
+    onReadiness?.(scopeAllowed && !busy && !error && !expired ? current : undefined);
+    return () => onReadiness?.(undefined);
+  }, [onReadiness, scopeAllowed, busy, error, expired, current]);
 
   const clearCandidate = () => {
     generation.current += 1;

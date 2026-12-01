@@ -540,12 +540,22 @@ impl<'de> Deserialize<'de> for QueryBrokerLogFilterStateTargetRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokerLogFilterState {
     pub schema_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_identity: Option<BrokerLoggerTargetIdentity>,
     pub supported: bool,
     pub logger: String,
     pub level: Option<BrokerLogLevel>,
     pub active_operation_id: Option<String>,
     pub last_completed_operation_id: Option<String>,
     pub expires_at_millis: Option<u64>,
+}
+
+/// Deployment identity and binary version sampled in the same RPC as the log filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerLoggerTargetIdentity {
+    pub instance_id: String,
+    pub generation: String,
+    pub software_version: String,
 }
 
 /// One address-free Broker instance log-filter observation.
@@ -956,6 +966,13 @@ pub(crate) fn project_broker_log_filter_state(logger: String, runtime: &KVTable)
     let supported = runtime_bool(runtime, "sreLogFilterControlSupported").unwrap_or(false);
     BrokerLogFilterState {
         schema_version: BROKER_LOG_FILTER_STATE_SCHEMA_VERSION.to_owned(),
+        target_identity: (|| {
+            Some(BrokerLoggerTargetIdentity {
+                instance_id: bounded_runtime_identifier(runtime, "sreLoggerTargetInstance")?,
+                generation: bounded_runtime_identifier(runtime, "sreLoggerTargetGeneration")?,
+                software_version: bounded_runtime_identifier(runtime, "sreLoggerSoftwareVersion")?,
+            })
+        })(),
         supported,
         level: supported
             .then(|| runtime_value(runtime, "sreLogFilterEffective"))

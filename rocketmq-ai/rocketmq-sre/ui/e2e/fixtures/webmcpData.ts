@@ -73,8 +73,16 @@ export async function installWebMcpData(page: Page, baseURL: string) {
       if (pathname === "/v1/resource-quarantines") return { body: { schema_version: "rocketmq-sre.resource-quarantine-page.v1", partial: false, items: [] } };
     }
     // The plan page can read readiness during rendering. Tool calls themselves must issue zero requests.
-    if (call.method === "POST" && pathname.endsWith("/action-readiness"))
-      return { body: planReadinessFixture(planView, 0, user.profile.sub) };
+    if (call.method === "POST" && pathname.endsWith("/action-readiness")) {
+      const readiness = planReadinessFixture(planView, 0, user.profile.sub);
+      const observed = new Date().toISOString();
+      readiness.valid_until = new Date(Date.now() + 60_000).toISOString();
+      for (const stage of [readiness.stages.qualification, readiness.stages.compensation]) {
+        Object.assign(stage, { state: "satisfied", source: "independent_logger_drill", reason_codes: ["observation_available"],
+          observed_at: observed, valid_until: readiness.valid_until });
+      }
+      return { body: readiness };
+    }
   });
   await fixture.install(user);
   await page.route("**/webmcp-policy.json", route => route.fulfill({ json: { enabled: true,

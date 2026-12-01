@@ -8,6 +8,7 @@ import type {
   InvestigationRunControls,
 } from "@/api/types";
 import { demoClusters, demoCoverage } from "@/data/demo";
+import { createMockSreApi } from "@/data/mockApi";
 import { phase1Evidence, phase1Investigations } from "@/data/phase1Demo";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
 import {
@@ -70,6 +71,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   state.api = {
+    ...createMockSreApi(),
     getInvestigation: vi.fn().mockResolvedValue({
       investigation: {
         ...phase1Investigations.items[0].investigation,

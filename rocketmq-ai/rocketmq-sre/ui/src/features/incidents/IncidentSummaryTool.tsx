@@ -1,10 +1,15 @@
-import type { IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
+import { workflowSnapshot } from "@/features/release-management/GithubWorkflowContext";
+import type { GithubWorkflowPage, IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { notificationAttempt } from "./notificationAttempt";
+import type { ActionReadinessView } from "@/api/types";
+import { loggerQualificationSummary } from "./actionReadinessPresentation";
 
 /** Mounted inside the incident's ObjectScopeBoundary after both object and route agree. */
-export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
+export function IncidentSummaryTool({ view, topology, timeline, handoffs, github, readiness }: {
+  readiness?: ActionReadinessView;
   handoffs?: IncidentHandoffPage;
+  github?: GithubWorkflowPage;
   view: IncidentView;
   topology?: IncidentTopologyView;
   timeline: TimelineEvent[];
@@ -33,6 +38,9 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
       id: incident.id,
       status: incident.status,
       severity: incident.severity ?? null,
+      logger_qualification: readiness?.binding.incident_id === incident.id &&
+        readiness.binding.cluster_id === incident.cluster_id && readiness.binding.tenant_id === incident.tenant_id &&
+        readiness.binding.diagnosis_revision_id === latest?.id ? loggerQualificationSummary(readiness) : null,
       updated_at: incident.updated_at,
       revision_count: revisions.length,
       latest_revision: latest?.revision ?? null,
@@ -40,6 +48,7 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
       topology_nodes: graph?.nodes.length ?? null,
       topology_edges: graph?.edges.length ?? null,
       notification_attempts: attempts,
+      github_workflows: workflowSnapshot(github),
       signed_receipt_delivery_count: signedReceipts.size,
       human_acknowledged_delivery_count: acknowledgedDeliveries.size,
       handoffs: handoffs?.versions.map((entry) => ({

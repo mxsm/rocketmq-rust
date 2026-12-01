@@ -51,10 +51,21 @@ pub struct AgentReadRequest {
     pub parameters: Value,
 }
 
+/// Identity sampled from the running logger controller alongside its state.
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoggerTargetIdentity {
+    pub instance_id: String,
+    pub generation: String,
+    pub software_version: String,
+}
+
 /// Sanitized live-state result. It never contains target configuration dumps.
 #[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentReadResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logger_target: Option<LoggerTargetIdentity>,
     pub schema_version: String,
     pub action: ExecutionAction,
     pub target: String,

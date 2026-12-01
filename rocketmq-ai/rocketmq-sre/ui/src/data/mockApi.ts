@@ -942,6 +942,15 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         cluster_mutation_performed: false,
       });
     },
+    getGithubWorkflowContext: async (kind, id, cluster, signal) => {
+      await wait(signal);
+      scope(cluster);
+      const obj = kind === "incident" ? incidents.find(v => v.incident.id === id)?.incident :
+        investigations.find(v => v.investigation.id === id)?.investigation;
+      if (!obj || obj.cluster_id !== cluster) return unavailable(kind);
+      return {tenant_id: obj.tenant_id, cluster_id: cluster, object_id:id, object_kind:kind, resource:obj.resource ?? null,
+        window_start: new Date(Date.parse(obj.created_at) - 86400000).toISOString(), window_end:obj.updated_at, items:[], partial:false, deployments:[], deployments_partial:false};
+    },
     getIncidentHandoffs: async (id, _before, signal) => {
       await wait(signal);
       const view = incidents.find((item) => item.incident.id === id) ?? unavailable("incident");
