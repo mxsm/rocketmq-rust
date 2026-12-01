@@ -890,6 +890,7 @@ fn augment_consumer_lag_rates(
         return;
     };
     content.insert("lag_slope_per_min".to_owned(), Value::from(lag_slope_per_min));
+    content.insert("produce_rate_origin".to_owned(), Value::from("derived"));
     content.insert(
         "produce_rate_per_sec".to_owned(),
         Value::from(estimated_produce_rate.max(0.0)),
@@ -1162,7 +1163,7 @@ mod tests {
     }
 
     #[test]
-    fn consumer_lag_history_supplies_measured_rates_without_neutral_defaults() {
+    fn consumer_lag_history_labels_the_derived_production_rate() {
         let observed_at = Utc.with_ymd_and_hms(2026, 7, 27, 8, 0, 0).single().unwrap();
         let previous = ConsumerLagSample {
             observed_at,
@@ -1190,6 +1191,7 @@ mod tests {
 
         assert_eq!(output.content["lag_slope_per_min"], 120.0);
         assert_eq!(output.content["produce_rate_per_sec"], 3.0);
+        assert_eq!(output.content["produce_rate_origin"], "derived");
         assert!(!output.partial);
         assert_eq!(output.coverage, CoverageStatus::Available);
         assert!(output.warnings.is_empty());

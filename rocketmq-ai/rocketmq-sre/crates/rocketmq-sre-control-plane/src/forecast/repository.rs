@@ -153,7 +153,7 @@ impl PostgresRepository {
                  LIMIT 256",
             )
             .await?;
-        let backlog_etas = self
+        let mut backlog_etas = self
             .latest_reports::<BacklogEta>(
                 auth,
                 cluster_id,
@@ -164,6 +164,18 @@ impl PostgresRepository {
                  LIMIT 256",
             )
             .await?;
+        // Historical reports populated arrival or processing from the sign of one net slope.
+        for eta in &mut backlog_etas {
+            if eta.inputs.is_empty() {
+                eta.arrival_rate_per_second = None;
+                eta.drain_rate_per_second = None;
+                if !eta.slope_per_hour.is_some_and(|s| s < 0.0)
+                    || eta.status != rocketmq_sre_contracts::ForecastStatus::Ready
+                {
+                    eta.estimated_clear_at = None;
+                }
+            }
+        }
         let baselines = self
             .latest_reports::<AnomalyBaseline>(
                 auth,
@@ -497,6 +509,7 @@ mod tests {
         let observed_at = Utc::now();
         let projected_at = observed_at + Duration::hours(1);
         let forecast = CapacityForecast {
+            inputs: Vec::new(),
             id: ForecastId::new(),
             tenant_id,
             cluster_id,

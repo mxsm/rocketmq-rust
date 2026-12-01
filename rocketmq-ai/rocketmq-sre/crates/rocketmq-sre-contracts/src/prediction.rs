@@ -94,9 +94,37 @@ pub struct ForecastAccuracy {
     pub observed_at: DateTime<Utc>,
 }
 
+/// Origin of a value displayed alongside a saved forecast.
+#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastInputOrigin {
+    Measured,
+    Derived,
+    Unknown,
+}
+
+/// Coverage of one contiguous series and source generation used in this forecast.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ForecastInput {
+    pub role: String,
+    pub metric: Option<String>,
+    pub unit: String,
+    pub origin: ForecastInputOrigin,
+    pub value: Option<f64>,
+    pub generation: Option<String>,
+    pub workload: Option<String>,
+    pub sample_count: u32,
+    pub sample_start: Option<DateTime<Utc>>,
+    pub sample_end: Option<DateTime<Utc>>,
+    pub coverage_ratio: f64,
+    pub evidence_id: Option<EvidenceId>,
+}
+
 /// Capacity trend for one resource and metric.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct CapacityForecast {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ForecastInput>,
     pub id: ForecastId,
     pub tenant_id: TenantId,
     pub cluster_id: ClusterId,
@@ -126,6 +154,8 @@ pub struct CapacityForecast {
 /// Estimated drain time for a lag, retry, DLQ, POP, or timer backlog.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct BacklogEta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ForecastInput>,
     pub id: ForecastId,
     pub tenant_id: TenantId,
     pub cluster_id: ClusterId,

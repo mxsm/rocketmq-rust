@@ -537,6 +537,7 @@ pub use prediction::ForecastStatus;
 pub use prediction::ForecastTrend;
 pub use prediction::ForecastWindow;
 pub use prediction::Seasonality;
+pub use prediction::{ForecastInput, ForecastInputOrigin};
 pub use readiness::DrReadinessReport;
 pub use readiness::ReadinessFinding;
 pub use readiness::ReadinessFindingSeverity;

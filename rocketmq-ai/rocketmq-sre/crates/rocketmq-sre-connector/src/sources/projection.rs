@@ -158,6 +158,9 @@ fn consumer_lag(raw: &Value) -> Result<Projected, ConnectorError> {
     let mut content = Map::from_iter([
         ("total_lag".to_owned(), Value::from(total_lag)),
         ("consume_rate_per_sec".to_owned(), finite_number(consume_rate)?),
+        ("consume_rate_origin".to_owned(), Value::from("measured")),
+        ("produce_rate_origin".to_owned(), Value::from("unknown")),
+        ("rate_unit".to_owned(), Value::from("messages_per_second")),
         ("observed_queue_count".to_owned(), Value::from(items.len() as u64)),
         ("total_queue_count".to_owned(), Value::from(total_count)),
     ]);

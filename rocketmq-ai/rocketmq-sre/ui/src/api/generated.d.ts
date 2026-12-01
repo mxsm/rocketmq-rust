@@ -3954,6 +3954,7 @@ export interface components {
             /** Format: date-time */
             exhaustion_at?: string | null;
             id: components["schemas"]["CapacityForecast__ForecastId"];
+            inputs?: components["schemas"]["CapacityForecast__ForecastInput"][];
             metric: string;
             /** Format: date-time */
             observed_at: string;
@@ -4129,6 +4130,7 @@ export interface components {
             evidence_ids: components["schemas"]["ClusterForecastReport__EvidenceId"][];
             execution_eligible: boolean;
             id: components["schemas"]["ClusterForecastReport__ForecastId"];
+            inputs?: components["schemas"]["ClusterForecastReport__ForecastInput"][];
             /** Format: date-time */
             observed_at: string;
             quality: components["schemas"]["ClusterForecastReport__ForecastQuality"];
@@ -4162,6 +4164,7 @@ export interface components {
             /** Format: date-time */
             exhaustion_at?: string | null;
             id: components["schemas"]["ClusterForecastReport__ForecastId"];
+            inputs?: components["schemas"]["ClusterForecastReport__ForecastInput"][];
             metric: string;
             /** Format: date-time */
             observed_at: string;
@@ -4318,6 +4321,7 @@ export interface components {
             evidence_ids: components["schemas"]["BacklogEta__EvidenceId"][];
             execution_eligible: boolean;
             id: components["schemas"]["BacklogEta__ForecastId"];
+            inputs?: components["schemas"]["BacklogEta__ForecastInput"][];
             /** Format: date-time */
             observed_at: string;
             quality: components["schemas"]["BacklogEta__ForecastQuality"];
@@ -12784,6 +12788,81 @@ export interface components {
             peer_at: string | null;
             same_rollout: boolean;
         };
+        /** @description Coverage of one contiguous series and source generation used in this forecast. */
+        BacklogEta__ForecastInput: {
+            /** Format: double */
+            coverage_ratio: number;
+            evidence_id?: components["schemas"]["BacklogEta__EvidenceId"] | null;
+            generation?: string | null;
+            metric?: string | null;
+            origin: components["schemas"]["BacklogEta__ForecastInputOrigin"];
+            role: string;
+            /** Format: uint32 */
+            sample_count: number;
+            /** Format: date-time */
+            sample_end?: string | null;
+            /** Format: date-time */
+            sample_start?: string | null;
+            unit: string;
+            /** Format: double */
+            value?: number | null;
+            workload?: string | null;
+        };
+        /**
+         * @description Origin of a value displayed alongside a saved forecast.
+         * @enum {string}
+         */
+        BacklogEta__ForecastInputOrigin: "measured" | "derived" | "unknown";
+        /** @description Coverage of one contiguous series and source generation used in this forecast. */
+        CapacityForecast__ForecastInput: {
+            /** Format: double */
+            coverage_ratio: number;
+            evidence_id?: components["schemas"]["CapacityForecast__EvidenceId"] | null;
+            generation?: string | null;
+            metric?: string | null;
+            origin: components["schemas"]["CapacityForecast__ForecastInputOrigin"];
+            role: string;
+            /** Format: uint32 */
+            sample_count: number;
+            /** Format: date-time */
+            sample_end?: string | null;
+            /** Format: date-time */
+            sample_start?: string | null;
+            unit: string;
+            /** Format: double */
+            value?: number | null;
+            workload?: string | null;
+        };
+        /**
+         * @description Origin of a value displayed alongside a saved forecast.
+         * @enum {string}
+         */
+        CapacityForecast__ForecastInputOrigin: "measured" | "derived" | "unknown";
+        /** @description Coverage of one contiguous series and source generation used in this forecast. */
+        ClusterForecastReport__ForecastInput: {
+            /** Format: double */
+            coverage_ratio: number;
+            evidence_id?: components["schemas"]["ClusterForecastReport__EvidenceId"] | null;
+            generation?: string | null;
+            metric?: string | null;
+            origin: components["schemas"]["ClusterForecastReport__ForecastInputOrigin"];
+            role: string;
+            /** Format: uint32 */
+            sample_count: number;
+            /** Format: date-time */
+            sample_end?: string | null;
+            /** Format: date-time */
+            sample_start?: string | null;
+            unit: string;
+            /** Format: double */
+            value?: number | null;
+            workload?: string | null;
+        };
+        /**
+         * @description Origin of a value displayed alongside a saved forecast.
+         * @enum {string}
+         */
+        ClusterForecastReport__ForecastInputOrigin: "measured" | "derived" | "unknown";
     };
     responses: {
         /** @description Successful scoped response */

@@ -27,6 +27,15 @@ mutation surfaces.
 | Enterprise operations | Fleet and regional views, release escort, DR Center, compliance and governance indexes, integrations, notification delivery, postmortems, and FinOps views |
 | Interfaces | Full-width desktop AI SRE UI, versioned HTTP APIs, generated OpenAPI contracts, read-only Rust and TypeScript clients, and an operator CLI |
 
+Forecast input definitions live in `config/forecast/rocketmq-forecast.yaml`. For consumer lag,
+the optional arrival and processing metrics are independent Prometheus gauges in messages per
+second. Supply matching workload labels and observation timestamps on the lag and rate series.
+An exporter can identify a restart with the `source_generation`, `broker_generation`, or
+`process_start_time_seconds` label. The desktop records the generation as a fingerprint and
+shows unknown when the exporter omits it. Missing source metrics leave independent rates unknown.
+A fresh, adequately covered falling lag gauge can still provide a derived net drainage estimate.
+Discontinuous samples and changed source populations start a new observation segment.
+
 The system follows an evidence-first workflow:
 
 ```text

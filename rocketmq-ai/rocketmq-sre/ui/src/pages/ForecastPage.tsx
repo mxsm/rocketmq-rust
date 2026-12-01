@@ -247,6 +247,7 @@ export function ForecastWorkspace({
     cluster.tenant_id === session?.tenantId && session.clusterIds.includes(cluster.id) &&
     item.tenant_id === session.tenantId && item.cluster_id === cluster.id;
   const forecasts = report.forecasts.filter(matches);
+  const backlogs = report.backlog_etas.filter(matches);
   const upgradeReport = upgrade && matches(upgrade) && upgrade.target_version === cluster.rocketmq_version ? upgrade : undefined;
   const drReport = dr && matches(dr) && dr.target_region === cluster.region ? dr : undefined;
   const scenario = simulation && matches(simulation) && simulation.kind === simulationKind ? simulation : undefined;
@@ -254,8 +255,12 @@ export function ForecastWorkspace({
     JSON.stringify([cluster.id, cluster.rocketmq_version, cluster.region, simulationKind, scenario?.id]),
     matches(report) ? {
       cluster_id: cluster.id, observed_at: report.observed_at,
-      partial: report.partial || forecasts.length !== report.forecasts.length || !upgradeReport || !drReport,
-      forecasts: forecasts.map(({ metric, window, status, sample_start, sample_end }) => ({ metric, window, status, sample_start, sample_end })),
+      partial: report.partial || forecasts.length !== report.forecasts.length || backlogs.length !== report.backlog_etas.length ||
+        forecasts.length > 25 || backlogs.length > 25 || !upgradeReport || !drReport,
+      forecasts: forecasts.slice(0,25).map(({ metric, window, status, sample_start, sample_end, inputs }) =>
+        ({ metric, window, status, sample_start, sample_end, inputs: forecastInputSummary(inputs) })),
+      backlogs: backlogs.slice(0,25).map(({ backlog_kind,window,status,estimated_clear_at,inputs }) =>
+        ({ backlog_kind,window,status,estimated_clear_at,inputs:forecastInputSummary(inputs) })),
       upgrade: upgradeReport ? { status: upgradeReport.status, observed_at: upgradeReport.observed_at, expires_at: upgradeReport.expires_at } : null,
       dr: drReport ? { status: drReport.status, observed_at: drReport.observed_at, expires_at: drReport.expires_at } : null,
       simulation: scenario ? { kind: scenario.kind, status: scenario.status, observed_at: scenario.created_at } : null,
@@ -422,8 +427,30 @@ function ForecastRow({ forecast }: { forecast: Forecast }) {
         <small>threshold {formatNumber(forecast.threshold)}</small>
       </div>
       <Sparkline points={forecast.points} />
+      <ForecastInputs inputs={forecast.inputs} />
     </div>
   );
+}
+
+function forecastInputSummary(inputs: Forecast["inputs"]) {
+  const digest=(value:string | null | undefined) => value && /^sha256:[a-f0-9]{64}$/iu.test(value) ? value : null;
+  return (inputs ?? []).slice(0,4).map(i=>({
+    role:i.role.slice(0,32), metric:i.metric?.slice(0,255) ?? null, unit:i.unit.slice(0,32), origin:i.origin,
+    value:i.value ?? null, generation:digest(i.generation), workload:digest(i.workload), sample_count:i.sample_count,
+    sample_start:i.sample_start ?? null, sample_end:i.sample_end ?? null, coverage_ratio:i.coverage_ratio,
+    evidence_id:i.evidence_id ?? null,
+  }));
+}
+
+function ForecastInputs({inputs}: {inputs: Forecast["inputs"]}) {
+  const roles:Record<string,string>={capacity:"容量",backlog:"积压",arrival:"到达",processing:"处理",net_drain:"净消退"};
+  const origins={measured:"实测",derived:"推导",unknown:"未知"};
+  if (!inputs?.length) return <small className="forecast-inputs">历史记录缺少输入来源</small>;
+  return <details className="forecast-inputs"><summary>输入来源</summary><ul>{inputs.map(i=><li key={i.role}>
+    {roles[i.role] ?? i.role} · {origins[i.origin]} · {i.value == null ? "—" : formatNumber(i.value)} {i.unit}
+    <small>{i.metric ?? (i.role === "net_drain" ? "净速率" : "未配置独立序列")} · {i.sample_count} 点 · {formatPercent(i.coverage_ratio)} ·
+      {i.generation ? " 代际 "+i.generation : " 代际未知"}</small>
+  </li>)}</ul></details>;
 }
 
 function BacklogCard({ backlog }: { backlog: Backlog }) {
@@ -448,6 +475,7 @@ function BacklogCard({ backlog }: { backlog: Backlog }) {
           <dd>{formatRunway(backlog.estimated_clear_at)}</dd>
         </div>
       </dl>
+      <ForecastInputs inputs={backlog.inputs} />
       {backlog.status !== "ready" && (
         <p className="insufficient-note">
           insufficient_data：不生成排空结论

@@ -60,7 +60,10 @@ const cases: Scenario[] = [
   ["/fleet/dr", "get_dr_summary", { plans: list, exercises: list, partial }],
   ["/inspections", "list_visible_inspections", { inspections: expect.arrayContaining([expect.objectContaining({ id: inspection.id })]), partial }],
   ["/inspections/" + inspection.id, "get_inspection_summary", { id: inspection.id, status: inspection.status }],
-  ["/forecasts", "get_forecast_summary", { cluster_id: DEMO_CLUSTER_ID, partial }],
+  ["/forecasts", "get_forecast_summary", { cluster_id: DEMO_CLUSTER_ID, partial, backlogs: expect.arrayContaining([
+    expect.objectContaining({backlog_kind:"consumer_lag",inputs:expect.arrayContaining([
+      expect.objectContaining({role:"net_drain",origin:"derived",unit:"messages_per_second"}),
+      expect.objectContaining({role:"arrival",origin:"unknown",value:null})])})]) }],
   ["/coverage", "get_coverage_summary", { execution_eligible: false }],
   ["/knowledge", "get_knowledge_matches", { mode: "metadata", items: list }],
   ["/clusters", "list_authorized_clusters", { clusters: list }],
