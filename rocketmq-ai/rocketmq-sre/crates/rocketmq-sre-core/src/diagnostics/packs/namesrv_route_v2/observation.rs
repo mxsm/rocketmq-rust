@@ -84,6 +84,11 @@ fn json_object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
 }
 impl NamesrvRouteObservation {
+    /// Stable signature of the bounded normalized peer results, independent of acquisition time.
+    pub fn comparison_fingerprint(&self) -> Result<String, SreContractError> {
+        canonical_sha256(&self.semantic)
+    }
+
     pub fn comparison_json(&self) -> Value {
         let reason = if self.timing_eligible {
             self.state.reason_code()

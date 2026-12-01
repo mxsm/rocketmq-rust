@@ -32,14 +32,16 @@ impl MQClientAPIImpl {
                 if topic.is_empty() || topic.len() > 255 || topic.chars().any(char::is_control) {
                     return Err(mq_client_err!("invalid observation Topic"));
                 }
-                self.create_request_command(
+                let mut request = self.create_request_command(
                     RequestCode::GetRouteinfoByTopic,
                     GetRouteInfoRequestHeader {
                         topic: CheetahString::from(topic),
                         accept_standard_json_only: Some(true),
                         topic_request_header: None,
                     },
-                )
+                );
+                request.add_ext_field(rocketmq_protocol::protocol::route::NAMESERVER_ROUTE_ORIGIN_V1, "1");
+                request
             }
         };
         let outcome = self
@@ -80,6 +82,13 @@ impl MQClientAPIImpl {
         } else {
             Vec::new()
         };
-        Ok(NameserverReadReply::new(status, bytes, retained))
+        let mut reply = NameserverReadReply::new(status, bytes, retained);
+        if status == NameserverReplyStatus::Success {
+            use rocketmq_protocol::protocol::route::{NameserverRouteOrigin, NAMESERVER_ROUTE_ORIGIN_V1};
+            reply.route_origin = response
+                .ext_field(NAMESERVER_ROUTE_ORIGIN_V1)
+                .and_then(NameserverRouteOrigin::from_field);
+        }
+        Ok(reply)
     }
 }

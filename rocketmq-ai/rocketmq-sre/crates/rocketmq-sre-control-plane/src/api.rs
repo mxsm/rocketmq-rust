@@ -771,6 +771,10 @@ fn build_routers_with_auth(
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/metrics", get(metrics))
+        .route(
+            "/v1/incidents/{id}/nameserver-route-history",
+            get(crate::evidence::nameserver_history::get),
+        )
         .route("/v1/clusters/onboard", post(onboard))
         .route("/v1/clusters", get(list_clusters))
         .route("/v1/clusters/{id}", get(get_cluster))

@@ -468,7 +468,8 @@ impl ReadAdminSession {
                     topic,
                     request.bounds.max_rows,
                 ) {
-                    Ok(route) => {
+                    Ok(mut route) => {
+                        route.origin = raw.route_origin;
                         reply.rows = Some(route.rows);
                         reply.route = Some(route);
                     }

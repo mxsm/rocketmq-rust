@@ -317,3 +317,93 @@ fn namesrv_complete_response_envelope_respects_the_512_kib_boundary_without_trun
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "requires two disposable NameServers with separate registered Brokers in cluster local"]
+async fn live_nameserver_route_origin_identifies_each_generation_and_refresh() {
+    use rocketmq_admin_core::read_client_adapter::{
+        ClientRuntime, ClientRuntimeConfig, ReadAdminBuilder, TelemetryHandle,
+    };
+    let a = std::env::var("ROCKETMQ_SRE_TEST_NAMESRV_A").expect("first isolated peer");
+    let b = std::env::var("ROCKETMQ_SRE_TEST_NAMESRV_B").expect("second isolated peer");
+    let runtime = ClientRuntime::try_new(
+        rocketmq_runtime::RuntimeContext::from_current("route-origin-test").service_context("read-only"),
+        ClientRuntimeConfig::default(),
+        TelemetryHandle::noop(),
+    )
+    .unwrap();
+    let mut session = ReadAdminBuilder::new(runtime.clone())
+        .namesrv_addr(format!("{a};{b}"))
+        .build_and_start()
+        .await
+        .unwrap();
+    let cancel = CancelSignal::default();
+    let context = context(&cancel);
+    let mut config = NamesrvRouteConfig::fixture_for_tests(context.cluster_id);
+    config.peers[0].endpoint = a;
+    config.peers[1].endpoint = b;
+    let output = Box::pin(collect(
+        &mut session,
+        &context,
+        "TBW102",
+        &config,
+        &limits(),
+        std::time::Duration::from_secs(4),
+    ))
+    .await;
+    session.shutdown().await;
+    runtime.shutdown().await;
+    let query = EvidenceQuery {
+        query_id: QueryId::new(),
+        correlation_id: context.correlation_id,
+        tenant_id: context.tenant_id,
+        cluster_id: context.cluster_id,
+        source: "admin-query".into(),
+        resource: "namesrv-route/TBW102".into(),
+        time_range: TimeRange::new(context.time_range_start, context.time_range_end).unwrap(),
+    };
+    let crate::ConnectorAdmissionOutcome::Accepted(snapshot) = crate::sources::capture(query, output.unwrap()).unwrap()
+    else {
+        panic!("expected a valid two-peer route capture");
+    };
+    let EvidenceContent::Inline(content) = &snapshot.content else {
+        panic!("expected inline connector output");
+    };
+    assert_eq!(
+        content["comparison"]["state"], "stable_observed_difference",
+        "{}",
+        content["rounds"]
+    );
+    let origins = content["rounds"][0]["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["route"]["source_origin_v1"])
+        .collect::<Vec<_>>();
+    assert_ne!(origins[0]["instance"], origins[1]["instance"]);
+    for (i, origin) in origins.iter().enumerate() {
+        assert!(origin["generation"].as_u64().unwrap() > 0);
+        assert!(origin["oldest_broker_refresh_ms"].as_i64().unwrap() > 0);
+        assert!(origin["newest_broker_refresh_ms"].as_i64().unwrap() <= origin["sampled_at_ms"].as_i64().unwrap());
+        assert_eq!(
+            content["rounds"][1]["peers"][i]["route"]["source_origin_v1"]["instance"],
+            origin["instance"]
+        );
+    }
+    if let Some(path) = std::env::var_os("ROCKETMQ_SRE_TEST_NAMESRV_CAPTURE") {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        serde_json::to_writer(file, content).unwrap();
+    }
+    if let Some(path) = std::env::var_os("ROCKETMQ_SRE_TEST_NAMESRV_SNAPSHOT") {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        serde_json::to_writer(file, &snapshot).unwrap();
+    }
+}

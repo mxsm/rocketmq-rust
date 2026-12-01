@@ -273,6 +273,7 @@ pub fn decode_nameserver_route(
         }
     };
     Ok(NameserverRouteObservation {
+        origin: None,
         normalized: json!({"brokers":brokers,"queues":queues,"order_config":order,"filter_servers":filters,"static_mapping":mapping,"unknown_dimensions":unknown}),
         rows,
     })

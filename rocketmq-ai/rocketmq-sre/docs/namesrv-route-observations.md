@@ -1,4 +1,4 @@
-# Current NameServer route observations
+# NameServer route observations and incident history
 
 `namesrv-route.v2` compares two bounded rounds from explicitly configured,
 direct NameServer peers. Its canonical read is
@@ -94,13 +94,44 @@ ended-window Run can therefore retain the actual EID, an Inconclusive current
 observation/difference advisory, and a real saved Run revision. Old instant
 adapters and other pack versions keep their existing temporal rules.
 
-Nine facts remain unconditionally missing: first/last registration time, last
-heartbeat time, source generation time/version/instance identity, atomic local
-origin, scope-bound Broker reachability and historical window coverage. A caller
-`partial=false` or `coverage=available` declaration cannot remove them. Current
-equality is not Healthy; current differences are not a historical root cause.
-The whole pack stays Inconclusive/Partial, cannot establish production
-verification and grants no execution authority.
+A single v2 investigation result remains Inconclusive/Partial. Its legacy missing
+facts and saved-revision contract remain stable. The incident history read
+below projects the optional source fields from independently retained captures.
+
+## Retained peer history
+
+For an exact local Topic read, an upgraded Connector requests the optional
+`nameserverRouteOriginV1` response field. The upgraded NameServer reads the
+per-Topic publication generation and time together with the registered Broker
+endpoints' most recent refresh times while holding its route mutation guard.
+The minimum and maximum refresh times cover all returned endpoints. The refresh
+table combines registrations and heartbeats. It cannot distinguish the reason
+for an individual refresh. The source process incarnation changes on restart.
+The Connector pseudonymizes it before storage. Older peers, zone-scoped reads,
+cluster-test forwarding, ordered overlays and incomplete live tables yield
+no origin. An ordinary route lookup remains compatible with these peers.
+
+The incident detail and its native WebMCP summary read
+`GET /v1/incidents/{id}/nameserver-route-history` with `cluster_id`, exact
+`topic`, `start` and `end`. The caller must have cluster access and the incident
+must name the Topic or link evidence for it. The server selects unexpired
+captures from that tenant and cluster by actual acquisition time. Each request
+covers up to seven days within the last 30 days. It returns at most the 16 newest
+observations in chronological order. Overflow and partial retention produce
+`incomplete`. Each capture is limited to 256 KiB. External blobs must pass
+their stored content digest check.
+
+Each point identifies its evidence, capture time and peer aliases. Available
+origins expose the generation as a decimal string, publication and sample times,
+oldest and newest Broker refresh times and endpoint count. Stable divergence
+and equality describe the observed samples. A changed route can be observed
+within one capture or between samples. Missing peers or origins, changed
+incarnations and incompatible comparison domains yield `incomplete`.
+A separate `current` field can show a capture from the past five minutes
+when the selected window has insufficient observations. An empty historical
+window with that fallback is `current_only`; a fully expired window remains
+`history_expired`. Gaps between captures do not establish continuous route
+state, Broker reachability or the cause of an incident.
 
 ## Stable identity and no progress
 
@@ -154,11 +185,9 @@ It uses the normal Source composer and default owned worker, not a private
 collector bypass. Source protocol and engineering fixtures are distinct from
 independent SRE adjudication or organizational production qualification.
 
-Registration times and heartbeat observations remain an upstream source gap
-tracked in [#12645](https://github.com/mxsm/rocketmq-rust/issues/12645).
-Source version/instance attestation and per-Topic local-origin provenance are
-tracked in [#12646](https://github.com/mxsm/rocketmq-rust/issues/12646).
-Those signals and historical route coverage remain Unknown. Double sampling,
-operator-declared independent peers and collection timestamps do not invent
-those signals. An unrelated publish, a partial chain or timing coincidence
-cannot establish a causal disconnection finding.
+The upstream work in [#12645](https://github.com/mxsm/rocketmq-rust/issues/12645)
+and [#12646](https://github.com/mxsm/rocketmq-rust/issues/12646) describes
+source gaps for older peers and the original v2 investigation contract. The
+optional retained projection adds per-process generation and observed refresh
+bounds for upgraded local peers. First registration, individual heartbeat events
+and a continuous historical route remain unavailable from point reads.

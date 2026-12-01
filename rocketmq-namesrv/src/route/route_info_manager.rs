@@ -127,6 +127,7 @@ pub struct RouteInfoManager {
     filter_server_table: FilterServerTable,
     topic_queue_mapping_info_table: TopicQueueMappingInfoTable,
     route_mutations: RouteMutationCoordinator,
+    observation_incarnation: uuid::Uuid,
 
     // Runtime and lifecycle components
     name_server_runtime_handle: NameServerRuntimeHandle,
@@ -175,6 +176,7 @@ impl RouteInfoManager {
             filter_server_table: FilterServerTable::with_capacity(128),
             topic_queue_mapping_info_table: TopicQueueMappingInfoTable::with_capacity(256),
             route_mutations: RouteMutationCoordinator::with_metrics(metrics.clone()),
+            observation_incarnation: uuid::Uuid::new_v4(),
 
             name_server_runtime_handle,
             session_registry,
@@ -1658,6 +1660,48 @@ impl RouteInfoManager {
     ) {
         self.metrics
             .record_registration_decode(wire_bytes, decoded_bytes, elapsed);
+    }
+
+    /// Pins endpoint membership to the exact route response. Heartbeat times are the local
+    /// NameServer's most recent registration or heartbeat observations for every member.
+    pub(crate) fn observation_origin(
+        &self,
+        topic: &str,
+        view: &TopicRouteView,
+    ) -> Option<rocketmq_protocol::protocol::route::NameserverRouteOrigin> {
+        let _guard = self.route_mutations.begin_management_read();
+        let snapshot = self.route_mutations.load(topic)?;
+        if snapshot.version != view.version() {
+            return None;
+        }
+        let mut oldest = u64::MAX;
+        let mut newest = 0;
+        let mut count = 0u16;
+        for broker in &view.route_data().broker_datas {
+            for address in broker.broker_addrs().values() {
+                if count >= 256 {
+                    return None;
+                }
+                let key = BrokerAddrInfo::new(CheetahString::from(broker.cluster()), address.clone());
+                let refresh = self.broker_live_table.get(&key)?.last_update_timestamp();
+                oldest = oldest.min(refresh);
+                newest = newest.max(refresh);
+                count += 1;
+            }
+        }
+        let now = current_millis();
+        if count == 0 || oldest == 0 || newest > now || snapshot.published_at > now {
+            return None;
+        }
+        Some(rocketmq_protocol::protocol::route::NameserverRouteOrigin {
+            incarnation: self.observation_incarnation.simple().to_string(),
+            generation: snapshot.version,
+            published_at_ms: snapshot.published_at,
+            sampled_at_ms: now,
+            oldest_broker_refresh_ms: oldest,
+            newest_broker_refresh_ms: newest,
+            broker_endpoints: count,
+        })
     }
 
     pub(crate) fn route_freshness_millis(&self, route: &TopicRouteData) -> Option<u64> {

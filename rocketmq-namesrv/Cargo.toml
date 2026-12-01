@@ -42,6 +42,7 @@ otlp-traces   = ["otel-traces", "rocketmq-observability/otlp-traces"]
 otlp-logs     = ["otel-logs", "rocketmq-observability/otlp-logs"]
 
 [dependencies]
+uuid.workspace = true
 mimalloc = { workspace = true, optional = true }
 rocketmq-model         = { workspace = true }
 rocketmq-auth          = { workspace = true }

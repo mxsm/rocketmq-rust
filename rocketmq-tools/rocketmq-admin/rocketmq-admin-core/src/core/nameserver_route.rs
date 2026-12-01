@@ -147,6 +147,7 @@ impl std::fmt::Debug for NameserverObservationRequest {
 /// Private normalized route: safe JSON requires an explicit keyed endpoint map.
 /// There is intentionally no Serialize implementation or body-revealing Debug.
 pub struct NameserverRouteObservation {
+    pub origin: Option<rocketmq_protocol::protocol::route::NameserverRouteOrigin>,
     pub(super) normalized: Value,
     pub rows: usize,
 }

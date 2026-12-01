@@ -127,13 +127,23 @@ impl EvidenceService {
         id: EvidenceId,
     ) -> Result<Bytes, ControlPlaneRequestFailure> {
         let snapshot = self.repository.evidence(auth, id).await?;
+        self.verified_content(auth, &snapshot, MAX_CONTENT_DOWNLOAD_BYTES).await
+    }
+
+    pub(super) async fn verified_content(
+        &self,
+        auth: &AuthContext,
+        snapshot: &EvidenceSnapshot,
+        max_bytes: usize,
+    ) -> Result<Bytes, ControlPlaneRequestFailure> {
+        let id = snapshot.evidence_id;
         let expected_digest = self.repository.evidence_content_digest(auth, id).await?;
-        let content = match snapshot.content {
+        let content = match &snapshot.content {
             EvidenceContent::Inline(value) => serde_json::to_vec(&value).map(Bytes::from).map_err(|source| {
                 ControlPlaneRequestFailure::from(ControlPlaneError::validation_source("source_unavailable", source))
             })?,
             EvidenceContent::Reference(reference) => {
-                let bytes = self.blobs.get(&reference.uri, MAX_CONTENT_DOWNLOAD_BYTES).await?;
+                let bytes = self.blobs.get(&reference.uri, max_bytes).await?;
                 if reference.digest != expected_digest {
                     return Err(ControlPlaneRequestFailure::validation(
                         "invalid_content_hash",
