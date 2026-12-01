@@ -16,6 +16,7 @@ import type {
   TimelineEvent,
 } from "@/api/types";
 import type { ProgressTransport } from "@/hooks/useWorkflowProgress";
+import { timelineSummary } from "@/features/incidents/notificationAttempt";
 
 import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
@@ -201,7 +202,7 @@ export function Timeline({ events }: { events: TimelineEvent[] }) {
         <li key={event.id}>
           <span aria-hidden="true" />
           <div>
-            <strong>{event.summary}</strong>
+            <strong>{timelineSummary(event)}</strong>
             <small>
               {event.event_type} ·{" "}
               {new Date(event.occurred_at).toLocaleString("zh-CN", {

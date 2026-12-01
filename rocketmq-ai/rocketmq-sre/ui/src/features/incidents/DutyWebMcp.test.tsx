@@ -81,7 +81,17 @@ it("follows the duty workflow and reads only the authorized incident and evidenc
   const user = userEvent.setup();
   const source = vi.spyOn(api, "listInvestigations").mockResolvedValue(phase1Investigations);
   const incidents = vi.spyOn(api, "listIncidents").mockResolvedValue(phase1Incidents);
-  const detail = vi.spyOn(api, "getIncident").mockResolvedValue(incident);
+  const event = { ...incident.timeline[0], incident_id: incident.incident.id, event_type: "notification_delivery",
+    actor: { subject: "system:notification-outbox" }, summary: "Notification delivered" };
+  const detail = vi.spyOn(api, "getIncident").mockResolvedValue({
+    ...incident, timeline: [
+      ...incident.timeline,
+      { ...event, id: "legacy", details: { status: "delivered" } },
+      { ...event, id: "accepted", details: { status: "delivered", channel: "signed_webhook", http_status: 204 } },
+      { ...event, id: "unsupported", details: { status: "failed", error_code: "channel_transport_unavailable" } },
+      { ...event, id: "foreign", cluster_id: "another-cluster", details: { status: "retry_scheduled" } },
+    ],
+  });
   const metadata = vi.spyOn(api, "getEvidence").mockResolvedValue(evidence);
   const list = vi.spyOn(api, "listEvidence");
   const content = vi.spyOn(api, "getEvidenceContent");
@@ -101,8 +111,12 @@ it("follows the duty workflow and reads only the authorized incident and evidenc
   const initialReads = detail.mock.calls.length;
   expect(await invoke(summary)).toMatchObject({
     id: incident.incident.id, status: incident.incident.status, revision_count: 1, evidence_count: 2,
+    notification_attempts: { receiver_accepted: 1, failed: 1, retry_scheduled: 0, unverified: 1 }, partial: true,
   });
   expect(detail).toHaveBeenCalledTimes(initialReads);
+  expect(screen.getByText("通知送达未核实")).toBeVisible();
+  expect(screen.getByText("Webhook 接收端已受理（HTTP 204）")).toBeVisible();
+  expect(screen.getByText("通知渠道未接通，未发送")).toBeVisible();
 
   await user.click(screen.getByRole("link", { name: evidence.evidence_id }));
   const result = await invoke(await active("list_evidence_metadata"));

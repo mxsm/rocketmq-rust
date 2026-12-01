@@ -58,6 +58,7 @@ import {
 } from "@/features/incidents/IncidentInbox";
 import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
 import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
+import { scopedIncidentTimeline } from "@/features/incidents/notificationAttempt";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useAuth } from "@/auth/AuthContext";
 import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
@@ -1270,6 +1271,7 @@ export function IncidentDetailPage() {
     [api, incidentId],
   );
   const topology = useAsyncResource(topologyLoad);
+  const timeline = resource.data ? scopedIncidentTimeline(resource.data) : [];
   const reloadIncident = resource.reload;
   const reloadTopology = topology.reload;
   const reload = useCallback(async () => {
@@ -1302,7 +1304,7 @@ export function IncidentDetailPage() {
     <div className="page">
       {resource.data?.incident.id === incidentId && !resource.error && !resource.loading &&
         !topology.loading && !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) && (
-          <IncidentSummaryTool view={resource.data} topology={topology.error ? undefined : topology.data} />
+          <IncidentSummaryTool view={resource.data} topology={topology.error ? undefined : topology.data} timeline={timeline} />
         )}
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
@@ -1390,7 +1392,7 @@ export function IncidentDetailPage() {
               title="Incident 时间线"
               description="SSE 与持久事件读取使用相同 cluster scope。"
             >
-              <Timeline events={resource.data.timeline} />
+              <Timeline events={timeline} />
             </DataSurface>
           </div>
           <DataSurface

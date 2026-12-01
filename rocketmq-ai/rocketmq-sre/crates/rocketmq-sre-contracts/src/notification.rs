@@ -25,7 +25,7 @@ use crate::NotificationTargetId;
 use crate::OnCallOwnerId;
 use crate::TenantId;
 
-/// Supported notification transports. Phase 2 implements signed webhook and mocks.
+/// Configurable notification channels. Delivery requires an available transport adapter.
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationChannel {
