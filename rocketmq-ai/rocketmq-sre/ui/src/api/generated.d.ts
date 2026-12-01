@@ -11514,6 +11514,7 @@ export interface components {
         /** @description Sanitized live-state result. It never contains target configuration dumps. */
         ActionPreparationEvidence__AgentReadResult: {
             action: components["schemas"]["ActionPreparationEvidence__ExecutionAction"];
+            logger_target?: components["schemas"]["ActionPreparationEvidence__LoggerTargetIdentity"] | null;
             /** Format: date-time */
             observed_at: string;
             precondition_hash: string;
@@ -11555,6 +11556,12 @@ export interface components {
          * @description Stable identifier for an SRE incident.
          */
         ActionPreparationEvidence__IncidentId: string;
+        /** @description Identity sampled from the running logger controller alongside its state. */
+        ActionPreparationEvidence__LoggerTargetIdentity: {
+            generation: string;
+            instance_id: string;
+            software_version: string;
+        };
         /**
          * Format: uuid
          * @description Stable tenant boundary identifier.
