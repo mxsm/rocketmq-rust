@@ -201,6 +201,13 @@ describe("change management page tools", () => {
       ...page, items: [{ ...page.items[0], status: "failed", delivered_at: null },
         { ...page.items[1], id: "other-tenant", tenant_id: "unrelated" }],
     });
+    const notificationPage = await release.listNotificationAttempts(cluster);
+    release.listNotificationAttempts = vi.fn().mockResolvedValue({
+      ...notificationPage,
+      items: [{delivery_id: "delivery", event_id: "event", incident_id: "incident", target_id: "private-target",
+        channel: null, transport_status: "unverified", attempt_count: 1, http_status: null, observed_at: time}],
+      targets: [{id: "channel", name: "private-target-name", channel: "email", enabled: false, selectable: false, last_transport: null}],
+    });
     mount(cases.find(entry => entry.page === IntegrationManagementPage)!);
     await waitFor(() => expect(reads.has("get_delivery_summary")).toBe(true));
     const tool = reads.get("get_delivery_summary")!;
@@ -208,7 +215,11 @@ describe("change management page tools", () => {
     const summary = await tool.execute({}, options);
     expect(summary).toMatchObject({
       partial: true, deliveries: [{ status: "failed", attempt_count: page.items[0].attempt_count, recipient_acknowledged: null }],
+      notification_attempts: [{transport_status: "unverified", channel: null, recipient_acknowledged: null}],
+      notification_targets: [{channel: "email", selectable: false, last_transport: null}],
     });
+    expect(screen.getByText("历史投递未核实")).toBeVisible();
+    expect(JSON.stringify(summary)).not.toContain("private-target");
     expect(calls).toEqual(before);
     act(() => {
       window.history.pushState(null, "", "/manual");
@@ -217,6 +228,15 @@ describe("change management page tools", () => {
     expect(screen.getByText("Manual destination")).toBeVisible();
     expect(reads.size).toBe(0);
     await expect(tool.execute({}, options)).rejects.toThrow();
+  });
+
+  it("keeps foreign notification pages out of the desktop and the native tool", async () => {
+    const notificationPage = await release.listNotificationAttempts(cluster);
+    release.listNotificationAttempts = vi.fn().mockResolvedValue({...notificationPage, tenant_id: "another-tenant"});
+    mount(cases.find(entry => entry.page === IntegrationManagementPage)!);
+    await screen.findByText("通知记录与当前事件或集群范围不符。");
+    expect(reads.has("get_delivery_summary")).toBe(false);
+    expect(screen.queryByRole("table", {name: "事件通知尝试"})).not.toBeInTheDocument();
   });
 
   it.each([

@@ -8,6 +8,7 @@ import type {
   ExternalApprovalView,
   IntegrationAdapterKind,
   IntegrationDeliveryPage,
+  NotificationAttemptPage,
   IntegrationDescriptor,
   IntegrationTargetPage,
   IntegrationTargetView,
@@ -48,6 +49,7 @@ export interface ReleaseManagementApi {
     input: SetIntegrationTargetStateRequest,
     signal?: AbortSignal,
   ) => Promise<IntegrationTargetView>;
+  listNotificationAttempts: (clusterId: string, incidentId?: string, limit?: number, signal?: AbortSignal) => Promise<NotificationAttemptPage>;
   listIntegrationDeliveries: (
     clusterId: string,
     targetId?: string,
@@ -176,6 +178,10 @@ export function createReleaseManagementApi(
         input,
         signal,
       ),
+    listNotificationAttempts: (clusterId, incidentId, limit, signal) =>
+      get<NotificationAttemptPage>(apiQuery("/v1/notifications/attempts", {
+        cluster_id: clusterId, incident_id: incidentId, limit: limit?.toString(),
+      }), signal),
     listIntegrationDeliveries: (
       clusterId,
       targetId,

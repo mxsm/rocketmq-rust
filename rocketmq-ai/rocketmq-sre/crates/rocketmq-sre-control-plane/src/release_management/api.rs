@@ -73,6 +73,7 @@ const ENTERPRISE_EVENT_SIGNATURE_HEADER: &str = "x-rocketmq-sre-signature";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(super::notifications::routes())
         .route("/v1/integrations/descriptors", get(integration_descriptors))
         .route(
             "/v1/integrations/targets",

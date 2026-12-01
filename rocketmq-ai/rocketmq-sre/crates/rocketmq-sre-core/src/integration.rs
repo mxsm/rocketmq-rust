@@ -81,10 +81,26 @@ impl IntegrationValidator {
                 rocketmq_sre_contracts::PublicErrorCode::InvalidDescriptor,
             ));
         }
-        validate_endpoint(target.adapter_kind, &target.endpoint)?;
-        if let Some(reference) = target.secret_reference.as_deref() {
+        Self::validate_target_connection(
+            target.adapter_kind,
+            &target.endpoint,
+            target.secret_reference.as_deref(),
+        )
+    }
+
+    /// Validates the endpoint and secret reference when binding an existing channel target.
+    ///
+    /// # Errors
+    /// Returns a contract error for a disallowed endpoint or missing or malformed required reference.
+    pub fn validate_target_connection(
+        kind: IntegrationAdapterKind,
+        endpoint: &str,
+        secret_reference: Option<&str>,
+    ) -> Result<(), SreContractError> {
+        validate_endpoint(kind, endpoint)?;
+        if let Some(reference) = secret_reference {
             validate_secret_reference(reference)?;
-        } else if !matches!(target.adapter_kind, IntegrationAdapterKind::MockItsm) {
+        } else if !matches!(kind, IntegrationAdapterKind::MockItsm) {
             return Err(rocketmq_sre_contracts::SreContractError::new(
                 rocketmq_sre_contracts::PublicErrorCode::InvalidDescriptor,
             ));

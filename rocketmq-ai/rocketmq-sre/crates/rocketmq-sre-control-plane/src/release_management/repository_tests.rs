@@ -62,6 +62,71 @@ use super::model::ReleaseEventRecord;
 use crate::PostgresRepository;
 
 #[tokio::test]
+#[ignore = "requires isolated Docker PostgreSQL via ROCKETMQ_SRE_TEST_DATABASE_URL"]
+async fn postgres_notification_observations_preserve_scope_and_legacy_uncertainty() {
+    let url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").unwrap();
+    let repo = PostgresRepository::connect(&url, 4).await.unwrap();
+    let f = seed_fixture(&repo).await;
+    let now = Utc::now();
+    let target = notification_integration_target(&repo, &f, now, IntegrationAdapterKind::Pager, "pager").await;
+    assert!(repo.latest_notification_observation(&target).await.unwrap().is_none());
+    let physical = target.notification_target_id.unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO notification_outbox(id,tenant_id,cluster_id,incident_id,target_id,delivery_key,status,
+                 sanitized_summary,deep_link,attempt_count,delivered_at,created_at)
+                 VALUES($1,$2,$3,$4,$5,$6,'delivered','legacy','/',1,NOW(),NOW())",
+    )
+    .bind(id)
+    .bind(f.tenant_id.as_uuid())
+    .bind(f.cluster_id.as_uuid())
+    .bind(f.incident_id.as_uuid())
+    .bind(physical.as_uuid())
+    .bind(id.to_string())
+    .execute(&repo.pool)
+    .await
+    .unwrap();
+    let legacy = repo.latest_notification_observation(&target).await.unwrap().unwrap();
+    assert_eq!(legacy.delivery_id, id);
+    assert_eq!(legacy.transport_status, "unverified");
+    for (tenant, cluster, incident) in [
+        (TenantId::new(), f.cluster_id, f.incident_id),
+        (f.tenant_id, ClusterId::new(), f.incident_id),
+        (f.tenant_id, f.cluster_id, IncidentId::new()),
+    ] {
+        assert!(
+            repo.notification_observations(tenant, cluster, Some(incident), None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let audit = audit(
+        &f,
+        CorrelationId::new(),
+        AuditEventKind::IntegrationTargetRegistered,
+        "integration_target",
+        target.target.id.to_string(),
+        "NotificationSelectionTest",
+        now,
+    );
+    let mut wrong_channel = target.clone();
+    wrong_channel.target.adapter_kind = IntegrationAdapterKind::ChatOpsWebhook;
+    assert!(repo.insert_integration_target(&wrong_channel, &audit).await.is_err());
+    sqlx::query("UPDATE notification_targets SET enabled=FALSE WHERE id=$1")
+        .bind(physical.as_uuid())
+        .execute(&repo.pool)
+        .await
+        .unwrap();
+    assert!(repo.insert_integration_target(&target, &audit).await.is_err());
+    assert!(
+        repo.selected_notification_endpoint(f.tenant_id, f.cluster_id, physical)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 #[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to Docker PostgreSQL"]
 async fn postgres_release_and_integration_records_are_durable_idempotent_and_append_only() {
     let Some(database_url) = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").ok() else {

@@ -16,6 +16,7 @@ mod adapters;
 mod api;
 mod descriptors;
 mod model;
+mod notifications;
 mod repository;
 mod secret_provider;
 mod service;

@@ -262,7 +262,7 @@ export function createMockReleaseManagementApi(
         descriptor_version: input.descriptor_version,
         name: input.name,
         adapter_kind: input.adapter_kind,
-        endpoint: input.endpoint,
+        endpoint: input.endpoint ?? "",
         secret_reference: input.secret_reference,
         enabled: input.enabled,
         inbound_approval: input.inbound_approval,
@@ -284,6 +284,12 @@ export function createMockReleaseManagementApi(
       target.enabled = input.enabled;
       target.updated_at = new Date().toISOString();
       return clone(target);
+    },
+    listNotificationAttempts: async (clusterId, incidentId, _limit, signal) => {
+      checkScope(clusterId);
+      await wait(signal);
+      return {schema_version: "rocketmq-sre.notification-attempt-page.v1", tenant_id: auth.tenantId, cluster_id: clusterId,
+        incident_id: incidentId ?? null, items: [], targets: [], config_checks: [], partial: false};
     },
     listIntegrationDeliveries: async (
       clusterId,

@@ -1391,6 +1391,7 @@ export function IncidentDetailPage() {
             <DataSurface
               title="Incident 时间线"
               description="SSE 与持久事件读取使用相同 cluster scope。"
+              meta={<Link to={`/changes/integrations?cluster_id=${resource.data.incident.cluster_id}&incident_id=${resource.data.incident.id}#notification-attempts`}>查看通知尝试</Link>}
             >
               <Timeline events={timeline} />
             </DataSurface>
