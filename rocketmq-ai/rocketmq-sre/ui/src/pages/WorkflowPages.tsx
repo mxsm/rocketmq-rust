@@ -61,6 +61,7 @@ import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
 import { IncidentHandoffPanel } from "@/features/incidents/IncidentHandoffPanel";
 import { GithubWorkflowPanel, useGithubWorkflowContext } from "@/features/release-management/GithubWorkflowContext";
 import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
+import { IncidentRouteHistory } from "@/features/incidents/IncidentRouteHistory";
 import { scopedIncidentTimeline } from "@/features/incidents/notificationAttempt";
 import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { useAuth } from "@/auth/AuthContext";
@@ -1325,6 +1326,7 @@ export function IncidentDetailPage() {
   const loadHandoffs = useCallback(async (signal: AbortSignal) => api.getIncidentHandoffs(incidentId, before, signal), [api, incidentId, before]);
   const handoffs = useAsyncResource(loadHandoffs);
   const incident = resource.data?.incident;
+  const loadedView = incident?.id === incidentId && !resource.error && !resource.loading ? resource.data : undefined;
   const github = useGithubWorkflowContext("incident", incident?.id === incidentId ? incident : undefined);
   const page = !handoffs.loading && !handoffs.error && handoffs.data?.incident_id === incidentId &&
     handoffs.data.tenant_id === incident?.tenant_id && handoffs.data.cluster_id === incident?.cluster_id ? handoffs.data : undefined;
@@ -1360,12 +1362,6 @@ export function IncidentDetailPage() {
   return (
     <ObjectScopeBoundary object={resource.data?.incident}>
     <div className="page">
-      {resource.data?.incident.id === incidentId && !resource.error && !resource.loading &&
-        !handoffs.loading && !handoffDenied && !topology.loading && !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) && (
-          <IncidentSummaryTool view={resource.data} github={github.page} handoffs={page}
-            readiness={candidateReadiness?.binding.actor_subject === session?.subject ? candidateReadiness : undefined}
-            topology={topology.error ? undefined : topology.data} timeline={timeline} />
-        )}
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
           <ArrowLeft size={15} />
@@ -1434,6 +1430,13 @@ export function IncidentDetailPage() {
                 ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
             />
           </section>
+          {loadedView && <IncidentRouteHistory incident={loadedView.incident}>
+            {(routeHistory) => !handoffs.loading && !handoffDenied && !topology.loading &&
+              !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) &&
+              <IncidentSummaryTool view={loadedView} routeHistory={routeHistory} github={github.page} handoffs={page}
+                readiness={candidateReadiness?.binding.actor_subject === session?.subject ? candidateReadiness : undefined}
+                topology={topology.error ? undefined : topology.data} timeline={timeline} />}
+          </IncidentRouteHistory>}
           <GithubWorkflowPanel context={github} />
           <IncidentHandoffPanel key={handoffScope} page={page} loading={handoffs.loading} before={before}
             newerHandoffs={cursor?.scope === handoffScope ? cursor.newerHandoffs : undefined}

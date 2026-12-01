@@ -830,6 +830,16 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
       scope(result.incident.cluster_id);
       return clone(result);
     },
+    getNameserverRouteHistory: async (id, query, signal) => {
+      await wait(signal);
+      scope(query.cluster_id);
+      const incident = incidents.find((item) => item.incident.id === id)?.incident;
+      if (!incident || incident.cluster_id !== query.cluster_id || (auth && incident.tenant_id !== auth.tenantId) ||
+          ![`topic/${query.topic}`, `namesrv-route/${query.topic}`].includes(incident.resource ?? "")) {
+        return unavailable("incident");
+      }
+      throw new ApiError(503, "route_history_unavailable", "Route history requires a control plane.");
+    },
     getIncidentTopology: async (id, signal) => {
       await wait(signal);
       const result =

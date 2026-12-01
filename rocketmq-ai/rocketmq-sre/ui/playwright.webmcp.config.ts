@@ -7,7 +7,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: ["webmcp.spec.ts", "webmcp-rollout.spec.ts"],
+  testMatch: ["webmcp.spec.ts", "webmcp-rollout.spec.ts", "nameserver-history.webmcp.spec.ts"],
   outputDir: path.join(os.tmpdir(), "rocketmq-sre-webmcp-e2e"),
   reporter: "line",
   fullyParallel: true,

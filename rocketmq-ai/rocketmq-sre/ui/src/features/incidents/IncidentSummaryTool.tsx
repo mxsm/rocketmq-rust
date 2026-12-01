@@ -2,11 +2,12 @@ import { workflowSnapshot } from "@/features/release-management/GithubWorkflowCo
 import type { GithubWorkflowPage, IncidentHandoffPage, IncidentTopologyView, IncidentView, TimelineEvent } from "@/api/types";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { notificationAttempt } from "./notificationAttempt";
-import type { ActionReadinessView } from "@/api/types";
+import type { ActionReadinessView, NameserverRouteHistory } from "@/api/types";
 import { loggerQualificationSummary } from "./actionReadinessPresentation";
 
 /** Mounted inside the incident's ObjectScopeBoundary after both object and route agree. */
-export function IncidentSummaryTool({ view, topology, timeline, handoffs, github, readiness }: {
+export function IncidentSummaryTool({ view, topology, timeline, handoffs, github, readiness, routeHistory }: {
+  routeHistory?: NameserverRouteHistory;
   readiness?: ActionReadinessView;
   handoffs?: IncidentHandoffPage;
   github?: GithubWorkflowPage;
@@ -32,7 +33,7 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs, github
     if (outcome) attempts[outcome]++;
   }
   usePageSnapshot("get_incident_summary",
-    "Read the open incident's status, diagnosis revisions, evidence counts, topology and recorded notification attempts and handoffs.",
+    "Read the open incident's status, diagnosis revisions, evidence counts, topology, notification attempts, handoffs and available NameServer route history counts.",
     incident.id,
     {
       id: incident.id,
@@ -45,6 +46,15 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs, github
       revision_count: revisions.length,
       latest_revision: latest?.revision ?? null,
       evidence_count: new Set(revisions.flatMap((revision) => revision.evidence_ids)).size,
+      ...(routeHistory && { nameserver_route_history: {
+        state: routeHistory.state,
+        sample_count: routeHistory.points.length,
+        peer_count: new Set(routeHistory.points.flatMap(point => point.peers.map(peer => peer.peer_id))).size,
+        current_peer_count: routeHistory.current?.peers.length ?? null,
+        truncated: routeHistory.truncated,
+        retained_from: routeHistory.retained_from,
+        retained_until: routeHistory.retained_until,
+      } }),
       topology_nodes: graph?.nodes.length ?? null,
       topology_edges: graph?.edges.length ?? null,
       notification_attempts: attempts,

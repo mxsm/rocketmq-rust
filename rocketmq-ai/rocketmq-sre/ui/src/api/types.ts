@@ -6,6 +6,7 @@ export type CreateInvestigationRequest = ApiSchemas["CreateInvestigationRequest"
 export type IncidentHandoffPage = ApiSchemas["IncidentHandoffPage"];
 export type IncidentHandoffVersion = ApiSchemas["IncidentHandoffVersion"];
 export type IncidentHandoffCommand = ApiSchemas["IncidentHandoffCommand"];
+export type NameserverRouteHistory = ApiSchemas["NameserverRouteHistory"];
 
 
 // Run transport is exposed through OpenAPI; this UI adds no run controls.
