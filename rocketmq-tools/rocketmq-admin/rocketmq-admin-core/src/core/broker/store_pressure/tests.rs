@@ -67,6 +67,25 @@ fn put(runtime: &mut KVTable, key: &str, value: &str) {
 }
 
 #[test]
+fn runtime_progress_is_optional_bounded_and_only_projects_typed_fields() {
+    let mut runtime = fixture();
+    let id = "db69709b-8d90-4f3e-8192-af689539aa29";
+    let mut window = serde_json::json!({"source_generation":id,"current":{"source_generation":id,"written_bytes":100,
+        "observed_at_millis":1700000000000_u64,"monotonic_millis":50,"unrelated":"/private/path"}});
+    put(&mut runtime, "storeProgressWindowV1", &window.to_string());
+    let report = parse(&runtime).unwrap();
+    assert_eq!(report.progress.as_ref().unwrap().current.written_bytes, 100);
+    assert!(!serde_json::to_string(&report).unwrap().contains("/private/path"));
+    window["current"]["source_generation"] = serde_json::json!("unknown");
+    for invalid in [window.to_string(), " ".repeat(4097)] {
+        put(&mut runtime, "storeProgressWindowV1", &invalid);
+        let report = parse(&runtime).unwrap();
+        assert!(report.progress.is_none());
+        assert_eq!(report.runtime.sync_flush_timeout_total, Some(37));
+    }
+}
+
+#[test]
 fn real_numbers_keep_their_units_and_a_healthy_spare_does_not_hide_the_higher_root() {
     let observed = parse(&fixture()).unwrap();
     assert_eq!(observed.configuration_generation, Some(7));

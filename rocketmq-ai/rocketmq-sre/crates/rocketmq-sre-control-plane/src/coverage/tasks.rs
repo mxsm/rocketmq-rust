@@ -77,7 +77,7 @@ struct Task {
     field: String,
     owner: String,
     object: Option<String>,
-    // These revision formats do not persist a verified source-instance generation.
+    // A generation belongs only to the exact physical source behind a saved reference.
     source_generation: Option<String>,
     status: &'static str,
     observation_window: Option<TimeRange>,
@@ -178,6 +178,7 @@ pub(crate) async fn get(
                 requirement.key.to_owned(),
                 task.field.clone(),
                 task.object.clone(),
+                task.source_generation.clone(),
             );
             let bucket: &mut Bucket = buckets.entry(key).or_default();
             if let Some(id) = incident {
@@ -235,7 +236,7 @@ fn identifier(text: &str) -> bool {
         && text.len() <= 160
         && text
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b':'))
 }
 
 fn gaps<'a>(
@@ -314,6 +315,18 @@ impl Sample {
                 .and_then(|i| i["resource"].as_str())
         });
         let matched: Vec<_> = evidence.iter().filter(|e| e["resource"].as_str() == target).collect();
+        let generations: Option<BTreeSet<Uuid>> = matched
+            .iter()
+            .map(|e| {
+                e["source_generation"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .filter(|id| !id.is_nil())
+            })
+            .collect();
+        let source_generation = generations
+            .filter(|ids| ids.len() == 1)
+            .and_then(|ids| ids.first().map(Uuid::to_string));
         let window = self.window.clone().or_else(|| {
             let first = matched.first()?;
             let start = first["start"].as_str()?;
@@ -363,7 +376,7 @@ impl Sample {
             field: field.into(),
             owner: owner.into(),
             object,
-            source_generation: None,
+            source_generation,
             status,
             observation_window: window,
             next_read,

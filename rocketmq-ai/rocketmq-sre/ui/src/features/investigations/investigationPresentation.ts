@@ -82,6 +82,18 @@ export function diagnosisHypotheses(
   });
 }
 
+export function diagnosisFindingCodes(revision: InvestigationDiagnosisRevision | undefined): string[] {
+  const result = revision?.rule_result;
+  return isRecord(result) ? visibleFindingCodes(result.findings) : [];
+}
+
+export function visibleFindingCodes(findings: unknown): string[] {
+  if (!Array.isArray(findings)) return [];
+  const codes = findings.filter(isRecord).map(finding => finding.reason_code)
+    .filter((code): code is string => typeof code === "string" && /^[A-Z][A-Z0-9_]{0,95}$/.test(code));
+  return [...new Set(codes)].slice(0, 64);
+}
+
 export function missingEvidence(revision: InvestigationDiagnosisRevision) {
   const result = isRecord(revision.rule_result) ? revision.rule_result : {};
   return [

@@ -133,7 +133,7 @@ pub(super) fn project(
         })
         .collect::<Vec<_>>();
     let scenarios = [
-        ("backlog_store", ["consumer-lag.v2", "store-pressure.v2"]),
+        ("backlog_store", ["consumer-lag.v2", "store-pressure.v3"]),
         ("send_latency_ha", ["send-latency.v2", "broker-ha.v1"]),
         ("routing_disconnect", ["namesrv-route.v2", "producer-connectivity.v1"]),
     ]
@@ -173,6 +173,7 @@ pub(super) fn project(
 pub(super) fn bind_primary_revision(projection: &mut CapabilityQualityProjection, primary_pack: &str) {
     let (scenario_id, ids) = match primary_pack {
         "store-pressure.v1" => ("backlog_store", ["consumer-lag.v2", "store-pressure.v1"]),
+        "store-pressure.v2" => ("backlog_store", ["consumer-lag.v2", "store-pressure.v2"]),
         "send-latency.v1" => ("send_latency_ha", ["send-latency.v1", "broker-ha.v1"]),
         "namesrv-route.v1" => ("routing_disconnect", ["namesrv-route.v1", "producer-connectivity.v1"]),
         _ => return,
@@ -462,8 +463,13 @@ mod tests {
     #[test]
     fn backlog_scenario_uses_numeric_store_by_default_and_only_exact_saved_primary_pins_legacy() {
         let registry = full_registry().unwrap();
-        let packs =
-            ["consumer-lag.v2", "store-pressure.v1", "store-pressure.v2"].map(|id| registry.resolve(id).unwrap());
+        let packs = [
+            "consumer-lag.v2",
+            "store-pressure.v1",
+            "store-pressure.v2",
+            "store-pressure.v3",
+        ]
+        .map(|id| registry.resolve(id).unwrap());
         let projection = project(
             TenantId::new(),
             Some(ClusterId::new()),
@@ -474,12 +480,12 @@ mod tests {
             false,
         );
         let scenario = &projection.scenarios[0];
-        assert_eq!(scenario.pack_ids, ["consumer-lag.v2", "store-pressure.v2"]);
+        assert_eq!(scenario.pack_ids, ["consumer-lag.v2", "store-pressure.v3"]);
         assert!(
             scenario
                 .required_signal_ids
                 .iter()
-                .any(|id| id.starts_with("store-pressure.v2:"))
+                .any(|id| id.starts_with("store-pressure.v3:"))
         );
         assert!(
             !scenario
@@ -487,12 +493,14 @@ mod tests {
                 .iter()
                 .any(|id| id.starts_with("store-pressure.v1:"))
         );
-        for primary in ["consumer-lag.v2", "store-pressure", "store-pressure.v2"] {
+        for primary in ["consumer-lag.v2", "store-pressure", "store-pressure.v3"] {
             let mut current = projection.clone();
             bind_primary_revision(&mut current, primary);
             assert_eq!(current.scenarios, projection.scenarios);
         }
         let mut legacy = projection.clone();
+        bind_primary_revision(&mut legacy, "store-pressure.v2");
+        assert_eq!(legacy.scenarios[0].pack_ids, ["consumer-lag.v2", "store-pressure.v2"]);
         bind_primary_revision(&mut legacy, "store-pressure.v1");
         assert_eq!(legacy.scenarios[0].pack_ids, ["consumer-lag.v2", "store-pressure.v1"]);
         assert!(

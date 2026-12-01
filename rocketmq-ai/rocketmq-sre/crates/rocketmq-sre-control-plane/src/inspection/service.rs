@@ -298,7 +298,7 @@ fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {
         ],
         InspectionTemplate::Broker => &[
             "broker-health.v1",
-            "store-pressure.v2",
+            "store-pressure.v3",
             "store-integrity.v1",
             "rocksdb-health.v1",
             "tiered-store.v1",
@@ -319,7 +319,7 @@ fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {
             "broker-health.v1",
             "consumer-lag.v2",
             "consumer-runtime.v1",
-            "store-pressure.v2",
+            "store-pressure.v3",
             "store-integrity.v1",
             "broker-ha.v1",
             "controller-ha.v1",
@@ -347,7 +347,7 @@ fn template_packs(template: InspectionTemplate) -> &'static [&'static str] {
         ],
         InspectionTemplate::StoreHa => &[
             "broker-health.v1",
-            "store-pressure.v2",
+            "store-pressure.v3",
             "store-integrity.v1",
             "rocksdb-health.v1",
             "tiered-store.v1",
@@ -611,7 +611,7 @@ mod tests {
             InspectionTemplate::FullCluster,
             InspectionTemplate::StoreHa,
         ] {
-            assert!(template_packs(template).contains(&"store-pressure.v2"));
+            assert!(template_packs(template).contains(&"store-pressure.v3"));
             assert!(!template_packs(template).contains(&"store-pressure.v1"));
         }
     }

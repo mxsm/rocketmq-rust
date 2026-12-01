@@ -22,8 +22,8 @@ async fn postgres_store_pressure_context_retains_findings_in_real_saved_revision
     let now = Utc::now();
     fixture.request.scope.time_range = TimeRange::new(now - chrono::Duration::minutes(2), now).unwrap();
     fixture.request.packs = vec![InvestigationPackRef {
-        pack_id: "store-pressure.v2".to_owned(),
-        pack_version: "2.0.0".to_owned(),
+        pack_id: "store-pressure.v3".to_owned(),
+        pack_version: "3.0.0".to_owned(),
     }];
     let created = fixture.create().await;
     let owner = RuntimeContext::from_current("c02-context-regression").service_context("dispatch");
@@ -43,6 +43,7 @@ async fn postgres_store_pressure_context_retains_findings_in_real_saved_revision
         observation["observed_at_millis"] = json!(point.timestamp_millis());
         let mut snapshot = healthy_snapshot(&envelope.query);
         snapshot.observed_at = point;
+        snapshot.exposure = EvidenceExposure::AdminRpc;
         snapshot.partial = true;
         snapshot.coverage = CoverageStatus::Partial;
         snapshot.content = EvidenceContent::Inline(json!({"schema_version":"rocketmq.sre-diagnostic-source.v1",
@@ -87,7 +88,7 @@ async fn postgres_store_pressure_context_retains_findings_in_real_saved_revision
         saved.requirements[0]
             .missing_fields
             .iter()
-            .any(|fact| fact.contains("monotonic_progress"))
+            .any(|fact| fact == "store-pressure.source_generation")
     );
     owner.task_group().cancel();
 }
@@ -201,7 +202,7 @@ async fn postgres_store_pressure_legacy_template_is_explicit_authenticated_and_k
             .fetch_all(&fixture.repository.pool)
             .await
             .unwrap();
-    assert!(current_packs.contains(&"store-pressure.v2".to_owned()));
+    assert!(current_packs.contains(&"store-pressure.v3".to_owned()));
     assert!(!current_packs.contains(&"store-pressure.v1".to_owned()));
     let retained: serde_json::Value =
         sqlx::query_scalar("SELECT output FROM diagnostic_pack_runs WHERE inspection_run_id=$1")

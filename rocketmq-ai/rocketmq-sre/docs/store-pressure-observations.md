@@ -1,6 +1,6 @@
 # Store pressure observations
 
-`store-pressure.v2` consumes `admin-query:store-pressure/<logical-broker>`.
+`store-pressure.v3` consumes `admin-query:store-pressure/<logical-broker>`.
 The Connector uses the fixed read-only Admin diagnostic operation for that exact
 Broker. The same safe observation is published by the authenticated public MCP
 Tool `rocketmq_get_broker_diagnostics`. Collection grants no mutation permission.
@@ -15,20 +15,17 @@ The existing all-required `store_health` projection is unchanged.
 Compiled `store-pressure.v1` remains addressable at version `1.0.0` with its
 original three explicit Boolean predicates. Its catalog does not implement the
 formerly documented 85%, 500 ms, or unspecified 1000-backlog thresholds. Those
-numbers are not effective runtime policy. The registry's active version is v2;
-coverage retains both major versions so old saved references remain intelligible.
+numbers are historical design assumptions. The active version is v3. Coverage
+includes v1 and v2 for saved investigations and fixed-evidence replay.
 
-Ordinary Broker, FullCluster and StoreHa inspections select v2. The explicit
+Ordinary Broker, FullCluster and StoreHa inspections select v3. The explicit
 `store_pressure_legacy_v1` compatibility template selects only exact v1; it
 preserves the old Boolean-input qualification baseline without adding legacy
 noise to ordinary inspection results. Existing saved results are unchanged.
 This is an additive inspection enum value on the existing authenticated route,
 not a generic pack selector. Closed generated clients must include the new value.
-The full compiled catalog now has 34 major-qualified IDs (including latency v2), current selection has 32,
-and the separately named 32-pack fixture baseline still pins its original IDs.
-The default `backlog_store` evidence chain selects v2. Only an authorized saved
-revision whose primary pack is exactly `store-pressure.v1` pins that chain to
-v1, using its actual compiled requirements. The saved revision is not rewritten.
+The default `backlog_store` evidence chain selects v3. An authorized saved
+revision pinned to v1 or v2 selects its recorded pack and compiled requirements.
 
 The v2 observation preserves each master/replica independently. Names must match
 the canonical Broker resource and instance IDs must be unique. One instance's
@@ -42,16 +39,14 @@ instant Admin read is a point observation, not historical range coverage.
 The normal source-age-plus-time-in-storage check still applies.
 
 An actual disk or admission predicate can be reported without claiming overall
-Store health. The source does not supply sustained flush/dispatch progress or a
-warranted stall interval. V2 therefore returns an Inconclusive whole-pack result
+Store health. V2 interprets the original single-point fields and returns an Inconclusive whole-pack result
 with precise observed findings and missing facts. `missing_evidence_facts` is
 shared by the engine, investigation planner and coverage quality projection;
 injecting `partial=false` and `coverage=Available` cannot supply that proof or
 establish production verification. Execution eligibility remains false.
 
 The dispatcher and fixed-evidence replay share a version-owned rule-input
-selector. Only v2 may interpret validated partial Store observations as context;
-other pack versions retain Available-only admission. Current exact bindings,
+selector. Both v2 and v3 may interpret validated partial Store observations as context. Current exact bindings,
 hashes, per-instance times and numeric domains are checked before inclusion.
 Saved Run revisions retain the concrete findings and their actual Evidence IDs,
 but remain Partial/Inconclusive. Stale, malformed and out-of-scope context cannot
@@ -130,26 +125,44 @@ in the same public response agree. Otherwise it is absent with
 configuration generation. Observation values are instantaneous and do not claim
 that all independent runtime counters were captured atomically.
 
+## Store progress and Tiered WAL in v3
+
+Each physical local Store exposes a bounded `storeProgressWindowV1` member in
+Broker runtime info. Its opaque UUID changes on Store startup, HA cutback,
+explicit offset reset, truncation, or an observed regression. Sampling pauses
+during a reset. Each read includes a current point. After warm-up it can
+include a previous point from the same incarnation. Reads retain at most one
+point per five seconds across a five-minute history. Sparse polling or a new
+incarnation leaves the previous point absent.
+
+V3 requires both source wall timestamps inside the requested evidence window,
+a monotonic duration of 30–300 seconds, and wall and monotonic durations within
+one second. The most recent point must precede the enclosing runtime sample by
+at most five seconds. Broker identity, replica ID and source generation bind
+each comparison. A flush stall requires pending bytes at the first point,
+additional writes, and no increase in the durable flush frontier. Dispatch
+uses confirmed eligible bytes and the published dispatch frontier under the
+same rule. Idle and advancing phases produce distinct scoped findings.
+Missing replica coverage is a separate gap.
+
+A configured Tiered Store reports retry count, retry source bytes, oldest
+retry age, and effective byte and age limits. The durable cursor has its own
+source epoch. The protected WAL span measures the byte address range from a
+retained retry-pinned segment to the write frontier. Physical disk occupancy,
+first-pin age and active disk-root identity require other source measurements.
+The desktop and `get_investigation_summary` expose saved rule codes. Collection
+tasks report a generation only when all matching references identify the same
+single replica generation. Old evidence displays an unknown generation.
+
 ## Remaining source limits
 
 Explicit `tiered_configured=false` means not configured; a missing field remains
 Unknown. The legacy Tiered fallback false is never used for this decision.
-Readiness and a minimum pinned WAL segment do not establish WAL pressure. Actual
-retained bytes, pin age, progress and relevant policy are still needed.
-
-Sustained flush/dispatch stalls need monotonic progress, a bounded interval and
-an effective stall policy. Current queue age, historical timeout totals, positive
-backlog and WAL segment existence cannot replace them. Safe per-root max and
-completeness do not establish active-root identity or probe freshness independent
-of the enclosing runtime observation. These limits remain explicit upstream
-signal gaps rather than fabricated healthy values.
-
-The remaining producers are tracked separately: [role-aware disk roots and
-probe age](https://github.com/mxsm/rocketmq-rust/issues/12636), [monotonic
-flush/dispatch progress and stall policy](https://github.com/mxsm/rocketmq-rust/issues/12637),
-and [Tiered WAL retention, pin age and progress](https://github.com/mxsm/rocketmq-rust/issues/12638).
-These dependencies are not implemented by this observation version; their
-missing facts remain Unknown.
+Older samples can contain only a readiness flag or minimum pinned segment.
+V3 records the absent byte, age and progress dimensions explicitly. A reported
+retry age measures time since first recorded failure for an outstanding retry.
+Queue age, historical timeout totals and disk occupancy alone leave sustained
+flush or dispatch progress unknown.
 
 Synthetic regression fixtures exercise parsing and interpretation only. Actual
 isolated source samples and any organizational production verification are

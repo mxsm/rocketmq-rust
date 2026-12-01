@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { EvidenceDrawer } from "@/features/evidence/EvidenceDrawer";
+import { visibleFindingCodes } from "@/features/investigations/investigationPresentation";
 import type { EvidenceFreshnessPolicy } from "@/features/evidence/evidencePresentation";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
@@ -197,6 +198,7 @@ function RunRevisionBody({
       id: scope.investigation_id, run_id: runId, status: run.status, updated_at: run.updated_at,
       revision_id: revision.id, diagnosis_status: revision.status, partial: revision.partial,
       evidence_count: revision.evidence_ids.length, required_evidence_quality: result.required_evidence_quality,
+      finding_codes: visibleFindingCodes(revision.findings),
       ...taskSummary(gaps.data), ...lineageAndAssessment(run),
     } : undefined);
   const [drawer, setDrawer] = useState<{

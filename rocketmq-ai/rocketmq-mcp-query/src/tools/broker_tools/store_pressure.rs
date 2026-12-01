@@ -16,10 +16,74 @@ use rocketmq_admin_core::core::broker as admin;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Both points carry byte positions from the same reset domain. A previous
+/// point is absent until the Store has received sufficiently separated reads.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoreProgressWindow {
+    pub source_generation: String,
+    pub previous: Option<StoreProgressPoint>,
+    pub current: StoreProgressPoint,
+}
+
+/// Offsets are exclusive CommitLog byte frontiers. An unpublished frontier
+/// and an unavailable observation remain absent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoreProgressPoint {
+    pub source_generation: String,
+    pub observed_at_millis: u64,
+    pub monotonic_millis: u64,
+    pub written_bytes: u64,
+    pub flushed_bytes: Option<u64>,
+    pub dispatch_eligible_bytes: Option<u64>,
+    pub dispatched_bytes: Option<u64>,
+    pub tiered: Option<TieredWalPoint>,
+}
+
+/// Retry bytes measure records in the Tiered retry ledger. The protected span
+/// measures logical bytes between the earliest pinned segment and the write
+/// frontier. Neither quantity represents allocated filesystem space.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TieredWalPoint {
+    pub retry_records: u64,
+    pub retry_source_bytes: u64,
+    pub oldest_retry_age_millis: Option<u64>,
+    pub retry_max_bytes: u64,
+    pub retry_max_age_millis: u64,
+    pub protected_wal_span_bytes: Option<u64>,
+    pub cursor_source_epoch: Option<u64>,
+    pub cursor_next_offset: Option<u64>,
+}
+
+impl From<&admin::StoreProgressPoint> for StoreProgressPoint {
+    fn from(p: &admin::StoreProgressPoint) -> Self {
+        Self {
+            source_generation: p.source_generation.clone(),
+            observed_at_millis: p.observed_at_millis,
+            monotonic_millis: p.monotonic_millis,
+            written_bytes: p.written_bytes,
+            flushed_bytes: p.flushed_bytes,
+            dispatched_bytes: p.dispatched_bytes,
+            dispatch_eligible_bytes: p.dispatch_eligible_bytes,
+            tiered: p.tiered.as_ref().map(|t| TieredWalPoint {
+                retry_records: t.retry_records,
+                retry_source_bytes: t.retry_source_bytes,
+                oldest_retry_age_millis: t.oldest_retry_age_millis,
+                retry_max_bytes: t.retry_max_bytes,
+                retry_max_age_millis: t.retry_max_age_millis,
+                protected_wal_span_bytes: t.protected_wal_span_bytes,
+                cursor_source_epoch: t.cursor_source_epoch,
+                cursor_next_offset: t.cursor_next_offset,
+            }),
+        }
+    }
+}
+
 /// Safe Store observations from the public read-only Admin contract. Absence
 /// remains distinct from a measured zero; no filesystem roots are exported.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StorePressureDiagnostics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<StoreProgressWindow>,
     pub schema_version: String,
     pub source: StorePressureObservationSource,
     pub observed_at_millis: Option<u64>,
@@ -89,6 +153,11 @@ pub struct StorePressureRuntimeDiagnostics {
 impl From<&admin::StorePressureDiagnostics> for StorePressureDiagnostics {
     fn from(value: &admin::StorePressureDiagnostics) -> Self {
         Self {
+            progress: value.progress.as_ref().map(|p| StoreProgressWindow {
+                source_generation: p.source_generation.clone(),
+                current: (&p.current).into(),
+                previous: p.previous.as_ref().map(Into::into),
+            }),
             schema_version: admin::STORE_PRESSURE_DIAGNOSTICS_SCHEMA_VERSION.to_owned(),
             source: match value.source {
                 admin::StorePressureObservationSource::BrokerRuntimeInfo => {
@@ -181,5 +250,21 @@ mod tests {
             raw["disk"]["commit_log_max_used_ratio"] = invalid;
             assert!(serde_json::from_value::<StorePressureDiagnostics>(raw).is_err());
         }
+    }
+
+    #[test]
+    fn store_pressure_public_progress_preserves_incarnation_and_redacts_unknown_fields() {
+        let mut raw = fixture();
+        let id = "e779735d-25a9-4706-be5a-26aad4daeb34";
+        let point = json!({"source_generation":id,"observed_at_millis":42,"monotonic_millis":35,
+            "written_bytes":100,"dispatched_bytes":80,"private_handle":"/unretained"});
+        raw["progress"] = json!({"source_generation":id,"current":point,"previous":null});
+        let admin: admin::StorePressureDiagnostics = serde_json::from_value(raw).unwrap();
+        let wire = serde_json::to_value(StorePressureDiagnostics::from(&admin)).unwrap();
+        let progress = &wire["progress"];
+        assert_eq!(progress["source_generation"], id);
+        assert_eq!(progress["current"]["dispatched_bytes"], 80);
+        assert!(progress["current"].get("private_handle").is_none());
+        assert!(progress["previous"].is_null());
     }
 }

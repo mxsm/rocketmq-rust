@@ -418,7 +418,7 @@ async fn postgres_versioned_scenarios_pin_only_an_authorized_exact_primary_revis
     for (legacy_pack, current_pack, scenario_id, companion) in [
         (
             "store-pressure.v1",
-            "store-pressure.v2",
+            "store-pressure.v3",
             "backlog_store",
             "consumer-lag.v2",
         ),
@@ -446,8 +446,21 @@ async fn postgres_versioned_scenarios_pin_only_an_authorized_exact_primary_revis
         };
         let (legacy_i, legacy_r, _) =
             seed_revision_with_pack(&repository, &auth, cluster, &[], (legacy_pack, "1.0.0")).await;
-        let (current_i, current_r, _) =
-            seed_revision_with_pack(&repository, &auth, cluster, &[], (current_pack, "2.0.0")).await;
+        let (current_i, current_r, _) = seed_revision_with_pack(
+            &repository,
+            &auth,
+            cluster,
+            &[],
+            (
+                current_pack,
+                if current_pack == "store-pressure.v3" {
+                    "3.0.0"
+                } else {
+                    "2.0.0"
+                },
+            ),
+        )
+        .await;
         let router = build_router(
             repository.clone(),
             CapabilityDocuments::embedded().unwrap(),

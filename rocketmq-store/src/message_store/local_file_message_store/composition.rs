@@ -514,6 +514,7 @@ impl LocalFileMessageStore {
             .with_topic_config_table(topic_config_table.clone())
         });
         Ok(Self {
+            store_progress: Arc::default(),
             runtime_scope: runtime_scope.clone(),
             telemetry,
             message_store_config: message_store_config.clone(),
@@ -740,6 +741,7 @@ impl LocalFileMessageStore {
             consume_queue_store: self.consume_queue_store.clone(),
             reput_notify: self.reput_message_service.notify_handle(),
             dispatch_frontier: self.dispatcher.published_frontier_handle(),
+            store_progress: self.store_progress.clone(),
             native_timer: self.native_timer.clone(),
             native_shadow: self.native_shadow.clone(),
             runtime_scope: self.runtime_scope.clone(),

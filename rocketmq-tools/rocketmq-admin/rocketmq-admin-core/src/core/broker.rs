@@ -37,6 +37,7 @@ pub use store_pressure::{
 
 /// Stable schema version emitted by the read-only broker diagnostics query.
 pub const BROKER_DIAGNOSTICS_SCHEMA_VERSION: &str = "rocketmq.admin-broker-diagnostics.v1";
+pub use rocketmq_protocol::protocol::body::store_progress::{StoreProgressPoint, StoreProgressWindow, TieredWalPoint};
 /// Stable schema version emitted by the bounded Broker log-filter query.
 pub const BROKER_LOG_FILTER_STATE_SCHEMA_VERSION: &str = "rocketmq.admin-broker-log-filter-state.v1";
 /// Maximum number of physical instances accepted for one logical Broker.

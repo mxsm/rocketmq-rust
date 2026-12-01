@@ -2,7 +2,7 @@ import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { DEMO_CLUSTER_ID, DEMO_TENANT_ID, phase1Assets, phase1Conversations, phase1Inspections, phase1Investigations, phase1Topology } from "../src/data/phase1Demo";
 import { correlationId, executionId, incidentId, installWebMcpData, planId, postmortemId, routeUrl } from "./fixtures/webmcpData";
 import { run as savedRun, runList, runControls, runEvents } from "./fixtures/investigationRunData";
-import { oidcUser } from "./fixtures/evidenceData";
+import { investigation as savedInvestigation, oidcUser } from "./fixtures/evidenceData";
 import { demoOperationsReport, demoShiftHandoff } from "../src/data/phase2OperationsDemo";
 import { demoCapabilityQuality } from "../src/data/evidenceQualityDemo";
 
@@ -134,6 +134,38 @@ test("native coverage task matches the desktop and manual recheck is bounded", a
     expect(Object.fromEntries(reads[0].searchParams)).toEqual({ cluster_id: DEMO_CLUSTER_ID, source: read.source,
       resource: read.resource, observed_from: window.start, observed_to: window.end, limit: "5" });
   } finally { await http.dispose(); }
+});
+
+test("native Store diagnosis exposes the same replica generation, findings and gap as the desktop", async ({page,baseURL}) => {
+  const http=await installWebMcpData(page,baseURL!);
+  const generation="4c457f1d-8195-44cd-a8c5-dfd627975e01";
+  const field="store-pressure.replica_coverage";
+  const code="STORE_FLUSH_FRONTIER_STALLED";
+  const base=savedInvestigation("synthetic-reader");
+  const revision={...base.diagnosis_revisions[0],pack_id:"store-pressure.v3",pack_version:"3.0.0",
+    created_at:"2026-07-27T12:05:00Z",rule_result:{missing_required_evidence:[field],findings:[{reason_code:code}]}};
+  const view={...base,investigation:{...base.investigation,tenant_id:DEMO_TENANT_ID,cluster_id:DEMO_CLUSTER_ID},
+    diagnosis_revisions:[revision]};
+  const observation_window={start:"2026-07-27T12:04:30Z",end:revision.created_at};
+  const task={pack:revision.pack_id,field,owner:"Store",object:"store-pressure/broker-a",source_generation:generation,
+    observation_window,status:"partial",next_read:null,known_incidents:1,unlinked_investigations:0};
+  await page.route("**/v1/investigations/"+view.investigation.id,route=>route.fulfill({json:view}));
+  await page.route("**/v1/capabilities/evidence-tasks?*",route=>route.fulfill({json:{tenant_id:DEMO_TENANT_ID,
+    cluster_id:DEMO_CLUSTER_ID,investigation_id:view.investigation.id,revision_id:revision.id,counting_window:observation_window,
+    partial:false,tasks:[task]}}));
+  try {
+    await page.goto(routeUrl("/investigations/"+view.investigation.id,true));
+    await expect(page.getByText(code,{exact:true})).toBeVisible();
+    await expect(page.getByRole("row").filter({hasText:field})).toContainText(generation);
+    await waitForTool(page,"get_investigation_summary");
+    const result=await page.evaluate(async()=>{
+      const context=(document as ToolDocument).modelContext;
+      const tool=(await context.getTools()).find(t=>t.name==="get_investigation_summary")!;
+      return JSON.parse(await context.executeTool(tool,{}));
+    });
+    expect(result).toMatchObject({revision_id:revision.id,finding_codes:[code],collection_tasks:[expect.objectContaining({
+      field,source_generation:generation, observation_window})]});
+  } finally {await http.dispose();}
 });
 
 for (const [route, name, expected, mode] of cases) {

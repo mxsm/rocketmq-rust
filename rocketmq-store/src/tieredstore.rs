@@ -160,6 +160,33 @@ impl TieredStoreDecorator {
         self.store.dispatcher().health().minimum_pinned_wal_segment()
     }
 
+    pub(crate) fn wal_point(
+        &self,
+        first_available: i64,
+        written: u64,
+    ) -> rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
+        let health = self.store.dispatcher().health();
+        let config = self.store.config();
+        let pinned = health.minimum_pinned_wal_segment();
+        let protected_wal_span_bytes = match (pinned, u64::try_from(first_available).ok()) {
+            (Some(pin), Some(first)) if pin >= first => written.checked_sub(pin),
+            (None, _) if health.retry_count() == 0 => Some(0),
+            _ => None,
+        };
+        rocketmq_protocol::protocol::body::store_progress::TieredWalPoint {
+            retry_records: health.retry_count() as u64,
+            retry_source_bytes: health.retry_source_bytes(),
+            oldest_retry_age_millis: health
+                .oldest_retry_age_at(rocketmq_runtime::common::time_utils::current_millis())
+                .and_then(|age| u64::try_from(age.as_millis()).ok()),
+            retry_max_bytes: config.retry_ledger_max_bytes.max(1),
+            retry_max_age_millis: u64::try_from(config.retry_ledger_max_age.as_millis()).unwrap_or(u64::MAX),
+            protected_wal_span_bytes,
+            cursor_source_epoch: health.cursor().map(|cursor| cursor.source_epoch()),
+            cursor_next_offset: health.cursor().map(|cursor| cursor.next_offset()),
+        }
+    }
+
     pub fn is_dispatch_ready(&self) -> bool {
         self.store.dispatcher().health().is_ready()
     }
