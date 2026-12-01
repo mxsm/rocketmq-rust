@@ -133,6 +133,8 @@ export function WorkspaceScopeProvider({ children }: PropsWithChildren) {
         "revision_id",
         "run_id",
         "run_revision_id",
+        "answer_revision_id",
+        "answer_parent_id",
         "resource",
       ]) {
         projected.delete(key);

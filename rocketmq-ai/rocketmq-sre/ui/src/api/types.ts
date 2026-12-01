@@ -1,6 +1,8 @@
 import type { components as GeneratedComponents } from "./generated";
 
 type ApiSchemas = GeneratedComponents["schemas"];
+export type AnswerInvestigationPreview = ApiSchemas["AnswerInvestigationPreview"];
+export type CreateInvestigationRequest = ApiSchemas["CreateInvestigationRequest"];
 export type IncidentHandoffPage = ApiSchemas["IncidentHandoffPage"];
 export type IncidentHandoffVersion = ApiSchemas["IncidentHandoffVersion"];
 export type IncidentHandoffCommand = ApiSchemas["IncidentHandoffCommand"];

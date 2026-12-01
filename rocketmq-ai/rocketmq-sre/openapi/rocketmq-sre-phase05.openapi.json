@@ -16201,6 +16201,124 @@
           }
         }
       }
+    },
+    "/v1/conversations/{id}/answers/{answer_id}/investigation-preview": {
+      "get": {
+        "operationId": "getAnswerInvestigationPreview",
+        "summary": "Resolve the selected saved answer, its authorized investigation and verifiable evidence windows",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "answer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "investigation_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Explicit parent selection when the conversation has no linked investigation."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnswerInvestigationPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Sanitized stable error envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Conversations"
+        ],
+        "security": [
+          {
+            "oidc": [
+              "rocketmq:diagnose"
+            ]
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -46311,6 +46429,153 @@
           },
           "duplicate": {
             "type": "boolean"
+          }
+        }
+      },
+      "AnswerInvestigationPreview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "conversation_id",
+          "turn_id",
+          "answer_revision_id",
+          "revision",
+          "mode",
+          "investigation_id",
+          "resource",
+          "window_state",
+          "window",
+          "evidence",
+          "evidence_truncated",
+          "partial",
+          "observed_at"
+        ],
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cluster_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "turn_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "answer_revision_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "rules_only",
+              "model_assisted"
+            ]
+          },
+          "investigation_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InvestigationRun__InvestigationResource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "window_state": {
+            "type": "string",
+            "enum": [
+              "known",
+              "mixed",
+              "missing"
+            ]
+          },
+          "window": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceSnapshot__TimeRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "required": [
+                "evidence_id",
+                "state",
+                "window"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "evidence_id": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "available",
+                    "expired",
+                    "unavailable"
+                  ]
+                },
+                "window": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/EvidenceSnapshot__TimeRange"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "evidence_truncated": {
+            "type": "boolean"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }

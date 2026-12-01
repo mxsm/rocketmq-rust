@@ -22,7 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import type {
@@ -76,6 +76,7 @@ import { InspectionDetailSnapshot, InspectionListSnapshot } from "@/features/rel
 import { SupervisedDiagnosisPanel } from "@/features/incidents/SupervisedDiagnosisPanel";
 import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { AnswerPreviewPanel } from "@/features/investigations/AnswerPreviewPanel";
 import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
 import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
 import { usePageSnapshot } from "@/webmcp/usePageTool";
@@ -342,7 +343,7 @@ export function AskSrePage() {
 
 export function ConversationDetailPage() {
   const { conversationId = "" } = useParams();
-  const { api } = useSreData();
+  const { api, demoMode } = useSreData();
   const loadConversation = useCallback(
     (signal: AbortSignal) => api.getConversation(conversationId, signal),
     [api, conversationId],
@@ -355,6 +356,31 @@ export function ConversationDetailPage() {
   const turns = useAsyncResource(loadTurns);
   const current = readySnapshot(conversation)?.conversation;
   const history = readySnapshot(turns);
+  const [previewParams, setPreviewParams] = useSearchParams();
+  const answerId = previewParams.get("answer_revision_id");
+  const parentId = previewParams.get("answer_parent_id") ?? undefined;
+  const selected = useMemo(() => {
+    if (demoMode || !answerId || answerId.length > 36 || (parentId && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(parentId))) return undefined;
+    const row = history?.items.find(({turn, answer}) => current && turn.conversation_id === current.id &&
+      turn.tenant_id === current.tenant_id && turn.cluster_id === current.cluster_id && turn.completed_at &&
+      ["answered","needs_scope","needs_evidence"].includes(turn.status) && answer?.id === answerId &&
+      answer.conversation_id === current.id && answer.turn_id === turn.id);
+    return row ? {id: answerId, turn: row.turn.id, parent: parentId} : undefined;
+  }, [answerId, parentId, history, current, demoMode]);
+  const chooseAnswer = (id: string, parent?: string) => {
+    const params = new URLSearchParams(previewParams);
+    params.set("answer_revision_id",id);
+    if (parent) params.set("answer_parent_id",parent);
+    else params.delete("answer_parent_id");
+    setPreviewParams(params, {replace: true});
+  };
+  const loadPreview = useCallback(async (signal: AbortSignal) => selected
+    ? api.getAnswerPreview(conversationId, selected.id, selected.parent, signal) : undefined, [api,conversationId,selected]);
+  const previewResource = useAsyncResource(loadPreview);
+  const candidate = readySnapshot(previewResource);
+  const preview = candidate && selected && candidate.conversation_id === current?.id && candidate.tenant_id === current.tenant_id &&
+    candidate.cluster_id === current.cluster_id && candidate.turn_id === selected.turn && candidate.answer_revision_id === selected.id &&
+    (!selected.parent || candidate.investigation_id === selected.parent) ? candidate : undefined;
   const [question, setQuestion] = useState("");
   const [resourcePath, setResourcePath] = useState("");
   const [windowSeconds, setWindowSeconds] = useState(900);
@@ -442,11 +468,19 @@ export function ConversationDetailPage() {
       name="get_conversation_status"
       description="Read the selected conversation's saved status and turn count without starting a query."
       binding={conversationId}
-      snapshot={current?.id === conversationId && history?.items.every(({ turn }) =>
+      snapshot={(!selected || preview) && current?.id === conversationId && history?.items.every(({ turn }) =>
         turn.conversation_id === conversationId && turn.tenant_id === current.tenant_id && turn.cluster_id === current.cluster_id,
       ) ? {
         id: current.id, status: current.status, turn_count: history.items.length,
         observed_at: history.observed_at, updated_at: current.updated_at,
+        investigation_preview: preview ? {
+          answer_revision_id: preview.answer_revision_id, turn_id: preview.turn_id, revision: preview.revision, mode: preview.mode,
+          investigation_id: preview.investigation_id, resource_kind: preview.resource?.kind ?? null, window: preview.window,
+          window_state: preview.window_state, available_evidence_count: preview.evidence.filter(e => e.state === "available").length,
+          expired_evidence_count: preview.evidence.filter(e => e.state === "expired").length,
+          unavailable_evidence_count: preview.evidence.filter(e => e.state === "unavailable").length,
+          evidence_truncated: preview.evidence_truncated, partial: preview.partial, observed_at: preview.observed_at,
+        } : null,
       } : undefined}
     />
     <div className="page conversation-page">
@@ -656,6 +690,15 @@ export function ConversationDetailPage() {
                             )}
                           </div>
                           <p>{answer.answer}</p>
+                          {!demoMode && ["answered","needs_scope","needs_evidence"].includes(turn.status) && turn.completed_at &&
+                            answer.conversation_id === conversationId && answer.turn_id === turn.id && (
+                            selected?.id === answer.id ? <AnswerPreviewPanel key={answer.id}
+                              preview={preview} loading={previewResource.loading} error={!!previewResource.error || (!preview && !previewResource.loading)}
+                              cluster={turn.cluster_id} tenant={turn.tenant_id} bound={!!current?.investigation_id} parent={selected.parent}
+                              source={turn.resource ?? current?.resource ?? undefined}
+                              choose={parent => chooseAnswer(selected.id,parent)} reload={previewResource.reload} /> :
+                            <Button variant="outline" onClick={() => chooseAnswer(answer.id)}>预览调查范围</Button>
+                          )}
                           {answer.citations.length > 0 && (
                             <div className="conversation-citations">
                               {answer.citations.map((citation) => (

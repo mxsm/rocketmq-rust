@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod answer_preview;
 mod conversation_query;
 mod conversation_query_service;
 mod conversation_repository;

@@ -131,6 +131,10 @@ pub(crate) fn public_routes() -> Router<AppState> {
             "/v1/conversations/{id}/turns/stream",
             post(stream_conversation_turn).layer(DefaultBodyLimit::max(16 * 1024)),
         )
+        .route(
+            "/v1/conversations/{id}/answers/{answer_id}/investigation-preview",
+            get(answer_investigation_preview),
+        )
         .route("/v1/conversations/{id}/cancel", post(cancel_conversation_query))
         .route(
             "/v1/investigations",
@@ -390,6 +394,20 @@ async fn stream_conversation_turn(
             .interval(Duration::from_secs(15))
             .text("rocketmq-sre-conversation"),
     ))
+}
+
+async fn answer_investigation_preview(
+    State(state): State<AppState>,
+    Path((conversation, answer)): Path<(ConversationId, rocketmq_sre_contracts::ConversationAnswerRevisionId)>,
+    Query(query): Query<crate::workflow::answer_preview::PreviewQuery>,
+    headers: HeaderMap,
+) -> Result<Json<crate::workflow::answer_preview::AnswerPreview>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state
+        .repository
+        .answer_preview(&auth, conversation, answer, query.investigation_id)
+        .await
+        .map(Json)
 }
 
 async fn list_conversation_turns(

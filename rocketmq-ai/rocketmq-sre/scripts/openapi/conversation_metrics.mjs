@@ -332,7 +332,37 @@ export function extendConversationMetrics({
     },
   };
 
+  const window = { $ref: "#/components/schemas/EvidenceSnapshot__TimeRange" };
+  schemas.AnswerInvestigationPreview = {
+    type: "object", additionalProperties: false,
+    required: ["tenant_id", "cluster_id", "conversation_id", "turn_id", "answer_revision_id", "revision", "mode",
+      "investigation_id", "resource", "window_state", "window", "evidence", "evidence_truncated", "partial", "observed_at"],
+    properties: {
+      tenant_id: uuid, cluster_id: uuid, conversation_id: uuid, turn_id: uuid, answer_revision_id: uuid,
+      revision: { type: "integer", minimum: 1 }, mode: { type: "string", enum: ["rules_only", "model_assisted"] },
+      investigation_id: nullable(uuid),
+      resource: nullable({ $ref: "#/components/schemas/InvestigationRun__InvestigationResource" }),
+      window_state: { type: "string", enum: ["known", "mixed", "missing"] }, window: nullable(window),
+      evidence: { type: "array", maxItems: 32, items: {
+        type: "object", required: ["evidence_id", "state", "window"], additionalProperties: false,
+        properties: { evidence_id: nullable(uuid), state: { type: "string", enum: ["available", "expired", "unavailable"] },
+          window: nullable(window) },
+      } },
+      evidence_truncated: { type: "boolean" }, partial: { type: "boolean" }, observed_at: timestamp,
+    },
+  };
   const conversationId = pathParameter("id");
+  document.paths["/v1/conversations/{id}/answers/{answer_id}/investigation-preview"] = {
+    get: operation({
+      operationId: "getAnswerInvestigationPreview",
+      summary: "Resolve the selected saved answer, its authorized investigation and verifiable evidence windows",
+      responseSchema: "AnswerInvestigationPreview",
+      parameters: [conversationId, pathParameter("answer_id"), {
+        name: "investigation_id", in: "query", required: false, schema: uuid,
+        description: "Explicit parent selection when the conversation has no linked investigation.",
+      }],
+    }),
+  };
   document.paths["/v1/conversations/{id}/turns"] = {
     get: operation({
       operationId: "listConversationTurns",
@@ -391,6 +421,7 @@ export function extendConversationMetrics({
     },
   };
   for (const path of [
+    "/v1/conversations/{id}/answers/{answer_id}/investigation-preview",
     "/v1/conversations/{id}/turns",
     "/v1/conversations/{id}/turns/stream",
     "/v1/conversations/{id}/cancel",

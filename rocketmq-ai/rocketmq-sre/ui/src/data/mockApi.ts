@@ -515,6 +515,12 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
       }
       return clone(result);
     },
+    getAnswerPreview: async () => {
+      throw new ApiError(503, "saved_answer_required", "Answer previews require persisted evidence.");
+    },
+    createInvestigation: async () => {
+      throw new ApiError(503, "investigation_service_required", "Creating an investigation requires a control plane.");
+    },
     listConversationTurns: async (id, signal) => {
       await wait(signal);
       const conversation =
