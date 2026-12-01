@@ -144,6 +144,8 @@ jobs:
         env:
           ROCKETMQ_SRE_OBJECT_STORE_LOCAL_PATH: ${{ runner.temp }}/rocketmq-sre-evidence
         run: |
+          ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET="$(openssl rand -hex 32)"
+          export ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET
           cargo test --manifest-path rocketmq-ai/rocketmq-sre/Cargo.toml --locked \
             -p rocketmq-sre-control-plane -- --ignored \
             --skip evidence::blob::tests::s3_compatible_https_live_round_trip_uses_external_secret_references \
