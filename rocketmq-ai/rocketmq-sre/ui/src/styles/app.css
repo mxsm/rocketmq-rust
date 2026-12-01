@@ -2435,6 +2435,15 @@ td small {
   border-right: 0;
 }
 
+#shift-handoffs .data-surface { margin-bottom: 14px; }
+#shift-handoffs .data-surface > p, #shift-handoffs .operation-form, #shift-handoffs article { padding: 12px 18px; }
+#shift-handoffs .operation-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#shift-handoffs .operation-form > h3, #shift-handoffs .operation-form > div { grid-column: 1 / -1; }
+#shift-handoffs .operation-form > label { margin: 0; }
+#shift-handoffs article { border-top: 1px solid var(--border); }
+#shift-handoffs article p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#shift-handoffs article button { margin-right: 8px; }
+
 .incident-summary {
   grid-template-columns: repeat(6, minmax(0, 1fr));
 }

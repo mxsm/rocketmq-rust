@@ -61,6 +61,7 @@ impl OperationsReportRepository {
         let generated_at = Utc::now();
         let window_start = generated_at - Duration::hours(12);
         let incidents = handoff_incidents(&self.pool, auth.tenant_id, &clusters, window_start, generated_at).await?;
+        let assigned = super::handoff_records::assigned_transfers(&self.pool, auth, &clusters).await?;
         let risk_trends = self
             .risk_trends(auth, &clusters, generated_at - Duration::hours(24), generated_at)
             .await?;
@@ -77,8 +78,9 @@ impl OperationsReportRepository {
             &overdue_action_items,
             &source_gaps,
         ];
-        let partial =
-            !incidents.activity.truncated_groups.is_empty() || sections.iter().any(|section| section.truncated);
+        let partial = assigned.truncated
+            || !incidents.activity.truncated_groups.is_empty()
+            || sections.iter().any(|section| section.truncated);
         Ok(ShiftHandoffSummary {
             schema_version: HANDOFF_SCHEMA.to_owned(),
             tenant_id: auth.tenant_id,
@@ -87,6 +89,8 @@ impl OperationsReportRepository {
             new_incidents: incidents.new,
             unresolved_incidents: incidents.unresolved,
             incident_activity: Some(incidents.activity),
+            assigned_transfers: Some(assigned.items),
+            assigned_transfers_truncated: Some(assigned.truncated),
             risk_trends: risk_trends.items,
             recent_changes: recent_changes.items,
             expiring_certificates: expiring_certificates.items,

@@ -158,6 +158,11 @@ pub struct ShiftHandoffSummary {
     /// Absence identifies an older producer that did not evaluate these groups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incident_activity: Option<ShiftIncidentActivity>,
+    /// Incidents with an open handoff addressed to this subject, across shift windows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_transfers: Option<Vec<OperationsFinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_transfers_truncated: Option<bool>,
     pub risk_trends: Vec<OperationsFinding>,
     pub recent_changes: Vec<OperationsFinding>,
     pub expiring_certificates: Vec<OperationsFinding>,

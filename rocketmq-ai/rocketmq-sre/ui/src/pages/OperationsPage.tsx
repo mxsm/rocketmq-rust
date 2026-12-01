@@ -91,17 +91,19 @@ export function OperationsPage() {
     (!requestedCluster || session.clusterIds.includes(requestedCluster)) &&
     handoff.tenant_id === session.tenantId && report.tenant_id === session.tenantId && report.window === reportWindow &&
     [handoff.unresolved_incidents, handoff.new_incidents, activity?.ended_incidents ?? [],
-      activity?.awaiting_acknowledgement ?? [], handoff.overdue_action_items, handoff.source_gaps,
+      activity?.awaiting_acknowledgement ?? [], handoff.assigned_transfers ?? [], handoff.overdue_action_items, handoff.source_gaps,
       handoff.expiring_certificates, handoff.capacity_risks, report.forecast_errors].every(rows => rows.every(authorized));
   usePageSnapshot("get_shift_handoff_summary", "Read the visible shift incident groups, bounded incident IDs, truncation and report period for the authorized cluster selection.",
     JSON.stringify([clusterId, reportWindow]), matching && !resource.loading && !resource.error ? {
-      observed_at: handoff.generated_at, window_start: handoff.window_start, partial: handoff.partial || report.partial || !activity,
+      observed_at: handoff.generated_at, window_start: handoff.window_start, partial: handoff.partial || report.partial || !activity || !handoff.assigned_transfers,
       unresolved_incident_count: handoff.unresolved_incidents.length, new_incident_count: handoff.new_incidents.length,
       ended_incident_count: activity?.ended_incidents.length ?? null,
       awaiting_acknowledgement_count: activity?.awaiting_acknowledgement.length ?? null,
       new_incident_ids: incidentIds(handoff.new_incidents), unresolved_incident_ids: incidentIds(handoff.unresolved_incidents),
       ended_incident_ids: activity ? incidentIds(activity.ended_incidents) : null,
       awaiting_acknowledgement_ids: activity ? incidentIds(activity.awaiting_acknowledgement) : null,
+      assigned_transfer_ids: handoff.assigned_transfers ? incidentIds(handoff.assigned_transfers) : null,
+      assigned_transfers_truncated: handoff.assigned_transfers_truncated ?? null,
       truncated_groups: activity ? incidentGroups.filter(group => activity.truncated_groups.includes(group)) : null,
       overdue_action_item_count: handoff.overdue_action_items.length, source_gap_count: handoff.source_gaps.length,
       capacity_risks: handoff.capacity_risks.length, expiring_certificates: handoff.expiring_certificates.length,
@@ -297,6 +299,9 @@ function HandoffWorkspace({
   const activity = handoff.incident_activity;
   return (
     <div className="operations-section-grid">
+      {handoff.assigned_transfers && <FindingSection findings={handoff.assigned_transfers}
+        title="交给我的事件" description="按下次检查时间排列，包含上一班留下的待接交班。"
+        truncated={handoff.assigned_transfers_truncated ?? false} />}
       <FindingSection
         description="仍在处理的事件，排除当前有效抑制和合并源。"
         findings={handoff.unresolved_incidents}

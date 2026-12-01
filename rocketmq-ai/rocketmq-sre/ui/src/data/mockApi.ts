@@ -936,6 +936,16 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         cluster_mutation_performed: false,
       });
     },
+    getIncidentHandoffs: async (id, _before, signal) => {
+      await wait(signal);
+      const view = incidents.find((item) => item.incident.id === id) ?? unavailable("incident");
+      scope(view.incident.cluster_id);
+      return { tenant_id: view.incident.tenant_id, cluster_id: view.incident.cluster_id,
+        incident_id: id, current_basis: null, versions: [], notification_targets: [], targets_truncated: false, next_before: null };
+    },
+    applyIncidentHandoff: async () => {
+      throw new ApiError(503, "handoff_service_required", "Recording a shift handoff requires a control plane.");
+    },
     getShiftHandoff: async (clusterId, signal) => {
       await wait(signal);
       if (clusterId) {

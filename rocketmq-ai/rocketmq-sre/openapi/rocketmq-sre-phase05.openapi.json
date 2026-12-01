@@ -2751,6 +2751,71 @@
         ]
       }
     },
+    "/v1/incidents/{id}/shift-handoffs": {
+      "get": {
+        "operationId": "getIncidentHandoffs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Exclusive event cursor from the preceding page."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped shift handoff history and latest available diagnosis revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentHandoffPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "applyIncidentHandoff",
+        "x-max-body-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncidentHandoffCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Immutable handoff version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentHandoffVersion"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, changed diagnosis or conflicting command ID."
+          }
+        }
+      }
+    },
     "/v1/operations/shift-handoff": {
       "get": {
         "operationId": "getShiftHandoff",
@@ -20625,6 +20690,631 @@
         ],
         "type": "string"
       },
+      "IncidentHandoffCommand": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "create",
+                "type": "string"
+              },
+              "event_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "expected_revision_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "notes": {
+                "$ref": "#/components/schemas/IncidentHandoffCommand__HandoffNotes"
+              },
+              "notification_target_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/IncidentHandoffCommand__NotificationTargetId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "action",
+              "event_id",
+              "notes"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "accept",
+                "type": "string"
+              },
+              "event_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "handoff_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "event_id",
+              "handoff_id",
+              "expected_version"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "correct",
+                "type": "string"
+              },
+              "event_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "handoff_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "notes": {
+                "$ref": "#/components/schemas/IncidentHandoffCommand__HandoffNotes"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "event_id",
+              "handoff_id",
+              "expected_version",
+              "notes",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "IncidentHandoffCommand"
+      },
+      "IncidentHandoffCommand__HandoffNotes": {
+        "additionalProperties": false,
+        "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+        "properties": {
+          "next_check_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_questions": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ruled_out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "next_check_at",
+          "open_questions",
+          "ruled_out"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffCommand__NotificationTargetId": {
+        "description": "Stable identifier for a notification target.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage": {
+        "properties": {
+          "cluster_id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__ClusterId"
+          },
+          "current_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__HandoffRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "incident_id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__IncidentId"
+          },
+          "next_before": {
+            "description": "Older versions can be read using the event ID as an exclusive cursor.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notification_targets": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffPage__HandoffNotificationTarget"
+            },
+            "type": "array"
+          },
+          "targets_truncated": {
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__TenantId"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffPage__IncidentHandoffVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "incident_id",
+          "versions",
+          "notification_targets",
+          "targets_truncated"
+        ],
+        "title": "IncidentHandoffPage",
+        "type": "object"
+      },
+      "IncidentHandoffPage__ClusterId": {
+        "description": "Internal identifier for an onboarded cluster.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__HandoffEventKind": {
+        "enum": [
+          "created",
+          "accepted",
+          "corrected"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffPage__HandoffNotes": {
+        "additionalProperties": false,
+        "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+        "properties": {
+          "next_check_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_questions": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ruled_out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "next_check_at",
+          "open_questions",
+          "ruled_out"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__HandoffNotificationTarget": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__NotificationTargetId"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__HandoffRevision": {
+        "properties": {
+          "evidence_ids": {
+            "description": "Scoped identifiers only. Evidence contents require a fresh authorized read.",
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffPage__EvidenceId"
+            },
+            "type": "array"
+          },
+          "evidence_partial": {
+            "type": "boolean"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__InvestigationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__HandoffRevisionKind"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__InvestigationRunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "revision_id",
+          "recorded_at",
+          "evidence_ids",
+          "evidence_partial"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__HandoffRevisionKind": {
+        "description": "Origin of the latest saved diagnosis available for this incident.",
+        "enum": [
+          "incident",
+          "conversation",
+          "run"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffPage__IncidentHandoffVersion": {
+        "description": "Immutable version in an incident's handoff history.",
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accepted_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__HandoffRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing revision records that the incident had no saved diagnosis at handoff."
+          },
+          "correction_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__NotificationDeliveryId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A queued notification reference. Transport and receiver receipts are read independently."
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "handoff_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__HandoffEventKind"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__HandoffNotes"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "handoff_id",
+          "event_id",
+          "version",
+          "kind",
+          "actor",
+          "occurred_at",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__IncidentId": {
+        "description": "Stable identifier for an SRE incident.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__InvestigationId": {
+        "description": "Stable identifier for a multi-step investigation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__InvestigationRunId": {
+        "description": "Stable identifier for one bounded investigation run.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__NotificationDeliveryId": {
+        "description": "Stable identifier for one notification delivery.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__NotificationTargetId": {
+        "description": "Stable identifier for a notification target.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__TenantId": {
+        "description": "Stable tenant boundary identifier.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion": {
+        "description": "Immutable version in an incident's handoff history.",
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accepted_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing revision records that the incident had no saved diagnosis at handoff."
+          },
+          "correction_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__NotificationDeliveryId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A queued notification reference. Transport and receiver receipts are read independently."
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "handoff_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffEventKind"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffNotes"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "handoff_id",
+          "event_id",
+          "version",
+          "kind",
+          "actor",
+          "occurred_at",
+          "notes"
+        ],
+        "title": "IncidentHandoffVersion",
+        "type": "object"
+      },
+      "IncidentHandoffVersion__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion__HandoffEventKind": {
+        "enum": [
+          "created",
+          "accepted",
+          "corrected"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffVersion__HandoffNotes": {
+        "additionalProperties": false,
+        "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+        "properties": {
+          "next_check_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_questions": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ruled_out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "next_check_at",
+          "open_questions",
+          "ruled_out"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffVersion__HandoffRevision": {
+        "properties": {
+          "evidence_ids": {
+            "description": "Scoped identifiers only. Evidence contents require a fresh authorized read.",
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffVersion__EvidenceId"
+            },
+            "type": "array"
+          },
+          "evidence_partial": {
+            "type": "boolean"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__InvestigationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffRevisionKind"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__InvestigationRunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "revision_id",
+          "recorded_at",
+          "evidence_ids",
+          "evidence_partial"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffVersion__HandoffRevisionKind": {
+        "description": "Origin of the latest saved diagnosis available for this incident.",
+        "enum": [
+          "incident",
+          "conversation",
+          "run"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffVersion__InvestigationId": {
+        "description": "Stable identifier for a multi-step investigation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion__InvestigationRunId": {
+        "description": "Stable identifier for one bounded investigation run.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion__NotificationDeliveryId": {
+        "description": "Stable identifier for one notification delivery.",
+        "format": "uuid",
+        "type": "string"
+      },
       "IncidentOperationRequest": {
         "description": "Bounded operator action applied to incident metadata.\n\nThese actions never call RocketMQ mutation APIs. Reopening or splitting\ncreates a linked incident instead of mutating a terminal incident.",
         "oneOf": [
@@ -21138,6 +21828,22 @@
       "ShiftHandoffSummary": {
         "description": "Shift-change read model assembled from current operational state.",
         "properties": {
+          "assigned_transfers": {
+            "description": "Incidents with an open handoff addressed to this subject, across shift windows.",
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "assigned_transfers_truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "capacity_risks": {
             "items": {
               "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"

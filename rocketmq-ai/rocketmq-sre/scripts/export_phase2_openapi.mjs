@@ -40,6 +40,9 @@ const schemaFiles = new Map([
   ["PostmortemRevision", "postmortem-revision.schema.json"],
   ["ActionItem", "action-item.schema.json"],
   ["Phase2ContractManifest", "phase2-contract-manifest.schema.json"],
+  ["IncidentHandoffCommand", "incident-handoff-command.schema.json"],
+  ["IncidentHandoffPage", "incident-handoff-page.schema.json"],
+  ["IncidentHandoffVersion", "incident-handoff-version.schema.json"],
   ["IncidentOperationRequest", "incident-operation-request.schema.json"],
   ["IncidentOperationResult", "incident-operation-result.schema.json"],
   ["IncidentOperationsState", "incident-operations-state.schema.json"],
@@ -1675,6 +1678,49 @@ document.paths["/v1/incidents/{id}/operations"] = {
           },
         },
       },
+    },
+  },
+};
+
+document.paths["/v1/incidents/{id}/shift-handoffs"] = {
+  get: {
+    operationId: "getIncidentHandoffs",
+    parameters: [
+      { $ref: "#/components/parameters/Id" },
+      {
+        name: "before",
+        in: "query",
+        schema: uuid,
+        description: "Exclusive event cursor from the preceding page.",
+      },
+    ],
+    responses: {
+      200: {
+        description: "Scoped shift handoff history and latest available diagnosis revision",
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/IncidentHandoffPage" } },
+        },
+      },
+    },
+  },
+  post: {
+    operationId: "applyIncidentHandoff",
+    "x-max-body-bytes": 16384,
+    parameters: [{ $ref: "#/components/parameters/Id" }],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": { schema: { $ref: "#/components/schemas/IncidentHandoffCommand" } },
+      },
+    },
+    responses: {
+      200: {
+        description: "Immutable handoff version",
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/IncidentHandoffVersion" } },
+        },
+      },
+      409: { description: "Stale version, changed diagnosis or conflicting command ID." },
     },
   },
 };
