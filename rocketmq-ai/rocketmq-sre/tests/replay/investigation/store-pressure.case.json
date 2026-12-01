@@ -220,5 +220,10 @@
   ],
   "model": "disabled",
   "checkpoint": "none",
-  "refinement": "none"
+  "refinement": "none",
+  "collected_at_by_evidence": {
+    "699c6674-cc6b-4ce0-833b-0c81dc71ff28": "2026-11-14T12:00:00Z",
+    "84cf68d0-0344-4948-898a-4e49e3e7673c": "2026-11-14T12:00:00Z",
+    "42dcd3ea-ad8a-4e26-8c4f-50a532e2656f": "2026-11-14T12:00:00Z"
+  }
 }
