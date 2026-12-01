@@ -653,7 +653,7 @@ where
                     checkpoint();
                 }
                 drop(state);
-                return claim_marker_outcome(id, marker);
+                return reject_claim_without_primary_entry(id, marker);
             }
             let entry = state
                 .primary
@@ -1079,7 +1079,7 @@ fn remove_session_member<R: Send + 'static>(state: &mut RegistryState<R>, sessio
     }
 }
 
-fn claim_marker_outcome<R>(_id: DeferredId, marker: Option<Arc<ClaimMarker<R>>>) -> ClaimStart<R>
+fn reject_claim_without_primary_entry<R>(_id: DeferredId, marker: Option<Arc<ClaimMarker<R>>>) -> ClaimStart<R>
 where
     R: Send + 'static,
 {
