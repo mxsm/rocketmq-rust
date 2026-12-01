@@ -29,7 +29,19 @@ SELECT s.*, i.resource AS parent_resource, incident.id AS incident,
        COALESCE((
          SELECT jsonb_agg(jsonb_build_object('source',e.source,'resource',e.resource,
                    'start',e.time_range_start,'end',e.time_range_end,'expired',e.expires_at <= NOW(),
-                   'id',e.id))
+                   'id',e.id,'source_generation', CASE
+                   WHEN e.source='admin-query' AND e.exposure='admin_rpc' AND e.inline_content->>'profile'='store_pressure'
+                   AND e.inline_content->>'schema_version'='rocketmq.sre-diagnostic-source.v1'
+                   AND e.inline_content->>'observed_brokers'='1' AND e.inline_content->>'unavailable_brokers'='0'
+                   AND jsonb_typeof(e.inline_content->'brokers')='array'
+                   AND e.inline_content #> '{brokers,1}' IS NULL AND (e.expires_at IS NULL OR e.expires_at>NOW())
+                   AND e.resource='store-pressure/'||(e.inline_content #>> '{brokers,0,broker_name}')
+                   AND jsonb_typeof(e.inline_content #> '{brokers,0,broker_id}')='number'
+                   AND e.inline_content #>> '{brokers,0,store_pressure,schema_version}'='rocketmq.store-pressure-observation.v1'
+                   AND e.inline_content #>> '{brokers,0,store_pressure,source}'='broker_runtime_info'
+                   AND e.inline_content #>> '{brokers,0,store_pressure,progress,source_generation}' =
+                       e.inline_content #>> '{brokers,0,store_pressure,progress,current,source_generation}'
+                   THEN e.inline_content #>> '{brokers,0,store_pressure,progress,source_generation}' END))
          FROM evidence_snapshots e
          WHERE e.id IN (SELECT x::uuid FROM jsonb_array_elements_text(s.evidence_ids) x LIMIT 64)
            AND e.tenant_id=$1 AND e.cluster_id=$2

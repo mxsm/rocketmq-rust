@@ -548,8 +548,19 @@ async fn retry_age_limit_fails_readiness_without_losing_durable_entry() -> Resul
         health.readiness() == TieredDispatchReadiness::RetryLedgerExpired
     })
     .await;
-    assert_eq!(store.dispatcher().health().retry_count(), 1);
-    assert!(store.dispatcher().health().oldest_retry_age() >= Duration::from_millis(10));
+    let health = store.dispatcher().health();
+    assert_eq!(health.retry_count(), 1);
+    assert!(health.oldest_retry_age() >= Duration::from_millis(10));
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let age = health.oldest_retry_age_at(at).unwrap();
+    assert_eq!(
+        health.oldest_retry_age_at(at + 250),
+        Some(age + Duration::from_millis(250))
+    );
+    assert!(health.oldest_retry_age_at(0).is_none());
     store.shutdown().await
 }
 

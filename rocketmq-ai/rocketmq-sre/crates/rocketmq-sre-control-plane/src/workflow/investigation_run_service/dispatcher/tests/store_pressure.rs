@@ -201,7 +201,7 @@ async fn postgres_store_pressure_legacy_template_is_explicit_authenticated_and_k
             .fetch_all(&fixture.repository.pool)
             .await
             .unwrap();
-    assert!(current_packs.contains(&"store-pressure.v2".to_owned()));
+    assert!(current_packs.contains(&"store-pressure.v3".to_owned()));
     assert!(!current_packs.contains(&"store-pressure.v1".to_owned()));
     let retained: serde_json::Value =
         sqlx::query_scalar("SELECT output FROM diagnostic_pack_runs WHERE inspection_run_id=$1")

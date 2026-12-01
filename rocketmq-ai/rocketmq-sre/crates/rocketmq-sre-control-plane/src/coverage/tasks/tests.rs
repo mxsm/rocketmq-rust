@@ -29,6 +29,115 @@ use tower::ServiceExt;
 const FIELD: &str = "send-latency.proxy_exact_topic_latency";
 const PACK: &str = "send-latency.v2";
 
+#[tokio::test]
+#[ignore = "requires an isolated PostgreSQL database and local object store"]
+async fn store_progress_tasks_bind_a_saved_single_replica_generation() {
+    use crate::evidence::{EvidenceBlobStore, EvidenceService};
+    use rocketmq_sre_contracts::{
+        CorrelationId, EvidenceContent, EvidenceExposure, EvidenceQuery, EvidenceSnapshot, QueryId,
+        current_evidence_schema,
+    };
+    use rocketmq_sre_core::diagnostics::DiagnosticEngine;
+    let repo = PostgresRepository::connect(&std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").unwrap(), 3)
+        .await
+        .unwrap();
+    let tenant = TenantId::new();
+    let cluster = ClusterId::new();
+    let now = Utc::now();
+    let auth = AuthContext {
+        tenant_id: tenant,
+        subject: "store-progress-reader".into(),
+        clusters: BTreeSet::from([cluster]),
+        roles: BTreeSet::from(["rocketmq:read".into()]),
+    };
+    sqlx::query("INSERT INTO clusters(id,tenant_id,external_cluster_key,environment,region,rocketmq_version,deployment_mode,owner_name,requested_access_profile,effective_access_profile,onboarding_state) VALUES($1,$2,$3,'dev','local','5','test','store','read_only','read_only','ready_read_only')")
+        .bind(cluster.as_uuid()).bind(tenant.to_string()).bind(format!("store-progress-{cluster}")).execute(&repo.pool).await.unwrap();
+    let store = EvidenceService::new(repo.clone(), EvidenceBlobStore::in_memory(65536));
+    let router = build_router(
+        repo.clone(),
+        CapabilityDocuments::embedded().unwrap(),
+        "store-progress-qualification-local-token",
+    )
+    .unwrap();
+    let mut obs: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/diagnostics/store-pressure-observation.v1.json"
+    ))
+    .unwrap();
+    obs["observed_at_millis"] = json!(now.timestamp_millis());
+    let generation = Uuid::new_v4();
+    let point = |millis: i64, monotonic: u64, written: u64| json!({"source_generation":generation,"observed_at_millis":millis,"monotonic_millis":monotonic,"written_bytes":written,"flushed_bytes":80,"dispatch_eligible_bytes":written,"dispatched_bytes":80});
+    obs["progress"] = json!({"source_generation":generation,"previous":point(now.timestamp_millis()-30_000,0,100),"current":point(now.timestamp_millis(),30_000,200)});
+    for unavailable in [0, 1] {
+        let contents = json!({"profile":"store_pressure","schema_version":"rocketmq.sre-diagnostic-source.v1",
+            "observed_brokers":1,"unavailable_brokers":unavailable,"brokers":[{"broker_name":"broker-a","broker_id":0,"store_pressure":obs}]});
+        let query = EvidenceQuery {
+            query_id: QueryId::new(),
+            tenant_id: tenant,
+            cluster_id: cluster,
+            source: "admin-query".into(),
+            resource: "store-pressure/broker-a".into(),
+            time_range: TimeRange::new(now - Duration::minutes(1), now).unwrap(),
+            correlation_id: CorrelationId::new(),
+        };
+        let mut evidence =
+            EvidenceSnapshot::capture(query, current_evidence_schema(), now, EvidenceContent::Inline(contents))
+                .unwrap();
+        evidence.exposure = EvidenceExposure::AdminRpc;
+        let report = DiagnosticEngine::new(full_registry().unwrap())
+            .evaluate("store-pressure.v3", std::slice::from_ref(&evidence))
+            .unwrap();
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.reason_code == "STORE_FLUSH_FRONTIER_STALLED")
+        );
+        let rule = json!({"missing_required_evidence":report.missing_required_evidence,"findings":report.findings.iter()
+            .map(|f|json!({"reason_code":f.reason_code,"missing_evidence":f.missing_evidence})).collect::<Vec<_>>()});
+        let evidence = store.persist_cluster(&auth, evidence).await.unwrap();
+        let (parent, revision, _) = seed_revision_with_pack(
+            &repo,
+            &auth,
+            cluster,
+            &[evidence.evidence_id],
+            ("store-pressure.v3", "3.0.0"),
+        )
+        .await;
+        sqlx::query("UPDATE investigation_diagnosis_revisions SET rule_result=$2 WHERE id=$1")
+            .bind(revision.as_uuid())
+            .bind(rule)
+            .execute(&repo.pool)
+            .await
+            .unwrap();
+        let url = format!(
+            "/v1/capabilities/evidence-tasks?cluster_id={cluster}&investigation_id={parent}&revision_id={revision}"
+        );
+        let req = Request::builder()
+            .uri(url)
+            .header("authorization", "Bearer store-progress-qualification-local-token")
+            .header("x-rocketmq-tenant", tenant.to_string())
+            .header("x-rocketmq-clusters", cluster.to_string())
+            .header("x-rocketmq-subject", &auth.subject)
+            .body(Body::empty())
+            .unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let value: Value = serde_json::from_slice(&to_bytes(res.into_body(), 65536).await.unwrap()).unwrap();
+        let tasks = value["tasks"].as_array().unwrap();
+        assert!(!tasks.is_empty());
+        for task in tasks {
+            assert_eq!(
+                task["source_generation"],
+                if unavailable == 0 {
+                    json!(generation)
+                } else {
+                    Value::Null
+                }
+            );
+        }
+    }
+}
+
 #[test]
 fn collection_failure_expiry_and_missing_generation_are_independent() {
     let registry = full_registry().unwrap();

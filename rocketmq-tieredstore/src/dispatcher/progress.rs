@@ -58,6 +58,7 @@ pub struct TieredDispatchHealth {
     retry_count: usize,
     retry_source_bytes: u64,
     oldest_retry_age: Duration,
+    oldest_failed_at_millis: Option<u64>,
     minimum_pinned_offset: Option<u64>,
     minimum_pinned_wal_segment: Option<u64>,
 }
@@ -70,6 +71,7 @@ impl TieredDispatchHealth {
             retry_count: 0,
             retry_source_bytes: 0,
             oldest_retry_age: Duration::ZERO,
+            oldest_failed_at_millis: None,
             minimum_pinned_offset: None,
             minimum_pinned_wal_segment: None,
         }
@@ -103,6 +105,16 @@ impl TieredDispatchHealth {
     /// Returns the age of the oldest retry record.
     pub const fn oldest_retry_age(&self) -> Duration {
         self.oldest_retry_age
+    }
+
+    /// Computes ledger age at the reader's timestamp without refreshing retry state.
+    /// A clock before the first failure cannot establish an age.
+    pub fn oldest_retry_age_at(&self, now_millis: u64) -> Option<Duration> {
+        match self.oldest_failed_at_millis {
+            Some(first) => now_millis.checked_sub(first).map(Duration::from_millis),
+            None if self.retry_count == 0 => Some(Duration::ZERO),
+            None => None,
+        }
     }
 
     /// Returns the minimum physical offset that must remain available for retry.
@@ -553,12 +565,16 @@ impl TieredProgressTracker {
         let minimum_pinned_offset = state.retries.keys().map(|record| record.physical_offset()).min();
         let minimum_pinned_wal_segment =
             minimum_pinned_offset.map(|offset| offset / self.source_wal_segment_size * self.source_wal_segment_size);
+        let oldest_failed_at_millis = state.retries.values().map(|entry| entry.first_failed_at_millis).min();
         *self.health.write() = TieredDispatchHealth {
             readiness: readiness.unwrap_or(TieredDispatchReadiness::Healthy),
             cursor: state.cursor,
             retry_count: state.retries.len(),
             retry_source_bytes: retry_source_bytes(&state.retries),
-            oldest_retry_age: oldest_retry_age(&state.retries, now_millis),
+            oldest_retry_age: Duration::from_millis(
+                oldest_failed_at_millis.map_or(0, |first| now_millis.saturating_sub(first)),
+            ),
+            oldest_failed_at_millis,
             minimum_pinned_offset,
             minimum_pinned_wal_segment,
         };

@@ -196,6 +196,7 @@ export function EvidenceTasks({
                         task.pack,
                         task.field,
                         task.object,
+                        task.source_generation,
                         task.status,
                       ])}
                     >

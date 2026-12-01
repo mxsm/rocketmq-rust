@@ -45,7 +45,7 @@ pub(crate) fn verification_routes() -> axum::Router<AppState> {
     verification::routes()
 }
 
-const PACK_ORDER: [&str; 35] = [
+const PACK_ORDER: [&str; 36] = [
     "cluster-topology.v1",
     "consumer-lag.v2",
     "consumer-runtime.v1",
@@ -56,6 +56,7 @@ const PACK_ORDER: [&str; 35] = [
     "deployment-drift.v1",
     "store-pressure.v1",
     "store-pressure.v2",
+    "store-pressure.v3",
     "store-integrity.v1",
     "rocksdb-health.v1",
     "tiered-store.v1",

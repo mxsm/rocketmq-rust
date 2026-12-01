@@ -17,6 +17,13 @@ use rocketmq_sre_contracts::{ContractJsonValue as Value, EvidenceContent, Eviden
 pub(super) fn fingerprint(
     snapshot: &EvidenceSnapshot,
 ) -> Result<Option<String>, rocketmq_sre_contracts::SreContractError> {
+    store_fingerprint(snapshot, false)
+}
+
+pub(in super::super) fn store_fingerprint(
+    snapshot: &EvidenceSnapshot,
+    include_progress: bool,
+) -> Result<Option<String>, rocketmq_sre_contracts::SreContractError> {
     let EvidenceContent::Inline(content) = &snapshot.content else {
         return Ok(None);
     };
@@ -38,6 +45,18 @@ pub(super) fn fingerprint(
                 row.remove("observation_status");
                 if let Some(observation) = row.get_mut("store_pressure").and_then(Value::as_object_mut) {
                     observation.remove("observed_at_millis");
+                    if include_progress {
+                        if let Some(progress) = observation.get_mut("progress").and_then(Value::as_object_mut) {
+                            for name in ["previous", "current"] {
+                                if let Some(point) = progress.get_mut(name).and_then(Value::as_object_mut) {
+                                    point.remove("observed_at_millis");
+                                    point.remove("monotonic_millis");
+                                }
+                            }
+                        }
+                    } else {
+                        observation.remove("progress");
+                    }
                 }
             }
         }

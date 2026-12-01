@@ -72,6 +72,7 @@ pub mod release_checkpoint;
 pub mod request;
 pub mod response;
 pub mod set_message_request_mode_request_body;
+pub mod store_progress;
 pub mod subscription_group_list;
 pub mod subscription_group_wrapper;
 pub mod supervised_mutation;

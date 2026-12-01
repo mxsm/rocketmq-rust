@@ -2496,6 +2496,68 @@ fn runtime_info_reports_linux_storage_lifecycle_fields() {
     assert_eq!(runtime_info["linuxStorageIoUringEnable"], "false");
 }
 
+#[tokio::test]
+async fn store_progress_points_follow_real_appends_flush_and_offset_reset() {
+    use rocketmq_protocol::protocol::body::store_progress::StoreProgressWindow;
+    let temp_dir = tempdir().unwrap();
+    let mut store = new_async_flush_test_store(&temp_dir);
+    let sample = |store: &LocalFileMessageStore| {
+        serde_json::from_str::<StoreProgressWindow>(&store.get_runtime_info()["storeProgressWindowV1"]).unwrap()
+    };
+    let idle = sample(&store);
+    let still_idle = sample(&store);
+    assert_eq!(idle.current.written_bytes, still_idle.current.written_bytes);
+    assert!(idle.previous.is_none());
+    let topic = CheetahString::from_static_str("runtime-store-progress");
+    for body in [b"first".as_slice(), b"second".as_slice()] {
+        let put = store
+            .put_message(build_test_message(&topic, Bytes::from_static(body)))
+            .await;
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+    }
+    let written = sample(&store);
+    assert!(written.current.written_bytes > idle.current.written_bytes);
+    assert_eq!(written.source_generation, idle.source_generation);
+    let durable = store.try_flush().unwrap().durable;
+    assert_eq!(sample(&store).current.flushed_bytes, Some(durable as u64));
+    assert!(store.reset_write_offset(durable));
+    let reset = sample(&store);
+    assert_ne!(reset.source_generation, written.source_generation);
+    assert!(reset.previous.is_none());
+}
+
+#[tokio::test]
+#[ignore = "waits for two real 30-second Store observation windows"]
+async fn store_progress_runtime_samples_idle_and_sustained_appends() {
+    use rocketmq_protocol::protocol::body::store_progress::StoreProgressWindow;
+    let temp_dir = tempdir().unwrap();
+    let mut store = new_async_flush_test_store(&temp_dir);
+    let read = |store: &LocalFileMessageStore| {
+        serde_json::from_str::<StoreProgressWindow>(&store.get_runtime_info()["storeProgressWindowV1"]).unwrap()
+    };
+    let initial = read(&store);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let idle = read(&store);
+    let idle_start = idle.previous.unwrap();
+    assert_eq!(idle_start.source_generation, initial.source_generation);
+    assert_eq!(idle_start.written_bytes, idle.current.written_bytes);
+    let topic = CheetahString::from_static_str("window-observation");
+    for _ in 0..3 {
+        let put = store
+            .put_message(build_test_message(&topic, Bytes::from_static(b"bounded-window")))
+            .await;
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+        store.try_flush().unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let running = read(&store);
+    let before = running.previous.unwrap();
+    assert_eq!(before.source_generation, running.current.source_generation);
+    assert_eq!(before.written_bytes, idle.current.written_bytes);
+    assert!(running.current.written_bytes > before.written_bytes);
+    assert!(running.current.flushed_bytes.unwrap() > before.flushed_bytes.unwrap());
+}
+
 #[test]
 fn runtime_info_reports_effective_linux_memory_lock_budget() {
     let temp_dir = tempdir().unwrap();

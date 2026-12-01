@@ -250,6 +250,7 @@ mod read_path;
 mod recovery;
 mod reput_pipeline;
 mod root_lock;
+mod store_progress;
 mod write_path;
 
 use lmq_quota::LmqQuotaController;
@@ -309,6 +310,7 @@ enum PendingHAService {
 /// confirm offsets wake the reput service so that replicated data is dispatched.
 #[derive(Clone)]
 pub(crate) struct HAReplicaStoreHandle {
+    store_progress: Arc<store_progress::StoreProgress>,
     message_store_config: Arc<MessageStoreConfig>,
     shutdown: Arc<AtomicBool>,
     running_flags: Arc<RunningFlags>,
@@ -470,6 +472,7 @@ impl HAReplicaStoreHandle {
     /// Fails when Reput does not come to rest within `dispatch_timeout`, or a step of the cut
     /// fails. Each step leaves alone what is cut already, so a later cut completes this one.
     pub(crate) async fn cut_back_to(&self, offset: i64, dispatch_timeout: Duration) -> Result<(), StoreError> {
+        let _reset = self.store_progress.reset();
         // First, or Reput could still read what is about to go.
         self.publish_confirm_offset(self.get_confirm_offset_directly().min(offset));
         if !self.wait_until_dispatched(dispatch_timeout).await {
@@ -706,6 +709,7 @@ impl TimerMessageWriteHandle {
 
 ///Using local files to store message data, which is also the default method.
 pub struct LocalFileMessageStore {
+    store_progress: Arc<store_progress::StoreProgress>,
     runtime_scope: StoreRuntimeScope,
     telemetry: crate::telemetry::StoreTelemetry,
     message_store_config: Arc<MessageStoreConfig>,
@@ -979,6 +983,8 @@ impl MessageStoreEngine for LocalFileMessageStore {
     }
 
     async fn start(&mut self) -> Result<(), StoreError> {
+        let progress = self.store_progress.clone();
+        let _reset = progress.reset();
         self.start_store().await
     }
 
@@ -1097,6 +1103,13 @@ impl MessageStoreEngine for LocalFileMessageStore {
     fn get_runtime_info(&self) -> HashMap<String, String> {
         // First get the base runtime info from the store stats service
         let mut result = self.store_stats_service.get_runtime_info();
+        if let Some(value) = self
+            .store_progress
+            .sample(self)
+            .and_then(|window| serde_json::to_string(&window).ok())
+        {
+            result.insert("storeProgressWindowV1".to_owned(), value);
+        }
 
         // Add disk space usage for commit log
         {
@@ -1976,6 +1989,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
     }
 
     fn reset_write_offset(&self, phy_offset: i64) -> bool {
+        let _reset = self.store_progress.reset();
         self.commit_log.reset_offset(phy_offset)
     }
 
@@ -2369,6 +2383,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
             return Ok(false);
         }
 
+        let _reset = self.store_progress.reset();
         if !self.consume_queue_store.truncate_dirty_with_outcome(offset_to_truncate) {
             warn!(offset_to_truncate, "consume-queue truncation remains pending");
             return Ok(false);

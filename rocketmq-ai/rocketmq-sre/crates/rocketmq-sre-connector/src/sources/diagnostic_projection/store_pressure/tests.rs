@@ -22,6 +22,44 @@ fn observation() -> Value {
     .unwrap()
 }
 
+#[test]
+fn same_generation_points_survive_the_connector_allowlist_and_cross_generation_stays_partial() {
+    let id = "4c457f1d-8195-44cd-a8c5-dfd627975e01";
+    let mut value = observation();
+    value["tiered_configured"] = json!(false);
+    let point = |at: u64, mono: u64| {
+        json!({"source_generation":id,"observed_at_millis":at,
+       "monotonic_millis":mono,"written_bytes":75,"flushed_bytes":75,"dispatch_eligible_bytes":75,"dispatched_bytes":75,
+       "private_path":"/private/store/path"})
+    };
+    value["progress"] =
+        json!({"source_generation":id,"previous":point(1794657570000,0),"current":point(1794657600000,30000)});
+    for reset in [false, true] {
+        if reset {
+            value["progress"]["previous"]["source_generation"] = json!("db69709b-8d90-4f3e-8192-af689539aa29");
+        }
+        let raw = json!({"summary":{"unavailable_brokers":0},"brokers":[{"broker_name":"broker-a","broker_id":0,"store_pressure":value}]});
+        let output = project_at(
+            source(raw),
+            DateTime::<Utc>::from_timestamp_millis(1794657600000).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            output.content["brokers"][0]["store_pressure"]["progress"]["current"]["source_generation"],
+            id
+        );
+        assert!(!output.content.to_string().contains("private_path"));
+        assert_eq!(
+            output.content["missing_dimensions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("flush_dispatch_monotonic_progress")),
+            reset
+        );
+        assert!(output.partial);
+    }
+}
+
 fn source(content: Value) -> SourceOutput {
     let mut source = SourceOutput::available(content, DateTime::<Utc>::from_timestamp_millis(1794657600000).unwrap());
     // The deterministic fixture's source clock is the supplied evaluation

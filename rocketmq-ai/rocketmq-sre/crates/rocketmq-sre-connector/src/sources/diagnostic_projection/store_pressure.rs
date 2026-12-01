@@ -35,6 +35,8 @@ fn project_at(mut output: SourceOutput, collected_at: chrono::DateTime<Utc>) -> 
     let has_brokers = !brokers.is_empty();
     let mut rows = Vec::with_capacity(brokers.len());
     let mut observed = 0_usize;
+    let mut paired = 0_usize;
+    let mut tiered_windows = 0_usize;
     for broker in brokers {
         let broker = object(broker)?;
         let mut row = serde_json::Map::new();
@@ -101,8 +103,22 @@ fn project_at(mut output: SourceOutput, collected_at: chrono::DateTime<Utc>) -> 
                 Some(_) => Some("store_pressure_source_observation_stale"),
                 None => Some("store_pressure_source_time_missing_or_future"),
             };
+            let progress = &pressure["progress"];
+            let paired_window = temporal_reason.is_none()
+                && progress["source_generation"].is_string()
+                && progress["previous"]["source_generation"] == progress["source_generation"]
+                && progress["current"]["source_generation"] == progress["source_generation"];
+            let tiered_window = paired_window
+                && progress["current"]["tiered"].is_object()
+                && progress["previous"]["tiered"].is_object();
+            paired += usize::from(paired_window);
+            tiered_windows += usize::from(tiered_window || pressure["tiered_configured"] == false);
             let signals = assess_store_pressure_observation(&pressure)
                 .into_iter()
+                .filter(|s| {
+                    !(paired_window && s.key == "flush_dispatch_progress"
+                        || tiered_window && s.key == "tiered_wal_pressure")
+                })
                 .map(|signal| {
                     json!({"key":signal.key,
                     "state":if temporal_reason.is_some() { "unknown" } else { signal.state.as_str() },
@@ -113,7 +129,11 @@ fn project_at(mut output: SourceOutput, collected_at: chrono::DateTime<Utc>) -> 
             row.insert("signals".to_owned(), Value::Array(signals));
             row.insert(
                 "observation_status".to_owned(),
-                json!(temporal_reason.unwrap_or("instantaneous_point_not_range")),
+                json!(temporal_reason.unwrap_or(if paired_window {
+                    "store_progress_pair_reported"
+                } else {
+                    "instantaneous_point_not_range"
+                })),
             );
             observed += 1;
         } else {
@@ -136,6 +156,13 @@ fn project_at(mut output: SourceOutput, collected_at: chrono::DateTime<Utc>) -> 
         .or_else(|| root.get("unavailable_brokers"))
         .and_then(Value::as_u64);
     let upstream_partial = output.partial;
+    let mut missing_dimensions = Vec::new();
+    if rows.is_empty() || paired < rows.len() || unavailable != Some(0) {
+        missing_dimensions.push("flush_dispatch_monotonic_progress");
+    }
+    if rows.is_empty() || tiered_windows < rows.len() || unavailable != Some(0) {
+        missing_dimensions.push("tiered_wal_bytes_age_and_progress");
+    }
     output.content = json!({
         "schema_version": DIAGNOSTIC_SCHEMA,
         "profile": "store_pressure",
@@ -143,9 +170,9 @@ fn project_at(mut output: SourceOutput, collected_at: chrono::DateTime<Utc>) -> 
         "pressure_observed_brokers": observed,
         "unavailable_brokers": unavailable,
         "upstream_partial": upstream_partial,
-        "measurement_kind": "per_instance_instantaneous_store_observations",
+        "measurement_kind": if paired>0 {"per_instance_store_progress_windows"} else {"per_instance_instantaneous_store_observations"},
         "collected_at": collected_at,
-        "missing_dimensions": ["flush_dispatch_monotonic_progress", "tiered_wal_bytes_age_and_progress"],
+        "missing_dimensions": missing_dimensions,
         "brokers": rows
     });
     // An Admin envelope is dated at query start, while each Broker supplies its
@@ -160,9 +187,16 @@ fn project_at(mut output: SourceOutput, collected_at: chrono::DateTime<Utc>) -> 
         CoverageStatus::Available | CoverageStatus::Partial if observed > 0 || has_brokers => CoverageStatus::Partial,
         CoverageStatus::Available | CoverageStatus::Partial => CoverageStatus::Missing,
     };
-    output
-        .warnings
-        .push("store_pressure_progress_and_wal_observations_unavailable".to_owned());
+    if !missing_dimensions.is_empty() {
+        output.warnings.push(
+            if paired == 0 {
+                "store_pressure_progress_and_wal_observations_unavailable"
+            } else {
+                "store_pressure_progress_dimensions_partial"
+            }
+            .to_owned(),
+        );
+    }
     Ok(output)
 }
 

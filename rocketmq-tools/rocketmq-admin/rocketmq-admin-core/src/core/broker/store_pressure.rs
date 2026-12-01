@@ -108,6 +108,9 @@ pub struct StorePressureRuntimeDiagnostics {
 /// separate from the old StoreHealth contract, which remains all-required.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StorePressureDiagnostics {
+    /// Optional since the first wire version. Older Brokers have no paired progress window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<rocketmq_protocol::protocol::body::store_progress::StoreProgressWindow>,
     pub schema_version: String,
     pub source: StorePressureObservationSource,
     pub observed_at_millis: Option<u64>,
@@ -174,6 +177,9 @@ pub(super) fn parse(
         && generation.is_some()
         && generation == runtime_u64(runtime, "brokerConfigGeneration");
     Some(StorePressureDiagnostics {
+        progress: runtime_value(runtime, "storeProgressWindowV1")
+            .filter(|value| value.len() <= 4096)
+            .and_then(|value| serde_json::from_str(value).ok()),
         schema_version: STORE_PRESSURE_DIAGNOSTICS_SCHEMA_VERSION.to_owned(),
         source: StorePressureObservationSource::BrokerRuntimeInfo,
         observed_at_millis: runtime_u64(runtime, "sreDiagnosticsObservedAtMillis"),
