@@ -242,3 +242,11 @@ npm --prefix .\rocketmq-ai\rocketmq-sre\ui run build
 - [ ] PostgreSQL migration forward-only，append-only/immutable 约束已覆盖。
 - [ ] OpenAPI、生成类型和 UI 一致。
 - [ ] focused test、Clippy、文档和完整场景验证通过。
+
+### Correlate a deployment with an incident
+
+The incident and investigation pages join two independent records in their visible source-time window. The first is a signed enterprise release or GitOps event with a SHA-256 image digest. The second is an authorized Fleet asset observation of that running digest. Publish the observed component under the same resource identity as the incident. Fleet records preserve the observation time, prior observed digest and its timestamp. A pre-upgrade index row supplies only a baseline.
+
+A signed GitOps snapshot can link to a GitHub run using its full commit SHA and the exact repository name or canonical GitHub repository URL. A successful build without a matching running artifact remains unverified. The response distinguishes a changed target, another resource, an unchanged baseline, an image superseded before case creation and an observation first made afterwards. Case creation is the reference time shown to the operator. Observation intervals constrain when the image changed; they do not establish fault causality.
+
+For a healthy control, publish an independent Fleet asset observation on a different resource in the same cluster. It must report the same artifact during the window without a later conflicting reading. Set the optional Fleet asset attribute `rollout_id` to a rollout UUID on observations from the same batch. Without matching IDs the desktop labels the control as a same-artifact observation with unknown batch. The page and its native WebMCP snapshot use the same bounded evidence, source IDs and partial indicator.

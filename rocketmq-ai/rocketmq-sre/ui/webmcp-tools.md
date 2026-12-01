@@ -22,7 +22,7 @@
 | --- | --- | --- | --- |
 | `/` | `get_duty_overview` | OverviewPage / DutyQueue；用页面已授权的调查、事件与聚合状态，返回待跟进数、补证数、最近观测时间。 | 保留待补证优先、组内更新时间排序和 8 条可见上限；单来源失败时相应计数未知。 |
 | `/incidents` | `list_incident_queue` | WorkflowPages::IncidentsPage；保留现有 listIncidents、页面日期和过滤器，最多 25 项，输出 id、severity、status、updated_at、partial、stale，以及队列的 observed_at、partial、has_more。 | 既有工具；不要静默扩大筛选口径或分页披露范围。 |
-| `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订、证据计数及时间线中通知尝试数（HTTP 受理、失败、等待重试、未核实）。 | 在当前事件范围内，签名回执及人工接手按各自关联的投递 ID 去重计数。诊断、确认和升级由人触发。  当前页交班返回版本、检查与接手时间、诊断及证据数量；创建、接手和更正由值班员操作。  已加载的 GitHub 工作流上下文包含运行 ID、尝试、阶段、结论、来源及接收时间，保留截断标记。 |
+| `/incidents/:incidentId` | `get_incident_summary` | WorkflowPages::IncidentDetailPage；getIncident / getIncidentTopology，输出当前事件状态、严重度、修订、证据计数及时间线中通知尝试数（HTTP 受理、失败、等待重试、未核实）。 | 在当前事件范围内，签名回执及人工接手按各自关联的投递 ID 去重计数。诊断、确认和升级由人触发。  当前页交班返回版本、检查与接手时间、诊断及证据数量；创建、接手和更正由值班员操作。  已加载的 GitHub 工作流上下文包含运行 ID、尝试、阶段、结论、来源及接收时间，保留截断标记。 工作流和部署关联各取前五条并标示截断，后者含签名事件、目标镜像前后观测及同制品健康对照。 |
 | `/incidents/:incidentId/postmortem` | `get_postmortem_inputs` | PostmortemPages；从已读 getIncident 提取状态、证据数、诊断修订数。 | 无草稿也可查看输入是否齐备；创建草稿由人发起。 |
 | `/postmortems/:postmortemId` | `get_postmortem_status` | PostmortemPages；getPostmortem 投影复盘状态、修订号、行动项数。 | 编辑、发布与归档保留人工操作；不返回操作笔记原文。 |
 | `/operations` | `get_shift_handoff_summary` | OperationsPage；按页面选择的单集群或全部授权集群，投影 getShiftHandoff 的当前交接快照和 getOperationsReport 的日报/周报。 | 返回班内新增、班内结束、未解决、待接手各组的可见数量、有界事件 ID 与服务端截断标记；旧版缺组为未知。另返回当前账号的具名交班事件 ID 和截断状态。报表绑定自身期间，下载、静默及重新打开事件由人操作。 |
@@ -33,7 +33,7 @@
 | 路由 | 工具或处置 | 页面、数据来源及输出 | 约束与人工操作 |
 | --- | --- | --- | --- |
 | `/investigations` | `list_visible_investigations` | InvestigationsPage；listInvestigations 共用当前服务端页、局部过滤和已绑定窗口。 | 只返回可见页的 ID、状态、更新时间及是否还有候选；不要自动翻完所有页。 |
-| `/investigations/:investigationId` | `get_investigation_summary` | 所选对话诊断或 run 修订的进度和补采任务，包括负责组件、对象、来源代际、观测窗口、已关联事件数和有界的已存样本查询参数。 | 运行详情提供来源对话、已保存回答修订、原始证据和当前评估的反证与缺项计数。绑定租户、集群、调查和修订。手动复验会再次鉴权，工具调用仅读取页面快照。 已加载的 GitHub 工作流上下文包含运行 ID、尝试、阶段、结论、来源及接收时间，保留截断标记。 |
+| `/investigations/:investigationId` | `get_investigation_summary` | 所选对话诊断或 run 修订的进度和补采任务，包括负责组件、对象、来源代际、观测窗口、已关联事件数和有界的已存样本查询参数。 | 运行详情提供来源对话、已保存回答修订、原始证据和当前评估的反证与缺项计数。绑定租户、集群、调查和修订。手动复验会再次鉴权，工具调用仅读取页面快照。 已加载的 GitHub 工作流上下文包含运行 ID、尝试、阶段、结论、来源及接收时间，保留截断标记。 工作流和部署关联各取前五条并标示截断，后者含签名事件、目标镜像前后观测及同制品健康对照。 |
 | `/ask` | `list_visible_conversations` | WorkflowPages::AskSrePage；listConversations 只列当前可见会话标识与更新时间。 | 不发送问题、创建会话、调用模型或触发 SSE turn。 |
 | `/conversations/:conversationId` | `get_conversation_status` | WorkflowPages::ConversationDetailPage；getConversation / listConversationTurns，返回状态、轮次数及最近更新时间。 | 绑定所属集群；对话原文、提示词、完整模型回答不进入工具输出。  用户打开已保存回答的调查预览后，投影源修订、父调查、资源类型、采集窗口和证据状态计数。 |
 | `/assets` | `list_visible_assets` | AssetsTopologyPages；listAssets，按页面类型及搜索筛选，输出资产标识、种类及受控状态。 | 不要展开属性包、地址、凭据引用或整份配置。 |

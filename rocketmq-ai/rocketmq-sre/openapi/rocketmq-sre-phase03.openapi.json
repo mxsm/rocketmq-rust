@@ -23201,6 +23201,16 @@
               "$ref": "#/components/schemas/GithubWorkflowObservation"
             }
           },
+          "deployments": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/DeploymentEvidence"
+            }
+          },
+          "deployments_partial": {
+            "type": "boolean"
+          },
           "partial": {
             "type": "boolean"
           }
@@ -23214,6 +23224,8 @@
           "window_start",
           "window_end",
           "items",
+          "deployments",
+          "deployments_partial",
           "partial"
         ]
       },
@@ -23370,6 +23382,192 @@
           "repository",
           "workflow",
           "workflow_run"
+        ]
+      },
+      "DeploymentEvidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "target_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "event_kind": {
+            "type": "string"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "artifact": {
+            "type": "string"
+          },
+          "repository": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_attempt": {
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "head_sha": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observation_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_digest": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "assessment": {
+            "type": "string",
+            "enum": [
+              "deployment_unverified",
+              "other_resource",
+              "after_case_opened",
+              "different_image_observed",
+              "no_baseline",
+              "already_running",
+              "baseline_outside_window",
+              "target_change_observed"
+            ]
+          },
+          "peer_id": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peer_resource": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peer_at": {
+            "oneOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "same_rollout": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "event_id",
+          "target_id",
+          "event_kind",
+          "occurred_at",
+          "artifact",
+          "repository",
+          "run_id",
+          "run_attempt",
+          "head_sha",
+          "observation_id",
+          "resource",
+          "observed_at",
+          "previous_at",
+          "previous_digest",
+          "assessment",
+          "peer_id",
+          "peer_resource",
+          "peer_at",
+          "same_rollout"
         ]
       }
     }

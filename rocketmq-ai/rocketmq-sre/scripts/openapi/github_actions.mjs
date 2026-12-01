@@ -15,8 +15,15 @@ export function extendGithubActions(document) {
   s.GithubWorkflowObservation = object({id:uuid,source_id:uuid,mapping_revision:integer,repository:text,workflow_path:text,
     environment:text,run_id:text,run_attempt:integer,head_sha:text,head_branch:text,trigger_kind:text,
     lifecycle:{type:"string",enum:["requested","in_progress","completed","conflict"]},conclusion:nullable(text),source_at:time,received_at:time,source_url:text});
+  s.DeploymentEvidence = object({
+    event_id:uuid,target_id:uuid,event_kind:text,occurred_at:time,artifact:text,repository:nullable(text),run_id:nullable(text),
+    run_attempt:nullable(integer),head_sha:nullable(text),observation_id:nullable(uuid),resource:nullable(text),observed_at:nullable(time),
+    previous_at:nullable(time),previous_digest:nullable(text),assessment:{type:"string",enum:["deployment_unverified","other_resource",
+      "after_case_opened","different_image_observed","no_baseline","already_running","baseline_outside_window","target_change_observed"]},
+    peer_id:nullable(uuid),peer_resource:nullable(text),peer_at:nullable(time),same_rollout:{type:"boolean"}
+  });
   s.GithubWorkflowPage = object({tenant_id:uuid,cluster_id:uuid,object_id:uuid,object_kind:{type:"string",enum:["incident","investigation"]},
-    resource:nullable(text),window_start:time,window_end:time,items:{type:"array",maxItems:100,items:ref("GithubWorkflowObservation")},partial:{type:"boolean"}});
+    resource:nullable(text),window_start:time,window_end:time,items:{type:"array",maxItems:100,items:ref("GithubWorkflowObservation")},deployments:{type:"array",maxItems:100,items:ref("DeploymentEvidence")},deployments_partial:{type:"boolean"},partial:{type:"boolean"}});
   s.GithubWorkflowDelivery = object({observation_id:uuid,duplicate:{type:"boolean"}});
   s.GithubWorkflowPayload = object({action:{type:"string",enum:["requested","in_progress","completed"]},repository:repo,
     workflow:object({id:integer,path:text},true),workflow_run:object({id:integer,workflow_id:integer,run_attempt:integer,status:text,
