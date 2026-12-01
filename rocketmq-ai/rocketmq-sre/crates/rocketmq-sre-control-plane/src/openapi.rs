@@ -145,6 +145,7 @@ mod tests {
         "/v1/incidents/{incident_id}/action-readiness",
         "/v1/incidents/{incident_id}/diagnosis-revisions/{revision_id}/confirm-execution",
         "/v1/incidents/{incident_id}/execution-preconditions",
+        "/v1/incidents/{id}/nameserver-route-history",
         "/v1/incidents/{id}/notes",
         "/v1/incidents/{id}/operations",
         "/v1/incidents/{id}/shift-handoffs",
