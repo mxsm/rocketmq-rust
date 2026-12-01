@@ -677,7 +677,7 @@ impl MQClientAPIImpl {
                             MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
                         ))
                         .unwrap_or_default();
-                    if mix_all::is_lmq(Some(topic.as_str())) && !dispatch.is_empty() {
+                    if mix_all::is_lmq(Some(topic.as_str())) && message.reconsume_times() == 0 && !dispatch.is_empty() {
                         let queues: Vec<&str> = dispatch.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                         let data = message
                             .property(&CheetahString::from_static_str(
