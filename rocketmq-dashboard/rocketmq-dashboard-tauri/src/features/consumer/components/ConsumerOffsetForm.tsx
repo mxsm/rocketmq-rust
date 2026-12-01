@@ -54,13 +54,13 @@ export function ConsumerOffsetForm({ action, owner, onClose }: { action: Extract
     };
     return <form className="ops-consumer-form" onSubmit={event => { event.preventDefault(); event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus(); void submit(); }}>
         <ConsumerActionBody owner={owner} reveal={review ?? receipt}>
-            <ConsumerProperties rows={ [[t('Consumer group'), group], [t('Topic'), action.topic], [t('Scope'), 'NameServer']] } />
+            <ConsumerProperties rows={ [['Consumer group', group], ['Topic', action.topic], ['Scope', 'NameServer']] } />
             {!ready && <Button variant="outline" disabled={owner.blocked} onClick={() => void load()}>{t('Read current progress')}</Button>}
             <fieldset className="ops-consumer-fields" disabled={owner.blocked || submitted || Boolean(review) || !ready}>
                 <Input label={t('Local date and time ({timeZone})', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })} type="datetime-local" required value={time} onChange={event => setTime(event.target.value)} />
                 <label className="ops-consumer-check"><input type="checkbox" checked={force} onChange={event => setForce(event.target.checked)} />{t('Force reset (allows moving offsets backwards)')}</label>
             </fieldset>
-            {review && <section role="alert"><h3>{t('Confirm offset reset')}</h3><ConsumerProperties rows={ [[t('Timestamp'), new Date(review.resetTime).toLocaleString(getFormatLocale())], [t('Timestamp (ms)'), review.resetTime], [t('Force'), String(review.force)]] } />
+            {review && <section role="alert"><h3>{t('Confirm offset reset')}</h3><ConsumerProperties rows={ [['Timestamp', new Date(review.resetTime).toLocaleString(getFormatLocale())], ['Timestamp (ms)', review.resetTime], ['Force', t(review.force ? 'true' : 'false')]] } />
                 <p>{t('This can skip messages or cause them to be consumed again.')}</p></section>}
             {receipt && <section role="status"><h3>{receipt.success ? t('Reset acknowledged') : t('Reset not confirmed')}</h3><p>{receipt.message}</p>{receipt.affectedQueues != null && <p>{t('Affected queues: {affectedQueues}', { affectedQueues: receipt.affectedQueues })}</p>}</section>}
             {unconfirmed && <p role="alert">{t('The offset reset was not confirmed. Offsets may have changed. Close this dialog and inspect current progress before another reset.')}</p>}

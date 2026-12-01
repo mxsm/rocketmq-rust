@@ -70,18 +70,18 @@ function DirectConsumeDialog({ request, close }: { request: Request; close: () =
                     <p className="ops-message-note">{t('Leave Client ID empty to let the Broker select an eligible client in this group. An explicit ID targets that client.')}</p>
                 </fieldset>}
                 {(review || submitted) && <section aria-label={t('Direct consume target')}><h3>{submitted ? t('Submitted target') : t('Confirm direct consume')}</h3>
-                    <dl className="ops-message-properties">{[
-                        [t('Message ID'), (review || submitted)!.messageId], [t('Consumer group'), (review || submitted)!.consumerGroup],
-                        [t('Client'), (review || submitted)!.clientId || t('Selected by Broker')],
-                    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value)}</dd></div>)}</dl>
+                    <dl className="ops-message-properties">{([
+                        ['Message ID', (review || submitted)!.messageId], ['Consumer group', (review || submitted)!.consumerGroup],
+                        ['Client', (review || submitted)!.clientId || t('Selected by Broker')],
+                    ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value)}</dd></div>)}</dl>
                     {!submitted && <p>{t('This may invoke the Consumer again for an already processed message. The result will remain here for inspection.')}</p>}
                 </section>}
                 {unconfirmed && <PageState kind="partial" title={t('Consumption result is unconfirmed')} description={t('The Consumer may already have run. Inspect its state before submitting another operation; this dialog will not retry.')} />}
                 {receipt && <section role="status"><h3>{matches ? receipt.success ? t('Direct consume acknowledged') : t('Direct consume not confirmed') : t('Receipt target differs from the request')}</h3>
-                    <p>{receipt.message}</p><dl className="ops-message-properties">{[
-                        [t('Returned Topic'), receipt.topic], [t('Returned message ID'), receipt.msgId], [t('Returned group'), receipt.consumerGroup],
-                        [t('Consume result'), receipt.consumeResult || t('Not reported')], [t('Remark'), receipt.remark || t('Not reported')],
-                    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{visibleMessageText(value)}</dd></div>)}</dl></section>}
+                    <p>{receipt.message}</p><dl className="ops-message-properties">{([
+                        ['Returned Topic', receipt.topic], ['Returned message ID', receipt.msgId], ['Returned group', receipt.consumerGroup],
+                        ['Consume result', receipt.consumeResult || t('Not reported')], ['Remark', receipt.remark || t('Not reported')],
+                    ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{visibleMessageText(value)}</dd></div>)}</dl></section>}
             </div>
             <DialogFooter><Button variant="outline" disabled={owner.busy} onClick={close}>{t('Close')}</Button>
                 {review && <Button variant="outline" disabled={owner.blocked} onClick={() => setReview(null)}>{t('Back to target')}</Button>}

@@ -51,10 +51,10 @@ export function TopicSendForm({ topic, owner, onClose }: { topic: TopicListItem;
             {review && <p role="status">{t('Confirm sending one message to ')}<strong>{review.topic}</strong>{t('. Trace: ')}{review.traceEnabled ? t('on') : t('off')}{t('. Review the body above before sending.')}</p>}
             {receipt && <section role="status" aria-label={t('Topic send receipt')}><h3>{receipt.success ? t('Message sent') : t('Send needs review')} · {receipt.sendStatus}</h3>
                 <TopicProperties rows={[
-                    [t('Topic'), receipt.topic], [t('Send status'), receipt.sendStatus], [t('Message ID'), receipt.messageId ?? t('Not returned')],
-                    ['Broker', receipt.brokerName ?? t('Not returned')], [t('Queue ID'), receipt.queueId ?? t('Not returned')], [t('Queue offset'), receipt.queueOffset],
-                    [t('Transaction ID'), receipt.transactionId ?? t('Not returned')], [t('Region ID'), receipt.regionId ?? t('Not returned')],
-                    [t('Local transaction state'), receipt.localTransactionState ?? t('Not returned')],
+                    ['Topic', receipt.topic], ['Send status', receipt.sendStatus], ['Message ID', receipt.messageId ?? t('Not returned')],
+                    ['Broker', receipt.brokerName ?? t('Not returned')], ['Queue ID', receipt.queueId ?? t('Not returned')], ['Queue offset', receipt.queueOffset],
+                    ['Transaction ID', receipt.transactionId ?? t('Not returned')], ['Region ID', receipt.regionId ?? t('Not returned')],
+                    ['Local transaction state', receipt.localTransactionState ?? t('Not returned')],
                 ]} />
                 <p className="ops-topic-note">{t('Keep this receipt when investigating an uncertain send. Sending again may create a duplicate.')}</p>
                 <Button variant="outline" onClick={() => { onClose(); setActiveTab('Message'); }}>{t('Open Messages')}</Button>

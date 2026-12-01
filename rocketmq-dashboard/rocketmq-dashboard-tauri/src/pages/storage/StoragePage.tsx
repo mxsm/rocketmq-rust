@@ -62,18 +62,18 @@ export const StoragePage = () => {
             {age === 'stale' && <PageState kind="stale" title={t('Older storage observation')} description={t('This check is at least one minute old. Refresh before relying on these values.')} />}
             {age === 'unknown' && <PageState kind="partial" title={t('Observation age is unknown')} description={t('The reported check time is unavailable or ahead of the local clock.')} />}
             <DiagnosticSection title={t('Storage')} rows={[
-                [t('Allocated database pages'), <Bytes value={status.databaseBytes} />],
-                [t('Reusable pages'), <Bytes value={status.reusableBytes} />],
-                [t('Filesystem free space'), <Bytes value={status.diskFreeBytes} />],
-            ]} note="Page allocation excludes WAL and filesystem overhead. An unmeasured value is not a zero or a disk-usage percentage." />
+                ['Allocated database pages', <Bytes value={status.databaseBytes} />],
+                ['Reusable pages', <Bytes value={status.reusableBytes} />],
+                ['Filesystem free space', <Bytes value={status.diskFreeBytes} />],
+            ]} note={t('Page allocation excludes WAL and filesystem overhead. An unmeasured value is not a zero or a disk-usage percentage.')} />
             <DiagnosticSection title={t('Activity')} rows={[
-                [t('Observed since'), diagnosticTime(status.observedSinceMs)], [t('Last check'), diagnosticTime(status.checkedAtMs)],
-                [t('Latest committed write'), diagnosticTime(status.lastWriteMs)],
-            ]} note="Refreshing diagnostics does not create a write. The committed-write time comes from local storage activity." />
+                ['Observed since', diagnosticTime(status.observedSinceMs)], ['Last check', diagnosticTime(status.checkedAtMs)],
+                ['Latest committed write', diagnosticTime(status.lastWriteMs)],
+            ]} note={t('Refreshing diagnostics does not create a write. The committed-write time comes from local storage activity.')} />
         </>}
         <DiagnosticSection title={t('History collector')} rows={collector ? [
-            [t('Interval'), diagnosticCount(collector.intervalSeconds, 's')], [t('Retention'), diagnosticCount(collector.retentionDays, 'days')],
-            [t('Last sample'), diagnosticTime(collector.lastSampleMs)], [t('Last write'), diagnosticTime(collector.lastWriteMs)],
+            ['Interval', diagnosticCount(collector.intervalSeconds, 's')], ['Retention', diagnosticCount(collector.retentionDays, t('days'))],
+            ['Last sample', diagnosticTime(collector.lastSampleMs)], ['Last write', diagnosticTime(collector.lastWriteMs)],
         ] : undefined} note={<>
             {collector && !history.error && !collector.lastError && (collector.lastSampleMs === null ? t('No sample observed yet. ') : t('No collector error reported. '))}{t('These are local collector observations. The status does not identify the sampled environment.')}</>}>
             {history.pending && <PageState kind="loading" title={t('Reading collector status')} />}
@@ -83,9 +83,9 @@ export const StoragePage = () => {
             {collector && collectorAge === 'stale' && <PageState kind="stale" title={t('Older collector observation')} description={t('Refresh to read the current collector status.')} />}
         </DiagnosticSection>
         <DiagnosticSection title={t('Connection context')} rows={settings ? [
-            [t('Environment'), <span className="ops-storage-value" tabIndex={(settings.environmentId?.length ?? 0) > 160 ? 0 : undefined}>{settings.environmentId ?? t('No environment selected')}</span>],
+            ['Environment', <span className="ops-storage-value" tabIndex={(settings.environmentId?.length ?? 0) > 160 ? 0 : undefined}>{settings.environmentId ?? t('No environment selected')}</span>],
             ['NameServer', <span className="ops-storage-value ops-storage-address" tabIndex={(endpoint?.length ?? 0) > 160 ? 0 : undefined}>{endpoint || t('Not configured')}</span>],
-            [t('Configuration revision'), diagnosticCount(settings.revision)],
+            ['Configuration revision', diagnosticCount(settings.revision)],
         ] : undefined} note={<>{t('Database availability and saved connection settings do not establish Broker reachability.')}<div className="ops-storage-actions"><Button variant="ghost" icon={ArrowRight} onClick={() => setActiveTab('NameServer')}>{t('NameServer settings')}</Button><Button variant="ghost" icon={ArrowRight} onClick={() => setActiveTab('Cluster')}>{t('Open cluster')}</Button></div>
         </>}>
             {connection.pending && <PageState kind="loading" title={t('Reading connection context')} />}

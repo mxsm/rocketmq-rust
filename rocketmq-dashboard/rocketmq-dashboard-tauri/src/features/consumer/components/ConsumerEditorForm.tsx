@@ -85,8 +85,8 @@ export function ConsumerEditorForm({ action, owner, onClose }: { action: Extract
                 </>}
             </fieldset>}
             {review && <section aria-label={t('Review Consumer change')}><h3>{t('Confirm group configuration')}</h3><ConsumerProperties rows={[
-                [t('Consumer group'), review.consumerGroup], [t('Brokers'), review.brokerNameList.join(', ')], ...consumerNumberFields.map(([field, label]): [string, number] => [t(label), review[field]]),
-                ...consumerSwitches.map(([field, label]): [string, string] => [t(label), review[field] ? t('Enabled') : t('Disabled')]),
+                ['Consumer group', review.consumerGroup], ['Brokers', review.brokerNameList.join(', ')], ...consumerNumberFields.map(([field, label]) => [label, review[field]] as const),
+                ...consumerSwitches.map(([field, label]) => [label, review[field] ? t('Enabled') : t('Disabled')] as const),
             ]} /><p>{t('The displayed configuration will be applied to these explicit Brokers.')}</p></section>}
             {unconfirmed && <p role="alert">{t('The last write was not confirmed. Some targets may have changed. Close this dialog and inspect current Broker configuration before another operation.')}</p>}
             {receipts.map((receipt, index) => <ConsumerMutationReceipt key={index} result={receipt} disabled={owner.blocked || unconfirmed || !locked || index !== receipts.length - 1} onReviewFailed={() => void reviewFailed(receipt)} />)}

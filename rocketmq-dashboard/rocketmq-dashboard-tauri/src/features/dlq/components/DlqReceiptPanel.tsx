@@ -1,7 +1,7 @@
-import { displayFeedback } from '../../../i18n/feedback';
+import { displayFeedback, message } from '../../../i18n/feedback';
 import { getFormatLocale, useTranslation } from '../../../i18n';
 import { Download } from 'lucide-react';
-import { toast } from 'sonner';
+import { showToast } from '../../../i18n/toast';
 import { PageSection } from '../../../components/layout/PageSection';
 import { PageState } from '../../../components/layout/PageState';
 import { Button } from '../../../components/ui/LegacyButton';
@@ -19,7 +19,7 @@ export function DlqReceiptPanel({ receipt, review, canReview }: { receipt: DlqRe
         ? t('{succeeded} succeeded · {failed} failed · {unknown} unknown. This batch is not atomic; no automatic retry is performed.', { succeeded, failed, unknown })
         : t('Completed results remain available during this session when you change pages or connections.')}
         action={receipt && <div className="ops-message-actions"><Button variant="outline" disabled={!canReview} onClick={review}>{t('Review failed targets')}</Button>
-            <Button variant="outline" icon={Download} onClick={() => { downloadDlqCsv({ fileName: 'dlq-resend-results.csv', mimeType: 'text/csv;charset=utf-8', content: dlqReceiptCsv(receipt) }); toast.success(t('Results download requested')); }}>{t('Export results')}</Button></div>}>
+            <Button variant="outline" icon={Download} onClick={() => { downloadDlqCsv({ fileName: 'dlq-resend-results.csv', mimeType: 'text/csv;charset=utf-8', content: dlqReceiptCsv(receipt) }); showToast('success', message('Results download requested')); }}>{t('Export results')}</Button></div>}>
         {!receipt ? <PageState kind="empty" title={t('No resend results yet')} /> : <>
             <p className="ops-message-note">{t('Environment {environmentId} · Revision {revision} · Completed {value} · Elapsed {value4} s', { environmentId: receipt.environmentId ?? t('Not configured'), revision: receipt.revision, value: new Date(receipt.completedAt).toLocaleString(getFormatLocale()), value4: ((receipt.completedAt - receipt.startedAt) / 1000).toFixed(1) })}</p>
             {unknown > 0 && <PageState kind="partial" title={t('Some outcomes are unknown')} description={t('A missing, conflicting or unconfirmed response does not prove that consumption failed. Check the Consumer before another attempt; unknown targets are excluded from failed-target selection.')} />}

@@ -1,7 +1,8 @@
 import { useTranslation } from '../../../i18n';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Download } from 'lucide-react';
-import { toast } from 'sonner';
+import { caughtFeedback, message } from '../../../i18n/feedback';
+import { showToast } from '../../../i18n/toast';
 import { ConnectionStore } from '../../../services/connection.store';
 import { DlqService } from '../../../services/dlq.service';
 import { useOperationOwner } from '../../../hooks/useOperationOwner';
@@ -76,7 +77,7 @@ function DlqActionDialog({ request, close, saveReceipt }: { request: Request; cl
                 {exported && <PageState kind={exported.failureCount ? 'partial' : 'empty'} title={t('CSV prepared')} description={t('{successCount} exported · {failureCount} failed. Review errors included in the CSV. Download does not resend any messages.', { successCount: exported.successCount, failureCount: exported.failureCount })} />}
             </div>
             <DialogFooter><Button variant="outline" disabled={owner.busy} onClick={close}>{t('Close')}</Button>
-                {exported ? <Button icon={Download} onClick={() => { downloadDlqCsv(exported); toast.success(t('CSV download requested')); }}>{t('Download CSV')}</Button>
+                {exported ? <Button icon={Download} onClick={() => { downloadDlqCsv(exported); showToast('success', message('CSV download requested')); }}>{t('Download CSV')}</Button>
                     : <Button type="submit" variant={resend ? 'danger' : 'primary'} disabled={owner.blocked || submitted}>{resend ? t('Confirm resend') : t('Prepare CSV')}</Button>}
             </DialogFooter>
         </form>
@@ -85,7 +86,6 @@ function DlqActionDialog({ request, close, saveReceipt }: { request: Request; cl
 
 /** Session-owned dialogs and receipts survive route and connection changes, but never sign-out. */
 export function DlqActionProvider({ children }: { children: ReactNode }) {
-    const t = useTranslation();
     const [request, setRequest] = useState<Request | null>(null);
     const [receipt, setReceipt] = useState<DlqReceipt | null>(null);
     const open = useCallback<OpenDlqAction>(input => {
@@ -93,7 +93,7 @@ export function DlqActionProvider({ children }: { children: ReactNode }) {
             const captured = captureDlqTargets(input, ConnectionStore.getSnapshot());
             const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             setRequest(current => current ?? { ...captured, trigger });
-        } catch (error) { toast.error(error instanceof Error ? error.message : t('DLQ targets could not be selected.')); }
+        } catch (error) { showToast('error', caughtFeedback(error, message('DLQ targets could not be selected.'))); }
     }, []);
     return <DlqActionContext.Provider value={{ open, receipt }}>{children}{request && <DlqActionDialog request={request} close={() => setRequest(null)} saveReceipt={setReceipt} />}</DlqActionContext.Provider>;
 }

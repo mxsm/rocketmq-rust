@@ -64,7 +64,7 @@ export function OffsetResetForm({ topic, group, disabled = false, readProgress }
         {progress !== null && <details open><summary>{t('Progress read after reset')}</summary><pre className="max-h-52 overflow-auto">{JSON.stringify(progress, null, 2)}</pre></details>}
         {confirmation && <div className="rounded border border-amber-400 p-3" role="alert">
             <p>{t('Confirm Topic: {topic} · Group: {value}', { topic: confirmation.topic, value: confirmation.consumerGroupList[0] })}</p>
-            <p>{t('Time: {value} · Timestamp: {resetTime} ms · Force: {force}', { value: new Date(confirmation.resetTime).toLocaleString(getFormatLocale()), resetTime: confirmation.resetTime, force: String(confirmation.force) })}</p>
+            <p>{t('Time: {value} · Timestamp: {resetTime} ms · Force: {force}', { value: new Date(confirmation.resetTime).toLocaleString(getFormatLocale()), resetTime: confirmation.resetTime, force: t(confirmation.force ? 'true' : 'false') })}</p>
             <button type="button" onClick={() => void submit()} disabled={pending || disabled}>{t('Confirm offset reset')}</button>
             <button type="button" className="ml-4" onClick={() => setConfirmation(null)}>{t('Cancel confirmation')}</button>
         </div>}

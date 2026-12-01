@@ -1,3 +1,5 @@
+import { PropertyList } from '../../../components/layout/PropertyList';
+import type { MessageKey } from '../../../i18n/messages';
 import { InputError } from '../../../i18n/feedback';
 import { getFormatLocale, useTranslation, translate } from '../../../i18n';
 import { useCallback, useState, type ReactNode } from 'react';
@@ -33,9 +35,9 @@ export function useTopicDetail(topic: string | null, tab: TopicDetailTab, broker
     return useReadResource(topic ? load : null, 'Topic details could not be read.');
 }
 
-export function TopicProperties({ rows }: { rows: [string, ReactNode][] }) {
-    return <dl className="ops-topic-properties">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt>
-        <dd tabIndex={typeof value === 'string' && value.length > 200 ? 0 : undefined}>{value}</dd></div>)}</dl>;
+export function TopicProperties({ rows }: { rows: readonly (readonly [MessageKey, ReactNode])[] }) {
+    const t = useTranslation();
+    return <PropertyList className="ops-topic-properties" rows={rows} getLabel={t} />;
 }
 export function TopicTable({ label, headings, children, kind }: { label: string; headings: string[]; children: ReactNode; kind?: 'routes' | 'offsets' }) {
     return <div className="ops-topic-table-scroll" role="region" data-table={kind} aria-label={label} tabIndex={0}><table><thead><tr>
@@ -53,11 +55,11 @@ export function TopicDetails({ topic, tab, data, onAction, onShowConsumers, allo
     return <div className="ops-topic-detail-panels">
         {tab === 'overview' && <PageSection title={t('Basic information')}>
             <TopicProperties rows={[
-                [t('Topic name'), topic.topic], [t('Type'), <StatusBadge tone={isProtectedTopic(topic) ? 'neutral' : 'success'}>{topic.category}</StatusBadge>],
-                ...(topic.messageType !== topic.category ? [[t('Message type'), topic.messageType || t('Unknown')] as [string, ReactNode]] : []),
-                [t('Cluster'), topic.clusters.join(', ') || t('No cluster route')],
-                [t('Brokers'), topic.brokers.join(', ') || t('No Broker route')], [t('Read queues'), topic.readQueueCount],
-                [t('Write queues'), topic.writeQueueCount], [t('Permission'), topicPermission(topic.perm)], [t('Ordered'), topic.order ? t('On') : t('Off')],
+                ['Topic name', topic.topic], ['Type', <StatusBadge tone={isProtectedTopic(topic) ? 'neutral' : 'success'}>{topic.category}</StatusBadge>],
+                ...(topic.messageType !== topic.category ? [['Message type', topic.messageType || t('Unknown')] as const] : []),
+                ['Cluster', topic.clusters.join(', ') || t('No cluster route')],
+                ['Brokers', topic.brokers.join(', ') || t('No Broker route')], ['Read queues', topic.readQueueCount],
+                ['Write queues', topic.writeQueueCount], ['Permission', topicPermission(topic.perm)], ['Ordered', topic.order ? t('On') : t('Off')],
             ]} />
         </PageSection>}
         {data?.kind === 'route' && <PageSection title={tab === 'overview' ? t('Broker queue distribution') : t('Routes')}
@@ -78,16 +80,16 @@ export function TopicDetails({ topic, tab, data, onAction, onShowConsumers, allo
             </TopicTable>
             {!data.value.queues.length && <PageState kind="empty" title={t('No queue routes returned')} />}
             {tab === 'route' && <><TopicProperties rows={[
-                [t('Broker addresses'), data.value.brokers.reduce((sum, broker) => sum + broker.addresses.length, 0)],
-                [t('Total read / write queues'), data.value.queues.reduce((sum, queue) => sum + queue.readQueueNums, 0) + ' / ' + data.value.queues.reduce((sum, queue) => sum + queue.writeQueueNums, 0)],
+                ['Broker addresses', data.value.brokers.reduce((sum, broker) => sum + broker.addresses.length, 0)],
+                ['Total read / write queues', data.value.queues.reduce((sum, queue) => sum + queue.readQueueNums, 0) + ' / ' + data.value.queues.reduce((sum, queue) => sum + queue.writeQueueNums, 0)],
             ]} /><TopicSnapshotCopy label={t('Copy route')} value={data.value} />
                 <details><summary>{t('Full route snapshot')}</summary><pre className="ops-topic-code" tabIndex={0}>{JSON.stringify(data.value, null, 2)}</pre></details></>}
         </PageSection>}
         {data?.kind === 'status' && <PageSection title={t('Statistics')}>
-            <TopicProperties rows={ [[t('Total message count'), data.value.totalMessageCount], [t('Queues'), data.value.queueCount],
-                [t('Queues with recorded activity'), data.value.offsets.filter(row => row.lastUpdateTimestamp > 0 || row.maxOffset > row.minOffset).length],
-                [t('Sum of minimum offsets'), data.value.offsets.reduce((sum, row) => sum + row.minOffset, 0)],
-                [t('Sum of maximum offsets'), data.value.offsets.reduce((sum, row) => sum + row.maxOffset, 0)]] } />
+            <TopicProperties rows={ [['Total message count', data.value.totalMessageCount], ['Queues', data.value.queueCount],
+                ['Queues with recorded activity', data.value.offsets.filter(row => row.lastUpdateTimestamp > 0 || row.maxOffset > row.minOffset).length],
+                ['Sum of minimum offsets', data.value.offsets.reduce((sum, row) => sum + row.minOffset, 0)],
+                ['Sum of maximum offsets', data.value.offsets.reduce((sum, row) => sum + row.maxOffset, 0)]] } />
             <label className="ops-topic-select"><span>{t('Filter Broker or queue')}</span><input value={queueQuery} onChange={event => setQueueQuery(event.target.value)} /></label>
             <TopicTable kind="offsets" label={t('Topic queue offsets')} headings={['Broker', t('Queue'), t('Min / max'), t('Range'), t('Last update'), t('Snapshot')]}>
                 {data.value.offsets.filter(row => (row.brokerName + ' ' + row.queueId).toLowerCase().includes(queueQuery.trim().toLowerCase())).map(row =>
@@ -110,10 +112,10 @@ export function TopicDetails({ topic, tab, data, onAction, onShowConsumers, allo
             ? <Button variant="danger" disabled={!allowMutation} onClick={() => onAction({ kind: 'delete_broker', topic, brokerName: data.value.brokerName })}>{t('Delete from this Broker')}</Button> : undefined}>
             <p className="ops-topic-note">{t('Values returned by {brokerName}. A single response is not proof that every Broker has the same configuration.', { brokerName: data.value.brokerName || t('an unspecified Broker') })}</p>
             {data.value.inconsistentFields.length > 0 && <PageState kind="partial" title={t('Configuration differs across Brokers')} description={data.value.inconsistentFields.join(', ')} />}
-            <TopicProperties rows={ [[t('Topic'), data.value.topicName], ['Broker', data.value.brokerName], [t('Cluster'), data.value.clusterName || t('Not reported')],
-                [t('Read queues'), data.value.readQueueNums], [t('Write queues'), data.value.writeQueueNums], [t('Permission'), topicPermission(data.value.perm)],
-                [t('Message type'), data.value.messageType || t('Unknown')], [t('Ordered'), data.value.order ? t('On') : t('Off')]] } />
-            <h4>{t('Attributes')}</h4><TopicProperties rows={Object.entries(data.value.attributes)} />
+            <TopicProperties rows={ [['Topic', data.value.topicName], ['Broker', data.value.brokerName], ['Cluster', data.value.clusterName || t('Not reported')],
+                ['Read queues', data.value.readQueueNums], ['Write queues', data.value.writeQueueNums], ['Permission', topicPermission(data.value.perm)],
+                ['Message type', data.value.messageType || t('Unknown')], ['Ordered', data.value.order ? t('On') : t('Off')]] } />
+            <h4>{t('Attributes')}</h4><PropertyList className="ops-topic-properties" rows={Object.entries(data.value.attributes)} />
             {!Object.keys(data.value.attributes).length && <p className="ops-topic-note">{t('No attributes returned.')}</p>}
             <TopicSnapshotCopy label={t('Copy configuration')} value={data.value} />
             <details><summary>{t('Full configuration snapshot')}</summary><pre className="ops-topic-code" tabIndex={0}>{JSON.stringify(data.value, null, 2)}</pre></details>

@@ -9,15 +9,15 @@ import type { HistorySample } from '../../../services/history.service';
 import type { DashboardData } from '../hooks/useDashboardData';
 import { historyPoints } from '../historySeries';
 import { formatMetric } from '../brokers';
-import { RegionNotice, formatObservation } from './RegionNotice';
+import { RegionNotice, formatObservation, sentenceLabel } from './RegionNotice';
 
 export const chartTooltipStyle = {
     background: 'var(--ops-panel)', color: 'var(--ops-text)', border: '1px solid var(--ops-border)',
     borderRadius: 8, fontSize: 13,
 };
 
-function HistoryPanel({ title, metric, dimension = '', state, interval, action }: {
-    title: string; metric: HistorySample['metric']; dimension?: string;
+function HistoryPanel({ title, inlineTitle = sentenceLabel(title), metric, dimension = '', state, interval, action }: {
+    title: string; inlineTitle?: string; metric: HistorySample['metric']; dimension?: string;
     state: DashboardData['brokerHistory']; interval: number | null; action?: ReactNode;
 }) {
     const t = useTranslation();
@@ -27,7 +27,7 @@ function HistoryPanel({ title, metric, dimension = '', state, interval, action }
     const latest = samples.at(-1);
     return <PageSection title={title} className="ops-dashboard-history-panel" action={action}
         description={latest ? t('Last sample {timestampMs} · {value}', { timestampMs: formatObservation(latest.timestampMs), value: formatMetric(latest.value) }) : t('Only stored observations are shown.')}>
-        <RegionNotice state={state} label={title} />
+        <RegionNotice state={state} label={title} inlineLabel={inlineTitle} />
         {samples.length ? <>
             <div className="ops-dashboard-chart" role="img" aria-label={t('{title}: {length} stored samples. Latest value {value}.', { title, length: samples.length, value: latest?.value })}>
                 <ResponsiveContainer width="100%" height="100%" minWidth={0}>
@@ -55,7 +55,7 @@ function HistoryPanel({ title, metric, dimension = '', state, interval, action }
             </details>
         </> : !state.pending && !state.error && <PageState kind="empty" title={t('No stored samples')}
             description={t('Choose another date or wait for the next successful collection.')} />}
-        {state.data?.nextBeforeMs != null && <Button variant="secondary" disabled={state.pending} onClick={() => void state.loadOlder()}>{t('Load older {value} samples', { value: title.toLowerCase() })}</Button>}
+        {state.data?.nextBeforeMs != null && <Button variant="secondary" disabled={state.pending} onClick={() => void state.loadOlder()}>{t('Load older {value} samples', { value: inlineTitle })}</Button>}
     </PageSection>;
 }
 
@@ -87,7 +87,7 @@ export function HistoryChart({ data }: { data: DashboardData }) {
             {data.historyTopic && <Button variant="ghost" disabled={data.pending} onClick={() => { data.setHistoryTopic(''); setTopicDraft(''); }}>{t('Clear selection')}</Button>}
         </form>
         <RegionNotice state={data.topics} label={t('Topic suggestions')} />
-        {data.historyTopic && <HistoryPanel title={t('Message count · {historyTopic}', { historyTopic: data.historyTopic })} metric="topic-total-messages"
+        {data.historyTopic && <HistoryPanel title={t('Message count · {historyTopic}', { historyTopic: data.historyTopic })} inlineTitle={t('message count · {historyTopic}', { historyTopic: data.historyTopic })} metric="topic-total-messages"
             dimension={data.historyTopic} state={data.messageHistory} interval={interval} />}
     </section>;
 }

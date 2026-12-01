@@ -1,3 +1,4 @@
+import { toast } from 'sonner';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LanguageSelect } from './LanguageSelect';
@@ -6,8 +7,12 @@ import { caughtFeedback, displayFeedback, InputError, message } from './feedback
 import { zhCN } from './messages';
 import { createReadResource } from '../hooks/readResource';
 import { DashboardClientError, dashboardFeedback } from '../services/invoke';
+import { showToast } from './toast';
+import { copyMessageValue } from '../features/message/components/MessageInspector';
 import { buildAclPolicyChange, emptyPolicyEntry } from '../features/acl/policyDraft';
 import { initialNavigation, navigationReducer } from '../stores/navigation';
+import { accountStatus } from '../pages/account/accountModel';
+import { SessionTable } from '../pages/account/SessionTable';
 import { sessionTimestamp } from '../pages/account/sessionModel';
 
 afterEach(() => {
@@ -83,6 +88,37 @@ describe('dashboard language', () => {
         setLocale('en');
         expect(read.getSnapshot().error).toBe(fallback);
         expect(failed).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a pending clipboard operation and its visible notification in the active language', async () => {
+        let complete: () => void;
+        const writeText = vi.fn(() => new Promise<void>(resolve => { complete = resolve; }));
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        const pending = copyMessageValue('Raw {Message body}', 'Message body');
+        setLocale('zh-CN');
+        complete();
+        await pending;
+        const notice = toast.getHistory().at(-1);
+        if (!notice || !('title' in notice) || typeof notice.title === 'function') throw new Error('Expected a copy notification');
+        expect(renderToStaticMarkup(<>{notice.title}</>)).toBe('已复制消息正文');
+        setLocale('en');
+        expect(renderToStaticMarkup(<>{notice.title}</>)).toBe('Message body copied');
+        expect(writeText.mock.calls).toEqual([['Raw {Message body}']]);
+        setLocale('zh-CN');
+        showToast('error', caughtFeedback(new Error('Request ID copied')));
+        expect(toast.getHistory().at(-1)).toMatchObject({ title: 'Request ID copied' });
+    });
+
+    it('distinguishes an enabled account and a valid session despite their shared English label', () => {
+        const profile = { userId: 1, username: 'operator', isActive: true, mustChangePassword: false, createdAt: '', updatedAt: '', lastLoginAt: null };
+        const session = { id: 'a81f32c0-1234-4234-a234-123456789012', username: 'operator', createdAtMs: 1,
+            expiresAtMs: Date.now() + 3600000, lastSeenAtMs: null, revokedAtMs: null, current: true };
+        expect(accountStatus(profile, false).label).toBe('Active');
+        expect(renderToStaticMarkup(<SessionTable username={profile.username} items={[session]} />)).toContain('>Active<');
+        setLocale('zh-CN');
+        expect(accountStatus(profile, false).label).toBe('已启用');
+        expect(renderToStaticMarkup(<SessionTable username={profile.username} items={[session]} />)).toContain('>有效<');
+        expect(formatMessage('zh-CN', 'Active')).toBe('活跃');
     });
 
     it('keeps ACL payloads, resource identities and navigation keys stable under Chinese', () => {

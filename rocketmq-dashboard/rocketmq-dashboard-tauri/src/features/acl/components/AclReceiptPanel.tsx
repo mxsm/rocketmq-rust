@@ -1,3 +1,4 @@
+import type { MessageKey } from '../../../i18n/messages';
 import { getFormatLocale, useTranslation } from '../../../i18n';
 import { PageState } from '../../../components/layout/PageState';
 import { StatusBadge } from '../../../components/layout/StatusBadge';
@@ -5,15 +6,18 @@ import type { AclReceipt, AclTarget } from '../aclActions';
 
 export function AclTargetDetails({ target }: { target: AclTarget }) {
     const t = useTranslation();
-    return <><dl className="ops-acl-properties">{[
+    const rows: [MessageKey, string][] = [
         ['Broker', `${target.scope.clusterName} / ${target.scope.brokerName} · ${target.scope.brokerAddr}`],
-        [target.kind.startsWith('user_') ? t('Username') : t('Subject'), target.identity],
-        ...(target.userType ? [[t('User type'), target.userType]] : []), ...(target.userStatus ? [[t('Status'), target.userStatus]] : []),
-        ...(target.policyType ? [[t('Policy type'), target.policyType]] : []), ...(target.resources ? [[t('Resources'), target.resources.join('\n')]] : []),
-    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd><AclValue value={value} /></dd></div>)}</dl>
-        {target.entries?.map((entry, index) => <section className="ops-acl-entry" key={index} aria-label={t('Policy change entry {index}', { index: index + 1 })}><dl className="ops-acl-properties">{[
-            [t('Resources'), entry.resources.join('\n')], [t('Actions'), entry.actions.join(', ')], [t('Source IPs'), entry.sourceIps.join(', ') || t('Any source')], [t('Decision'), entry.decision],
-        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd><AclValue value={value} /></dd></div>)}</dl></section>)}
+        [target.kind.startsWith('user_') ? 'Username' : 'Subject', target.identity],
+    ];
+    if (target.userType) rows.push(['User type', target.userType]);
+    if (target.userStatus) rows.push(['Status', target.userStatus]);
+    if (target.policyType) rows.push(['Policy type', target.policyType]);
+    if (target.resources) rows.push(['Resources', target.resources.join('\n')]);
+    return <><dl className="ops-acl-properties">{rows.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd><AclValue value={value} /></dd></div>)}</dl>
+        {target.entries?.map((entry, index) => <section className="ops-acl-entry" key={index} aria-label={t('Policy change entry {index}', { index: index + 1 })}><dl className="ops-acl-properties">{([
+            ['Resources', entry.resources.join('\n')], ['Actions', entry.actions.join(', ')], ['Source IPs', entry.sourceIps.join(', ') || t('Any source')], ['Decision', entry.decision],
+        ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd><AclValue value={value} /></dd></div>)}</dl></section>)}
     </>;
 }
 

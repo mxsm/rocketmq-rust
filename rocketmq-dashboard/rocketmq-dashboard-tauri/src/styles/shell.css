@@ -63,22 +63,44 @@
 @media (prefers-reduced-motion: reduce) { .is-refreshing { animation: none; } }
 
 .desktop-language {
-    display: inline-flex;
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, auto);
     align-items: center;
-    gap: .45rem;
+    justify-content: start;
+    column-gap: .45rem;
+    max-width: 100%;
     color: var(--ops-text);
 }
 .desktop-language select {
+    grid-area: 1 / 2;
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
     max-width: 100%;
     min-height: 2rem;
     padding: .2rem .4rem;
-    color: inherit;
+    padding-inline-end: 1.65rem;
+    color: var(--ops-text);
     background: var(--ops-panel);
-    border: 1px solid var(--ops-border);
+    border: 1px solid var(--ops-border-strong);
     border-radius: .4rem;
     font: inherit;
+}
+.desktop-language-chevron {
+    grid-area: 1 / 2;
+    justify-self: end;
+    margin-inline-end: .4rem;
+    pointer-events: none;
 }
 .desktop-language select:focus-visible {
     outline: 2px solid var(--ops-accent);
     outline-offset: 2px;
+}
+@media (forced-colors: active) {
+    .desktop-language select {
+        -webkit-appearance: auto;
+        appearance: auto;
+        padding-inline-end: .4rem;
+    }
+    .desktop-language-chevron { display: none; }
 }

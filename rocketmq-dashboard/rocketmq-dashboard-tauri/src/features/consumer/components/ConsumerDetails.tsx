@@ -1,3 +1,5 @@
+import { PropertyList } from '../../../components/layout/PropertyList';
+import type { MessageKey } from '../../../i18n/messages';
 import { useTranslation } from '../../../i18n';
 import { useCallback, useState, type ReactNode } from 'react';
 import { useReadResource } from '../../../hooks/useReadResource';
@@ -25,10 +27,9 @@ export function useConsumerDetails(group: string | null, scope: ConsumerQuerySco
     }, [group, scopeKey, tab]);
     return useReadResource(group ? load : null, 'Consumer details could not be read.');
 }
-export function ConsumerProperties({ rows }: { rows: [string, ReactNode][] }) {
+export function ConsumerProperties({ rows }: { rows: readonly (readonly [MessageKey, ReactNode])[] }) {
     const t = useTranslation();
-    return <dl className="ops-consumer-properties">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt>
-        <dd tabIndex={typeof value === 'string' && value.length > 200 ? 0 : undefined}>{value ?? t('Not reported')}</dd></div>)}</dl>;
+    return <PropertyList className="ops-consumer-properties" rows={rows} getLabel={t} fallback={t('Not reported')} />;
 }
 export function ConsumerJson({ label, value, open = false }: { label: string; value: unknown; open?: boolean }) {
     return <details open={open}><summary>{label}</summary><pre className="ops-consumer-code" tabIndex={0}>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre></details>;
@@ -48,12 +49,12 @@ export function ConsumerDetails({ consumer, scope, tab, data, blocked, mutationB
     return <div className="ops-consumer-overview">
         <PageSection title={t('Topic lag (by Broker)')}>{progress ? <ConsumerLagTable data={progress} /> : <p className="ops-consumer-note">{t('Progress is not available for this observation.')}</p>}</PageSection>
         <div className="ops-consumer-stack"><PageSection title={t('Group details')}><ConsumerProperties rows={[
-            [t('Consumer group'), consumer.rawGroupName], [t('Reported clients'), consumerCount(consumer.connectionCount)],
-            [t('Topics in progress'), progress ? consumerCount(progress.topicCount) : t('Unknown')], [t('Observed lag'), progress ? consumerCount(progress.totalDiff) : t('Unknown')],
-            [t('Catalog updated'), consumerTimestamp(consumer.updateTimestamp)],
+            ['Consumer group', consumer.rawGroupName], ['Reported clients', consumerCount(consumer.connectionCount)],
+            ['Topics in progress', progress ? consumerCount(progress.topicCount) : t('Unknown')], ['Observed lag', progress ? consumerCount(progress.totalDiff) : t('Unknown')],
+            ['Catalog updated', consumerTimestamp(consumer.updateTimestamp)],
         ]} /><details className="ops-consumer-runtime"><summary>{t('Runtime metadata')}</summary><ConsumerProperties rows={[
-            [t('Catalog consume TPS'), consumer.consumeTps > 0 ? consumerCount(consumer.consumeTps) : t('Not verified')], [t('Message model'), consumer.messageModel || t('Unknown')],
-            [t('Consume type'), consumer.consumeType || t('Unknown')], [t('Version'), consumer.version != null ? consumer.versionDesc : t('Not reported')],
+            ['Catalog consume TPS', consumer.consumeTps > 0 ? consumerCount(consumer.consumeTps) : t('Not verified')], ['Message model', consumer.messageModel || t('Unknown')],
+            ['Consume type', consumer.consumeType || t('Unknown')], ['Version', consumer.version != null ? consumer.versionDesc : t('Not reported')],
         ]} /></details></PageSection><PageSection className="ops-consumer-config-summary" title={t('Configuration summary')} description={t('Compare the configuration returned by each discovered Broker.')}
             action={<Button variant="outline" onClick={() => onTab('config')}>{t('Compare Broker configuration')}</Button>} /></div>
     </div>;
@@ -79,7 +80,7 @@ function ConsumerProgress({ data, onReset, allowReset = false }: { data: Consume
         {selection && !selected && <option value={selection}>{t('{selection} · unavailable', { selection })}</option>}{data.topics.map(topic => <option key={topic.topic}>{topic.topic}</option>)}</select></label>
         {selected ? <><div className="ops-consumer-actions"><Button variant="outline" onClick={() => openTopic(selected.topic, 'status')}>{t('Open Topic statistics')}</Button>
             {onReset && <Button variant="danger" disabled={!allowReset} onClick={() => onReset(selected.topic)}>{t('Review offset reset')}</Button>}</div>
-            <ConsumerProperties rows={ [[t('Topic'), selected.topic], [t('Observed lag'), consumerCount(selected.diffTotal)], [t('Last message timestamp'), consumerTimestamp(selected.lastTimestamp)], [t('Reported queues'), selected.queueStatInfoList.length]] } />
+            <ConsumerProperties rows={ [['Topic', selected.topic], ['Observed lag', consumerCount(selected.diffTotal)], ['Last message timestamp', consumerTimestamp(selected.lastTimestamp)], ['Reported queues', selected.queueStatInfoList.length]] } />
             <div className="ops-consumer-scroll" role="region" aria-label={t('Consumer queue progress')} tabIndex={0}><table><thead><tr>{['Broker', t('Queue'), t('Broker offset'), t('Consumer offset'), t('Lag'), t('Client'), t('Last message')].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
                 <tbody>{selected.queueStatInfoList.map((queue, index) => <tr key={queue.brokerName + ':' + queue.queueId + ':' + index}>
                     <th scope="row">{queue.brokerName}</th><td>{queue.queueId}</td><td>{queue.brokerOffset}</td><td>{queue.consumerOffset}</td><td>{consumerCount(queue.diffTotal)}</td><td>{queue.clientInfo || t('Not reported')}</td><td>{consumerTimestamp(queue.lastTimestamp)}</td>
@@ -89,8 +90,8 @@ function ConsumerConnections({ data, scope, blocked }: { data: ConsumerConnectio
     const t = useTranslation();
     const [client, setClient] = useState('');
     const selected = data.connections.find(item => item.clientId === client);
-    return <div className="ops-consumer-stack"><ConsumerProperties rows={ [[t('Query source'), consumerScopeLabel(scope)], [t('Reported connections'), data.connectionCount],
-        [t('Message model'), data.messageModel], [t('Consume type'), data.consumeType], [t('Consume from'), data.consumeFromWhere], [t('Subscriptions'), data.subscriptions.length]] } />
+    return <div className="ops-consumer-stack"><ConsumerProperties rows={ [['Query source', consumerScopeLabel(scope)], ['Reported connections', data.connectionCount],
+        ['Message model', data.messageModel], ['Consume type', data.consumeType], ['Consume from', data.consumeFromWhere], ['Subscriptions', data.subscriptions.length]] } />
         {scope.mode === 'proxy' && <PageState kind="partial" title={t('Client diagnostics are unavailable in Proxy mode')} description={t('Switch to NameServer mode to request RunningInfo or a thread stack.')} />}
         <div className="ops-consumer-scroll" role="region" aria-label={t('Consumer connections')} tabIndex={0}><table><thead><tr>{[t('Client ID'), t('Address'), t('Language'), t('Version'), t('Diagnostics')].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
             <tbody>{data.connections.map(item => <tr key={item.clientId} data-selected={client === item.clientId}><th scope="row">{item.clientId}</th><td>{item.clientAddr}</td><td>{item.language}</td><td>{item.versionDesc} ({item.version})</td>
@@ -105,6 +106,7 @@ function ConsumerConfiguration({ data, blocked, onEdit }: { data: ConsumerConfig
     const t = useTranslation();
     const [address, setAddress] = useState('');
     const [search, setSearch] = useState('');
+    const query = search.toLowerCase();
     const selected = data.targets.find(item => item.brokerAddress === address);
     const config = selected?.config;
     const validConfig = config && config.consumerGroup === data.consumerGroup && config.brokerAddress === address && config.brokerName === selected?.brokerName;
@@ -123,8 +125,8 @@ function ConsumerConfiguration({ data, blocked, onEdit }: { data: ConsumerConfig
             action={<Button variant="outline" disabled={blocked} onClick={() => onEdit(address)}>{t('Edit this Broker configuration')}</Button>}>
             <Input label={t('Filter configuration fields')} value={search} onChange={event => setSearch(event.target.value)} />
             {data.inconsistentFields.length > 0 && <ConsumerJson label={t('Different field values on this Broker')} value={Object.fromEntries(data.inconsistentFields.map(field => [field, config[field as keyof typeof config]]))} open />}
-            <ConsumerProperties rows={[...consumerSwitches.map(([field, label]): [string, ReactNode] => [label, config[field] ? t('Enabled') : t('Disabled')]),
-                ...consumerNumberFields.map(([field, label]): [string, ReactNode] => [label, config[field]])].filter(([label]) => label.toLowerCase().includes(search.toLowerCase()))} />
+            <ConsumerProperties rows={[...consumerSwitches.map(([field, label]) => [label, config[field] ? t('Enabled') : t('Disabled')] as const),
+                ...consumerNumberFields.map(([field, label]) => [label, config[field]] as const)].filter(([label]) => label.toLowerCase().includes(query) || t(label).toLowerCase().includes(query))} />
             <ConsumerJson label={t('Retry policy')} value={config.groupRetryPolicyJson} /><ConsumerJson label={t('Subscription Topics ({subscriptionTopicCount})', { subscriptionTopicCount: config.subscriptionTopicCount })} value={config.subscriptionTopics} />
             <ConsumerJson label={t('Custom attributes')} value={config.attributes} />
         </PageSection>}

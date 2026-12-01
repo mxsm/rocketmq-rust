@@ -54,10 +54,10 @@ export function ConsumerDeleteForm({ action, owner, onClose }: { action: Extract
             {!locked && !review && available && <fieldset className="ops-consumer-targets" disabled={owner.blocked || retryOnly}><legend>{t('Broker targets')}</legend>{available.map(name => <label key={name}>
                 <input type="checkbox" checked={selected.includes(name)} onChange={() => setSelected(values => values.includes(name) ? values.filter(value => value !== name) : [...values, name])} />{name}</label>)}</fieldset>}
             {retryOnly && !locked && <p>{t('Only failed Brokers are selected: {value}.', { value: selected.join(', ') })}</p>}
-            {review && <section role="alert"><h3>{t('Confirm deletion')}</h3><ConsumerProperties rows={ [[t('Consumer group'), group], [t('Brokers'), review.join(', ')]] } /><p>{t('Existing successful changes will remain applied if another target fails.')}</p></section>}
+            {review && <section role="alert"><h3>{t('Confirm deletion')}</h3><ConsumerProperties rows={ [['Consumer group', group], ['Brokers', review.join(', ')]] } /><p>{t('Existing successful changes will remain applied if another target fails.')}</p></section>}
             {unconfirmed && <p role="alert">{t('The last deletion was not confirmed. Some targets may have changed. Close this dialog and inspect current group membership before another operation.')}</p>}
             {receipts.map((receipt, index) => <ConsumerMutationReceipt key={index} result={receipt} disabled={owner.blocked || unconfirmed || !locked || index !== receipts.length - 1} onReviewFailed={() => void load(receipt)} />)}
-            {locked && !review && <ConsumerProperties rows={ [[t('Submitted group'), group], [t('Submitted Brokers'), selected.join(', ')]] } />}
+            {locked && !review && <ConsumerProperties rows={ [['Submitted group', group], ['Submitted Brokers', selected.join(', ')]] } />}
         </ConsumerActionBody><DialogFooter><Button variant="outline" disabled={owner.busy} onClick={onClose}>{t('Close')}</Button>
             {review && <Button variant="outline" disabled={owner.blocked} onClick={() => setReview(null)}>{t('Back to selection')}</Button>}
             <Button variant="danger" type="submit" disabled={owner.blocked || locked || !available}>{owner.state.operation === 'write' ? t('Deleting…') : review ? t('Confirm deletion') : t('Review deletion')}</Button>

@@ -1,7 +1,8 @@
 import { useTranslation } from '../../i18n';
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { toast } from 'sonner';
+import { message } from '../../i18n/feedback';
+import { showToast } from '../../i18n/toast';
 import { Toaster } from '../../components/ui/sonner';
 import { useAppStore } from '../../stores/app.store';
 import { ConnectionStore } from '../../services/connection.store';
@@ -10,6 +11,8 @@ import { AppSidebar } from './AppSidebar';
 import { EnvironmentToolbar } from './EnvironmentToolbar';
 import { PageHeadingActions, PageToolbarProvider } from './pageToolbar';
 import { pageDescriptions } from './navigation';
+
+const targetLabels = { topic: 'topic: {name}', consumer: 'consumer: {name}', broker: 'broker: {name}' } as const;
 
 export function MainLayout({ children }: { children: ReactNode }) {
     const t = useTranslation();
@@ -26,15 +29,15 @@ export function MainLayout({ children }: { children: ReactNode }) {
             contentRef.current.scrollLeft = 0;
         }
     }, [activeTab]);
-    const target = navigation.target;
     // Message and trace links prefill editable queries; their current identity lives in the page.
-    const targetName = target && target.kind !== 'trace' && target.kind !== 'message' ? ('name' in target ? target.name : target.address) : null;
+    const target = navigation.target?.kind === 'trace' || navigation.target?.kind === 'message' ? null : navigation.target;
+    const targetName = target && (target.kind === 'broker' ? target.address : target.name);
     const handleSignOut = async () => {
         if (signingOut) return;
         setSigningOut(true);
         try {
             await logout();
-            toast.success(t('Signed out'));
+            showToast('success', message('Signed out'));
         } finally {
             setSigningOut(false);
             setConfirmSignOut(false);
@@ -50,7 +53,7 @@ export function MainLayout({ children }: { children: ReactNode }) {
                     <div className="desktop-page-heading">
                         {canGoBack && <button type="button" className="desktop-back" onClick={goBack} aria-label={t('Back')}><ArrowLeft /></button>}
                         <div><h1>{pageTitle}</h1><p>{t(pageDescriptions[activeTab])}</p>
-                            {targetName && <p className="desktop-target" title={targetName}>{target?.kind}: {targetName}</p>}
+                            {targetName && <p className="desktop-target" title={targetName}>{t(targetLabels[target.kind], { name: targetName })}</p>}
                         </div>
                         <PageHeadingActions />
                     </div>

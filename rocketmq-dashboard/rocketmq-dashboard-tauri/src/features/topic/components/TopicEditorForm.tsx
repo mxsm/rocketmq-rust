@@ -113,17 +113,17 @@ export function TopicEditorForm({ action, owner, onClose }: {
                 <label className="ops-topic-check"><input type="checkbox" checked={draft.order} onChange={event => change({ order: event.target.checked })} />{t('Ordered routing')}</label>
             </fieldset>}
             {review && <section aria-label={t('Review Topic change')}><h3>{mode === 'create' ? t('Create') : t('Update')} {review.topicName}</h3>
-                <TopicProperties rows={ [[t('Clusters'), review.clusterNameList.join(', ')], [t('Brokers'), review.brokerNameList.join(', ') || t('All Brokers in selected clusters')],
-                    [t('Read / write queues'), review.readQueueNums + ' / ' + review.writeQueueNums], [t('Permission'), review.perm],
-                    [t('Message type'), review.messageType], [t('Ordered routing'), review.order ? t('On') : t('Off')]] } />
+                <TopicProperties rows={ [['Clusters', review.clusterNameList.join(', ')], ['Brokers', review.brokerNameList.join(', ') || t('All Brokers in selected clusters')],
+                    ['Read / write queues', review.readQueueNums + ' / ' + review.writeQueueNums], ['Permission', review.perm],
+                    ['Message type', review.messageType], ['Ordered routing', review.order ? t('On') : t('Off')]] } />
                 <p className="ops-topic-note">{t('This request applies the displayed configuration to these targets. Partial outcomes are reported individually.')}</p>
             </section>}
             {receipts.map((result, index) => <TopicMutationReceipt key={index} result={result}
                 onReviewFailed={index === receipts.length - 1 && !owner.blocked && locked ? () => reviewFailed(result) : undefined} />)}
             {locked && !review && <details><summary>{t('Submitted configuration')}</summary><TopicProperties rows={[
-                [t('Topic'), draft.topicName], [t('Clusters'), draft.clusterNameList.join(', ')], [t('Brokers'), draft.brokerNameList.join(', ')],
-                [t('Read / write queues'), draft.readQueueNums + ' / ' + draft.writeQueueNums], [t('Permission'), draft.perm],
-                [t('Message type'), draft.messageType], [t('Ordered routing'), draft.order ? t('On') : t('Off')],
+                ['Topic', draft.topicName], ['Clusters', draft.clusterNameList.join(', ')], ['Brokers', draft.brokerNameList.join(', ')],
+                ['Read / write queues', draft.readQueueNums + ' / ' + draft.writeQueueNums], ['Permission', draft.perm],
+                ['Message type', draft.messageType], ['Ordered routing', draft.order ? t('On') : t('Off')],
             ]} /></details>}
         </TopicActionBody>
         <DialogFooter><Button variant="outline" disabled={owner.busy} onClick={onClose}>{t('Close')}</Button>

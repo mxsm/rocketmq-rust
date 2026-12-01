@@ -85,7 +85,7 @@ function TraceEventItem({ event, selected, topic, onSelect }: { event: TraceEven
             <span className="ops-trace-marker"><Icon aria-hidden="true" /></span>
             <span className="ops-trace-event-content"><span className="ops-trace-event-heading"><strong>{visibleMessageText(node.traceType || t('Unreported event'))}</strong><TraceStatus status={node.status} /></span>
                 <time>{traceTimestamp(node.timestamp)}</time>
-                <span className="ops-trace-event-fields">{[[t('Group'), node.groupName], [t('Topic'), topic], [t('Client'), node.clientHost]].map(([label, value]) => <span key={label}><span>{label}</span><span title={value}>{visibleMessageText(value || t('Not reported'))}</span></span>)}</span>
+                <span className="ops-trace-event-fields">{([['Group', node.groupName], ['Topic', topic], ['Client', node.clientHost]] as const).map(([label, value]) => <span key={label}><span>{t(label)}</span><span title={value}>{visibleMessageText(value || t('Not reported'))}</span></span>)}</span>
             </span>
         </button>
     </li>;
@@ -95,27 +95,27 @@ function EventDetails({ node, detail, topic, disabled }: { node: MessageTraceNod
     const t = useTranslation();
     const { openMessage } = useAppStore();
     return <div className="ops-trace-detail">
-        <dl className="ops-trace-properties">{[[t('Event'), node.traceType], [t('Group'), node.groupName], [t('Topic'), topic], [t('Client'), node.clientHost], [t('Timestamp'), traceTimestamp(node.timestamp)]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value || t('Not reported'))}</dd></div>)}
+        <dl className="ops-trace-properties">{([['Event', node.traceType], ['Group', node.groupName], ['Topic', topic], ['Client', node.clientHost], ['Timestamp', traceTimestamp(node.timestamp)]] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value || t('Not reported'))}</dd></div>)}
             <div><dt>{t('Status')}</dt><dd><TraceStatus status={node.status} /></dd></div>
         </dl>
         <div className="ops-trace-actions"><Button variant="ghost" disabled={disabled || !topic} onClick={() => { if (topic) openMessage(detail.msgId, topic); }}>{t('View message')}<ArrowRight aria-hidden="true" /></Button>
-            <Button variant="ghost" icon={Copy} onClick={() => { void copyMessageValue(detail.msgId, t('Trace message ID')); }}>{t('Copy ID')}</Button></div>
+            <Button variant="ghost" icon={Copy} onClick={() => { void copyMessageValue(detail.msgId, 'Trace message ID'); }}>{t('Copy ID')}</Button></div>
         {!topic && <p className="ops-trace-note">{t('The business Topic was not reported, so message navigation is unavailable.')}</p>}
-        <details className="ops-trace-metadata"><summary>{t('Event metadata')}</summary><dl className="ops-trace-properties">{[
-            [t('Role'), node.role], [t('Store host'), node.storeHost], [t('Cost time'), traceDuration(node.costTime)], [t('Retry count'), messageNumber(node.retryTimes)],
-            [t('From transaction check'), node.fromTransactionCheck ? t('Yes') : t('No')],
-        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value || t('Not reported'))}</dd></div>)}</dl></details>
+        <details className="ops-trace-metadata"><summary>{t('Event metadata')}</summary><dl className="ops-trace-properties">{([
+            ['Role', node.role], ['Store host', node.storeHost], ['Cost time', traceDuration(node.costTime)], ['Retry count', messageNumber(node.retryTimes)],
+            ['From transaction check', node.fromTransactionCheck ? t('Yes') : t('No')],
+        ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value || t('Not reported'))}</dd></div>)}</dl></details>
     </div>;
 }
 
 function TraceSummary({ detail }: { detail: MessageTraceDetail }) {
     const t = useTranslation();
-    return <dl className="ops-trace-properties ops-trace-summary-fields">{[
-        [t('Message ID'), detail.msgId], [t('Trace Topic'), detail.traceTopic], [t('Business Topic'), detail.topic], [t('Tags'), detail.tags], [t('Keys'), detail.keys],
-        [t('Store host'), detail.storeHost], [t('First event'), traceTimestamp(detail.minTimestamp)], [t('Last event'), traceTimestamp(detail.maxTimestamp)],
-        [t('Observed span'), traceDuration(detail.totalSpanMs)], [t('Producer group'), detail.producerGroup], [t('Producer event'), detail.producerTraceType],
-        [t('Producer client'), detail.producerClientHost], [t('Producer store host'), detail.producerStoreHost], [t('Producer timestamp'), traceTimestamp(detail.producerTimestamp)],
-        [t('Producer cost time'), traceDuration(detail.producerCostTime)], [t('Timeline events'), String(detail.timeline.length)],
-        [t('Consumer groups'), String(detail.consumerGroups.length)], [t('Transaction events'), String(detail.transactionChecks.length)],
-    ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd tabIndex={value && value.length > 200 ? 0 : undefined}>{visibleMessageText(value || t('Not reported'))}</dd></div>)}<div><dt>{t('Producer status')}</dt><dd><TraceStatus status={detail.producerStatus} /></dd></div></dl>;
+    return <dl className="ops-trace-properties ops-trace-summary-fields">{([
+        ['Message ID', detail.msgId], ['Trace Topic', detail.traceTopic], ['Business Topic', detail.topic], ['Tags', detail.tags], ['Keys', detail.keys],
+        ['Store host', detail.storeHost], ['First event', traceTimestamp(detail.minTimestamp)], ['Last event', traceTimestamp(detail.maxTimestamp)],
+        ['Observed span', traceDuration(detail.totalSpanMs)], ['Producer group', detail.producerGroup], ['Producer event', detail.producerTraceType],
+        ['Producer client', detail.producerClientHost], ['Producer store host', detail.producerStoreHost], ['Producer timestamp', traceTimestamp(detail.producerTimestamp)],
+        ['Producer cost time', traceDuration(detail.producerCostTime)], ['Timeline events', String(detail.timeline.length)],
+        ['Consumer groups', String(detail.consumerGroups.length)], ['Transaction events', String(detail.transactionChecks.length)],
+    ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd tabIndex={value && value.length > 200 ? 0 : undefined}>{visibleMessageText(value || t('Not reported'))}</dd></div>)}<div><dt>{t('Producer status')}</dt><dd><TraceStatus status={detail.producerStatus} /></dd></div></dl>;
 }

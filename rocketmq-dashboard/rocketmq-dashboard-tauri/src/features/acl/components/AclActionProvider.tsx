@@ -1,6 +1,7 @@
 import { useTranslation } from '../../../i18n';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { toast } from 'sonner';
+import { caughtFeedback, message } from '../../../i18n/feedback';
+import { showToast } from '../../../i18n/toast';
 import { ConnectionStore } from '../../../services/connection.store';
 import { AclService } from '../../../services/acl.service';
 import { useOperationOwner } from '../../../hooks/useOperationOwner';
@@ -96,7 +97,6 @@ function AclActionDialog({ request, close, applied }: { request: Request; close:
 
 /** The session owns accepted writes and their receipt, even if the page or connection changes. */
 export function AclActionProvider({ children }: { children: ReactNode }) {
-    const t = useTranslation();
     const [request, setRequest] = useState<Request | null>(null);
     const [receipt, setReceipt] = useState<AclReceipt | null>(null);
     const open = useCallback((action: AclAction, scope: AclScope, context: AclContext) => {
@@ -105,7 +105,7 @@ export function AclActionProvider({ children }: { children: ReactNode }) {
             if (action.kind === 'policy_update') policyDraft(action.policy);
             const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
             setRequest(current => current ?? { ...captured, trigger });
-        } catch (error) { toast.error(error instanceof Error ? error.message : t('The ACL action could not be opened.')); }
+        } catch (error) { showToast('error', caughtFeedback(error, message('The ACL action could not be opened.'))); }
     }, []);
     return <AclActionContext.Provider value={{ open, receipt }}>{children}
         {request && <AclActionDialog request={request} close={() => setRequest(null)} applied={setReceipt} />}

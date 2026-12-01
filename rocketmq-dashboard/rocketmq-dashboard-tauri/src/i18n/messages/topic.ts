@@ -1,5 +1,5 @@
 export default {
-    " Force reset (allows moving offsets backwards)": " 强制重置（允许向后移动偏移量）",
+    " Force reset (allows moving offsets backwards)": " 强制重置（允许减小偏移量）",
     " from Broker {brokerName} only. Its NameServer mapping is retained.": "，仅从 Broker {brokerName} 删除，保留其 NameServer 映射。",
     " from the selected cluster scope.": "，范围为所选集群。",
     " · Group: ": " · 组：",

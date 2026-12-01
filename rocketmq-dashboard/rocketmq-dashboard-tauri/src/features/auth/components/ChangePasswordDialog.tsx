@@ -1,7 +1,8 @@
 import { LanguageSelect } from '../../../i18n/LanguageSelect';
 import { useTranslation } from '../../../i18n';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { toast } from 'sonner';
+import { message } from '../../../i18n/feedback';
+import { showToast } from '../../../i18n/toast';
 import { useAuth } from '../hooks/useAuth';
 import { useAppStore } from '../../../stores/app.store';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../../components/ui/dialog';
@@ -41,7 +42,7 @@ export function ChangePasswordDialog({ open = false, onOpenChange, onPasswordCha
             const result = await changePassword({ oldPassword, newPassword });
             if (result.success) {
                 clearPasswords();
-                toast.success(t('Password updated. Sign in again with your new password.'));
+                showToast('success', message('Password updated. Sign in again with your new password.'));
                 onPasswordChanged?.(); onOpenChange?.(false);
             }
         } finally { inFlight.current = false; setOperation(null); }

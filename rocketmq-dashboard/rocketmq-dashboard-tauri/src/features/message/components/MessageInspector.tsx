@@ -1,7 +1,9 @@
-import { getFormatLocale, useTranslation, translate } from '../../../i18n';
+import { getFormatLocale, useTranslation } from '../../../i18n';
+import type { MessageKey } from '../../../i18n/messages';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { Activity, Copy, Play, RefreshCw } from 'lucide-react';
-import { toast } from 'sonner';
+import { message } from '../../../i18n/feedback';
+import { showToast } from '../../../i18n/toast';
 import { MessageService } from '../../../services/message.service';
 import { useReadResource } from '../../../hooks/useReadResource';
 import { useAppStore } from '../../../stores/app.store';
@@ -15,9 +17,9 @@ import { checkMessageDetail, messageLookup, messageNumber, messageTimestamp, tra
 import { useDirectConsume } from '../messageActionContext';
 import '../message.css';
 
-export async function copyMessageValue(value: string, label: string) {
-    try { await navigator.clipboard.writeText(value); toast.success(translate('{label} copied', { label })); }
-    catch { toast.error(translate('{label} could not be copied', { label })); }
+export async function copyMessageValue(value: string, label: MessageKey) {
+    try { await navigator.clipboard.writeText(value); showToast('success', message('{label} copied', { label: message(label) })); }
+    catch { showToast('error', message('{label} could not be copied', { label: message(label) })); }
 }
 
 export function MessageInspector({ message, disabled = false, loadDetail, actions }: {
@@ -61,7 +63,7 @@ function MessageBody({ detail }: { detail: MessageDetail }) {
     const display = body == null ? null : visibleMessageText(body);
     return <div className="ops-message-body">
         <div className="ops-message-body-toolbar"><span>{body == null ? t('Body') : isText ? t('UTF-8 body') : t('Base64 body')}</span>
-            <Button variant="outline" icon={Copy} disabled={body == null} onClick={() => { if (body != null) void copyMessageValue(body, t('Message body')); }}>{t('Copy body')}</Button></div>
+            <Button variant="outline" icon={Copy} disabled={body == null} onClick={() => { if (body != null) void copyMessageValue(body, 'Message body'); }}>{t('Copy body')}</Button></div>
         {!isText && body != null && <p className="ops-message-note">{t('The payload is not UTF-8 text. Showing the returned Base64 value.')}</p>}
         {body != null && display !== body && <p className="ops-message-note">{t('Control characters are escaped for display. Copy preserves the original value.')}</p>}
         {body == null ? <PageState kind="empty" title={t('Message body was not returned')} /> : <pre tabIndex={0} aria-label={t('Message body')}>{display === '' ? t('(empty body)') : display}</pre>}
@@ -75,7 +77,7 @@ function MessageProperties({ detail }: { detail: MessageDetail }) {
     return <div className="ops-message-stack"><Input label={t('Filter property names')} value={filter} onChange={event => setFilter(event.target.value)} />
         <div className="ops-message-scroll" role="region" aria-label={t('Message properties')} tabIndex={0}><table><thead><tr><th scope="col">{t('Property')}</th><th scope="col">{t('Value')}</th><th scope="col">{t('Copy')}</th></tr></thead><tbody>
             {entries.map(([key, value]) => <tr key={key}><th scope="row">{visibleMessageText(key)}</th><td><pre tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value)}</pre></td>
-                <td><Button variant="outline" icon={Copy} aria-label={t('Copy property {key}', { key })} onClick={() => { void copyMessageValue(value, t('Property')); }}>{t('Copy')}</Button></td></tr>)}
+                <td><Button variant="outline" icon={Copy} aria-label={t('Copy property {key}', { key })} onClick={() => { void copyMessageValue(value, 'Property'); }}>{t('Copy')}</Button></td></tr>)}
         </tbody></table></div>{!entries.length && <PageState kind="empty" title={t('No properties match')} />}
     </div>;
 }
@@ -96,7 +98,7 @@ function MessageDelivery({ detail, message, disabled, showActions }: { detail: M
         const label = t(field);
         const copyable = field === 'Message ID' || field === 'Query ID' || field === 'Topic';
         return <div key={field}><dt>{label}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value)}
-        {copyable && <Button variant="ghost" icon={Copy} aria-label={t('Copy {label}', { label })} onClick={() => { void copyMessageValue(value, label); }}>{t('Copy')}</Button>}</dd></div>;
+        {copyable && <Button variant="ghost" icon={Copy} aria-label={t('Copy {label}', { label })} onClick={() => { void copyMessageValue(value, field); }}>{t('Copy')}</Button>}</dd></div>;
     })}</dl>
         <h3>{t('Consumer delivery records')}</h3>
         {detail.messageTrackList?.length ? <div className="ops-message-scroll" role="region" aria-label={t('Consumer delivery records')} tabIndex={0}><table><thead><tr><th scope="col">{t('Consumer group')}</th><th scope="col">{t('Reported state')}</th><th scope="col">{t('Detail')}</th>{showActions && <th scope="col">{t('Action')}</th>}</tr></thead><tbody>

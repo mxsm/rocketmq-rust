@@ -78,8 +78,8 @@ export function TopicOffsetForm({ topic, skip, owner, onClose }: {
                     <label className="ops-topic-check"><input type="checkbox" checked={force} onChange={event => setForce(event.target.checked)} />{t('Force reset (allows moving offsets backwards)')}</label></>}
             </fieldset>
             {review && <section role="alert"><h3>{t('Confirm {skip}', { skip: skip ? t('skip accumulated messages') : t('offset reset') })}</h3>
-                <TopicProperties rows={[[t('Topic'), review.topic], [t('Consumer group'), group], [t('Target offset'), skip ? t('Latest position') : new Date(review.resetTime).toLocaleString(getFormatLocale())],
-                    ...(!skip ? [[t('Timestamp (ms)'), review.resetTime] as [string, number]] : []), [t('Force'), String(review.force)]]} />
+                <TopicProperties rows={[['Topic', review.topic], ['Consumer group', group], ['Target offset', skip ? t('Latest position') : new Date(review.resetTime).toLocaleString(getFormatLocale())],
+                    ...(!skip ? [['Timestamp (ms)', review.resetTime] as const] : []), ['Force', t(review.force ? 'true' : 'false')]]} />
                 <p>{t('Changing offsets can skip messages or cause them to be consumed again.')}</p>
             </section>}
             {receipt && <section role="status" className="ops-topic-receipt"><h3>{receipt.success ? t('Offset change acknowledged') : t('Offset change not confirmed')}</h3>

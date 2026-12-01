@@ -16,7 +16,7 @@ import proxy from './messages/proxy';
 import storage from './messages/storage';
 import topic from './messages/topic';
 
-// Each entry maps an English source message to Simplified Chinese. The English key is its fallback.
+// English source text is the default key. Context keys distinguish labels that share the same English text.
 export const zhCN = {
     ...account, ...acl, ...audit, ...auth, ...cluster, ...common, ...consumer, ...dashboard, ...dlq, ...message, ...messageTrace, ...monitor, ...nameserver, ...producer, ...proxy, ...storage, ...topic,
 };

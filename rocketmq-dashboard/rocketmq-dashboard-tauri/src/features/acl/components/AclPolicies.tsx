@@ -1,7 +1,8 @@
 import { useTranslation } from '../../../i18n';
 import { useState } from 'react';
 import { Pencil, Trash2 } from 'lucide-react';
-import { toast } from 'sonner';
+import { caughtFeedback, message } from '../../../i18n/feedback';
+import { showToast } from '../../../i18n/toast';
 import { Button } from '../../../components/ui/LegacyButton';
 import { PageState } from '../../../components/layout/PageState';
 import { StatusBadge } from '../../../components/layout/StatusBadge';
@@ -46,7 +47,7 @@ export function AclPolicyResources({ scope, context, policies, disabled }: { sco
                 <td><div className="ops-acl-row-actions"><Button variant="ghost" icon={Pencil} className="ops-button-icon-only" aria-label={t('Edit policy {subject} {policyType}', { subject: policy.subject ?? '', policyType: policy.policyType ?? '' })} disabled={disabled} onClick={() => open({ kind: 'policy_update', policy }, scope, context)} />
                     <Button variant="ghost" icon={Trash2} className="ops-button-icon-only" aria-label={t('Delete resource {resource} from {subject} {policyType}', { resource: entry.resource ?? '', subject: policy.subject ?? '', policyType: policy.policyType ?? '' })} disabled={disabled} onClick={() => {
                         try { open({ kind: 'policy_delete', request: policyDeleteRequest(scope, policy, entry) }, scope, context); }
-                        catch (error) { toast.error(error instanceof Error ? error.message : t('The resource identity is incomplete.')); }
+                        catch (error) { showToast('error', caughtFeedback(error, message('The resource identity is incomplete.'))); }
                     }} /></div></td>
             </tr>))}</tbody>
         </table>

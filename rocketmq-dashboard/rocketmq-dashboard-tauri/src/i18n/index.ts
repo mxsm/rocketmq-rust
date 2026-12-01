@@ -51,9 +51,14 @@ export const useLocale = () => useSyncExternalStore(subscribe, getLocale, getLoc
 
 export type MessageValues = Record<string, string | number | boolean | null | undefined>;
 
+// Most messages use their English text as the key. Context keys disambiguate identical English labels.
+const contextualEnglish = new Map<string, string>([
+    ['account.active', 'Active'], ['session.active', 'Active'],
+]);
+
 export function formatMessage(language: Locale, key: string, values?: MessageValues): string {
     const chinese: Readonly<Record<string, string>> = zhCN;
-    const template = language === 'zh-CN' && Object.prototype.hasOwnProperty.call(chinese, key) ? chinese[key] : key;
+    const template = language === 'zh-CN' && Object.prototype.hasOwnProperty.call(chinese, key) ? chinese[key] : contextualEnglish.get(key) ?? key;
     return values ? template.replace(/\{(\w+)\}/g, (token, name) =>
         Object.prototype.hasOwnProperty.call(values, name) ? String(values[name] ?? '') : token) : template;
 }

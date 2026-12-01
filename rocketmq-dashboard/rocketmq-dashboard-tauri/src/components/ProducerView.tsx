@@ -77,10 +77,10 @@ function ProducerClients({ result, children }: { result: ProducerConnectionView;
         {pageCount > 1 && <Pagination currentPage={currentPage} totalPages={pageCount} onPageChange={setPage} />}
         </PageSection>
         <PageSection title={t('Client details')} description={t('Metadata returned for the selected Producer connection.')}>
-            {selected ? <dl className="ops-producer-properties">{[
-                [t('Client ID'), selected.clientId], [t('Language'), selected.language || t('Unknown')], [t('Version'), producerVersion(selected)],
-                [t('Address'), selected.clientAddr || t('Not reported')], [t('Producer group'), result.producerGroup], [t('Topic'), result.topic],
-            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd tabIndex={String(value).length > 200 ? 0 : undefined}>{value}</dd></div>)}</dl>
+            {selected ? <dl className="ops-producer-properties">{([
+                ['Client ID', selected.clientId], ['Language', selected.language || t('Unknown')], ['Version', producerVersion(selected)],
+                ['Address', selected.clientAddr || t('Not reported')], ['Producer group', result.producerGroup], ['Topic', result.topic],
+            ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd tabIndex={String(value).length > 200 ? 0 : undefined}>{value}</dd></div>)}</dl>
                 : <PageState kind="empty" title={selectedId ? t('Selected client is no longer in this result') : t('Select a client')} description={t('Select a returned client explicitly to inspect its metadata.')} />}
         </PageSection>
     </div>;

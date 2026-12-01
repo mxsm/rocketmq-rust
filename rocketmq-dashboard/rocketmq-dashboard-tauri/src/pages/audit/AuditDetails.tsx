@@ -1,6 +1,7 @@
 import { useTranslation } from '../../i18n';
 import { Copy, Info } from 'lucide-react';
-import { toast } from 'sonner';
+import { message } from '../../i18n/feedback';
+import { showToast } from '../../i18n/toast';
 import type { AuditEvent } from '../../services/audit.service';
 import { Button } from '../../components/ui/LegacyButton';
 import { StatusBadge } from '../../components/layout/StatusBadge';
@@ -11,8 +12,8 @@ export function AuditDetails({ event }: { event: AuditEvent }) {
     const detail = auditDetail(event.detail);
     const outcome = auditOutcome(event.outcome, detail.resultUnknown);
     const copy = async () => {
-        try { await navigator.clipboard.writeText(event.requestId); toast.success(t('Request ID copied')); }
-        catch { toast.error(t('Request ID could not be copied')); }
+        try { await navigator.clipboard.writeText(event.requestId); showToast('success', message('Request ID copied')); }
+        catch { showToast('error', message('Request ID could not be copied')); }
     };
     return <section className="ops-audit-details" aria-labelledby="audit-details-heading">
         <h2 id="audit-details-heading">{t('Audit record details')}</h2>

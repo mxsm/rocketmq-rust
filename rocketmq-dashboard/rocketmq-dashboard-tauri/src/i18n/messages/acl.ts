@@ -148,7 +148,7 @@ export default {
     "This changes Broker access. Verify permissions and resource decisions before applying.": "这将更改 Broker 访问权限。应用前请核对权限和资源访问决策。",
     "This operation remains attached to the original Broker. Reopen from the current scope to start another change.": "此操作仍关联原 Broker。请从当前范围重新打开以开始其他更改。",
     "This removes access at the specified Broker. Verify the exact identity before deletion.": "这将移除指定 Broker 上的访问权限。删除前请核对完整标识。",
-    "Unable to discover ACL Brokers.": "无法发现支持 ACL 的 Broker。",
+    "Unable to discover ACL Brokers.": "无法发现用于 ACL 管理的主 Broker。",
     "Unable to read ACL policies.": "无法读取 ACL 策略。",
     "Unable to read ACL users.": "无法读取 ACL 用户。",
     "Unknown resource": "未知资源",

@@ -49,10 +49,10 @@ export function DashboardCharts({ brokers, topics }: { brokers: DashboardData['b
         produce: brokerMetric(broker, 'produceTps'), consume: brokerMetric(broker, 'consumeTps'),
     })).sort((a, b) => ((b.produce ?? -1) + (b.consume ?? -1)) - ((a.produce ?? -1) + (a.consume ?? -1))).slice(0, 10), [brokers.data]);
     const panels = [
-        { title: t('Topic queue Top 10'), unit: t('Read + write queues'), values: (topics.data?.topicQueueTop ?? []).map(item => ({ name: item.topic, value: item.totalQueueCount })) },
-        { title: t('Topic messages Top 10'), unit: t('Total messages'), values: (topics.data?.topicTop ?? []).map(item => ({ name: item.topic, value: item.totalMsg })) },
-        { title: t('Topic type distribution'), unit: t('Topics'), values: (topics.data?.topicCategoryDistribution ?? []).map(item => ({ name: item.category, value: item.count })) },
-    ];
+        { title: 'Topic queue Top 10', unit: t('Read + write queues'), values: (topics.data?.topicQueueTop ?? []).map(item => ({ name: item.topic, value: item.totalQueueCount })) },
+        { title: 'Topic messages Top 10', unit: t('Total messages'), values: (topics.data?.topicTop ?? []).map(item => ({ name: item.topic, value: item.totalMsg })) },
+        { title: 'Topic type distribution', unit: t('Topics'), values: (topics.data?.topicCategoryDistribution ?? []).map(item => ({ name: item.category, value: item.count })) },
+    ] as const;
     return <details className="ops-dashboard-analysis" onToggle={event => setOpen(event.currentTarget.open)}>
         <summary><ChevronDown aria-hidden="true" /><span><strong>{t('Broker and Topic analysis')}</strong><small>{t('Rankings, current TPS, queue counts and Topic types')}</small></span>
             {(brokers.error || topics.error) && <span className="ops-dashboard-warning">{t('Some analysis data is unavailable')}</span>}</summary>
@@ -70,8 +70,8 @@ export function DashboardCharts({ brokers, topics }: { brokers: DashboardData['b
                             <tbody>{brokerTps.map(item => <tr key={item.name}><th scope="row">{item.name}</th><td>{formatMetric(item.produce, 2)}</td><td>{formatMetric(item.consume, 2)}</td></tr>)}</tbody>
                         </table></div> : <PageState kind="empty" title={t('No Broker status observations')} />}
                 </PageSection>
-                {panels.map(panel => <PageSection key={panel.title} title={panel.title} description={panel.unit}>
-                    {panel.values.length ? <CountChart {...panel} />
+                {panels.map(panel => <PageSection key={panel.title} title={t(panel.title)} description={panel.unit}>
+                    {panel.values.length ? <CountChart title={t(panel.title)} unit={panel.unit} values={panel.values} />
                         : <PageState kind={topics.pending ? 'loading' : topics.error ? 'error' : 'empty'} title={topics.pending ? t('Reading Topic data…') : topics.error ? t('Topic analysis unavailable') : t('No reported Topic values')} />}
                 </PageSection>)}
             </div>

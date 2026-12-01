@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react';
-import { Languages } from 'lucide-react';
+import { ChevronDown, Languages } from 'lucide-react';
 import { setLocale, useLocale, useTranslation } from './index';
 
 export function DocumentLanguage() {
@@ -22,5 +22,6 @@ export function LanguageSelect() {
             <option lang="en" value="en">English</option>
             <option lang="zh-CN" value="zh-CN">简体中文</option>
         </select>
+        <ChevronDown className="desktop-language-chevron" size={14} aria-hidden="true" />
     </label>;
 }

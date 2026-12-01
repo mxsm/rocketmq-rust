@@ -14,9 +14,9 @@ export function DlqMessageDialog({ message, group, close }: { message: DlqMessag
         onCloseAutoFocus={event => { event.preventDefault(); if (trigger.current?.isConnected) trigger.current.focus(); else document.getElementById('main-content')?.focus(); }}>
         <DialogHeader><DialogTitle>{t('Inspect dead-letter message')}</DialogTitle><DialogDescription>{t('Consumer group: {group}. Use the DLQ results table to select and review resend targets.', { group })}</DialogDescription></DialogHeader>
         <div className="ops-message-dialog-scroll ops-message-stack">
-            <dl className="ops-message-properties" aria-label={t('Selected query record')}>{[
-                [t('Displayed message ID'), message.msgId], [t('Tags'), message.tags || t('Not reported')], [t('Keys'), message.keys || t('Not reported')],
-            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value)}</dd></div>)}</dl>
+            <dl className="ops-message-properties" aria-label={t('Selected query record')}>{([
+                ['Displayed message ID', message.msgId], ['Tags', message.tags || t('Not reported')], ['Keys', message.keys || t('Not reported')],
+            ] as const).map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd tabIndex={value.length > 200 ? 0 : undefined}>{visibleMessageText(value)}</dd></div>)}</dl>
             <MessageInspector message={message} loadDetail={load} actions={null} />
         </div>
     </DialogContent></Dialog>;

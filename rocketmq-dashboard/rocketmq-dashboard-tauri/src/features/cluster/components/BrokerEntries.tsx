@@ -1,7 +1,8 @@
 import { useTranslation } from '../../../i18n';
 import { useMemo, useState } from 'react';
 import { Copy } from 'lucide-react';
-import { toast } from 'sonner';
+import { message } from '../../../i18n/feedback';
+import { showToast } from '../../../i18n/toast';
 import { DETAIL_CATEGORIES, categorizeDetailKey } from '../../../components/ui/detailCategories';
 import { Button } from '../../../components/ui/LegacyButton';
 import { Input } from '../../../components/ui/LegacyInput';
@@ -19,7 +20,7 @@ export function BrokerEntries({ entries, onChange, disabled = false }: {
         && (row.key + ' ' + row.value).toLowerCase().includes(query.trim().toLowerCase()));
     const copy = async (key: string, value: string) => {
         try { await navigator.clipboard.writeText(value); setCopied(key); }
-        catch { toast.error(t('Unable to copy. Select and copy the value manually.')); }
+        catch { showToast('error', message('Unable to copy. Select and copy the value manually.')); }
     };
     return <div className="ops-broker-entries">
         <div className="ops-broker-entry-filters">

@@ -1,4 +1,6 @@
 export default {
+    "account.active": "已启用",
+    "session.active": "有效",
     ". Activity updates the last visit without extending expiry. Signing out all sessions includes this session.": "。活动会更新上次访问时间，但不会延长有效期。退出全部会话将同时退出当前会话。",
     "Account details could not be loaded.": "无法加载账户详情。",
     "Account details unavailable": "账户详情不可用",

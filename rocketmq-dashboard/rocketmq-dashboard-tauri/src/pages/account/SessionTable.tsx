@@ -16,7 +16,7 @@ export function SessionTable({ items, username }: { items: SessionView[]; userna
             return <tr key={session.id} data-current={session.current === true}>
                 <td><div className="ops-session-identity"><span className="ops-session-id">{sessionLabel(session.id)}</span>{session.current === true && <StatusBadge tone="accent">{t('Current')}</StatusBadge>}</div></td>
                 <td>{sessionTimestamp(session.createdAtMs)}</td><td>{sessionTimestamp(session.expiresAtMs)}</td><td>{sessionTimestamp(session.lastSeenAtMs)}</td>
-                <td><StatusBadge tone={status.tone}>{t(status.label)}</StatusBadge>{status.label === 'Revoked' && <span className="ops-session-revoked-at">{status.note}</span>}</td>
+                <td><StatusBadge tone={status.tone}>{t(status.label === 'Active' ? 'session.active' : status.label)}</StatusBadge>{status.label === 'Revoked' && <span className="ops-session-revoked-at">{status.note}</span>}</td>
             </tr>;
         })}</tbody>
     </table>;

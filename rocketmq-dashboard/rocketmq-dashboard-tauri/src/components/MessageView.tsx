@@ -96,7 +96,7 @@ export function MessageView() {
                     {[t('Message ID'), t('Topic'), t('Tags'), t('Keys'), t('Store time')].map(label => <th scope="col" key={label}>{label}</th>)}
                 </tr></thead><tbody>{rows.map(message => <tr key={messageIdentity(message)} data-selected={messageIdentity(message) === selection}>
                     <th scope="row"><div className="ops-message-result-id"><button type="button" className="ops-message-choice" title={message.msgId} aria-pressed={messageIdentity(message) === selection} onClick={() => setSelection(messageIdentity(message))}>{visibleMessageText(message.msgId)}</button>
-                        <Button variant="ghost" icon={Copy} aria-label={t('Copy message ID {msgId}', { msgId: message.msgId })} onClick={() => { void copyMessageValue(message.msgId, t('Message ID')); }} /></div></th>
+                        <Button variant="ghost" icon={Copy} aria-label={t('Copy message ID {msgId}', { msgId: message.msgId })} onClick={() => { void copyMessageValue(message.msgId, 'Message ID'); }} /></div></th>
                     <td>{visibleMessageText(message.topic)}</td><td>{visibleMessageText(message.tags || t('Not reported'))}</td><td>{visibleMessageText(message.keys || t('Not reported'))}</td><td>{messageTimestamp(message.storeTimestamp)}</td>
                 </tr>)}</tbody></table></div>
                 {!rows.length && <PageState kind="empty" title={t('No matching messages returned')} description={t('The query completed without reporting matching messages on this page.')} />}

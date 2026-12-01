@@ -47,8 +47,8 @@ export function ConsumerDiagnostics({ request, disabled = false }: { request: Co
             <p role="status">{t('Status: {status}{reason}', { status: result.status, reason: result.reason ? ` — ${result.reason}` : '' })}</p>
             {result.truncated && <p role="alert" className="text-amber-600">{t('Output is truncated or a requested section was unavailable. This is not the complete diagnostic output.')}</p>}
             {result.status === 'available' && <>
-                {([[t('Properties'), result.properties], [t('Subscriptions'), result.subscriptions], [t('Process queues'), result.processQueues]] as const).map(([label, values]) =>
-                    <details key={label}><summary>{label} ({values.length})</summary><pre className="ops-consumer-code" tabIndex={0}>{JSON.stringify(values, null, 2)}</pre></details>)}
+                {([['Properties', result.properties], ['Subscriptions', result.subscriptions], ['Process queues', result.processQueues]] as const).map(([label, values]) =>
+                    <details key={label}><summary>{t(label)} ({values.length})</summary><pre className="ops-consumer-code" tabIndex={0}>{JSON.stringify(values, null, 2)}</pre></details>)}
                 {result.jstack !== null && <details open><summary>{t('Thread stack')}</summary><pre className="ops-consumer-code" tabIndex={0}>{result.jstack}</pre></details>}
             </>}
         </>}

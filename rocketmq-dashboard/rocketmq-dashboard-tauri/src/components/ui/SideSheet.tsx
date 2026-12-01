@@ -2,7 +2,8 @@ import { useTranslation } from '../../i18n';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Sheet, SheetContent, SheetTitle, SheetDescription, SheetClose } from './sheet';
 import { PageState } from '../layout/PageState';
-import { toast } from 'sonner';
+import { message } from '../../i18n/feedback';
+import { showToast } from '../../i18n/toast';
 import { Activity, Check, Copy, ListFilter, Search, Settings2, X } from 'lucide-react';
 
 import { DETAIL_CATEGORIES, categorizeDetailKey } from './detailCategories';
@@ -119,7 +120,7 @@ export const SideSheet = ({ isOpen, onClose, title, data, type, actions }: SideS
       setCopiedKey(key);
 
     } catch {
-      toast.error(t('Unable to copy details. Select and copy the value manually.'));
+      showToast('error', message('Unable to copy details. Select and copy the value manually.'));
     }
   };
 
