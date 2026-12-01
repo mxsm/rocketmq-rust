@@ -78,9 +78,17 @@ impl ReleaseManagementService {
         require_operator(auth)?;
         require_cluster(auth, request.cluster_id)?;
         validate_bounded_text("integration target name", &request.name, 128)?;
-        validate_bounded_text("integration endpoint", &request.endpoint, 2_048)?;
+        let (endpoint, secret_reference) = match request.notification_target_id {
+            Some(id) if request.endpoint.is_empty() && request.secret_reference.is_none() => {
+                self.repository
+                    .selected_notification_endpoint(auth.tenant_id, request.cluster_id, id)
+                    .await?
+            }
+            _ => (request.endpoint.trim().to_owned(), request.secret_reference.clone()),
+        };
+        validate_bounded_text("integration endpoint", &endpoint, 2_048)?;
         reject_sensitive(&request.name)?;
-        reject_sensitive(&request.endpoint)?;
+        reject_sensitive(&endpoint)?;
         if !request.enabled {
             return Err(ControlPlaneRequestFailure::validation(
                 "integration_target_disabled",
@@ -108,8 +116,8 @@ impl ReleaseManagementService {
                 descriptor_version: descriptor.version.clone(),
                 name: request.name.trim().to_owned(),
                 adapter_kind: request.adapter_kind,
-                endpoint: request.endpoint.trim().to_owned(),
-                secret_reference: request.secret_reference.clone(),
+                endpoint,
+                secret_reference,
                 enabled: true,
                 inbound_approval: request.inbound_approval,
                 outbound_events: request.outbound_events.clone(),

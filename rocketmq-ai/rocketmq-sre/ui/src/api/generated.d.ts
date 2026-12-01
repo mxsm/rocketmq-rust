@@ -3043,6 +3043,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/notifications/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read ordinary notification attempts and scoped channel choices */
+        get: operations["listNotificationAttemptsV1"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/integrations/targets/{id}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read configuration checks and observed transport health */
+        get: operations["getIntegrationHealthV1"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/integrations/targets/{id}/config-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check the scoped integration configuration */
+        post: operations["testIntegrationConfigV1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6210,7 +6261,8 @@ export interface components {
             descriptor_version: string;
             name: string;
             adapter_kind: components["schemas"]["IntegrationAdapterKind"];
-            endpoint: string;
+            /** @description Omit or leave empty with a selected notification target to use its server-held endpoint and secret reference. */
+            endpoint?: string;
             secret_reference?: string | null;
             notification_target_id?: string | null;
             /** @default true */
@@ -11840,6 +11892,71 @@ export interface components {
          * @enum {string}
          */
         KnowledgeFeedbackRequest__KnowledgeFeedbackKind: "useful" | "incorrect" | "outdated";
+        /** @enum {string} */
+        NotificationTransportStatus: "queued" | "delivering" | "retry_scheduled" | "failed" | "receiver_accepted" | "unverified";
+        NotificationAttemptObservation: {
+            /** Format: uuid */
+            delivery_id: string;
+            event_id: string | null;
+            /** Format: uuid */
+            target_id: string;
+            /** Format: uuid */
+            incident_id: string;
+            transport_status: components["schemas"]["NotificationTransportStatus"];
+            channel: ("signed_webhook" | "email" | "pager") | null;
+            http_status: number | null;
+            attempt_count: number | null;
+            /** Format: date-time */
+            observed_at: string;
+        };
+        NotificationTargetChoice: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @enum {string} */
+            channel: "signed_webhook" | "email" | "pager";
+            enabled: boolean;
+            selectable: boolean;
+            last_transport: components["schemas"]["NotificationTransportStatus"] | null;
+        };
+        NotificationConfigCheck: {
+            /** Format: uuid */
+            target_id: string;
+            valid: boolean;
+            /** Format: date-time */
+            observed_at: string;
+        };
+        NotificationAttemptPage: {
+            /** @constant */
+            schema_version: "rocketmq-sre.notification-attempt-page.v1";
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            incident_id: string | null;
+            items: components["schemas"]["NotificationAttemptObservation"][];
+            targets: components["schemas"]["NotificationTargetChoice"][];
+            config_checks: components["schemas"]["NotificationConfigCheck"][];
+            partial: boolean;
+        };
+        IntegrationHealthView: {
+            /** @constant */
+            schema_version: "rocketmq-sre.integration-health.v1";
+            health: {
+                /** Format: uuid */
+                target_id: string;
+                /** @enum {string} */
+                status: "unknown" | "healthy" | "degraded" | "unavailable" | "disabled";
+                config_valid: boolean;
+                secret_available: boolean;
+                endpoint_valid: boolean;
+                last_delivery_at: string | null;
+                last_error_code: string | null;
+                /** Format: date-time */
+                observed_at: string;
+            };
+            notification_transport?: components["schemas"]["NotificationAttemptObservation"];
+        };
     };
     responses: {
         /** @description Successful scoped response */
@@ -23581,6 +23698,236 @@ export interface operations {
                 };
             };
             /** @description Scoped server facts; no target operation or physical-version qualification */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listNotificationAttemptsV1: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                incident_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAttemptPage"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getIntegrationHealthV1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationHealthView"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    testIntegrationConfigV1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationHealthView"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -58,7 +58,6 @@ impl PostgresRepository {
         view: &IntegrationTargetView,
         audit: &AuditEvent,
     ) -> Result<(), ControlPlaneRequestFailure> {
-        validate_notification_target(&self.pool, view).await?;
         let target = &view.target;
         let outbound_events = target
             .outbound_events
@@ -66,6 +65,7 @@ impl PostgresRepository {
             .map(|event| integration_event_name(*event))
             .collect::<Vec<_>>();
         let mut transaction = self.pool.begin().await?;
+        validate_notification_target(&mut transaction, view).await?;
         sqlx::query(
             "INSERT INTO integration_targets (
                 id, tenant_id, cluster_id, descriptor_id, descriptor_version,
@@ -548,7 +548,7 @@ pub(super) async fn enqueue_delivery_in_transaction(
 }
 
 async fn validate_notification_target(
-    pool: &sqlx::PgPool,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     view: &IntegrationTargetView,
 ) -> Result<(), ControlPlaneRequestFailure> {
     let Some(notification_target_id) = view.notification_target_id else {
@@ -566,10 +566,10 @@ async fn validate_notification_target(
     let row = sqlx::query(
         "SELECT tenant_id, cluster_id, channel, endpoint, secret_reference, enabled
          FROM notification_targets
-         WHERE id = $1",
+         WHERE id = $1 FOR SHARE",
     )
     .bind(notification_target_id.as_uuid())
-    .fetch_optional(pool)
+    .fetch_optional(&mut **transaction)
     .await?
     .ok_or(ControlPlaneRequestFailure::not_found())?;
     let notification_cluster: Option<Uuid> = row.try_get("cluster_id")?;
