@@ -1,0 +1,221 @@
+{
+  "schema_version": "rocketmq-sre.knowledge-relevance.v1",
+  "provenance": {
+    "kind": "engineering_fixture",
+    "reference": "bilingual-reviewed-knowledge-v1"
+  },
+  "documents": [
+    {
+      "id": "consumer-rate",
+      "component": "consumer",
+      "versions": ">=5, <6",
+      "text": "Consumer lag grows when the arrival rate exceeds the effective processing rate. Compare both rates in the same window.",
+      "visibility": "current"
+    },
+    {
+      "id": "queue-skew",
+      "component": "consumer",
+      "versions": ">=5, <6",
+      "text": "消费积压集中在单个队列时，检查分配和拉取位点。",
+      "visibility": "current"
+    },
+    {
+      "id": "dlq-modern",
+      "component": "broker",
+      "versions": ">=5, <6",
+      "text": "Inspect the dead letter queue after retry exhaustion. Compare retry policy and message counts.",
+      "visibility": "current"
+    },
+    {
+      "id": "dlq-legacy",
+      "component": "broker",
+      "versions": ">=4, <5",
+      "text": "Inspect the dead letter queue with the legacy retry policy and historical consumer group configuration.",
+      "visibility": "current"
+    },
+    {
+      "id": "replication",
+      "component": "broker",
+      "versions": ">=5, <6",
+      "text": "Inspect replication lag and the replica acknowledgement watermark.",
+      "visibility": "current"
+    },
+    {
+      "id": "expired-send",
+      "component": "broker",
+      "versions": "*",
+      "text": "A historical resendwindow advisory for the previous transfer window.",
+      "visibility": "expired"
+    },
+    {
+      "id": "withdrawn",
+      "component": "broker",
+      "versions": "*",
+      "text": "A withdrawn playbook recommending a deprecated routeprobe operation.",
+      "visibility": "withdrawn"
+    },
+    {
+      "id": "tenant-private",
+      "component": "consumer",
+      "versions": "*",
+      "text": "Tenant-private isolatecase entry maintained for literal search testing.",
+      "visibility": "foreign_tenant"
+    },
+    {
+      "id": "cluster-private",
+      "component": "consumer",
+      "versions": "*",
+      "text": "Cluster-local isolatecase entry maintained for literal search testing.",
+      "visibility": "foreign_cluster"
+    },
+    {
+      "id": "history-limit",
+      "component": "broker",
+      "versions": ">=9",
+      "text": "candidateceiling marker for a version excluded by the query.",
+      "visibility": "candidate_ceiling"
+    }
+  ],
+  "queries": [
+    {
+      "id": "en-consumer",
+      "category": "literal",
+      "q": "consumer lag",
+      "version": "5.3.0",
+      "component": "consumer",
+      "relevant": [
+        "consumer-rate"
+      ]
+    },
+    {
+      "id": "zh-consumer",
+      "category": "literal",
+      "q": "消费积压",
+      "version": "5.3.0",
+      "component": "consumer",
+      "relevant": [
+        "queue-skew",
+        "consumer-rate"
+      ]
+    },
+    {
+      "id": "dead-letter-en5",
+      "expected_empty": false,
+      "category": "version",
+      "q": "dead letter queue",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": [
+        "dlq-modern"
+      ]
+    },
+    {
+      "id": "dead-letter-en4",
+      "expected_empty": false,
+      "category": "version",
+      "q": "dead letter queue",
+      "version": "4.9.0",
+      "component": "broker",
+      "relevant": [
+        "dlq-legacy"
+      ]
+    },
+    {
+      "id": "dlq-acronym",
+      "category": "abbreviation",
+      "q": "DLQ",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": [
+        "dlq-modern"
+      ]
+    },
+    {
+      "id": "dead-letter-zh4",
+      "category": "translation",
+      "q": "死信队列",
+      "version": "4.9.0",
+      "component": "broker",
+      "relevant": [
+        "dlq-legacy"
+      ]
+    },
+    {
+      "id": "dead-letter-zh5",
+      "category": "translation",
+      "q": "死信队列",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": [
+        "dlq-modern"
+      ]
+    },
+    {
+      "id": "replication-zh",
+      "category": "translation",
+      "q": "副本复制延迟",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": [
+        "replication"
+      ]
+    },
+    {
+      "id": "lag-en",
+      "category": "alias",
+      "q": "consumer backlog",
+      "version": "5.3.0",
+      "component": "consumer",
+      "relevant": [
+        "consumer-rate",
+        "queue-skew"
+      ]
+    },
+    {
+      "id": "expired-runbook",
+      "category": "lifecycle",
+      "q": "resendwindow",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": []
+    },
+    {
+      "id": "withdrawn-runbook",
+      "category": "lifecycle",
+      "q": "routeprobe",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": []
+    },
+    {
+      "id": "scope-only",
+      "expected_empty": true,
+      "expected_exhaustion": false,
+      "category": "scope",
+      "q": "isolatecase",
+      "version": "5.3.0",
+      "component": "consumer",
+      "relevant": []
+    },
+    {
+      "id": "true-no-match",
+      "expected_empty": true,
+      "expected_exhaustion": false,
+      "category": "no_match",
+      "q": "quasarunobserved",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": []
+    },
+    {
+      "id": "candidate-limit",
+      "expected_empty": true,
+      "expected_exhaustion": true,
+      "category": "candidate_exhaustion",
+      "q": "candidateceiling",
+      "version": "5.3.0",
+      "component": "broker",
+      "relevant": []
+    }
+  ]
+}
