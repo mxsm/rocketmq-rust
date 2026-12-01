@@ -251,4 +251,20 @@ mod tests {
             assert!(serde_json::from_value::<StorePressureDiagnostics>(raw).is_err());
         }
     }
+
+    #[test]
+    fn store_pressure_public_progress_preserves_incarnation_and_redacts_unknown_fields() {
+        let mut raw = fixture();
+        let id = "e779735d-25a9-4706-be5a-26aad4daeb34";
+        let point = json!({"source_generation":id,"observed_at_millis":42,"monotonic_millis":35,
+            "written_bytes":100,"dispatched_bytes":80,"private_handle":"/unretained"});
+        raw["progress"] = json!({"source_generation":id,"current":point,"previous":null});
+        let admin: admin::StorePressureDiagnostics = serde_json::from_value(raw).unwrap();
+        let wire = serde_json::to_value(StorePressureDiagnostics::from(&admin)).unwrap();
+        let progress = &wire["progress"];
+        assert_eq!(progress["source_generation"], id);
+        assert_eq!(progress["current"]["dispatched_bytes"], 80);
+        assert!(progress["current"].get("private_handle").is_none());
+        assert!(progress["previous"].is_null());
+    }
 }
