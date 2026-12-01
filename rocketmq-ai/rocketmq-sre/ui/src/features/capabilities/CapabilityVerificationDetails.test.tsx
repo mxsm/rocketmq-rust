@@ -3,11 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import type { CapabilityFact, CapabilityQualityProjection } from "@/api/types";
+import { AuthProvider } from "@/auth/AuthContext";
+import { WorkspaceScopeProvider } from "@/context/WorkspaceScopeContext";
 import {
   createEvidenceQualityDemo,
   demoCapabilityQuality,
 } from "@/data/evidenceQualityDemo";
 import { DEMO_CLUSTER_ID, DEMO_TENANT_ID } from "@/data/phase1Demo";
+import { SreDataProvider } from "@/data/SreDataContext";
 import { OperatorPreferencesProvider } from "@/preferences/OperatorPreferences";
 import { CapabilityQualityMatrix } from "./CapabilityQualityMatrix";
 
@@ -62,9 +65,15 @@ function fixture() {
 function renderMatrix(projection: CapabilityQualityProjection) {
   return render(
     <OperatorPreferencesProvider>
-      <MemoryRouter>
-        <CapabilityQualityMatrix projection={projection} />
-      </MemoryRouter>
+      <AuthProvider>
+        <SreDataProvider>
+          <MemoryRouter initialEntries={[`/coverage?cluster_id=${DEMO_CLUSTER_ID}`]}>
+            <WorkspaceScopeProvider>
+              <CapabilityQualityMatrix projection={projection} />
+            </WorkspaceScopeProvider>
+          </MemoryRouter>
+        </SreDataProvider>
+      </AuthProvider>
     </OperatorPreferencesProvider>,
   );
 }
@@ -77,12 +86,16 @@ async function selectVerification(status = "Established") {
 
 describe("controlled verification provenance", () => {
   beforeEach(() => {
+    vi.stubEnv("VITE_SRE_API_MODE", "mock");
     localStorage.setItem(
       "rocketmq-sre-operator-preferences.v1",
       JSON.stringify({ locale: "en-US", timeZone: "UTC", theme: "dark" }),
     );
   });
-  afterEach(() => localStorage.clear());
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    localStorage.clear();
+  });
 
   it("shows the exact record scope and synthetic method without granting production or execution authority", async () => {
     const { projection } = fixture();
