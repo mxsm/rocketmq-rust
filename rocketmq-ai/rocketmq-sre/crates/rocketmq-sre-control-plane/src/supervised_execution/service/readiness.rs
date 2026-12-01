@@ -302,7 +302,7 @@ impl SupervisedExecutionService {
                             && let (Some(identity), Some(scope)) =
                                 (&valid.proof.agent_result.logger_target, target_scope_digest.as_deref())
                             && let Some(drill) = super::super::logger_qualification::current(
-                                &self.repository,
+                                &self.repository.pool,
                                 auth,
                                 request.cluster_id,
                                 scope,
@@ -414,8 +414,12 @@ impl SupervisedExecutionService {
             approval = fact(State::Blocked, Reason::ApprovalRequired, Source::StoredApproval);
             if plan.expires_at <= now {
                 approval = fact(State::Blocked, Reason::PlanExpired, Source::StoredApproval);
-            } else if let Some(grant) = self.repository.current_approval_grant(auth, plan, now).await?
+            } else if self.repository.plan_has_execution(plan).await? {
+                approval = fact(State::Blocked, Reason::PlanImmutable, Source::StoredApproval);
+            } else if plan.status == PlanStatus::Approved
+                && let Some(grant) = self.repository.current_approval_grant(auth, plan, now).await?
                 && self.signer.verify_approval(&grant).is_ok()
+                && grant.approver_subject != plan.created_by
                 && grant.plan_id == plan.id
                 && grant.plan_hash == plan.plan_hash
                 && grant.tenant_id == plan.tenant_id
@@ -526,18 +530,29 @@ impl SupervisedExecutionService {
             qualification,
             compensation,
         };
-        let execution_readiness = if [
+        let facts = [
             &stages.descriptor,
+            &stages.handler,
             &stages.enabled,
             &stages.target,
             &stages.evidence,
             &stages.policy,
             &stages.approval,
-        ]
-        .iter()
-        .any(|fact| fact.state == State::Blocked)
-        {
+            &stages.qualification,
+            &stages.compensation,
+        ];
+        let execution_readiness = if facts.iter().any(|fact| fact.state == State::Blocked) {
             ActionExecutionReadiness::Blocked
+        } else if operator
+            && active
+            && is_current
+            && is_confirmed
+            && is_complete
+            && context.primary_model_lineage_valid
+            && valid_until > now
+            && facts.iter().all(|fact| fact.state == State::Satisfied)
+        {
+            ActionExecutionReadiness::Satisfied
         } else {
             ActionExecutionReadiness::Unknown
         };
@@ -567,7 +582,8 @@ impl SupervisedExecutionService {
         &self,
         auth: &AuthContext,
         plan: &ActionPlan,
-    ) -> Result<(), ControlPlaneRequestFailure> {
+    ) -> Result<DateTime<Utc>, ControlPlaneRequestFailure> {
+        let mut deadline = plan.expires_at;
         for step in &plan.steps {
             let readiness = self
                 .action_readiness(
@@ -592,8 +608,13 @@ impl SupervisedExecutionService {
                     "fresh action, target, qualification, and compensation proofs are required before first dispatch",
                 ));
             }
+            deadline = deadline.min(
+                readiness
+                    .valid_until
+                    .ok_or_else(|| preparation_failure("action_readiness_expired"))?,
+            );
         }
-        Ok(())
+        Ok(deadline)
     }
 }
 

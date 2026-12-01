@@ -230,7 +230,21 @@ reuses the same ID. A conflicting retry is rejected. The latest observation wins
 with revocation winning ties. An expired report, a verifier who is also the candidate
 requester, or a changed instance, generation or version cannot establish readiness.
 The read projection supplies the stage state, independent source and deadline.
-First submission continues to require a separate dispatch decision and current approval.
+For a logger TTL plan the control plane returns `satisfied` only when all nine
+stages are satisfied, the diagnosis is current and complete, and the stored
+plan has an unexpired independent approval. Other action families retain
+their existing qualification requirements.
+
+On first submission the control plane locks the incident, the immutable plan
+and the target qualification ledger. Under those locks it reads the Broker
+again through the Executor's bounded read endpoint, compares the live
+incarnation and precondition to the signed preparation, checks the latest
+human decision, and checks deadlines and resource availability before storing
+one signed intent. Only the isolated Executor dispatches the committed intent.
+An approver can withdraw consent through the existing rejection endpoint until
+that intent is committed. Concurrent submissions sharing its idempotency key
+reconcile the original execution ID. The operator can inspect
+`get_plan_status.first_dispatch_ready` in the desktop native WebMCP tool.
 
 Existing plain Agent Evidence remains readable history; it cannot stand in for
 a new bound preparation. Immutable Plan strings and hashes are not rewritten.

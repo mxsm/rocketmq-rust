@@ -85,6 +85,20 @@ describe("PlanActionReadiness", () => {
     expect(planReadinessSatisfied(planView.plan, [snapshot], Date.parse(READINESS_NOW))).toBe(false);
   });
 
+  it("requires an approved plan, all nine current facts and an unexpired deadline", () => {
+    const { planView } = actionPlanFixture();
+    const snapshot = planReadinessFixture(planView);
+    const now = Date.parse(READINESS_NOW);
+    snapshot.execution_readiness = "satisfied";
+    Object.values(snapshot.stages).forEach(fact => { fact.state = "satisfied"; });
+    expect(planReadinessSatisfied(planView.plan, [snapshot], now)).toBe(false);
+    planView.plan.status = "approved";
+    expect(planReadinessSatisfied(planView.plan, [snapshot], now)).toBe(true);
+    expect(planReadinessSatisfied(planView.plan, [snapshot], Date.parse(snapshot.valid_until!))).toBe(false);
+    snapshot.stages.compensation.state = "not_applicable";
+    expect(planReadinessSatisfied(planView.plan, [snapshot], now)).toBe(false);
+  });
+
   it("keeps human review separate from execution qualification and blocks a newer diagnosis or expiry", () => {
     const { planView } = actionPlanFixture();
     const subject = "independent-approver";

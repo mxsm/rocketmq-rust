@@ -189,12 +189,7 @@ async fn record(
 ) -> Result<(), ControlPlaneRequestFailure> {
     let assessment = serde_json::to_value(report).map_err(ControlPlaneRequestFailure::configuration_source)?;
     let mut tx = repo.pool.begin().await?;
-    // Serialize publication and retries within the independently managed cluster ledger.
-    let key = format!("sre.logger.qualification/{}/{}", report.tenant_id, report.cluster_id);
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(key)
-        .execute(&mut *tx)
-        .await?;
+    lock_ledger(&mut tx, report.tenant_id, report.cluster_id).await?;
     let existing: Option<bool> = sqlx::query_scalar(
         "SELECT verified_by = $4 AND assessment = $5 FROM logger_target_qualifications
          WHERE tenant_id = $1 AND cluster_id = $2 AND report_id = $3",
@@ -246,14 +241,28 @@ async fn record(
     Ok(())
 }
 
+pub(super) async fn lock_ledger(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: TenantId,
+    cluster: ClusterId,
+) -> Result<(), ControlPlaneRequestFailure> {
+    // Serialize publication and retries within the independently managed cluster ledger.
+    let key = format!("sre.logger.qualification/{}/{}", tenant, cluster);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(key)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 pub(super) struct CurrentQualification {
     pub(super) id: Uuid,
     pub(super) observed_at: DateTime<Utc>,
     pub(super) valid_until: DateTime<Utc>,
 }
 
-pub(super) async fn current(
-    repo: &PostgresRepository,
+pub(super) async fn current<'e>(
+    connection: impl sqlx::PgExecutor<'e>,
     auth: &AuthContext,
     cluster: ClusterId,
     scope: &str,
@@ -273,7 +282,7 @@ pub(super) async fn current(
     .bind(scope)
     .bind(version)
     .bind(identity)
-    .fetch_optional(&repo.pool)
+    .fetch_optional(connection)
     .await?;
     let Some(row) = row else { return Ok(None) };
     let Some(until) = row.try_get::<Option<DateTime<Utc>>, _>("valid_until")? else {

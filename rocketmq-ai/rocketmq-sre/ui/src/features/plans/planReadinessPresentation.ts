@@ -1,4 +1,5 @@
 import type { ActionPlanView, ActionReadinessView } from "@/api/types";
+import { readinessStages } from "@/features/incidents/actionReadinessPresentation";
 import { parseReadOnlyUrlContext, projectWorkspaceSearch, type AbsoluteWindow } from "@/context/workspaceScope";
 
 /** A narrow workspace may show a Plan only when all steps share its exact target. */
@@ -38,12 +39,13 @@ export function planReadinessSatisfied(
   snapshots: readonly ActionReadinessView[] | undefined,
   now = Date.now(),
 ) {
-  return Boolean(snapshots && snapshots.length === plan.steps.length && plan.steps.length > 0 &&
+  return Boolean(plan.status === "approved" && snapshots && snapshots.length === plan.steps.length && plan.steps.length > 0 &&
     new Set(snapshots.map((item) => item.binding.plan_step_id)).size === plan.steps.length &&
     plan.steps.every((step) => snapshots.some((item) =>
       item.binding.plan_id === plan.id && item.binding.plan_hash === plan.plan_hash &&
       item.binding.plan_step_id === step.id && item.execution_readiness === "satisfied" &&
-      Object.values(item.stages).every((fact) => fact.state === "satisfied" || fact.state === "not_applicable") &&
+      item.diagnosis.is_current && item.diagnosis.is_confirmed && item.diagnosis.is_complete && item.diagnosis.primary_model_lineage_valid &&
+      readinessStages.every((key) => item.stages[key]?.state === "satisfied") &&
       item.valid_until && Date.parse(item.valid_until) > now,
     )));
 }

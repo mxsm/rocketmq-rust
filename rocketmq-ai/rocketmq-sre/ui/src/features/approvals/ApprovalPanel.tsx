@@ -72,7 +72,7 @@ export function ApprovalPanel({
     /^sha256:[a-f0-9]{64}$/u.test(preconditionHash);
   const canDecide = canApprove && validDecision && criticReady && approvalReady;
   const canDecline = canReject && validDecision &&
-    ["needs_critic", "ready_for_approval", "in_review"].includes(view.plan.status);
+    ["needs_critic", "ready_for_approval", "in_review", "approved"].includes(view.plan.status);
 
   const submit = async (decision: "approve" | "reject") => {
     if (busy || !validDecision || Date.parse(view.plan.expires_at) <= Date.now() ||
@@ -188,7 +188,7 @@ export function ApprovalPanel({
             variant="destructive"
           >
             <X size={15} />
-            {m.reject}
+            {view.plan.status === "approved" ? m.withdrawApproval : m.reject}
           </Button>
           <Button
             disabled={busy || !canDecide}

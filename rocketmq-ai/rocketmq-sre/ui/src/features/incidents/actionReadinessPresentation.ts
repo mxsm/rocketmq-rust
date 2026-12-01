@@ -107,10 +107,12 @@ export function readinessMatches(
     (candidateAllowed && (!diagnosis.is_current || !diagnosis.is_confirmed || !diagnosis.is_complete || !diagnosis.primary_model_lineage_valid)) ||
     (confirmationAllowed && (!diagnosis.is_current || diagnosis.is_confirmed || !diagnosis.is_complete || !diagnosis.primary_model_lineage_valid))
   ) return false;
-  if (view.execution_readiness === "satisfied" && readinessStages.some((key) => {
-    const state = record(stages[key])?.state;
-    return state === "blocked" || state === "unknown";
-  })) return false;
+  if (view.execution_readiness === "satisfied" && (
+    !request.plan_id || !request.plan_step_id || !preparation || !parametersMatch ||
+    !isDigest(binding.precondition_hash) || !isDigest(binding.target_scope_digest) || !view.valid_until ||
+    !diagnosis.is_current || !diagnosis.is_confirmed || !diagnosis.is_complete || !diagnosis.primary_model_lineage_valid ||
+    readinessStages.some((key) => record(stages[key])?.state !== "satisfied")
+  )) return false;
   return true;
 }
 
