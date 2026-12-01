@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { configApi } from '../../api/config_api';
 import { consumerApi } from '../../api/consumer_api';
-import type { ConsumerProgressView } from '../../types/consumer';
+import { selectLocale } from '../../i18n';
+import type { ConsumerConfigView, ConsumerProgressView } from '../../types/consumer';
 import { render } from '@testing-library/react';
 import { ConsumerQueryScopeProvider } from './ConsumerQueryScopeProvider';
 import ConsumerDetailContent from './ConsumerDetailContent';
@@ -19,6 +20,36 @@ function renderContent(group: string, initialTab?: 'overview' | 'progress' | 're
       <ConsumerDetailContent group={group} initialTab={initialTab} />
     </ConsumerQueryScopeProvider>
   );
+}
+
+function configView(groupRetryPolicyJson: string): ConsumerConfigView {
+  const config = {
+    consumeEnable: true,
+    consumeFromMinEnable: true,
+    consumeBroadcastEnable: false,
+    consumeMessageOrderly: false,
+    retryQueueNums: 1,
+    retryMaxTimes: 16,
+    brokerId: 0,
+    whichBrokerWhenConsumeSlowly: 1,
+    notifyConsumerIdsChangedEnable: true,
+    groupSysFlag: 0,
+    consumeTimeoutMinute: 15,
+    groupRetryPolicyJson
+  };
+  return {
+    group: 'order-service',
+    effective: config,
+    inconsistentFields: [],
+    targets: [{
+      brokerName: 'broker-a',
+      brokerAddress: '10.0.0.1:10911',
+      config,
+      subscriptionTopics: ['orders'],
+      attributes: []
+    }],
+    queryScope: { mode: 'nameServer' }
+  };
 }
 
 describe('ConsumerDetailContent', () => {
@@ -71,47 +102,7 @@ describe('ConsumerDetailContent', () => {
       queryScope: { mode: 'nameServer' }
     });
     vi.mocked(consumerApi.resetOffset).mockResolvedValue({ message: 'reset' });
-    vi.mocked(consumerApi.config).mockResolvedValue({
-      group: 'order-service',
-      effective: {
-        consumeEnable: true,
-        consumeFromMinEnable: true,
-        consumeBroadcastEnable: false,
-        consumeMessageOrderly: false,
-        retryQueueNums: 1,
-        retryMaxTimes: 16,
-        brokerId: 0,
-        whichBrokerWhenConsumeSlowly: 1,
-        notifyConsumerIdsChangedEnable: true,
-        groupSysFlag: 0,
-        consumeTimeoutMinute: 15,
-        groupRetryPolicyJson: '{"retryPolicy":{"type":"CUSTOMIZED","next":[1000,5000]}}'
-      },
-      inconsistentFields: [],
-      targets: [
-        {
-          brokerName: 'broker-a',
-          brokerAddress: '10.0.0.1:10911',
-          config: {
-            consumeEnable: true,
-            consumeFromMinEnable: true,
-            consumeBroadcastEnable: false,
-            consumeMessageOrderly: false,
-            retryQueueNums: 1,
-            retryMaxTimes: 16,
-            brokerId: 0,
-            whichBrokerWhenConsumeSlowly: 1,
-            notifyConsumerIdsChangedEnable: true,
-            groupSysFlag: 0,
-            consumeTimeoutMinute: 15,
-            groupRetryPolicyJson: '{"retryPolicy":{"type":"CUSTOMIZED","next":[1000,5000]}}'
-          },
-          subscriptionTopics: ['orders'],
-          attributes: []
-        }
-      ],
-      queryScope: { mode: 'nameServer' }
-    });
+    vi.mocked(consumerApi.config).mockResolvedValue(configView('{"retryPolicy":{"type":"CUSTOMIZED","next":[1000,5000]}}'));
   });
 
   it('renders overview metrics and grouped progress', async () => {
@@ -205,5 +196,18 @@ describe('ConsumerDetailContent', () => {
     await user.click(screen.getByText('Retry policy'));
     expect(retryPolicy).toHaveAttribute('open');
     expect(screen.getByText(/"retryPolicy"/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['', '未上报重试策略。'],
+    ['No retry policy was reported.', 'No retry policy was reported.']
+  ])('distinguishes missing retry policy from raw broker text (%j)', async (policy, expected) => {
+    vi.mocked(consumerApi.config).mockResolvedValue(configView(policy));
+    selectLocale('zh-CN');
+    const user = userEvent.setup();
+    renderContent('order-service');
+    await user.click(await screen.findByRole('tab', { name: '配置' }));
+    await user.click(await screen.findByText('重试策略'));
+    expect(screen.getByText(expected, { selector: 'pre' })).toBeVisible();
   });
 });

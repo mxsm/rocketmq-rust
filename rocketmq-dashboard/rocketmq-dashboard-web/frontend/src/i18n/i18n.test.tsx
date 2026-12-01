@@ -14,7 +14,6 @@ function renderLogin() {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  act(() => selectLocale('en'));
 });
 
 describe('dashboard languages', () => {

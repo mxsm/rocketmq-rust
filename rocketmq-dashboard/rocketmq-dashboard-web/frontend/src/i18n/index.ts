@@ -41,8 +41,6 @@ export function t(english: Message, values?: Record<string, string | number>): s
 
 function applyLocale(next: Locale) {
   locale = next;
-  document.documentElement.lang = next;
-  document.title = t('RocketMQ Dashboard Web');
   listeners.forEach((notify) => notify());
 }
 

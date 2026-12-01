@@ -109,7 +109,7 @@ export function ChangesPanel({ changes, latestChangeCount }: ChangesPanelProps) 
 function sourceBadge(source: TopologySourceStatus) {
   if (source.status === 'failed') return <Badge tone="destructive">{t('Failed')}</Badge>;
   if (source.durationMs > SLOW_SOURCE_MS) return <Badge tone="warning">{t('Slow')}</Badge>;
-  return <Badge tone="success">OK</Badge>;
+  return <Badge tone="success">{t('OK')}</Badge>;
 }
 
 interface SourcesPanelProps {

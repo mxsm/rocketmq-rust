@@ -101,9 +101,13 @@ export default function MessageQueryPage() {
   }, [invalidateResend, selected?.messageId]);
 
   const visibleRows = useMemo(() => rows.slice((page - 1) * pageSize, page * pageSize), [page, rows]);
-  const topicOptions = topics.length === 0
-      ? [{ value: '', label: t('Select a topic') }]
-      : topics.map((topic) => ({ value: topic, label: topic }));
+  const selectTopicLabel = t('Select a topic');
+  const topicOptions = useMemo(
+    () => topics.length === 0
+      ? [{ value: '', label: selectTopicLabel }]
+      : topics.map((topic) => ({ value: topic, label: topic })),
+    [topics, selectTopicLabel]
+  );
   const columns: AppDataTableColumn<MessageView>[] = [
     {
       id: 'message-id', header: t('Message ID'), width: '31%',

@@ -589,7 +589,7 @@ function retryAndRoutingFields(config: ConsumerConfigValue): ConsumerConfigurati
 }
 
 function describeRetryPolicy(value: string | undefined): { summary: string; content: string } {
-  if (!value) return { summary: t('No policy reported'), content: 'No retry policy was reported.' };
+  if (!value) return { summary: t('No policy reported'), content: t('No retry policy was reported.') };
 
   try {
     const parsed: unknown = JSON.parse(value);

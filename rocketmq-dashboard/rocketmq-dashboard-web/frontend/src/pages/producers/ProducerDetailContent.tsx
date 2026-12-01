@@ -1,6 +1,5 @@
-import { t } from '../../i18n';
+import { t, useFeedback } from '../../i18n';
 import { Copy, Cpu, MapPin } from 'lucide-react';
-import { useState } from 'react';
 import { Button } from '../../components/ui/Button';
 import type { ProducerConnectionInfo } from '../../types/producer';
 
@@ -11,15 +10,14 @@ interface ProducerDetailContentProps {
 }
 
 export default function ProducerDetailContent({ connection, topic, producerGroup }: ProducerDetailContentProps) {
-  const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useFeedback<string | null>(null);
 
-  const copy = async (value: string, label: string) => {
+  const copy = async (field: 'clientId' | 'clientAddr') => {
     try {
-      if (!navigator.clipboard) throw new Error('Clipboard API unavailable');
-      await navigator.clipboard.writeText(value);
-      setCopyStatus(t('{label} copied.', { label }));
+      await navigator.clipboard.writeText(connection[field]);
+      setCopyStatus(() => t(field === 'clientId' ? 'Client ID copied.' : 'Client address copied.'));
     } catch {
-      setCopyStatus(t('Unable to copy {value}.', { value: label.toLowerCase() }));
+      setCopyStatus(() => t(field === 'clientId' ? 'Unable to copy client id.' : 'Unable to copy client address.'));
     }
   };
 
@@ -29,14 +27,14 @@ export default function ProducerDetailContent({ connection, topic, producerGroup
         <div className="detail-copy-row">
           <dt>{t('Client ID')}</dt>
           <dd className="mono">{connection.clientId || '-'}</dd>
-          <Button type="button" variant="ghost" size="icon" aria-label={t('Copy client ID')} onClick={() => void copy(connection.clientId, t('Client ID'))}>
+          <Button type="button" variant="ghost" size="icon" aria-label={t('Copy client ID')} onClick={() => void copy('clientId')}>
             <Copy size={15} aria-hidden="true" />
           </Button>
         </div>
         <div className="detail-copy-row">
           <dt>{t('Client address')}</dt>
           <dd className="mono">{connection.clientAddr || '-'}</dd>
-          <Button type="button" variant="ghost" size="icon" aria-label={t('Copy client address')} onClick={() => void copy(connection.clientAddr, t('Client address'))}>
+          <Button type="button" variant="ghost" size="icon" aria-label={t('Copy client address')} onClick={() => void copy('clientAddr')}>
             <Copy size={15} aria-hidden="true" />
           </Button>
         </div>

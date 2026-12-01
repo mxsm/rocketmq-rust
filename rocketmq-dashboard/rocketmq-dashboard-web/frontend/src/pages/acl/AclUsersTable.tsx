@@ -6,6 +6,7 @@ import ConfirmDialog from '../../components/ConfirmDialog';
 import StatusBadge from '../../components/StatusBadge';
 import { Button } from '../../components/ui/Button';
 import type { AclUserView } from '../../types/acl';
+import { aclUserTypeLabel, isSuperUserType, normalizeUserStatus } from './acl-model';
 
 export interface AclUsersTableProps {
   rows: AclUserView[];
@@ -27,8 +28,11 @@ export default function AclUsersTable({ rows, total, page, pageSize, loading, er
   const columns = useMemo<AppDataTableColumn<AclUserView>[]>(() => [
     { id: 'username', header: t('Username'), cell: (row) => <div className="acl-primary-cell"><code>{row.username}</code><span>{t('access key')}</span></div> },
     { id: 'password', header: t('Password'), cell: (row) => <code>{row.password ? (showPasswords ? row.password : maskPassword()) : t('Unavailable')}</code> },
-    { id: 'type', header: t('User Type'), cell: (row) => <StatusBadge status={userTypeLabel(row.userType)} tone={normalizeUserType(row.userType) === 'Super' ? 'warning' : 'neutral'} /> },
-    { id: 'status', header: t('User Status'), cell: (row) => <StatusBadge status={t(normalizeUserStatus(row.userStatus))} tone={normalizeUserStatus(row.userStatus) === 'enable' ? 'success' : 'danger'} /> },
+    { id: 'type', header: t('User Type'), cell: (row) => <StatusBadge status={aclUserTypeLabel(row.userType)} tone={isSuperUserType(row.userType) ? 'warning' : 'neutral'} /> },
+    { id: 'status', header: t('User Status'), cell: (row) => {
+      const status = normalizeUserStatus(row.userStatus);
+      return <StatusBadge status={t(status)} tone={status === 'enable' ? 'success' : 'danger'} />;
+    } },
     { id: 'broker', header: 'Broker', cell: (row) => <div className="acl-primary-cell"><span>{row.brokerName || '-'}</span><code>{row.brokerAddr || '-'}</code></div> },
     {
       id: 'actions', header: t('Operation'), cell: (row) => <div className="acl-operation-row">
@@ -43,16 +47,4 @@ export default function AclUsersTable({ rows, total, page, pageSize, loading, er
   return <AppDataTable ariaLabel={t('ACL users')} rows={rows} columns={columns} getRowId={(row) => `${row.brokerAddr}:${row.username}`} page={page} pageSize={pageSize} total={total} onPageChange={onPageChange} loading={loading} error={error} onRetry={onRetry} retryLabel={t('Retry')} emptyTitle={t('No ACL users')} />;
 }
 
-function userTypeLabel(value?: string) {
-  const normalized = normalizeUserType(value);
-  return normalized === 'Normal' || normalized === 'Super' ? t(normalized) : normalized;
-}
-
 function maskPassword() { return '************'; }
-function normalizeUserType(value?: string) {
-  const normalized = (value || 'Normal').toLowerCase();
-  if (normalized === 'super') return 'Super';
-  if (normalized === 'normal') return 'Normal';
-  return value || 'Normal';
-}
-function normalizeUserStatus(value?: string) { const normalized = (value || 'enable').toLowerCase(); return normalized.includes('disabled') || normalized === 'disable' ? 'disable' : 'enable'; }

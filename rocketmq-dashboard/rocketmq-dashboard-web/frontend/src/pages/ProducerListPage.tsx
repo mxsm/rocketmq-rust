@@ -80,12 +80,13 @@ export default function ProducerListPage() {
     () => Array.from(new Set(topics.map((topic) => topic.topic).filter(Boolean))).sort(),
     [topics]
   );
+  const selectTopicLabel = t('Select a topic');
   const topicOptions = useMemo(
     () => [
-      { value: '', label: t('Select a topic') },
+      { value: '', label: selectTopicLabel },
       ...availableTopics.map((topic) => ({ value: topic, label: topic }))
     ],
-    [availableTopics]
+    [availableTopics, selectTopicLabel]
   );
   const filteredProducers = useMemo(() => filterProducers(items, query), [items, query]);
   const pageCount = Math.max(1, Math.ceil(filteredProducers.length / PAGE_SIZE));

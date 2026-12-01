@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderAtRoute } from '../test/render';
+import { selectLocale } from '../i18n';
 import TopologyPage from './TopologyPage';
 import { supportsWebGL } from './topology/sphere/webgl';
 import { consumerGroup, fixtureConsumers, fixtureSnapshot } from './topology/topology-fixtures';
@@ -102,6 +103,12 @@ describe('TopologyPage', () => {
     expect(screen.getByText('Broker list').closest('li')).toHaveTextContent('Failed');
     await user.click(within(notice).getByRole('button', { name: 'Retry' }));
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('labels a healthy source in Chinese while preserving its measured latency', () => {
+    selectLocale('zh-CN');
+    renderPage();
+    expect(screen.getByText('Broker 列表').closest('li')).toHaveTextContent('40 ms正常');
   });
 
   it('guides to the NameServer settings when no broker is registered', () => {

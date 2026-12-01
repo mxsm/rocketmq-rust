@@ -128,11 +128,11 @@ export default function MonitorPage() {
   const metrics = useMemo(() => getConsumerMonitorMetrics(rows), [rows]);
   const locale = useLocale();
   const columns = useMemo<DataTableColumn<ConsumerMonitorView>[]>(() => [
-    { header: t('Group'), render: (row) => <code>{row.consumerGroup}</code> },
-    { header: t('Min Count'), render: (row) => row.minCount },
-    { header: t('Max Diff Total'), render: (row) => row.maxDiffTotal },
+    { id: 'consumerGroup', header: t('Group'), render: (row) => <code>{row.consumerGroup}</code> },
+    { id: 'minCount', header: t('Min Count'), render: (row) => row.minCount },
+    { id: 'maxDiffTotal', header: t('Max Diff Total'), render: (row) => row.maxDiffTotal },
     {
-      header: t('Actions'),
+      id: 'actions', header: t('Actions'),
       render: (row) => (
         <div className="action-row">
           <Button type="button" variant="ghost" size="icon" aria-label={t('Edit rule for {consumerGroup}', { consumerGroup: row.consumerGroup })} onClick={() => {

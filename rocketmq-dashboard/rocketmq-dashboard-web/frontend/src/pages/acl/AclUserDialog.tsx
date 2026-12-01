@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import SelectMenu from '../../components/SelectMenu';
 import { Button } from '../../components/ui/Button';
 import type { AclUserUpsertRequest, AclUserView } from '../../types/acl';
-import type { AclScope } from './acl-model';
+import { isSuperUserType, normalizeUserStatus, type AclScope } from './acl-model';
 
 export interface AclUserDialogProps {
   open: boolean;
@@ -27,7 +27,7 @@ export default function AclUserDialog({ open, user, scope, saving, error, onOpen
     if (!open) return;
     setUsername(user?.username ?? '');
     setPassword(user?.password ?? '');
-    setUserType(normalizeUserType(user?.userType));
+    setUserType(isSuperUserType(user?.userType) ? 'Super' : 'Normal');
     setUserStatus(normalizeUserStatus(user?.userStatus));
   }, [open, user]);
 
@@ -71,13 +71,4 @@ export default function AclUserDialog({ open, user, scope, saving, error, onOpen
       </Dialog.Portal>
     </Dialog.Root>
   );
-}
-
-function normalizeUserType(value?: string) {
-  return (value || 'Normal').toLowerCase() === 'super' ? 'Super' : 'Normal';
-}
-
-function normalizeUserStatus(value?: string) {
-  const normalized = (value || 'enable').toLowerCase();
-  return normalized.includes('disabled') || normalized === 'disable' ? 'disable' : 'enable';
 }

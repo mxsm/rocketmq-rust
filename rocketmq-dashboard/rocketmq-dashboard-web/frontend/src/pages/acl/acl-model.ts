@@ -1,4 +1,4 @@
-import type { Message } from '../../i18n';
+import { t, type Message } from '../../i18n';
 import type { AclPolicyEntryView, AclPolicyRequest, AclPolicyView, AclQueryParams, AclUserView } from '../../types/acl';
 import type { BrokerInfo } from '../../types/broker';
 import type { SelectMenuOption } from '../../components/SelectMenu';
@@ -69,8 +69,24 @@ export function filterAclUsers(users: AclUserView[], query: string): AclUserView
     user.brokerName,
     user.brokerAddr,
     user.userType,
-    user.userStatus
+    user.userStatus,
+    aclUserTypeLabel(user.userType),
+    t(normalizeUserStatus(user.userStatus))
   ], normalizedQuery));
+}
+
+export function isSuperUserType(value?: string): boolean {
+  return value?.toLowerCase() === 'super';
+}
+
+export function aclUserTypeLabel(value?: string): string {
+  if (!value || value.toLowerCase() === 'normal') return t('Normal');
+  return isSuperUserType(value) ? t('Super') : value;
+}
+
+export function normalizeUserStatus(value?: string): 'enable' | 'disable' {
+  const status = (value ?? '').toLowerCase();
+  return status === 'disable' || status.includes('disabled') ? 'disable' : 'enable';
 }
 
 export function filterAclPolicies(policies: AclPolicyView[], query: string): AclPolicyView[] {

@@ -1,6 +1,6 @@
 export const overview = {
   '{backend} · unavailable': '{backend} · 不可用',
-  '{title} is warming up': '正在采集{title}数据',
+  '{title} is warming up': '{title}暂无样本',
   '{value} messages are waiting across consumer groups.': '各消费者组共有 {value} 条消息等待消费。',
   'Action center': '操作中心',
   'Adjust the search, cluster, or role filters.': '请调整搜索、集群或角色筛选条件。',
@@ -8,8 +8,8 @@ export const overview = {
   'All topics': '所有主题',
   'Apply broker configuration?': '应用 Broker 配置？',
   'Apply configuration': '应用配置',
-  'Available from cluster inventory': '来自集群列表',
-  'Available in runtime data': '来自运行时数据',
+  'Available from cluster inventory': '可在集群列表中查看',
+  'Available in runtime data': '可在运行时数据中查看',
   'Back to cluster': '返回集群',
   'Broker {brokerName} is not present in the current cluster inventory.': '当前集群中未找到 Broker {brokerName}。',
   'Broker activity': 'Broker 活动',
@@ -91,7 +91,7 @@ export const overview = {
   'Topic count': '主题数量',
   'Topic count collected across the cluster.': '集群内采集到的主题数量。',
   'Topic history filter': '主题历史筛选',
-  'Topic history is warming up': '正在采集主题历史数据',
+  'Topic history is warming up': '主题历史暂无样本',
   'Topic history unavailable': '无法获取主题历史',
   'Topic metrics are not available for the current cluster.': '当前集群的主题指标不可用。',
   'Total messages': '消息总量',
@@ -104,5 +104,5 @@ export const overview = {
   'View {brokerName}': '查看 {brokerName}',
   'Visible broker entries': '可见的 Broker 条目',
   'Visible broker instances': '可见的 Broker 实例',
-  'Warming up': '正在采集'
+  'Warming up': '暂无样本'
 } as const;

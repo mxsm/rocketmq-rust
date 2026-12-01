@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 import { aclApi } from '../api/acl_api';
 import { brokerApi } from '../api/broker_api';
+import { selectLocale } from '../i18n';
 import { renderAtRoute } from '../test/render';
 import AclPage from './AclPage';
 
@@ -479,6 +480,32 @@ describe('AclPage', () => {
     act(() => { fireEvent.click(editButton); fireEvent.click(editButton); });
     await waitFor(() => expect(aclApi.updatePolicy).toHaveBeenCalledTimes(1));
     await act(async () => { resolveEdit(); });
+  });
+
+  it('matches displayed user types and statuses as the language changes without reloading ACL records', async () => {
+    const user = userEvent.setup();
+    vi.mocked(aclApi.listUsers).mockResolvedValue([
+      { brokerName: 'broker-a', brokerAddr: '10.0.0.1:10911', username: 'operator', userType: 'SUPER', userStatus: 'UserEnable' },
+      { brokerName: 'broker-a', brokerAddr: '10.0.0.1:10911', username: 'reader', userType: 'CustomReader', userStatus: 'UserDisabled' }
+    ]);
+    renderAtRoute(<AclPage />, '/acl');
+    await user.click(await screen.findByRole('button', { name: 'Confirm' }));
+    await screen.findByText('operator');
+    const search = screen.getByRole('textbox', { name: 'Search ACL users' });
+    await user.type(search, '超级用户');
+    expect(screen.queryByText('operator')).not.toBeInTheDocument();
+
+    act(() => selectLocale('zh-CN'));
+    expect(screen.getByText('operator')).toBeInTheDocument();
+    expect(screen.queryByText('reader')).not.toBeInTheDocument();
+    for (const query of ['启用', 'SUPER', 'UserEnable']) {
+      fireEvent.change(search, { target: { value: query } });
+      expect(screen.getByText('operator')).toBeInTheDocument();
+      expect(screen.queryByText('reader')).not.toBeInTheDocument();
+    }
+    fireEvent.change(search, { target: { value: 'CustomReader' } });
+    expect(screen.getByText('reader')).toBeInTheDocument();
+    expect(aclApi.listUsers).toHaveBeenCalledTimes(1);
   });
 
   it('keeps independent search queries and filters for the users and policies tabs', async () => {

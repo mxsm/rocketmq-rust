@@ -1,4 +1,4 @@
-import { t, useFeedback } from '../i18n';
+import { t, useFeedback, useLocale } from '../i18n';
 import { Eye, EyeOff, FileKey2, Plus, RefreshCw, Search, UserCheck, UserPlus, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { aclApi } from '../api/acl_api';
@@ -15,7 +15,7 @@ import AclPolicyDialog from './acl/AclPolicyDialog';
 import AclScopePicker from './acl/AclScopePicker';
 import AclUserDialog from './acl/AclUserDialog';
 import AclUsersTable from './acl/AclUsersTable';
-import { createAclScopeQuery, filterAclPolicyRows, filterAclUsers, flattenAclPolicies, type AclPolicyRow, type AclScope } from './acl/acl-model';
+import { createAclScopeQuery, filterAclPolicyRows, filterAclUsers, flattenAclPolicies, normalizeUserStatus, type AclPolicyRow, type AclScope } from './acl/acl-model';
 
 type AclTab = 'users' | 'policies';
 type Notice = { tone: 'success' | 'warning'; message: string };
@@ -274,14 +274,13 @@ export default function AclPage() {
     }
   };
 
-  const visibleUsers = useMemo(() => filterAclUsers(users, usersSearch), [users, usersSearch]);
+  const locale = useLocale();
+  const visibleUsers = useMemo(() => filterAclUsers(users, usersSearch), [users, usersSearch, locale]);
   const policyRows = useMemo(() => flattenAclPolicies(policies), [policies]);
-  const enabledUsers = useMemo(() => users.filter((user) => {
-    const status = (user.userStatus || 'enable').toLowerCase();
-    return status !== 'disable' && !status.includes('disabled');
-  }).length, [users]);
+  const enabledUsers = useMemo(() => users.filter((user) => normalizeUserStatus(user.userStatus) === 'enable').length, [users]);
   const visiblePolicies = useMemo(() => filterAclPolicyRows(policyRows, policiesSearch), [policyRows, policiesSearch]);
-  const pagedUsers = useMemo(() => visibleUsers.slice((usersPage - 1) * pageSize, usersPage * pageSize), [usersPage, visibleUsers]);
+  const currentUsersPage = Math.min(usersPage, Math.max(1, Math.ceil(visibleUsers.length / pageSize)));
+  const pagedUsers = useMemo(() => visibleUsers.slice((currentUsersPage - 1) * pageSize, currentUsersPage * pageSize), [currentUsersPage, visibleUsers]);
   const pagedPolicies = useMemo(() => visiblePolicies.slice((policiesPage - 1) * pageSize, policiesPage * pageSize), [policiesPage, visiblePolicies]);
   const scopeReady = Boolean(confirmedScope && createAclScopeQuery(confirmedScope, brokers));
   const hasRevealablePasswords = users.some((user) => Boolean(user.password?.length));
@@ -320,7 +319,7 @@ export default function AclPage() {
             <Button type="button" disabled={!scopeReady || mutating} onClick={() => openUserDialog(null)}><Plus size={15} aria-hidden="true" /> {t('Add User')}</Button>
           </>} />
           {userDeleteError ? <div className="acl-action-error" role="alert">{userDeleteError}</div> : null}
-          {scopeReady ? <AclUsersTable rows={pagedUsers} total={visibleUsers.length} page={usersPage} pageSize={pageSize} loading={loadingRecords} error={recordsError} onRetry={refresh} showPasswords={showPasswords} disabled={mutating} onPageChange={setUsersPage} onEdit={openUserDialog} onDelete={(username) => void deleteUser(username)} /> : <AclScopeEmptyState />}
+          {scopeReady ? <AclUsersTable rows={pagedUsers} total={visibleUsers.length} page={currentUsersPage} pageSize={pageSize} loading={loadingRecords} error={recordsError} onRetry={refresh} showPasswords={showPasswords} disabled={mutating} onPageChange={setUsersPage} onEdit={openUserDialog} onDelete={(username) => void deleteUser(username)} /> : <AclScopeEmptyState />}
         </TabsContent>
         <TabsContent value="policies" className="acl-table-panel" data-surface="panel">
           <AclTableHeader title={t('ACL Policies')} description={t('Review and manage subject permissions for resources in the selected broker.')} search={policiesSearch} onSearchChange={setPoliciesSearch} searchLabel={t('Search ACL policies')} placeholder={t('Search subject, resource, action, source IP')} actions={<Button type="button" disabled={!scopeReady || mutating} onClick={() => openPolicyDialog(null)}><Plus size={15} aria-hidden="true" /> {t('Add ACL Policy')}</Button>} />

@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
+import { selectLocale } from '../../i18n';
 import type { ProducerConnectionInfo } from '../../types/producer';
 import ProducerDetailContent from './ProducerDetailContent';
 
@@ -30,6 +31,9 @@ describe('ProducerDetailContent', () => {
     await user.click(screen.getByRole('button', { name: 'Copy client ID' }));
     expect(writeText).toHaveBeenCalledWith('payment-producer-1-7f9c8b');
     expect(await screen.findByRole('status')).toHaveTextContent('Client ID copied.');
+    act(() => selectLocale('zh-CN'));
+    expect(screen.getByRole('status')).toHaveTextContent('已复制客户端 ID。');
+    expect(writeText).toHaveBeenCalledTimes(1);
   });
 
   it('reports clipboard failures instead of silently swallowing them', async () => {
@@ -42,5 +46,7 @@ describe('ProducerDetailContent', () => {
 
     await user.click(screen.getByRole('button', { name: 'Copy client address' }));
     expect(await screen.findByRole('status')).toHaveTextContent('Unable to copy client address.');
+    act(() => selectLocale('zh-CN'));
+    expect(screen.getByRole('status')).toHaveTextContent('无法复制客户端地址。');
   });
 });

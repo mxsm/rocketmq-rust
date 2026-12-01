@@ -45,7 +45,7 @@ export const governance = {
   'Create or update an ACL policy on the confirmed broker.': '在已确认的 Broker 上创建或更新 ACL 策略。',
   'Create or update an ACL user on the confirmed broker.': '在已确认的 Broker 上创建或更新 ACL 用户。',
   'Create rule': '创建规则',
-  'Created': '已创建',
+  'Created': '创建时间',
   'Custom': '自定义',
   'Decision': '决策',
   'Decision is required.': '请填写决策。',

@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { ApiClientError } from '../api/client';
 import { configApi } from '../api/config_api';
 import { monitorApi } from '../api/monitor_api';
+import { selectLocale } from '../i18n';
 import { renderAtRoute } from '../test/render';
 import type { DashboardConfigView } from '../types/config';
 import type { ConsumerMonitorView } from '../types/monitor';
@@ -47,6 +48,17 @@ describe('MonitorPage', () => {
     vi.mocked(monitorApi.listConsumerMonitors).mockResolvedValue(rules);
     vi.mocked(monitorApi.saveConsumerMonitor).mockResolvedValue({ message: 'saved', item: rules[0] });
     vi.mocked(monitorApi.deleteConsumerMonitor).mockResolvedValue({ message: 'deleted', item: null });
+  });
+
+  it('keeps keyboard focus on the rule action when the table changes language', async () => {
+    renderAtRoute(<MonitorPage />, '/monitor');
+    const edit = await screen.findByRole('button', { name: 'Edit rule for order-service' });
+    edit.focus();
+
+    act(() => selectLocale('zh-CN'));
+
+    expect(screen.getByRole('button', { name: '编辑 order-service 的规则' })).toHaveFocus();
+    expect(monitorApi.listConsumerMonitors).toHaveBeenCalledTimes(1);
   });
 
   it('renders API-backed rule metrics and a persisted rule list', async () => {

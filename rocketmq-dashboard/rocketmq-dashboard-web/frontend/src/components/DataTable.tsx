@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react';
 import EmptyState from './EmptyState';
 
 export interface DataTableColumn<T> {
+  id: string;
   header: string;
   render: (row: T) => ReactNode;
   width?: string;
@@ -69,7 +70,7 @@ export default function DataTable<T>({
           <thead>
             <tr>
               {columns.map((column) => (
-                <th key={column.header} style={{ width: column.width }}>
+                <th key={column.id} style={{ width: column.width }}>
                   {column.header}
                 </th>
               ))}
@@ -79,7 +80,7 @@ export default function DataTable<T>({
             {visibleRows.map((row) => (
               <tr key={getRowId(row)}>
                 {columns.map((column) => (
-                  <td key={column.header}>{column.render(row)}</td>
+                  <td key={column.id}>{column.render(row)}</td>
                 ))}
               </tr>
             ))}
