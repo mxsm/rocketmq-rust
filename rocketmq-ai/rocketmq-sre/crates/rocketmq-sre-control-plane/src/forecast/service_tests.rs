@@ -64,6 +64,7 @@ fn test_forecast(
 ) -> rocketmq_sre_contracts::CapacityForecast {
     let now = Utc::now();
     rocketmq_sre_contracts::CapacityForecast {
+        inputs: Vec::new(),
         id: rocketmq_sre_contracts::ForecastId::new(),
         tenant_id,
         cluster_id,

@@ -32,9 +32,7 @@ pub struct BacklogEvaluation {
     pub estimated_clear_at_seconds: Option<i64>,
 }
 
-/// Evaluates net backlog change. Because a single backlog gauge does not
-/// identify independent arrival and service rates, exactly one of the exposed
-/// rates is populated from the fitted net slope.
+/// Evaluates net backlog change. A single gauge cannot identify arrival or processing rates.
 ///
 /// # Errors
 ///
@@ -47,31 +45,34 @@ pub fn evaluate_backlog(
     let trend = evaluate_trend(points, policy, None, now_seconds)?;
     let current_value = trend.observed_points.last().map_or(0.0, |point| point.value.max(0.0));
     let slope_per_second = trend.slope_per_hour.map(|slope| slope / SECONDS_PER_HOUR);
-    let arrival_rate_per_second = matches!(trend.status, ForecastStatus::Ready)
-        .then(|| slope_per_second.filter(|slope| *slope > 0.0))
-        .flatten();
-    let drain_rate_per_second = matches!(trend.status, ForecastStatus::Ready)
-        .then(|| slope_per_second.filter(|slope| *slope < 0.0).map(f64::abs))
-        .flatten();
-    let estimated_clear_at_seconds = if current_value <= f64::EPSILON && matches!(trend.status, ForecastStatus::Ready) {
-        Some(now_seconds)
-    } else if matches!(trend.trend, ForecastTrend::Decreasing) {
-        drain_rate_per_second.and_then(|rate| {
-            let seconds = current_value / rate;
-            (seconds.is_finite() && seconds >= 0.0 && seconds <= i64::MAX as f64)
-                .then(|| now_seconds.checked_add(seconds.ceil() as i64))
-                .flatten()
-        })
-    } else {
-        None
-    };
+    let estimated_clear_at_seconds =
+        if trend.status == ForecastStatus::Ready && trend.trend == ForecastTrend::Decreasing {
+            slope_per_second
+                .filter(|slope| *slope < 0.0)
+                .and_then(|slope| clear_at(current_value, -slope, now_seconds))
+        } else {
+            None
+        };
     Ok(BacklogEvaluation {
         trend,
         current_value,
-        arrival_rate_per_second,
-        drain_rate_per_second,
+        arrival_rate_per_second: None,
+        drain_rate_per_second: None,
         estimated_clear_at_seconds,
     })
+}
+
+/// Computes a clearance timestamp only for a finite positive net processing rate.
+pub fn clear_at(backlog: f64, net_drain: f64, now: i64) -> Option<i64> {
+    if !backlog.is_finite() || backlog < 0.0 || !net_drain.is_finite() || net_drain <= 0.0 {
+        return None;
+    }
+    let seconds = (backlog / net_drain).ceil();
+    if seconds.is_finite() && seconds < i64::MAX as f64 {
+        now.checked_add(seconds as i64)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -104,7 +105,7 @@ mod tests {
 
         assert_eq!(result.current_value, 10.0);
         assert!(result.arrival_rate_per_second.is_none());
-        assert!(result.drain_rate_per_second.is_some_and(|rate| rate > 0.0));
+        assert!(result.drain_rate_per_second.is_none());
         assert_eq!(result.estimated_clear_at_seconds, Some(10 * 3_600));
     }
 
@@ -118,7 +119,7 @@ mod tests {
             .collect::<Vec<_>>();
         let result = evaluate_backlog(&points, policy(), 9 * 3_600).expect("backlog");
 
-        assert!(result.arrival_rate_per_second.is_some());
+        assert!(result.arrival_rate_per_second.is_none());
         assert!(result.drain_rate_per_second.is_none());
         assert!(result.estimated_clear_at_seconds.is_none());
     }

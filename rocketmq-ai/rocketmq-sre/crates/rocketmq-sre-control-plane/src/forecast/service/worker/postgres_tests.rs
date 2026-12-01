@@ -115,11 +115,11 @@ impl Fixture {
         }
     }
 
-    async fn first_query(&self) -> ConnectorQueryEnvelope {
+    async fn query_at(&self, index: i64) -> ConnectorQueryEnvelope {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let command: Option<serde_json::Value> = sqlx::query_scalar("SELECT command_payload FROM connector_channel_commands WHERE session_id=$1 AND command_kind='query' ORDER BY sequence LIMIT 1")
-                    .bind(self.session.as_uuid()).fetch_optional(&self.repository.pool).await.unwrap();
+                let command: Option<serde_json::Value> = sqlx::query_scalar("SELECT command_payload FROM connector_channel_commands WHERE session_id=$1 AND command_kind='query' ORDER BY sequence LIMIT 1 OFFSET $2")
+                    .bind(self.session.as_uuid()).bind(index).fetch_optional(&self.repository.pool).await.unwrap();
                 if let Some(command) = command {
                     let ConnectorCommand::Query { envelope } = serde_json::from_value(command).unwrap() else { panic!("query row"); };
                     return envelope;
@@ -130,13 +130,17 @@ impl Fixture {
     }
 
     async fn respond(&self, query: ConnectorQueryEnvelope) {
+        self.respond_series(query, serde_json::json!([])).await;
+    }
+
+    async fn respond_series(&self, query: ConnectorQueryEnvelope, series: serde_json::Value) {
         let kind = if query.query.resource.starts_with("trend/30d/") {
             "trend_30d"
         } else {
             "trend_7d"
         };
         let metric = query.query.resource.splitn(3, '/').nth(2).unwrap().to_owned();
-        let snapshot = EvidenceSnapshot::capture(query.query, current_evidence_schema(), Utc::now(), EvidenceContent::Inline(serde_json::json!({ "schema_version": "rocketmq.prometheus-evidence.v1", "query_kind": kind, "metric": metric, "series": [] }))).unwrap();
+        let snapshot = EvidenceSnapshot::capture(query.query, current_evidence_schema(), Utc::now(), EvidenceContent::Inline(serde_json::json!({ "schema_version": "rocketmq.prometheus-evidence.v1", "query_kind": kind, "metric": metric, "series": series }))).unwrap();
         self.channel
             .submit_response(
                 &self.principal,
@@ -206,7 +210,7 @@ async fn postgres_forecast_shutdown_cancels_pending_read_without_fallback_or_nex
         .service
         .schedule_configured(&owner, immediate_schedule())
         .unwrap();
-    let query = fixture.first_query().await;
+    let query = fixture.query_at(0).await;
     let report = tokio::time::timeout(
         Duration::from_secs(4),
         owner.task_group().shutdown(Duration::from_secs(3)),
@@ -255,7 +259,7 @@ async fn postgres_forecast_shutdown_drains_a_started_write_without_admitting_the
         .service
         .schedule_configured(&owner, immediate_schedule())
         .unwrap();
-    fixture.respond(fixture.first_query().await).await;
+    fixture.respond(fixture.query_at(0).await).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock' AND query LIKE '%INSERT INTO capacity_forecasts%')").bind(&fixture.schema).fetch_one(&fixture.admin.pool).await.unwrap();
@@ -276,5 +280,58 @@ async fn postgres_forecast_shutdown_drains_a_started_write_without_admitting_the
     assert!(report.is_healthy(), "{}", report.to_json());
     let artifacts: (i64,i64,i64,i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM capacity_forecasts),(SELECT COUNT(*) FROM anomaly_assessments),(SELECT COUNT(*) FROM change_points),(SELECT COUNT(*) FROM connector_channel_commands WHERE command_kind='query')").fetch_one(&fixture.repository.pool).await.unwrap();
     assert_eq!(artifacts, (1, 0, 0, 1));
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Docker PostgreSQL with ROCKETMQ_SRE_TEST_DATABASE_URL"]
+async fn postgres_forecast_stores_three_independent_source_series_and_their_evidence() {
+    let fixture = Fixture::new().await;
+    let runtime = RuntimeContext::from_current("forecast-source-integration");
+    let context = runtime.service_context("forecast-inputs");
+    let config = crate::forecast::ForecastConfiguration::embedded().unwrap();
+    let target = config.targets.iter().find(|t| t.category == "consumer_lag").unwrap();
+    let window = config
+        .windows
+        .iter()
+        .find(|w| w.window == ForecastWindow::SevenDays)
+        .unwrap();
+    let cluster = *fixture.auth.clusters.iter().next().unwrap();
+    let eval = fixture
+        .service
+        .evaluate_target(context.task_group(), &fixture.auth, cluster, target, window);
+    let reply = async {
+        for index in 0..3 {
+            let query = fixture.query_at(index).await;
+            let name = query.query.resource.rsplit('/').next().unwrap();
+            let expected = [
+                &target.metric,
+                target.arrival_metric.as_ref().unwrap(),
+                target.processing_metric.as_ref().unwrap(),
+            ];
+            assert_eq!(name, expected[index as usize]);
+            let samples = (0..=168)
+                .map(|hour| {
+                    serde_json::json!({"observed_at":query.query.time_range.start+chrono::Duration::hours(hour),
+                "value":match index {0=>(1000-hour) as f64,1=>3.0,_=>4.0}})
+                })
+                .collect::<Vec<_>>();
+            fixture.respond_series(query,serde_json::json!([{"labels":{"consumer_group":"orders","source_generation":"generation-one"},"samples":samples}])).await;
+        }
+    };
+    let (done, ()) = tokio::join!(eval, reply);
+    done.unwrap();
+    let report = fixture
+        .repository
+        .cluster_forecast_report(&fixture.auth, cluster)
+        .await
+        .unwrap();
+    let lag = &report.backlog_etas[0];
+    assert_eq!(lag.evidence_ids.len(), 3);
+    assert_eq!(lag.arrival_rate_per_second, Some(3.0));
+    assert_eq!(lag.drain_rate_per_second, Some(4.0));
+    assert!(lag.estimated_clear_at.is_some());
+    assert_eq!(lag.inputs[1].sample_count, 169);
+    assert!(lag.inputs[1].generation.is_some());
     fixture.close().await;
 }

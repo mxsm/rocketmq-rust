@@ -4194,6 +4194,12 @@
           "id": {
             "$ref": "#/components/schemas/CapacityForecast__ForecastId"
           },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/CapacityForecast__ForecastInput"
+            },
+            "type": "array"
+          },
           "metric": {
             "type": "string"
           },
@@ -4725,6 +4731,12 @@
           "id": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastId"
           },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__ForecastInput"
+            },
+            "type": "array"
+          },
           "observed_at": {
             "format": "date-time",
             "type": "string"
@@ -4830,6 +4842,12 @@
           },
           "id": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastId"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__ForecastInput"
+            },
+            "type": "array"
           },
           "metric": {
             "type": "string"
@@ -5250,6 +5268,12 @@
           },
           "id": {
             "$ref": "#/components/schemas/BacklogEta__ForecastId"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/BacklogEta__ForecastInput"
+            },
+            "type": "array"
           },
           "observed_at": {
             "format": "date-time",
@@ -9788,6 +9812,273 @@
           "namesrv_route_legacy_v1"
         ],
         "title": "InspectionTemplate",
+        "type": "string"
+      },
+      "BacklogEta__ForecastInput": {
+        "description": "Coverage of one contiguous series and source generation used in this forecast.",
+        "properties": {
+          "coverage_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BacklogEta__EvidenceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/BacklogEta__ForecastInputOrigin"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sample_end": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "unit",
+          "origin",
+          "sample_count",
+          "coverage_ratio"
+        ],
+        "type": "object"
+      },
+      "BacklogEta__ForecastInputOrigin": {
+        "description": "Origin of a value displayed alongside a saved forecast.",
+        "enum": [
+          "measured",
+          "derived",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "CapacityForecast__ForecastInput": {
+        "description": "Coverage of one contiguous series and source generation used in this forecast.",
+        "properties": {
+          "coverage_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityForecast__EvidenceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/CapacityForecast__ForecastInputOrigin"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sample_end": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "unit",
+          "origin",
+          "sample_count",
+          "coverage_ratio"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__ForecastInputOrigin": {
+        "description": "Origin of a value displayed alongside a saved forecast.",
+        "enum": [
+          "measured",
+          "derived",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ClusterForecastReport__ForecastInput": {
+        "description": "Coverage of one contiguous series and source generation used in this forecast.",
+        "properties": {
+          "coverage_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterForecastReport__EvidenceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ClusterForecastReport__ForecastInputOrigin"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sample_end": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "unit",
+          "origin",
+          "sample_count",
+          "coverage_ratio"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__ForecastInputOrigin": {
+        "description": "Origin of a value displayed alongside a saved forecast.",
+        "enum": [
+          "measured",
+          "derived",
+          "unknown"
+        ],
         "type": "string"
       }
     }

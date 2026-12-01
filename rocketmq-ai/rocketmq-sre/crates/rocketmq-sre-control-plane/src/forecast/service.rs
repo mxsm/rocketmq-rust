@@ -49,6 +49,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::ForecastConfiguration;
+use super::inputs::parse_prometheus_points;
 use super::policy::ForecastTarget;
 use super::policy::ForecastTargetKind;
 use super::policy::ForecastWindowPolicy;
@@ -56,7 +57,6 @@ use super::projection::backlog_forecast;
 use super::projection::baseline_artifacts;
 use super::projection::capacity_forecast;
 use super::projection::change_point_artifact;
-use super::projection::parse_prometheus_points;
 use crate::OnboardingState;
 use crate::Phase2Repository;
 use crate::PostgresRepository;
@@ -154,39 +154,14 @@ impl ForecastService {
         validated?;
         let cancellation = owner.cancellation_token();
         let now = Utc::now();
-        let evidence = match self
-            .collect_evidence(owner, auth, cluster_id, target, window, now)
+        let Some(series) = self
+            .forecast_series(owner, auth, cluster_id, target, &target.metric, window, now)
             .await?
-        {
-            CollectedForecastEvidence::Cancelled => return Ok(()),
-            CollectedForecastEvidence::Ready(evidence) => evidence,
+        else {
+            return Ok(());
         };
-        let evidence_ids = evidence
-            .as_ref()
-            .map(|snapshot| vec![snapshot.evidence_id])
-            .unwrap_or_default();
-        let content = match evidence.as_ref() {
-            Some(snapshot) => {
-                let Some(content) = owned_read(owner, self.evidence_content(auth, snapshot)).await else {
-                    return Ok(());
-                };
-                Some(content?)
-            }
-            None => None,
-        };
-        let points = content
-            .as_ref()
-            .map(|content| {
-                parse_prometheus_points(
-                    content,
-                    &target.metric,
-                    window.window,
-                    target.aggregation,
-                    self.config.max_response_points,
-                )
-            })
-            .transpose()?
-            .unwrap_or_default();
+        let evidence_ids: Vec<_> = series.evidence.into_iter().collect();
+        let points = &series.points;
         let actual_points = points
             .iter()
             .filter_map(|point| chrono::DateTime::from_timestamp(point.at_seconds, 0).map(|at| (at, point.value)))
@@ -204,7 +179,7 @@ impl ForecastService {
         }
         match target.kind {
             ForecastTargetKind::Capacity | ForecastTargetKind::Expiry => {
-                let forecast = capacity_forecast(
+                let mut forecast = capacity_forecast(
                     auth.tenant_id,
                     cluster_id,
                     target,
@@ -214,10 +189,22 @@ impl ForecastService {
                     &self.config.algorithm_version,
                     now,
                 )?;
+                forecast.inputs.push(series.describe(
+                    "capacity",
+                    Some(&target.metric),
+                    &target.unit,
+                    window,
+                    points.last().map(|p| p.value),
+                    false,
+                ));
+                if series.partial {
+                    forecast.status = rocketmq_sre_contracts::ForecastStatus::InsufficientData;
+                    forecast.exhaustion_at = None;
+                }
                 self.repository.store_capacity_forecast(&forecast).await?;
             }
             ForecastTargetKind::Backlog => {
-                let forecast = backlog_forecast(
+                let mut forecast = backlog_forecast(
                     auth.tenant_id,
                     cluster_id,
                     target,
@@ -227,6 +214,25 @@ impl ForecastService {
                     &self.config.algorithm_version,
                     now,
                 )?;
+                let mut rates = Vec::new();
+                for metric in [&target.arrival_metric, &target.processing_metric] {
+                    let input = if let Some(metric) = metric {
+                        let Some(input) = self
+                            .forecast_series(owner, auth, cluster_id, target, metric, window, now)
+                            .await?
+                        else {
+                            return Ok(());
+                        };
+                        input
+                    } else {
+                        super::inputs::ForecastSeries::default()
+                    };
+                    rates.push(input);
+                }
+                super::inputs::backlog_inputs(&mut forecast, target, window, &series, &rates[0], &rates[1], now);
+                if cancellation.is_cancelled() {
+                    return Ok(());
+                }
                 self.repository.store_backlog_eta(&forecast).await?;
             }
         }
@@ -484,12 +490,53 @@ impl ForecastService {
         Ok(())
     }
 
-    async fn collect_evidence(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each scheduled metric shares its target policy and owned cancellation"
+    )]
+    async fn forecast_series(
         &self,
         owner: &TaskGroup,
         auth: &AuthContext,
         cluster_id: ClusterId,
         target: &ForecastTarget,
+        metric: &str,
+        window: &ForecastWindowPolicy,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<Option<super::inputs::ForecastSeries>, ControlPlaneRequestFailure> {
+        let snapshot = match self
+            .collect_evidence(owner, auth, cluster_id, metric, window, now)
+            .await?
+        {
+            CollectedForecastEvidence::Cancelled => return Ok(None),
+            CollectedForecastEvidence::Ready(None) => return Ok(Some(Default::default())),
+            CollectedForecastEvidence::Ready(Some(snapshot)) => snapshot,
+        };
+        let Some(content) = owned_read(owner, self.evidence_content(auth, &snapshot)).await else {
+            return Ok(None);
+        };
+        let start = now.timestamp().saturating_sub(window.trend.window_seconds as i64);
+        let mut series = parse_prometheus_points(
+            &content?,
+            metric,
+            window.window,
+            target.aggregation,
+            self.config.max_response_points,
+            window.trend.expected_interval_seconds,
+            start,
+            now.timestamp(),
+        )?;
+        series.evidence = Some(snapshot.evidence_id);
+        series.partial = snapshot.partial;
+        Ok(Some(series))
+    }
+
+    async fn collect_evidence(
+        &self,
+        owner: &TaskGroup,
+        auth: &AuthContext,
+        cluster_id: ClusterId,
+        metric: &str,
         window: &ForecastWindowPolicy,
         now: chrono::DateTime<Utc>,
     ) -> Result<CollectedForecastEvidence, ControlPlaneRequestFailure> {
@@ -497,7 +544,7 @@ impl ForecastService {
             rocketmq_sre_contracts::ForecastWindow::SevenDays => "7d",
             rocketmq_sre_contracts::ForecastWindow::ThirtyDays => "30d",
         };
-        let resource = format!("trend/{window_name}/{}", target.metric);
+        let resource = format!("trend/{window_name}/{metric}");
         let start = now
             - Duration::seconds(
                 i64::try_from(window.trend.window_seconds).map_err(|source| {
@@ -544,7 +591,7 @@ impl ForecastService {
             Err(error) => {
                 tracing::debug!(
                     cluster_id = %cluster_id,
-                    target = %target.id,
+                    metric,
                     error = %error,
                     "live forecast query unavailable; using persisted evidence"
                 );

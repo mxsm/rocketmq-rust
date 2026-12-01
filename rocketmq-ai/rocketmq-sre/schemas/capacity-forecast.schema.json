@@ -50,6 +50,95 @@
       "format": "uuid",
       "type": "string"
     },
+    "ForecastInput": {
+      "description": "Coverage of one contiguous series and source generation used in this forecast.",
+      "properties": {
+        "coverage_ratio": {
+          "format": "double",
+          "type": "number"
+        },
+        "evidence_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metric": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/ForecastInputOrigin"
+        },
+        "role": {
+          "type": "string"
+        },
+        "sample_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sample_end": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sample_start": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "workload": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "unit",
+        "origin",
+        "sample_count",
+        "coverage_ratio"
+      ],
+      "type": "object"
+    },
+    "ForecastInputOrigin": {
+      "description": "Origin of a value displayed alongside a saved forecast.",
+      "enum": [
+        "measured",
+        "derived",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "ForecastPoint": {
       "description": "One observed or projected point in a forecast series.",
       "properties": {
@@ -201,6 +290,12 @@
     },
     "id": {
       "$ref": "#/$defs/ForecastId"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/$defs/ForecastInput"
+      },
+      "type": "array"
     },
     "metric": {
       "type": "string"

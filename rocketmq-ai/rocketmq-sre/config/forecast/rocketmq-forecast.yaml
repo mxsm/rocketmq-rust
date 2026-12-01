@@ -2,7 +2,7 @@
 # Licensed under the Apache License, Version 2.0.
 
 schema_version: rocketmq-sre.forecast-config.v1
-algorithm_version: rocketmq-sre.explainable-forecast.v1
+algorithm_version: rocketmq-sre.explainable-forecast.v2
 worker_interval_seconds: 60
 query_timeout_seconds: 20
 max_evaluations_per_run: 8
@@ -52,6 +52,7 @@ targets:
     category: broker_disk
     kind: capacity
     metric: rocketmq_broker_disk_used_ratio
+    unit: ratio
     resource_kind: broker
     aggregation: max
     threshold: 0.85
@@ -60,6 +61,7 @@ targets:
     category: pvc_disk
     kind: capacity
     metric: kubelet_volume_stats_used_bytes
+    unit: bytes
     resource_kind: persistent_volume_claim
     aggregation: sum
     threshold: 1.0e+12
@@ -68,6 +70,7 @@ targets:
     category: commitlog
     kind: capacity
     metric: rocketmq_store_commitlog_bytes
+    unit: bytes
     resource_kind: store
     aggregation: sum
     threshold: 1.0e+12
@@ -76,6 +79,7 @@ targets:
     category: consume_queue
     kind: capacity
     metric: rocketmq_store_consumequeue_bytes
+    unit: bytes
     resource_kind: store
     aggregation: sum
     threshold: 5.0e+11
@@ -84,6 +88,7 @@ targets:
     category: tiered_store
     kind: capacity
     metric: rocketmq_tiered_store_bytes
+    unit: bytes
     resource_kind: store
     aggregation: sum
     threshold: 5.0e+12
@@ -92,6 +97,7 @@ targets:
     category: rocksdb
     kind: capacity
     metric: rocketmq_rocksdb_live_data_bytes
+    unit: bytes
     resource_kind: store
     aggregation: sum
     threshold: 5.0e+11
@@ -100,6 +106,7 @@ targets:
     category: proxy_capacity
     kind: capacity
     metric: rocketmq_proxy_capacity_utilization
+    unit: ratio
     resource_kind: proxy
     aggregation: max
     threshold: 0.80
@@ -108,6 +115,7 @@ targets:
     category: broker_capacity
     kind: capacity
     metric: rocketmq_broker_capacity_utilization
+    unit: ratio
     resource_kind: broker
     aggregation: max
     threshold: 0.80
@@ -116,6 +124,7 @@ targets:
     category: controller_capacity
     kind: capacity
     metric: rocketmq_controller_capacity_utilization
+    unit: ratio
     resource_kind: controller
     aggregation: max
     threshold: 0.80
@@ -124,6 +133,7 @@ targets:
     category: tps
     kind: capacity
     metric: rocketmq_cluster_tps
+    unit: per_second
     resource_kind: cluster
     aggregation: sum
     threshold: 1000000
@@ -132,6 +142,7 @@ targets:
     category: connections
     kind: capacity
     metric: rocketmq_client_connections
+    unit: connections
     resource_kind: cluster
     aggregation: sum
     threshold: 100000
@@ -140,36 +151,46 @@ targets:
     category: consumer_lag
     kind: backlog
     metric: rocketmq_consumer_lag
+    unit: messages
+    # Optional independent Prometheus gauges in messages/second. Configure your exporter or
+    # recording rules with the same workload labels, scrape timestamps and generation as lag.
+    arrival_metric: rocketmq_consumer_group_arrival_messages_per_second
+    processing_metric: rocketmq_consumer_group_processed_messages_per_second
     resource_kind: consumer_group
     aggregation: sum
   - id: retry_backlog
     category: retry_backlog
     kind: backlog
     metric: rocketmq_retry_backlog
+    unit: messages
     resource_kind: consumer_group
     aggregation: sum
   - id: dlq_backlog
     category: dlq_backlog
     kind: backlog
     metric: rocketmq_dlq_backlog
+    unit: messages
     resource_kind: consumer_group
     aggregation: sum
   - id: pop_backlog
     category: pop_backlog
     kind: backlog
     metric: rocketmq_pop_revive_backlog
+    unit: messages
     resource_kind: consumer_group
     aggregation: sum
   - id: timer_backlog
     category: timer_backlog
     kind: backlog
     metric: rocketmq_timer_backlog
+    unit: messages
     resource_kind: store
     aggregation: sum
   - id: certificate_expiry
     category: certificate_expiry
     kind: expiry
     metric: rocketmq_certificate_seconds_until_expiry
+    unit: seconds
     resource_kind: certificate
     aggregation: min
     threshold: 0
@@ -178,6 +199,7 @@ targets:
     category: secret_expiry
     kind: expiry
     metric: rocketmq_secret_seconds_until_expiry
+    unit: seconds
     resource_kind: cluster
     aggregation: min
     threshold: 0
@@ -186,6 +208,7 @@ targets:
     category: jwks_expiry
     kind: expiry
     metric: rocketmq_jwks_seconds_until_expiry
+    unit: seconds
     resource_kind: cluster
     aggregation: min
     threshold: 0
@@ -194,6 +217,7 @@ targets:
     category: knowledge_expiry
     kind: expiry
     metric: rocketmq_sre_knowledge_seconds_until_review
+    unit: seconds
     resource_kind: cluster
     aggregation: min
     threshold: 0
@@ -202,6 +226,7 @@ targets:
     category: policy_expiry
     kind: expiry
     metric: rocketmq_sre_policy_seconds_until_review
+    unit: seconds
     resource_kind: cluster
     aggregation: min
     threshold: 0

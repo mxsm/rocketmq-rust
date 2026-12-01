@@ -79,6 +79,9 @@ pub(crate) struct ForecastTarget {
     pub(crate) category: String,
     pub(crate) kind: ForecastTargetKind,
     pub(crate) metric: String,
+    pub(crate) unit: String,
+    pub(crate) arrival_metric: Option<String>,
+    pub(crate) processing_metric: Option<String>,
     pub(crate) resource_kind: ResourceKind,
     pub(crate) aggregation: ForecastAggregation,
     pub(crate) threshold: Option<f64>,
@@ -192,6 +195,21 @@ impl ForecastConfiguration {
                 validate_identifier("forecast target id", &target.id)?;
                 validate_identifier("forecast category", &target.category)?;
                 validate_metric(&target.metric)?;
+                validate_identifier("forecast unit", &target.unit)?;
+                for rate in [&target.arrival_metric, &target.processing_metric]
+                    .into_iter()
+                    .flatten()
+                {
+                    validate_metric(rate)?;
+                    if target.kind != ForecastTargetKind::Backlog
+                        || rate == &target.metric
+                        || target.arrival_metric == target.processing_metric
+                    {
+                        return Err(ControlPlaneError::configuration(
+                            "independent backlog metrics must be distinct",
+                        ));
+                    }
+                }
                 if !target_ids.insert(target.id.clone()) || !categories.insert(target.category.clone()) {
                     return Err(ControlPlaneError::configuration(
                         "forecast target ids and categories must be unique",
@@ -224,6 +242,9 @@ impl ForecastConfiguration {
                     category: target.category,
                     kind: target.kind,
                     metric: target.metric,
+                    unit: target.unit,
+                    arrival_metric: target.arrival_metric,
+                    processing_metric: target.processing_metric,
                     resource_kind: target.resource_kind,
                     aggregation: target.aggregation,
                     threshold: target.threshold,
@@ -292,6 +313,9 @@ struct BaselineDocument {
 
 #[derive(Deserialize)]
 struct ForecastTargetDocument {
+    unit: String,
+    arrival_metric: Option<String>,
+    processing_metric: Option<String>,
     id: String,
     category: String,
     kind: ForecastTargetKind,

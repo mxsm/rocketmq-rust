@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
-
 use chrono::DateTime;
 use chrono::Duration;
 use chrono::Utc;
@@ -43,107 +41,11 @@ use rocketmq_sre_core::prediction::change_point::detect_change_point;
 use rocketmq_sre_core::prediction::trend::ObservedPoint;
 use rocketmq_sre_core::prediction::trend::TrendEvaluation;
 use rocketmq_sre_core::prediction::trend::evaluate_trend;
-use serde_json::Value;
 
-use super::policy::ForecastAggregation;
 use super::policy::ForecastTarget;
 use super::policy::ForecastTargetKind;
 use super::policy::ForecastWindowPolicy;
 use crate::{ControlPlaneError, ControlPlaneRequestFailure};
-
-const PROMETHEUS_SCHEMA: &str = "rocketmq.prometheus-evidence.v1";
-
-pub(super) fn parse_prometheus_points(
-    content: &Value,
-    metric: &str,
-    window: ForecastWindow,
-    aggregation: ForecastAggregation,
-    max_points: usize,
-) -> Result<Vec<ObservedPoint>, ControlPlaneRequestFailure> {
-    let object = content.as_object().ok_or_else(invalid_evidence)?;
-    let expected_kind = match window {
-        ForecastWindow::SevenDays => "trend_7d",
-        ForecastWindow::ThirtyDays => "trend_30d",
-    };
-    if object.get("schema_version").and_then(Value::as_str) != Some(PROMETHEUS_SCHEMA)
-        || object.get("query_kind").and_then(Value::as_str) != Some(expected_kind)
-        || object.get("metric").and_then(Value::as_str) != Some(metric)
-    {
-        return Err(invalid_evidence());
-    }
-    let series = object
-        .get("series")
-        .and_then(Value::as_array)
-        .ok_or_else(invalid_evidence)?;
-    if series.len() > max_points {
-        return Err(ControlPlaneRequestFailure::validation(
-            "output_too_large",
-            "Prometheus forecast series exceed the configured bound",
-        ));
-    }
-    let mut grouped = BTreeMap::<i64, Aggregate>::new();
-    let mut scanned = 0_usize;
-    for raw_series in series {
-        let samples = raw_series
-            .get("samples")
-            .and_then(Value::as_array)
-            .ok_or_else(invalid_evidence)?;
-        for sample in samples {
-            scanned = scanned.saturating_add(1);
-            if scanned > max_points {
-                return Err(ControlPlaneRequestFailure::validation(
-                    "output_too_large",
-                    "Prometheus forecast samples exceed the configured bound",
-                ));
-            }
-            let at = sample
-                .get("observed_at")
-                .and_then(Value::as_str)
-                .ok_or_else(invalid_evidence)?
-                .parse::<DateTime<Utc>>()
-                .map_err(|_| invalid_evidence())?;
-            let value = sample
-                .get("value")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite())
-                .ok_or_else(invalid_evidence)?;
-            grouped.entry(at.timestamp()).or_default().add(value);
-        }
-    }
-    Ok(grouped
-        .into_iter()
-        .filter_map(|(at_seconds, aggregate)| {
-            aggregate
-                .finish(aggregation)
-                .map(|value| ObservedPoint { at_seconds, value })
-        })
-        .collect())
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Aggregate {
-    sum: f64,
-    count: u32,
-    min: Option<f64>,
-    max: Option<f64>,
-}
-
-impl Aggregate {
-    fn add(&mut self, value: f64) {
-        self.sum += value;
-        self.count = self.count.saturating_add(1);
-        self.min = Some(self.min.map_or(value, |current| current.min(value)));
-        self.max = Some(self.max.map_or(value, |current| current.max(value)));
-    }
-
-    fn finish(self, aggregation: ForecastAggregation) -> Option<f64> {
-        match aggregation {
-            ForecastAggregation::Sum => (self.count > 0).then_some(self.sum),
-            ForecastAggregation::Max => self.max,
-            ForecastAggregation::Min => self.min,
-        }
-    }
-}
 
 #[allow(
     clippy::too_many_arguments,
@@ -201,6 +103,7 @@ pub(super) fn capacity_forecast(
     };
     let (sample_start, sample_end) = sample_range(&evaluation, window, now)?;
     Ok(CapacityForecast {
+        inputs: Vec::new(),
         id: ForecastId::new(),
         tenant_id,
         cluster_id,
@@ -246,6 +149,7 @@ pub(super) fn backlog_forecast(
     })?;
     let (sample_start, sample_end) = sample_range(&evaluation.trend, window, now)?;
     Ok(BacklogEta {
+        inputs: Vec::new(),
         id: ForecastId::new(),
         tenant_id,
         cluster_id,
@@ -452,52 +356,20 @@ fn optional_datetime(seconds: Option<i64>) -> Result<Option<DateTime<Utc>>, Cont
     seconds.map(required_datetime).transpose()
 }
 
-fn invalid_evidence() -> ControlPlaneRequestFailure {
-    ControlPlaneRequestFailure::validation(
-        "invalid_forecast_evidence",
-        "Prometheus forecast evidence does not match the canonical schema",
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::policy::ForecastAggregation;
     use rocketmq_sre_contracts::ResourceKind;
     use rocketmq_sre_core::prediction::trend::TrendPolicy;
-    use serde_json::json;
 
     use super::*;
 
     #[test]
-    fn prometheus_series_are_aggregated_by_timestamp_with_a_hard_bound() {
-        let value = json!({
-            "schema_version": PROMETHEUS_SCHEMA,
-            "query_kind": "trend_7d",
-            "metric": "rocketmq_consumer_lag",
-            "series": [
-                {"samples": [{"observed_at": "2026-01-01T00:00:00Z", "value": 4.0}]},
-                {"samples": [{"observed_at": "2026-01-01T00:00:00Z", "value": 6.0}]}
-            ]
-        });
-        let points = parse_prometheus_points(
-            &value,
-            "rocketmq_consumer_lag",
-            ForecastWindow::SevenDays,
-            ForecastAggregation::Sum,
-            8,
-        )
-        .expect("points");
-        assert_eq!(
-            points,
-            [ObservedPoint {
-                at_seconds: 1_767_225_600,
-                value: 10.0
-            }]
-        );
-    }
-
-    #[test]
     fn no_evidence_creates_explicit_insufficient_contract() {
         let target = ForecastTarget {
+            unit: "ratio".into(),
+            arrival_metric: None,
+            processing_metric: None,
             id: "disk".into(),
             category: "broker_disk".into(),
             kind: ForecastTargetKind::Capacity,
