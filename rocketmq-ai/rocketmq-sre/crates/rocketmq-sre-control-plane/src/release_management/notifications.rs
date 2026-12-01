@@ -96,6 +96,9 @@ pub(super) struct NotificationAttempt {
     http_status: Option<i32>,
     attempt_count: Option<i32>,
     pub(super) observed_at: DateTime<Utc>,
+    signed_received_at: Option<DateTime<Utc>>,
+    human_acknowledged_at: Option<DateTime<Utc>>,
+    can_acknowledge: bool,
     #[serde(skip)]
     #[sqlx(default)]
     pub(super) last_verified_at: Option<DateTime<Utc>>,
@@ -187,8 +190,8 @@ impl PostgresRepository {
         limit: i64,
     ) -> Result<Vec<NotificationAttempt>, ControlPlaneRequestFailure> {
         Ok(sqlx::query_as(
-            "SELECT delivery_id, event_id, target_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at
-             FROM notification_attempt_observations WHERE tenant_id=$1 AND cluster_id=$2
+            "SELECT delivery_id, event_id, target_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at, signed_received_at, human_acknowledged_at, can_acknowledge
+             FROM notification_attempt_observations JOIN notification_delivery_confirmations USING(delivery_id) WHERE tenant_id=$1 AND cluster_id=$2
                  AND ($3::uuid IS NULL OR incident_id=$3) AND ($4::uuid IS NULL OR target_id=$4)
              ORDER BY observed_at DESC, delivery_id DESC, event_id DESC LIMIT $5"
         ).bind(tenant.as_uuid()).bind(cluster.as_uuid()).bind(incident.map(IncidentId::as_uuid))
@@ -204,9 +207,9 @@ impl PostgresRepository {
         };
         Ok(sqlx::query_as(
             "SELECT delivery_id, event_id, target_id, incident_id, transport_status, channel, http_status,
-                    attempt_count, observed_at,
+                    attempt_count, observed_at, signed_received_at, human_acknowledged_at, can_acknowledge,
                     MAX(observed_at) FILTER (WHERE transport_status='receiver_accepted') OVER () AS last_verified_at
-             FROM notification_attempt_observations WHERE tenant_id=$1 AND cluster_id=$2 AND target_id=$3
+             FROM notification_attempt_observations JOIN notification_delivery_confirmations USING(delivery_id) WHERE tenant_id=$1 AND cluster_id=$2 AND target_id=$3
              ORDER BY observed_at DESC, delivery_id DESC, event_id DESC LIMIT 1",
         )
         .bind(view.target.tenant_id.as_uuid())

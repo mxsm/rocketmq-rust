@@ -25,6 +25,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
+use axum::routing::post;
 use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::IncidentId;
 use rocketmq_sre_contracts::IncidentOperationRequest;
@@ -56,8 +57,25 @@ pub(crate) fn routes() -> Router<AppState> {
                 .post(apply_incident_handoff)
                 .layer(DefaultBodyLimit::max(16 * 1024)),
         )
+        .route(
+            "/v1/notifications/deliveries/{id}/acknowledgements",
+            post(acknowledge_delivery),
+        )
         .route("/v1/operations/shift-handoff", get(get_shift_handoff))
         .route("/v1/operations/reports", get(get_operations_report))
+}
+
+async fn acknowledge_delivery(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<super::repository::notification_ack::NotificationAck>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state
+        .operations
+        .acknowledge_delivery(&auth, id, correlation_id(&headers))
+        .await
+        .map(Json)
 }
 
 async fn get_incident_operations(

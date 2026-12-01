@@ -566,7 +566,7 @@ impl PostgresRepository {
         .await?;
         let rows = sqlx::query(
             "WITH candidates AS (
-                SELECT outbox.id
+                SELECT outbox.id, CASE WHEN target.channel='signed_webhook' THEN target.secret_reference END AS receipt_key
                 FROM notification_outbox outbox
                 JOIN notification_targets target ON target.id = outbox.target_id
                 WHERE outbox.status IN ('pending', 'retry_scheduled')
@@ -577,7 +577,7 @@ impl PostgresRepository {
                 LIMIT $1
              )
              UPDATE notification_outbox outbox
-             SET status = 'delivering', claim_token = $2, claimed_at = NOW()
+             SET status = 'delivering', claim_token = $2, claimed_at = NOW(), receipt_secret_reference = candidates.receipt_key
              FROM candidates
              WHERE outbox.id = candidates.id
              RETURNING outbox.id, outbox.target_id, outbox.sanitized_summary,

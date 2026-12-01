@@ -84,6 +84,16 @@ impl OperatorWorkbenchService {
         self.handoffs.apply(auth, incident, command).await
     }
 
+    pub(super) async fn acknowledge_delivery(
+        &self,
+        auth: &AuthContext,
+        id: uuid::Uuid,
+        correlation: CorrelationId,
+    ) -> Result<super::repository::notification_ack::NotificationAck, ControlPlaneRequestFailure> {
+        ensure_operator(auth)?;
+        self.incidents.acknowledge_delivery(auth, id, correlation).await
+    }
+
     pub(crate) async fn shift_handoff(
         &self,
         auth: &AuthContext,

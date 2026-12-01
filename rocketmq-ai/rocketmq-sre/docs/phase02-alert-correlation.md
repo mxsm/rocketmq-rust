@@ -118,6 +118,34 @@ the Incident timeline. Existing timeline rows are retained.
 Shutdown cancellation and task joining are therefore owned by the same
 `ServiceContext` as the HTTP service; no detached Tokio tasks are introduced.
 
+## Receiver receipts and delivery-linked acknowledgement
+
+A SignedWebhook receiver can POST a receipt to
+`/v1/notifications/deliveries/{delivery_id}/receipts`. Take `delivery_id` and
+`incident_id` from the verified outbound notification. Configure the tenant,
+cluster and target IDs at the receiver. Authenticate using a receiver service
+identity scoped to that tenant and cluster. Send those five UUID fields plus a
+receiver-generated `receipt_id`, an RFC 3339 `received_at` and a fresh
+`signed_at`. Serialize the JSON once. Compute HMAC-SHA256 with the signing
+key used for the delivery over the UTF-8 bytes of
+`rocketmq-sre.notification-receipt.v1`, a single LF byte, and those exact
+JSON bytes. Send lowercase hex in `X-RocketMQ-SRE-Receipt-Signature: sha256=<hex>`.
+
+The Control Plane allows five minutes of clock skew, checks the enabled target
+and original delivery scope, and records the signed receipt independently of the
+HTTP response. A receiver can retry with the same receipt ID and original
+receive time, signing again with a fresh timestamp. Conflicting reuse returns
+HTTP 409. The worker records the signing reference at each claim. Historical
+deliveries without that binding have unknown receipt status.
+
+An authorized operator can use **接手事件** on the desktop or POST to
+`/v1/notifications/deliveries/{delivery_id}/acknowledgements`. The first
+operator to acknowledge the incident retains ownership of that acknowledgement.
+The same operator can repeat it for the same delivery. Direct incident
+acknowledgement remains available. A later request cannot attach a different
+delivery to an existing acknowledgement. Read `signed_received_at` and
+`human_acknowledged_at` independently in the scoped notification history.
+
 ## Streaming and restart behavior
 
 Every correlation, operator note and notification result is appended to the

@@ -14,7 +14,15 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
   const latest = revisions.at(-1);
   const graph = topology?.incident_id === incident.id ? topology : undefined;
   const attempts = { receiver_accepted: 0, failed: 0, retry_scheduled: 0, unverified: 0 };
+  const signedReceipts = new Set<string>();
+  const acknowledgedDeliveries = new Set<string>();
   for (const event of timeline) {
+    if (event.incident_id !== incident.id || event.cluster_id !== incident.cluster_id || event.tenant_id !== incident.tenant_id) continue;
+    if (event.event_type === "notification_receiver_receipt" && event.actor.subject === "system:notification-receipt" &&
+        typeof event.details.delivery_id === "string") signedReceipts.add(event.details.delivery_id);
+    const metadata = event.details.metadata;
+    if (event.event_type === "incident_acknowledge" && metadata && typeof metadata === "object" &&
+        "delivery_id" in metadata && typeof metadata.delivery_id === "string") acknowledgedDeliveries.add(metadata.delivery_id);
     const outcome = notificationAttempt(event);
     if (outcome) attempts[outcome]++;
   }
@@ -32,6 +40,8 @@ export function IncidentSummaryTool({ view, topology, timeline, handoffs }: {
       topology_nodes: graph?.nodes.length ?? null,
       topology_edges: graph?.edges.length ?? null,
       notification_attempts: attempts,
+      signed_receipt_delivery_count: signedReceipts.size,
+      human_acknowledged_delivery_count: acknowledgedDeliveries.size,
       handoffs: handoffs?.versions.map((entry) => ({
         handoff_id: entry.handoff_id, event_id: entry.event_id, version: entry.version, kind: entry.kind,
         occurred_at: entry.occurred_at, next_check_at: entry.notes.next_check_at, accepted_at: entry.accepted_at ?? null,

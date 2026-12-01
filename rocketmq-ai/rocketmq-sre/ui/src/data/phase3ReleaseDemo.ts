@@ -285,6 +285,10 @@ export function createMockReleaseManagementApi(
       target.updated_at = new Date().toISOString();
       return clone(target);
     },
+    acknowledgeNotificationDelivery: async (_id, signal) => {
+      await wait(signal);
+      throw new ApiError(404, "source_unavailable", "No demo delivery is available for acknowledgement");
+    },
     listNotificationAttempts: async (clusterId, incidentId, _limit, signal) => {
       checkScope(clusterId);
       await wait(signal);

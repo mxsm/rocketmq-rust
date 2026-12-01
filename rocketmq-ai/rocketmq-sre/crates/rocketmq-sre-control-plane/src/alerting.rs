@@ -14,6 +14,7 @@
 
 mod model;
 mod notification;
+mod receipts;
 mod repository;
 mod service;
 
@@ -25,4 +26,5 @@ pub(crate) use model::IntegrationEventRequest;
 pub(crate) use model::NotificationTestRequest;
 pub(crate) use model::NotificationTestResponse;
 pub(crate) use notification::NotificationOutboxWorker;
+pub(crate) use receipts::routes as receipt_routes;
 pub(crate) use service::AlertingService;

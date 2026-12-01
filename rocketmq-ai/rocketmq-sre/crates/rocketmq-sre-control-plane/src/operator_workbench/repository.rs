@@ -40,6 +40,8 @@ use crate::ControlPlaneError;
 use crate::ControlPlaneRequestFailure;
 use crate::auth::AuthContext;
 
+pub(super) mod notification_ack;
+
 const OPERATIONS_STATE_SCHEMA: &str = "rocketmq-sre.incident-operations-state.v1";
 const OPERATIONS_RESULT_SCHEMA: &str = "rocketmq-sre.incident-operation-result.v1";
 const MAX_REASON_CHARS: usize = 2_048;

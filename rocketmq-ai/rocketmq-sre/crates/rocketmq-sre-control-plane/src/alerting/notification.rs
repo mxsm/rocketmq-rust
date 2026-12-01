@@ -157,7 +157,7 @@ fn allowed_webhook_endpoint(endpoint: &url::Url) -> bool {
             .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1"))
 }
 
-fn resolve_secret_reference(reference: &str) -> Result<String, NotificationDeliveryFailure> {
+pub(super) fn resolve_secret_reference(reference: &str) -> Result<String, NotificationDeliveryFailure> {
     let name = reference
         .strip_prefix("env:")
         .ok_or(NotificationDeliveryFailure::Permanent("unsupported_secret_reference"))?;
