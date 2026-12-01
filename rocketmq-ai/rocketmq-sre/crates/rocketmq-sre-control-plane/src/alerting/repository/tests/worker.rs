@@ -69,13 +69,13 @@ async fn receive(
 #[tokio::test]
 #[ignore = "requires isolated ROCKETMQ_SRE_TEST_DATABASE_URL and ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET"]
 async fn postgres_notification_worker_records_only_observed_acceptance() {
-    let database_url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit isolated database");
     assert!(
         !std::env::var("ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET")
             .expect("disposable signing key")
             .is_empty()
     );
-    let repository = PostgresRepository::connect(&database_url, 4).await.unwrap();
+    let fixture = OutboxFixture::new().await;
+    let repository = fixture.repository.clone();
     let tenant = TenantId::new();
     let cluster = ClusterId::new();
     insert_test_cluster(&repository, tenant, cluster).await;
@@ -232,6 +232,7 @@ async fn postgres_notification_worker_records_only_observed_acceptance() {
     .await
     .unwrap();
     assert_eq!(count, 2);
+    fixture.close().await;
 }
 
 async fn submit_receipt(

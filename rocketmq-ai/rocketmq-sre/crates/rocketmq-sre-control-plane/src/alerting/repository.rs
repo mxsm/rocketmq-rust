@@ -1513,6 +1513,53 @@ mod tests {
     use rocketmq_sre_contracts::ResourceKind;
     use rocketmq_sre_contracts::SymptomFamily;
 
+    struct OutboxFixture {
+        admin: sqlx::PgPool,
+        repository: PostgresRepository,
+        schema: String,
+    }
+
+    impl OutboxFixture {
+        async fn new() -> Self {
+            let url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit test database");
+            let admin = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&url)
+                .await
+                .unwrap();
+            // Production claimers scan every tenant. Give each test a separate queue.
+            let schema = format!("notification_outbox_{}", Uuid::new_v4().simple());
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&admin)
+                .await
+                .unwrap();
+            let options = admin
+                .connect_options()
+                .as_ref()
+                .clone()
+                .options([("search_path", &schema)]);
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(4)
+                .connect_with(options)
+                .await
+                .unwrap();
+            sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+            Self {
+                admin,
+                repository: PostgresRepository::from_pool(pool),
+                schema,
+            }
+        }
+
+        async fn close(self) {
+            self.repository.pool.close().await;
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {} CASCADE", self.schema)))
+                .execute(&self.admin)
+                .await
+                .unwrap();
+        }
+    }
+
     #[test]
     fn correlation_key_is_tenant_cluster_and_window_scoped() {
         let now = Utc::now();
@@ -1767,10 +1814,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires ROCKETMQ_SRE_TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
     async fn postgres_notification_outbox_retries_without_duplicate_delivery_or_incident_loss() {
-        let database_url = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("test database URL must be explicit");
-        let repository = PostgresRepository::connect(&database_url, 4)
-            .await
-            .expect("database and migrations");
+        let fixture = OutboxFixture::new().await;
+        let repository = fixture.repository.clone();
         let tenant_id = TenantId::new();
         let cluster_id = ClusterId::new();
         insert_test_cluster(&repository, tenant_id, cluster_id).await;
@@ -1890,6 +1935,7 @@ mod tests {
             .await
             .expect("single outbox row");
         assert_eq!(outbox_count, 1);
+        fixture.close().await;
     }
 
     fn fixture_event(tenant_id: TenantId, cluster_id: ClusterId, now: chrono::DateTime<Utc>) -> AlertEvent {
