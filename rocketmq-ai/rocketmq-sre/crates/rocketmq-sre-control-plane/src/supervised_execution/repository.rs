@@ -291,30 +291,45 @@ impl PostgresRepository {
         snapshot.map(from_json).transpose()
     }
 
+    pub(super) async fn plan_has_execution(&self, plan: &ActionPlan) -> Result<bool, ControlPlaneRequestFailure> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM executions WHERE tenant_id=$1 AND cluster_id=$2 AND plan_id=$3)",
+        )
+        .bind(plan.tenant_id.as_uuid())
+        .bind(plan.cluster_id.as_uuid())
+        .bind(plan.id.as_uuid())
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub(super) async fn current_approval_grant(
         &self,
         auth: &AuthContext,
         plan: &ActionPlan,
         now: DateTime<Utc>,
     ) -> Result<Option<ApprovalGrant>, ControlPlaneRequestFailure> {
-        let snapshot: Option<Value> = sqlx::query_scalar(
-            "SELECT approval_grant_snapshot
-             FROM approvals
-             WHERE tenant_id = $1 AND cluster_id = $2
-               AND plan_id = $3 AND plan_hash = $4
-               AND decision = 'approved' AND expires_at > $5
-               AND approval_grant_snapshot IS NOT NULL
-             ORDER BY decided_at DESC, id DESC
-             LIMIT 1",
+        Self::latest_grant_on(&self.pool, auth, plan, now).await
+    }
+
+    pub(super) async fn latest_grant_on<'e>(
+        connection: impl sqlx::PgExecutor<'e>,
+        auth: &AuthContext,
+        plan: &ActionPlan,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ApprovalGrant>, ControlPlaneRequestFailure> {
+        let snapshot: Option<Option<Value>> = sqlx::query_scalar(
+            "SELECT CASE WHEN decision = 'approved' AND expires_at > $5 THEN approval_grant_snapshot END
+             FROM approvals WHERE tenant_id = $1 AND cluster_id = $2 AND plan_id = $3 AND plan_hash = $4
+             ORDER BY decided_at DESC, id DESC LIMIT 1",
         )
         .bind(auth.tenant_id.as_uuid())
         .bind(plan.cluster_id.as_uuid())
         .bind(plan.id.as_uuid())
         .bind(&plan.plan_hash)
         .bind(now)
-        .fetch_optional(&self.pool)
+        .fetch_optional(connection)
         .await?;
-        snapshot.map(from_json).transpose()
+        snapshot.flatten().map(from_json).transpose()
     }
 
     pub(super) async fn persist_approval_decision(
@@ -364,7 +379,8 @@ impl PostgresRepository {
             "UPDATE action_plans
              SET status = $3
              WHERE id = $1 AND status = ANY($2)
-               AND plan_hash = $4 AND expires_at > $5",
+               AND plan_hash = $4 AND expires_at > $5
+               AND (status <> 'approved' OR NOT EXISTS (SELECT 1 FROM executions WHERE plan_id = $1))",
         )
         .bind(plan.id.as_uuid())
         .bind(&expected)
@@ -498,10 +514,9 @@ impl PostgresRepository {
         &self,
         projection: &NewExecutionProjection,
         audit: &AuditEvent,
-        admission: &ActionAdmission,
+        mut transaction: Transaction<'_, Postgres>,
+        admitted_at: DateTime<Utc>,
     ) -> Result<StoredExecutionProjection, ControlPlaneRequestFailure> {
-        let mut transaction = self.pool.begin().await?;
-        let admitted_at = admission.lock_and_check(&mut transaction).await?;
         if projection.request.expires_at <= admitted_at {
             return Err(ControlPlaneRequestFailure::conflict_code(
                 "execution_expired",

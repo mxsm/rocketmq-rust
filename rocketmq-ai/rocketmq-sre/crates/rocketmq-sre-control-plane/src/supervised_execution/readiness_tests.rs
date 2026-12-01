@@ -24,6 +24,7 @@ use crate::workflow::{WorkflowEventBus, WorkflowService};
 
 mod critic;
 mod d21_drills;
+mod dispatch;
 mod history;
 mod logger_qualification;
 mod observation;

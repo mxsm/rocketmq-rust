@@ -25,7 +25,7 @@ const zh = {
   boundHash: "Precondition hash", validity: "审批有效期（秒）", reason: "审批或拒绝原因（至少 8 个字符）",
   reasonHint: "说明风险判断、观察窗口和回滚依据", roleHint: "当前身份没有审批角色，操作保持禁用。",
   criticHint: "批准 R2 计划前必须先取得有效异构 Critic 结论。",
-  submit: "提交 Executor", approve: "Approve", reject: "Reject", record: "审批记录",
+  submit: "提交 Executor", approve: "Approve", reject: "Reject", withdrawApproval: "撤回批准", record: "审批记录",
 };
 const en: typeof zh = {
   actionType: "Action type", target: "Action target resource", loggerTarget: "Target Broker resource",
@@ -52,7 +52,7 @@ const en: typeof zh = {
   boundHash: "Precondition hash", validity: "Approval validity in seconds", reason: "Approval or rejection reason (at least 8 characters)",
   reasonHint: "Explain risk, observation window and rollback evidence", roleHint: "The current identity lacks an approval role; operations remain disabled.",
   criticHint: "An accepted heterogeneous Critic review is required before approving an R2 Plan.",
-  submit: "Submit to Executor", approve: "Approve", reject: "Reject", record: "Approval record",
+  submit: "Submit to Executor", approve: "Approve", reject: "Reject", withdrawApproval: "Withdraw approval", record: "Approval record",
 };
 
 export function useActionFormMessages() {

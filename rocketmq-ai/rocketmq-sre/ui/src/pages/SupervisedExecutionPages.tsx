@@ -203,6 +203,7 @@ function PlanPageSession({ planId, auth, api, identityKey }: ReturnType<typeof u
       <ChangeDetailTool name="get_plan_status" description="Read the current plan state, risk, critic gate and recorded approval decision."
         binding={JSON.stringify([planId, view.plan.version])} summary={{ id: planId, status: view.plan.status,
           version: view.plan.version, risk: view.risk, critic: view.critic_state,
+          first_dispatch_ready: !expired && snapshots ? planReadinessSatisfied(view.plan, snapshots) : null,
           logger_qualifications: !expired && snapshots ? snapshots.flatMap(row => {
             const summary = loggerQualificationSummary(row);
             return summary ? [{ step_id: row.binding.plan_step_id, ...summary }] : [];

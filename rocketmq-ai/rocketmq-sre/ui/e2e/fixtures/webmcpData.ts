@@ -10,6 +10,7 @@ import { EvidenceHttpFixture } from "./evidenceHttp";
 export const incidentId = phase1Incidents.items[0].incident.id;
 export const postmortemId = "37000000-0000-4000-8000-000000000001";
 const { planView } = actionPlanFixture();
+planView.plan.status = "approved";
 const execution = observationFixture();
 export const planId = planView.plan.id;
 export const executionId = execution.view.binding.execution_id;
@@ -81,6 +82,11 @@ export async function installWebMcpData(page: Page, baseURL: string) {
         Object.assign(stage, { state: "satisfied", source: "independent_logger_drill", reason_codes: ["observation_available"],
           observed_at: observed, valid_until: readiness.valid_until });
       }
+      readiness.execution_readiness = "satisfied";
+      for (const stage of Object.values(readiness.stages)) stage.state = "satisfied";
+      Object.assign(readiness.stages.approval, { source: "stored_approval", reason_codes: ["observation_available"],
+        observed_at: observed, valid_until: readiness.valid_until });
+      Object.assign(readiness.stages.target, { source: "stored_preparation", reason_codes: ["observation_available"] });
       return { body: readiness };
     }
   });

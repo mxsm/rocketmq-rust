@@ -96,6 +96,10 @@ pub(in crate::supervised_execution) struct ActionAdmission {
     pub(in crate::supervised_execution) valid_until: DateTime<Utc>,
     pub(in crate::supervised_execution) expires_before: Option<DateTime<Utc>>,
     pub(in crate::supervised_execution) evidence: Vec<(EvidenceId, String)>,
+    pub(in crate::supervised_execution) logger_targets: std::collections::BTreeMap<
+        rocketmq_sre_contracts::PlanStepId,
+        (String, rocketmq_sre_contracts::LoggerTargetIdentity),
+    >,
     pub(in crate::supervised_execution) clock: Clock,
     pub(in crate::supervised_execution) policy: Arc<PolicyEvaluator>,
 }

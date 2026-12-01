@@ -176,6 +176,7 @@ impl SupervisedExecutionService {
                     PlanStatus::NeedsCritic,
                     PlanStatus::ReadyForApproval,
                     PlanStatus::InReview,
+                    PlanStatus::Approved,
                 ],
             ),
             _ => {
@@ -252,36 +253,34 @@ impl SupervisedExecutionService {
             .supervised_execution_by_idempotency(auth, &request.idempotency_key)
             .await?
         {
-            if existing.request.plan.id != request.plan_id
-                || existing.request.plan.plan_hash != request.plan_hash
-                || existing.request.requested_by != auth.subject
-                || existing.request.plan.compute_precondition_hash().ok().as_deref()
-                    != Some(request.precondition_hash.as_str())
-            {
-                return Err(ControlPlaneRequestFailure::conflict_code(
-                    "idempotency_conflict",
-                    "idempotency key is bound to a different execution",
-                ));
-            }
-            if matches!(
-                existing.state,
-                ExecutionState::Succeeded | ExecutionState::RolledBack | ExecutionState::Escalated
-            ) {
-                return Ok(ExecutionSubmissionView {
-                    execution: existing.request,
-                    state: existing.state,
-                    submitted_at: existing.submitted_at,
-                });
-            }
-            self.ensure_governed_execution(&existing.request.plan, self.now())
-                .await?;
-            let receipt = self.executor.submit(&existing.request).await?;
-            return Ok(ExecutionSubmissionView {
-                execution: existing.request,
-                state: receipt.state,
-                submitted_at: existing.submitted_at,
-            });
+            return self.reconcile_submission(auth, request, existing).await;
         }
+        let id = ExecutionId::new();
+        match self.submit_new_execution(auth, request, correlation_id, id).await {
+            Ok(accepted) => Ok(accepted),
+            Err(error) => {
+                // A competing request can commit between the initial lookup and a preflight check.
+                // Reconcile only that other request. Preserve a lost response for our own signed ID.
+                if let Ok(Some(existing)) = self
+                    .repository
+                    .supervised_execution_by_idempotency(auth, &request.idempotency_key)
+                    .await
+                    && existing.request.id != id
+                {
+                    return self.reconcile_submission(auth, request, existing).await;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn submit_new_execution(
+        &self,
+        auth: &AuthContext,
+        request: &SubmitExecutionRequest,
+        correlation_id: CorrelationId,
+        id: ExecutionId,
+    ) -> Result<ExecutionSubmissionView, ControlPlaneRequestFailure> {
         let projection = self.repository.supervised_plan(auth, request.plan_id).await?;
         let persisted_risk = projection.risk;
         let plan = projection.plan;
@@ -344,9 +343,12 @@ impl SupervisedExecutionService {
         // This applies only to the first intent, after the existing precise
         // policy, live-state and grant checks. Accepted/finished receipts above
         // retain their original reconciliation linearization.
-        self.require_dispatch_readiness(auth, &plan).await?;
-        let expires_at = (now + Duration::minutes(5)).min(grant.expires_at).min(plan.expires_at);
-        let id = ExecutionId::new();
+        let readiness_until = self.require_dispatch_readiness(auth, &plan).await?;
+        let expires_at = (now + Duration::minutes(5))
+            .min(grant.expires_at)
+            .min(plan.expires_at)
+            .min(readiness_until)
+            .min(admission.valid_until);
         let mut execution = ExecutionRequest {
             schema_version: ExecutionRequest::SCHEMA_VERSION.to_owned(),
             id,
@@ -390,8 +392,8 @@ impl SupervisedExecutionService {
             now,
         );
         let stored = self
-            .repository
-            .persist_execution_submission(
+            .admit_first_dispatch(
+                auth,
                 &NewExecutionProjection {
                     id,
                     tenant_id: plan.tenant_id,
@@ -405,6 +407,9 @@ impl SupervisedExecutionService {
                 &admission,
             )
             .await?;
+        if stored.request.id != id {
+            return self.reconcile_submission(auth, request, stored).await;
+        }
         self.publish_audits(std::slice::from_ref(&audit));
         let receipt = match self.executor.submit(&stored.request).await {
             Ok(receipt) => receipt,
@@ -451,11 +456,55 @@ impl SupervisedExecutionService {
         })
     }
 
+    async fn reconcile_submission(
+        &self,
+        auth: &AuthContext,
+        request: &SubmitExecutionRequest,
+        existing: super::super::model::StoredExecutionProjection,
+    ) -> Result<ExecutionSubmissionView, ControlPlaneRequestFailure> {
+        if existing.request.plan.id != request.plan_id
+            || existing.request.plan.plan_hash != request.plan_hash
+            || existing.request.requested_by != auth.subject
+            || existing.request.plan.compute_precondition_hash().ok().as_deref()
+                != Some(request.precondition_hash.as_str())
+        {
+            return Err(ControlPlaneRequestFailure::conflict_code(
+                "idempotency_conflict",
+                "idempotency key is bound to a different execution",
+            ));
+        }
+        if matches!(
+            existing.state,
+            ExecutionState::Succeeded | ExecutionState::RolledBack | ExecutionState::Escalated
+        ) {
+            return Ok(ExecutionSubmissionView {
+                execution: existing.request,
+                state: existing.state,
+                submitted_at: existing.submitted_at,
+            });
+        }
+        self.ensure_governed_execution(&existing.request.plan, self.now())
+            .await?;
+        let receipt = self.executor.submit(&existing.request).await?;
+        Ok(ExecutionSubmissionView {
+            execution: existing.request,
+            state: receipt.state,
+            submitted_at: existing.submitted_at,
+        })
+    }
+
     async fn ensure_governed_execution(
         &self,
         plan: &ActionPlan,
         now: chrono::DateTime<Utc>,
     ) -> Result<(), ControlPlaneRequestFailure> {
+        let requirements = self.governance_requirements(plan);
+        self.governance
+            .ensure_high_privilege_overrides(plan.tenant_id, plan.cluster_id, &requirements, now)
+            .await
+    }
+
+    pub(super) fn governance_requirements<'a>(&'a self, plan: &'a ActionPlan) -> Vec<GovernanceRequirement<'a>> {
         let mut requirements = Vec::with_capacity(plan.steps.len() + 1);
         requirements.push(GovernanceRequirement {
             kind: GovernanceObjectKind::PolicyBundle,
@@ -467,9 +516,7 @@ impl SupervisedExecutionService {
             logical_key: step.action.id(),
             version: &step.descriptor_version,
         }));
-        self.governance
-            .ensure_high_privilege_overrides(plan.tenant_id, plan.cluster_id, &requirements, now)
-            .await
+        requirements
     }
 
     pub(crate) async fn execution(

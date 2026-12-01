@@ -228,6 +228,7 @@ impl SupervisedExecutionService {
                 .iter()
                 .map(|(id, snapshot)| (*id, snapshot.content_hash.clone()))
                 .collect(),
+            logger_targets: BTreeMap::new(),
             clock: self.clock.clone(),
             policy: self.policy.clone(),
         })
@@ -246,6 +247,7 @@ impl SupervisedExecutionService {
         let diagnostic = self.diagnostic_evidence(auth, &context).await?;
         let mut evidence = diagnostic.clone();
         let mut deadline = plan.expires_at;
+        let mut logger_targets = BTreeMap::new();
         for step in &plan.steps {
             let candidate = PreparationCandidate {
                 context: &context,
@@ -274,6 +276,9 @@ impl SupervisedExecutionService {
                     {
                         return Err(preparation_failure("execution_precondition_not_ready"));
                     }
+                    if let Some(target) = valid.proof.agent_result.logger_target {
+                        logger_targets.insert(step.id, (valid.proof.candidate_binding.target_scope_digest, target));
+                    }
                     deadline = deadline.min(valid.valid_until);
                     prepared += 1;
                 } else if !diagnostic.contains_key(id) {
@@ -287,6 +292,7 @@ impl SupervisedExecutionService {
         }
         let mut admission = self.action_admission(&context, &evidence, deadline)?;
         admission.expires_before = Some(plan.expires_at);
+        admission.logger_targets = logger_targets;
         Ok(admission)
     }
 

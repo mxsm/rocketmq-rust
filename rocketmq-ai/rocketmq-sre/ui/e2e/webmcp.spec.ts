@@ -202,6 +202,7 @@ for (const [route, name, expected, mode] of cases) {
       const snapshot = JSON.parse(result.encoded);
       expect(snapshot).toMatchObject(expected);
       if (name === "get_plan_status") {
+        expect(snapshot.first_dispatch_ready).toBe(true);
         expect(snapshot.logger_qualifications).toEqual([{
           step_id: expect.any(String), target_state: expect.any(String), qualification_state: "satisfied",
           compensation_state: "satisfied", source: "independent_logger_drill",

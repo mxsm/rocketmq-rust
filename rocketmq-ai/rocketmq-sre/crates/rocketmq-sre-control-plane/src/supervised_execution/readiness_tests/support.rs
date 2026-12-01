@@ -53,6 +53,7 @@ pub(super) struct ReadObserver {
     pub(super) reads: Arc<AtomicUsize>,
     pub(super) writes: Arc<AtomicUsize>,
     pub(super) sample_at: Arc<Mutex<DateTime<Utc>>>,
+    pub(super) accept_and_lose_reply: Arc<std::sync::atomic::AtomicBool>,
     pub(super) accepted: Arc<Mutex<Option<ExecutionRequest>>>,
     pub(super) reconciliations: Arc<AtomicUsize>,
 }
@@ -82,10 +83,14 @@ async fn execution(
     State(observer): State<ReadObserver>,
     Json(request): Json<ExecutionRequest>,
 ) -> axum::response::Response {
-    if observer.accepted.lock().unwrap().as_ref() == Some(&request) {
+    let mut accepted = observer.accepted.lock().unwrap();
+    if accepted.as_ref() == Some(&request) {
         observer.reconciliations.fetch_add(1, Ordering::SeqCst);
         return Json(json!({"execution_id":request.id,"state":"pending","replayed":true,"accepted_steps":request.plan.steps.len()}))
             .into_response();
+    }
+    if observer.accept_and_lose_reply.load(Ordering::SeqCst) && accepted.is_none() {
+        *accepted = Some(request);
     }
     observer.writes.fetch_add(1, Ordering::SeqCst);
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -313,7 +318,11 @@ impl Fixture {
     }
 
     pub(super) async fn close(&self) {
-        assert_eq!(self.observer.writes.load(Ordering::SeqCst), 0);
+        self.close_after_writes(0).await;
+    }
+
+    pub(super) async fn close_after_writes(&self, expected: usize) {
+        assert_eq!(self.observer.writes.load(Ordering::SeqCst), expected);
         let report = self.group.shutdown(std::time::Duration::from_secs(2)).await;
         assert!(report.is_healthy(), "{}", report.to_json());
     }
@@ -373,6 +382,7 @@ async fn start_observer(sample_at: DateTime<Utc>) -> (ExecutorSubmissionClient, 
         reads: Arc::new(AtomicUsize::new(0)),
         writes: Arc::new(AtomicUsize::new(0)),
         sample_at: Arc::new(Mutex::new(sample_at)),
+        accept_and_lose_reply: Arc::default(),
         accepted: Arc::new(Mutex::new(None)),
         reconciliations: Arc::new(AtomicUsize::new(0)),
     };
