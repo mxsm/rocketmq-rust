@@ -2774,6 +2774,16 @@ expression: contracts
             "policy": {
               "$ref": "#/$defs/StorePressurePolicyDiagnostics"
             },
+            "progress": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StoreProgressWindow"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "runtime": {
               "$ref": "#/$defs/StorePressureRuntimeDiagnostics"
             },
@@ -2974,6 +2984,101 @@ expression: contracts
           ],
           "type": "object"
         },
+        "StoreProgressPoint": {
+          "description": "Offsets are exclusive CommitLog byte frontiers. An unpublished frontier and an unavailable observation remain absent.",
+          "properties": {
+            "dispatch_eligible_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "dispatched_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "flushed_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "monotonic_millis": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "observed_at_millis": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source_generation": {
+              "type": "string"
+            },
+            "tiered": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TieredWalPoint"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "written_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "source_generation",
+            "observed_at_millis",
+            "monotonic_millis",
+            "written_bytes",
+            "flushed_bytes",
+            "dispatch_eligible_bytes",
+            "dispatched_bytes",
+            "tiered"
+          ],
+          "type": "object"
+        },
+        "StoreProgressWindow": {
+          "description": "Both points carry byte positions from the same reset domain. A previous point is absent until the Store has received sufficiently separated reads.",
+          "properties": {
+            "current": {
+              "$ref": "#/$defs/StoreProgressPoint"
+            },
+            "previous": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StoreProgressPoint"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source_generation": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "source_generation",
+            "previous",
+            "current"
+          ],
+          "type": "object"
+        },
         "SyncFlushDiagnostics": {
           "properties": {
             "oldest_wait_millis": {
@@ -3023,6 +3128,74 @@ expression: contracts
             "configured",
             "dispatch_ready",
             "minimum_pinned_wal_segment"
+          ],
+          "type": "object"
+        },
+        "TieredWalPoint": {
+          "description": "Retry bytes measure records in the Tiered retry ledger. The protected span measures logical bytes between the earliest pinned segment and the write frontier. Neither quantity represents allocated filesystem space.",
+          "properties": {
+            "cursor_next_offset": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "cursor_source_epoch": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "oldest_retry_age_millis": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "protected_wal_span_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "retry_max_age_millis": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retry_max_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retry_records": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "retry_source_bytes": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "retry_records",
+            "retry_source_bytes",
+            "oldest_retry_age_millis",
+            "retry_max_bytes",
+            "retry_max_age_millis",
+            "protected_wal_span_bytes",
+            "cursor_source_epoch",
+            "cursor_next_offset"
           ],
           "type": "object"
         }
