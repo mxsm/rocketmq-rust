@@ -324,7 +324,7 @@ impl Default for OffboardRequest {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct OnboardOutcome {
+pub(crate) struct ClusterOnboardingResponse {
     pub cluster: Cluster,
     pub created: bool,
 }
