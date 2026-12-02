@@ -44,38 +44,36 @@ impl MessageLookupReadAdmin for AdminSession {
     }
 }
 
-macro_rules! map_message_record {
-    ($message:expr) => {{
-        let properties = $message
-            .properties()
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect::<BTreeMap<_, _>>();
-        MessageRecord {
-            topic: $message.topic().to_string(),
-            message_id: $message.msg_id().to_string(),
-            unique_message_id: properties
-                .get(PROPERTY_UNIQUE_KEY)
-                .map(String::as_str)
-                .and_then(non_empty),
-            keys: properties.get(PROPERTY_KEYS).cloned(),
-            tags: $message.tags().map(ToString::to_string),
-            born_timestamp: $message.born_timestamp(),
-            store_timestamp: $message.store_timestamp(),
-            born_host: $message.born_host().to_string(),
-            store_host: $message.store_host().to_string(),
-            queue_id: $message.queue_id(),
-            queue_offset: $message.queue_offset(),
-            store_size: $message.store_size(),
-            reconsume_times: $message.reconsume_times(),
-            body_crc: $message.body_crc(),
-            sys_flag: $message.sys_flag(),
-            flag: $message.flag(),
-            prepared_transaction_offset: $message.prepared_transaction_offset(),
-            body: $message.body().map(|body| body.to_vec()).unwrap_or_default(),
-            properties,
-        }
-    }};
+fn map_message_record(message: &rocketmq_model::message::StoredMessage) -> MessageRecord {
+    let properties = message
+        .properties()
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect::<BTreeMap<_, _>>();
+    MessageRecord {
+        topic: message.topic().to_string(),
+        message_id: message.offset_msg_id().to_string(),
+        unique_message_id: properties
+            .get(PROPERTY_UNIQUE_KEY)
+            .map(String::as_str)
+            .and_then(non_empty),
+        keys: properties.get(PROPERTY_KEYS).cloned(),
+        tags: message.tags().map(ToString::to_string),
+        born_timestamp: message.born_timestamp(),
+        store_timestamp: message.store_timestamp(),
+        born_host: std::net::SocketAddr::from(message.meta.born_host).to_string(),
+        store_host: std::net::SocketAddr::from(message.meta.store_host).to_string(),
+        queue_id: message.queue_id(),
+        queue_offset: message.queue_offset(),
+        store_size: message.store_size(),
+        reconsume_times: message.reconsume_times(),
+        body_crc: message.meta.body_crc,
+        sys_flag: message.meta.sys_flag.bits(),
+        flag: message.flag(),
+        prepared_transaction_offset: message.meta.prepared_transaction_offset,
+        body: message.body().map(|body| body.to_vec()).unwrap_or_default(),
+        properties,
+    }
 }
 
 mod lookup;
@@ -103,11 +101,7 @@ impl MessageAdmin for AdminSession {
                 )
                 .await
                 .map_err(|source| promote_to_admin_error("query_message_by_key", source))?;
-            let mut messages = result
-                .message_list()
-                .iter()
-                .map(|message| map_message_record!(message))
-                .collect::<Vec<_>>();
+            let mut messages = result.message_list().iter().map(map_message_record).collect::<Vec<_>>();
             sort_messages(&mut messages);
             Ok(QueryMessagesResult { messages })
         })
@@ -145,7 +139,7 @@ impl MessageAdmin for AdminSession {
                     exception_desc: non_empty(&track.exception_desc),
                 })
                 .collect();
-            let mut message = map_message_record!(&message);
+            let mut message = map_message_record(&message);
             message.properties.remove(PROPERTY_WAIT_STORE_MSG_OK);
             Ok(MessageDetailRecord { message, tracks })
         })
@@ -259,7 +253,7 @@ impl MessageAdmin for AdminSession {
                 .msg_found_list()
                 .into_iter()
                 .flatten()
-                .map(|message| map_message_record!(message))
+                .map(map_message_record)
                 .collect();
             Ok(PullMessagesResult {
                 status,
@@ -413,14 +407,14 @@ async fn find_message(session: &AdminSession, request: &MessageLookupRequest) ->
     let topic = require_non_empty("topic", &request.topic)?;
     let message_id = require_non_empty("messageId", &request.message_id)?;
     let message = find_raw_message(session, topic, message_id).await?;
-    Ok(map_message_record!(&message))
+    Ok(map_message_record(&message))
 }
 
 pub(super) async fn find_raw_message(
     session: &AdminSession,
     topic: &str,
     message_id: &str,
-) -> Result<rocketmq_model::common::message::message_ext::MessageExt, AdminError> {
+) -> Result<rocketmq_model::message::StoredMessage, AdminError> {
     match session
         .inner
         .query_message_by_unique_key(None, topic.into(), message_id.into(), 32, 0, i64::MAX)
@@ -434,7 +428,7 @@ pub(super) async fn find_raw_message(
                     message
                         .properties()
                         .get(PROPERTY_UNIQUE_KEY)
-                        .is_some_and(|value| value.as_str() == message_id)
+                        .is_some_and(|value| value == message_id)
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -449,7 +443,7 @@ pub(super) async fn find_raw_message(
                 right
                     .store_timestamp()
                     .cmp(&left.store_timestamp())
-                    .then_with(|| left.msg_id().cmp(right.msg_id()))
+                    .then_with(|| left.offset_msg_id().as_str().cmp(right.offset_msg_id().as_str()))
             });
             return messages
                 .into_iter()
@@ -482,7 +476,7 @@ async fn consume_directly(
             consumer_group.into(),
             request.client_id.as_deref().unwrap_or_default().into(),
             topic.into(),
-            message.msg_id().clone(),
+            message.offset_msg_id().as_str().into(),
         )
         .await
         .map_err(|source| promote_to_admin_error("consume_message_directly", source))?;

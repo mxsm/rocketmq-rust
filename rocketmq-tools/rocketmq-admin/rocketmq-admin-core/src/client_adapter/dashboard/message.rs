@@ -14,8 +14,7 @@
 
 use super::*;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 pub(super) fn query<'a>(
     session: &'a AdminSession,
@@ -132,11 +131,11 @@ pub(super) fn consume_directly<'a>(
     })
 }
 
-fn message_unique_key(message: &MessageExt) -> Option<&str> {
-    message.properties().get("UNIQ_KEY").map(CheetahString::as_str)
+fn message_unique_key(message: &StoredMessage) -> Option<&str> {
+    message.properties().get("UNIQ_KEY")
 }
 
-fn map_message(message: &MessageExt) -> dashboard::DashboardMessage {
+fn map_message(message: &StoredMessage) -> dashboard::DashboardMessage {
     let properties = message
         .properties()
         .iter()
@@ -144,21 +143,21 @@ fn map_message(message: &MessageExt) -> dashboard::DashboardMessage {
         .collect::<BTreeMap<_, _>>();
     dashboard::DashboardMessage {
         topic: message.topic().to_string(),
-        message_id: message.msg_id().to_string(),
+        message_id: message.offset_msg_id().to_string(),
         keys: properties.get("KEYS").cloned(),
         tags: message.tags().map(|value| value.to_string()),
         born_timestamp: message.born_timestamp(),
         store_timestamp: message.store_timestamp(),
-        born_host: message.born_host().to_string(),
-        store_host: message.store_host().to_string(),
+        born_host: std::net::SocketAddr::from(message.meta.born_host).to_string(),
+        store_host: std::net::SocketAddr::from(message.meta.store_host).to_string(),
         queue_id: message.queue_id(),
         queue_offset: message.queue_offset(),
         store_size: message.store_size(),
         reconsume_times: message.reconsume_times(),
-        body_crc: message.body_crc(),
-        sys_flag: message.sys_flag(),
+        body_crc: message.meta.body_crc,
+        sys_flag: message.meta.sys_flag.bits(),
         flag: message.flag(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
+        prepared_transaction_offset: message.meta.prepared_transaction_offset,
         body: message.body().map(|body| body.to_vec()).unwrap_or_default(),
         properties,
     }

@@ -48,7 +48,7 @@ use rocketmq_client_rust::TopicConfigPatch as ClientTopicConfigPatch;
 use rocketmq_client_rust::TopicConfigPatchResult as ClientTopicConfigPatchResult;
 use rocketmq_client_rust::TopicOffsetMutationFailureCode as ClientTopicOffsetMutationFailureCode;
 use rocketmq_error::Error as CanonicalError;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::topic::TopicConfig;
 use rocketmq_model::topic::DLQ_GROUP_TOPIC_PREFIX;
 use rocketmq_model::topic::RETRY_GROUP_TOPIC_PREFIX;
@@ -1995,7 +1995,7 @@ fn direct_consume_result(
     }
 }
 
-fn message_property(message: &MessageExt, key: &str) -> Option<String> {
+fn message_property(message: &StoredMessage, key: &str) -> Option<String> {
     message
         .properties()
         .get(key)

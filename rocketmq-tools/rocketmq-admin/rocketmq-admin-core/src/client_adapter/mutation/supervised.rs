@@ -2074,7 +2074,7 @@ mod tests {
             &self,
             _topic: CheetahString,
             _message_id: CheetahString,
-        ) -> rocketmq_client_rust::ClientResult<MessageExt> {
+        ) -> rocketmq_client_rust::ClientResult<StoredMessage> {
             unsupported()
         }
 

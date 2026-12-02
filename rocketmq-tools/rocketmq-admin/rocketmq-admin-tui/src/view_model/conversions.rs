@@ -65,8 +65,8 @@ use rocketmq_admin_core::client_adapter::services::producer::SendMessageStatusRe
 use rocketmq_admin_core::client_adapter::services::queue::CheckRocksdbCqWriteProgressResult;
 use rocketmq_admin_core::client_adapter::services::queue::QueryConsumeQueueResult;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllQueryResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::StoredMessage;
 use serde::Serialize;
 
 use super::CommandResultViewModel;
@@ -599,7 +599,14 @@ impl CommandResultViewModel {
         let rows = result
             .message
             .as_ref()
-            .map(|message| vec![message_detail_row(&status, message, "")])
+            .map(|message| {
+                vec![message_detail_row(
+                    &status,
+                    message,
+                    result.queue.broker_name().as_str(),
+                    "",
+                )]
+            })
             .unwrap_or_else(|| vec![empty_message_detail_row("", &status, "no message returned")]);
 
         Self::table(title, &MESSAGE_DETAIL_HEADERS, rows)
@@ -620,6 +627,7 @@ impl CommandResultViewModel {
                     } => message_detail_row(
                         "found",
                         message,
+                        broker_addr,
                         &format!("broker_addr={broker_addr}; query_time_ms={query_time_ms}"),
                     ),
                     MessageIdLookupStatus::NotFound { reason, query_time_ms } => empty_message_detail_row(
@@ -646,7 +654,7 @@ impl CommandResultViewModel {
                 .iter()
                 .map(|entry| {
                     let note = unique_key_track_note(entry);
-                    message_detail_row("found", &entry.message, &note)
+                    message_detail_row("found", &entry.message, "", &note)
                 })
                 .collect(),
             QueryMessageByUniqueKeyResult::Direct(result) => vec![empty_message_detail_row(
@@ -967,7 +975,7 @@ impl CommandResultViewModel {
             result
                 .messages
                 .iter()
-                .map(|message| message_detail_row("decoded", message, "compaction log"))
+                .map(|message| message_detail_row("decoded", message, "", "compaction log"))
                 .collect(),
         )
     }
@@ -1624,21 +1632,21 @@ const MESSAGE_DETAIL_HEADERS: [&str; 17] = [
     "Note",
 ];
 
-fn message_detail_row(status: &str, message: &MessageExt, note: &str) -> Vec<String> {
+fn message_detail_row(status: &str, message: &StoredMessage, broker: &str, note: &str) -> Vec<String> {
     let body = message.body();
     vec![
-        message.msg_id().to_string(),
+        message.offset_msg_id().to_string(),
         status.to_string(),
         message.topic().to_string(),
-        message.broker_name().to_string(),
+        broker.to_owned(),
         message.queue_id().to_string(),
         message.queue_offset().to_string(),
-        message.commit_log_offset().to_string(),
-        optional_text(&message.get_tags()),
+        message.meta.commit_log_offset.to_string(),
+        optional_text(&message.tags()),
         message_property(message, MessageConst::PROPERTY_KEYS),
-        message.born_host().to_string(),
+        std::net::SocketAddr::from(message.meta.born_host).to_string(),
         message.born_timestamp().to_string(),
-        message.store_host().to_string(),
+        std::net::SocketAddr::from(message.meta.store_host).to_string(),
         message.store_timestamp().to_string(),
         body.as_ref().map(|body| body.len().to_string()).unwrap_or_default(),
         body.as_ref()
@@ -1765,25 +1773,16 @@ fn message_pull_event_row(event: &MessagePullEvent) -> Vec<String> {
             String::new(),
             String::new(),
         ],
-        MessagePullEvent::Messages { messages } => {
+        MessagePullEvent::Messages { mq, messages } => {
             let first_message_id = messages
                 .first()
-                .map(|message| message.msg_id().to_string())
+                .map(|message| message.offset_msg_id().to_string())
                 .unwrap_or_default();
             vec![
                 "messages".to_string(),
-                messages
-                    .first()
-                    .map(|message| message.topic().to_string())
-                    .unwrap_or_default(),
-                messages
-                    .first()
-                    .map(|message| message.broker_name().to_string())
-                    .unwrap_or_default(),
-                messages
-                    .first()
-                    .map(|message| message.queue_id().to_string())
-                    .unwrap_or_default(),
+                mq.topic().to_string(),
+                mq.broker_name().to_string(),
+                mq.queue_id().to_string(),
                 String::new(),
                 messages.len().to_string(),
                 first_message_id,
@@ -1871,20 +1870,16 @@ fn export_rocksdb_config_type_name(config_type: ExportMetadataInRocksDbConfigTyp
     }
 }
 
-fn message_property(message: &MessageExt, key: &str) -> String {
-    message
-        .properties()
-        .iter()
-        .find_map(|(property_key, value)| (property_key.as_str() == key).then(|| value.to_string()))
-        .unwrap_or_default()
+fn message_property(message: &StoredMessage, key: &str) -> String {
+    message.property(key).unwrap_or_default().to_owned()
 }
 
-fn message_properties_summary(message: &MessageExt) -> String {
+fn message_properties_summary(message: &StoredMessage) -> String {
     let mut properties = message
         .properties()
         .iter()
-        .filter(|(key, _)| key.as_str() != MessageConst::PROPERTY_WAIT_STORE_MSG_OK)
-        .map(|(key, value)| format!("{}={}", key.as_str(), sanitize_cell(value.as_str())))
+        .filter(|(key, _)| *key != MessageConst::PROPERTY_WAIT_STORE_MSG_OK)
+        .map(|(key, value)| format!("{key}={}", sanitize_cell(value)))
         .collect::<Vec<_>>();
     properties.sort();
     properties.join("; ")

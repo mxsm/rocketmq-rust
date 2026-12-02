@@ -24,8 +24,7 @@ use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_client_rust::MessageSelector;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_runtime::wait_for_signal;
 use tracing::info;
@@ -72,13 +71,13 @@ struct TagFilterListener;
 impl MessageListenerConcurrently for TagFilterListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         for message in messages {
             info!(
                 "tag filter receive msg_id={}, tags={}, body={}",
-                message.msg_id(),
+                message.client_msg_id(),
                 message.tags().unwrap_or_default(),
                 message_body(message)
             );
@@ -87,9 +86,9 @@ impl MessageListenerConcurrently for TagFilterListener {
     }
 }
 
-fn message_body(message: &MessageExt) -> String {
+fn message_body(message: &StoredMessage) -> String {
     message
-        .get_body()
+        .body()
         .map(|body| String::from_utf8_lossy(body.as_ref()).into_owned())
         .unwrap_or_default()
 }

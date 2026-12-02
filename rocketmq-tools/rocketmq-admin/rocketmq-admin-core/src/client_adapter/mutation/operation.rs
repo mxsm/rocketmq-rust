@@ -557,7 +557,7 @@ mod tests {
                 timestamp: u64,
                 force: bool
             ) -> Vec<rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats>;
-            view_message_for_mutation(topic: CheetahString, message_id: CheetahString) -> MessageExt;
+            view_message_for_mutation(topic: CheetahString, message_id: CheetahString) -> StoredMessage;
         }
     }
 

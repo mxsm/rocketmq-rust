@@ -15,7 +15,7 @@
 use clap::ArgAction;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
@@ -82,7 +82,7 @@ pub struct PrintMessageSubCommand {
     lmq_parent_topic: Option<String>,
 }
 
-fn print_message(msgs: &[MessageExt], _charset_name: &str, print_body: bool) {
+fn print_message(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
     for msg in msgs {
         let body = if print_body {
             match msg.body() {
@@ -93,8 +93,8 @@ fn print_message(msgs: &[MessageExt], _charset_name: &str, print_body: bool) {
             "NOT PRINT BODY".to_string()
         };
 
-        let msg_ref: &MessageExt = msg;
-        println!("MSGID: {} {} BODY: {}", msg.msg_id(), msg_ref, body);
+        let msg_ref: &StoredMessage = msg;
+        println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body);
     }
 }
 
@@ -121,7 +121,7 @@ impl CommandExecute for PrintMessageSubCommand {
                     min_offset,
                     max_offset,
                 } => println!("minOffset={}, maxOffset={}, {}", min_offset, max_offset, mq),
-                MessagePullEvent::Messages { messages } => print_message(&messages, &charset_name, print_body),
+                MessagePullEvent::Messages { messages, .. } => print_message(&messages, &charset_name, print_body),
                 MessagePullEvent::NoMatched { mq, status, offset } => {
                     println!("{} no matched msg. status={:?}, offset={}", mq, status, offset)
                 }

@@ -84,11 +84,9 @@ use rocketmq_admin_core::client_adapter::services::queue::QueueOperationFailure;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllQueryResult;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllRow;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllTopicFailure;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::body::check_rocksdb_cqwrite_progress_response_body::CheckRocksdbCqWriteResult;
 use rocketmq_protocol::protocol::body::connection::Connection;
@@ -463,11 +461,12 @@ fn phase_two_consumer_and_message_results_render_as_tables() {
 
 #[test]
 fn phase_two_message_detail_results_render_as_tables() {
-    let message = sample_message("msg-1");
+    let message = sample_message();
 
     let by_offset = CommandResultViewModel::message_query_by_offset(
         "Query Message By Offset",
         &QueryMessageByOffsetResult {
+            queue: rocketmq_model::message::MessageQueue::from_parts("TopicA", "broker-a", 3),
             pull_status: Default::default(),
             message: Some(message.clone()),
         },
@@ -494,7 +493,7 @@ fn phase_two_message_detail_results_render_as_tables() {
             "Note",
         ],
         &[
-            "msg-1",
+            "7F00000100002A9F0000000000002329",
             "FOUND",
             "TopicA",
             "broker-a",
@@ -519,7 +518,7 @@ fn phase_two_message_detail_results_render_as_tables() {
         &QueryMessageByIdResult {
             entries: vec![
                 QueryMessageByIdEntry {
-                    message_id: "msg-1".into(),
+                    message_id: "7F00000100002A9F0000000000002329".into(),
                     outcome: MessageIdLookupStatus::Found {
                         message: Box::new(message.clone()),
                         broker_addr: "127.0.0.1:10911".to_string(),
@@ -558,10 +557,10 @@ fn phase_two_message_detail_results_render_as_tables() {
             "Note",
         ],
         &[
-            "msg-1",
+            "7F00000100002A9F0000000000002329",
             "found",
             "TopicA",
-            "broker-a",
+            "127.0.0.1:10911",
             "3",
             "42",
             "9001",
@@ -613,7 +612,7 @@ fn phase_two_message_detail_results_render_as_tables() {
             "Note",
         ],
         &[
-            "msg-1",
+            "7F00000100002A9F0000000000002329",
             "found",
             "TopicA",
             "broker-a",
@@ -637,7 +636,7 @@ fn phase_two_message_detail_results_render_as_tables() {
         "Direct Consume By Unique Key",
         &QueryMessageByUniqueKeyResult::Direct(DirectConsumeMessageResult {
             topic: "TopicA".into(),
-            msg_id: "msg-1".into(),
+            msg_id: "7F00000100002A9F0000000000002329".into(),
             consumer_group: "GroupA".into(),
             client_id: "client-a".into(),
             status: DirectConsumeMessageStatus::NotPushConsumer,
@@ -1462,26 +1461,25 @@ fn assert_summary(
     );
 }
 
-fn sample_message(message_id: &str) -> MessageExt {
-    let message = Message::builder()
-        .topic("TopicA")
-        .body_slice(b"payload")
-        .build()
-        .expect("sample message should build");
-    let mut message_ext = MessageExt::default();
-    message_ext.set_message_inner(message);
-    message_ext.set_msg_id(message_id.into());
-    message_ext.set_broker_name("broker-a".into());
-    message_ext.set_queue_id(3);
-    message_ext.set_queue_offset(42);
-    message_ext.set_commit_log_offset(9001);
-    message_ext.set_born_host("127.0.0.1:10001".parse().expect("born host"));
-    message_ext.set_store_host("127.0.0.1:10911".parse().expect("store host"));
-    message_ext.set_born_timestamp(1_700_000_000_000);
-    message_ext.set_store_timestamp(1_700_000_001_000);
-    message_ext.put_property(MessageConst::PROPERTY_TAGS.into(), "TagA".into());
-    message_ext.put_property(MessageConst::PROPERTY_KEYS.into(), "KeyA".into());
-    message_ext
+fn sample_message() -> StoredMessage {
+    let mut message = StoredMessage {
+        topic: "TopicA".into(),
+        body: Some(b"payload".as_slice().into()),
+        meta: rocketmq_model::message::StoreMeta {
+            queue_id: 3,
+            queue_offset: 42,
+            commit_log_offset: 9001,
+            born_host: rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10001),
+            store_host: rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911),
+            born_timestamp: 1_700_000_000_000,
+            store_timestamp: 1_700_000_001_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    message.properties.set(MessageConst::PROPERTY_TAGS, "TagA").unwrap();
+    message.properties.set(MessageConst::PROPERTY_KEYS, "KeyA").unwrap();
+    message
 }
 
 fn subscription(topic: &str, sub_string: &str) -> SubscriptionData {

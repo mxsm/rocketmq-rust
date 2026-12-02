@@ -30,8 +30,8 @@ use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_sre_probe::ProbeAclConfig;
 use rocketmq_sre_probe::ProbePlan;
 use rocketmq_sre_probe::cleanup::ProbeCleanupResult;
@@ -275,7 +275,7 @@ impl TransactionListener for CommitTransactionListener {
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _message: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _message: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
     }
 }
@@ -290,7 +290,7 @@ struct CountingListener {
 impl MessageListenerConcurrently for CountingListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         let matched = messages
