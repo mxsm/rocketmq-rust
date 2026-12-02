@@ -21,7 +21,7 @@ mod mutations;
 mod render;
 
 use crate::features::consumers::{connection_label, observed_value, query_scope_description, render_consumer_outcome};
-use crate::i18n::{Message, tr, tr_format};
+use crate::i18n::{Language, Message, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task,
@@ -390,7 +390,7 @@ impl ConsumerDetail {
                 .gap_2()
                 .child(tr_format!(
                     "Connection: %{connection}",
-                    connection = connection_label(&group.connection_state),
+                    connection = connection_label(&group.connection_state, Language::current()),
                 ))
                 .child(tr_format!(
                     "Clients: %{count}",

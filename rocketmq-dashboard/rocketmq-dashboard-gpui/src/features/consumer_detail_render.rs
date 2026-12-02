@@ -14,7 +14,7 @@
 
 //! Typed Consumer clients, queue progress and per-Broker configuration presentation.
 use super::{ConsumerDetail, loading_or_empty, observation_state_label};
-use crate::i18n::{tr, tr_context, tr_format};
+use crate::i18n::{Language, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
 use gpui_component::{
@@ -343,7 +343,7 @@ impl ConsumerDetail {
                 observation = match configuration.observation {
                     rocketmq_dashboard_common::ConsumerObservationState::Complete => tr("Complete"),
                     rocketmq_dashboard_common::ConsumerObservationState::Partial =>
-                        tr_context("observation.partial", "Partial"),
+                        Language::current().partial_observation(),
                     rocketmq_dashboard_common::ConsumerObservationState::Unknown => tr("Unknown"),
                 },
                 count = configuration.snapshots.len(),

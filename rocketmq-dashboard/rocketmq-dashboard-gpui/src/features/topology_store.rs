@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::i18n::{tr, tr_format};
+use crate::i18n::{Language, tr, tr_format};
 use crate::route::{AppRoute, BrokerTab, ConsumerTab, RouteKey, TopicTab};
 use rocketmq_dashboard_common::*;
 use std::borrow::Cow;
@@ -140,7 +140,7 @@ impl TopologyStore {
             .map(|layer| {
                 let state = match layer.state {
                     TopologySourceState::Complete => tr("Complete"),
-                    TopologySourceState::Partial => crate::i18n::tr_context("observation.partial", "Partial"),
+                    TopologySourceState::Partial => Language::current().partial_observation(),
                     TopologySourceState::Failed => tr("Failed"),
                 };
                 let stale = if layer.expired {

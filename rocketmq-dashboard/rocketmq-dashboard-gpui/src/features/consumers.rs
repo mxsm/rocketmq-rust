@@ -17,7 +17,7 @@
 #[path = "consumers_mutations.rs"]
 mod mutations;
 
-use crate::i18n::{Message, tr, tr_context, tr_format};
+use crate::i18n::{Language, Message, tr, tr_context, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
@@ -151,7 +151,7 @@ impl TableDelegate for ConsumerTableDelegate {
                     );
             }
             1 => category_label(item.category).into(),
-            2 => connection_label(&item.connection_state),
+            2 => connection_label(&item.connection_state, Language::current()).into(),
             3 => observed_value(&item.client_count),
             4 => observed_value(&item.lag),
             5 => observed_value(&item.consume_type),
@@ -912,12 +912,15 @@ fn category_label(category: ConsumerCategory) -> &'static str {
     }
 }
 
-pub(super) fn connection_label(observation: &ConsumerObservation<ConsumerConnectionState>) -> String {
+pub(super) fn connection_label(
+    observation: &ConsumerObservation<ConsumerConnectionState>,
+    language: Language,
+) -> &'static str {
     match observation {
-        ConsumerObservation::Complete(ConsumerConnectionState::Connected) => tr("Connected").into(),
-        ConsumerObservation::Complete(ConsumerConnectionState::Disconnected) => tr("Disconnected").into(),
-        ConsumerObservation::Partial { .. } => tr_context("consumer.observation.partial", "Partial").into(),
-        ConsumerObservation::Unknown { .. } => tr("Unknown").into(),
+        ConsumerObservation::Complete(ConsumerConnectionState::Connected) => language.translate("Connected"),
+        ConsumerObservation::Complete(ConsumerConnectionState::Disconnected) => language.translate("Disconnected"),
+        ConsumerObservation::Partial { .. } => language.partial_observation(),
+        ConsumerObservation::Unknown { .. } => language.translate("Unknown"),
     }
 }
 
@@ -936,6 +939,17 @@ mod environment_tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn partial_connection_is_an_observation_in_both_languages() {
+        let observation = ConsumerObservation::Partial {
+            value: ConsumerConnectionState::Connected,
+            successful_target_count: 1,
+            failures: vec![],
+        };
+        assert_eq!(connection_label(&observation, Language::English), "Partial");
+        assert_eq!(connection_label(&observation, Language::SimplifiedChinese), "不完整");
+    }
 
     #[gpui::test]
     fn environment_clear_retains_consumer_write_owners_and_clears_detail_data(cx: &mut gpui::TestAppContext) {

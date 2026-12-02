@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::i18n::tr;
+use crate::i18n::{LiveTooltip as _, tr};
 use crate::{
     components::{topology_map, topology_panels, topology_sphere},
     features::topology_store::{TopologyStore, node_name},
@@ -64,6 +64,50 @@ enum Presentation {
     Map,
     List,
     Sphere,
+}
+
+fn node_tooltip(
+    owner: gpui::WeakEntity<TopologyView>,
+    id: TopologyNodeId,
+    presentation: Presentation,
+) -> impl Fn(&gpui::App) -> String + Clone {
+    move |cx| {
+        owner
+            .read_with(cx, |view, _| {
+                let store = &view.store;
+                let node = match presentation {
+                    Presentation::Sphere => store
+                        .sphere
+                        .projection
+                        .as_ref()
+                        .ok()
+                        .and_then(|projection| projection.nodes.iter().find(|point| point.placed.node.id == id))
+                        .map(|point| (&point.placed, !point.front)),
+                    Presentation::Map | Presentation::List => store
+                        .layout
+                        .nodes
+                        .iter()
+                        .find(|placed| placed.node.id == id)
+                        .map(|placed| (placed, false)),
+                };
+                let Some((placed, far_side)) = node else {
+                    return String::new();
+                };
+                let context = store.cache.snapshot().map(|snapshot| &snapshot.context);
+                let name = node_name(&id, &placed.node.label, context);
+                if presentation == Presentation::List {
+                    return name.into_owned();
+                }
+                format!(
+                    "{} · {}{}{}",
+                    tr(id.kind_label()),
+                    name,
+                    if placed.stale { tr(" · cached") } else { "" },
+                    if far_side { tr(" · far side") } else { "" }
+                )
+            })
+            .unwrap_or_default()
+    }
 }
 
 pub(crate) struct TopologyView {
@@ -336,7 +380,6 @@ impl TopologyView {
         let Ok(projection) = &self.store.sphere.projection else {
             return surface;
         };
-        let context = self.store.cache.snapshot().map(|snapshot| &snapshot.context);
         for globe in &projection.globes {
             surface = surface.child(
                 div()
@@ -388,13 +431,7 @@ impl TopologyView {
                             .p_0()
                             .rounded_full()
                             .when(!point.front, |button| button.opacity(0.45))
-                            .tooltip(format!(
-                                "{} · {}{}{}",
-                                tr(id.kind_label()),
-                                node_name(&id, &point.placed.node.label, context),
-                                if point.placed.stale { tr(" · cached") } else { "" },
-                                if point.front { "" } else { tr(" · far side") }
-                            ))
+                            .live_tooltip(node_tooltip(cx.weak_entity(), id.clone(), Presentation::Sphere))
                             .debug_selector(move || format!("topology-sphere-node-{index}"))
                             .on_click(cx.listener(move |view, _, window, cx| view.select(id.clone(), window, cx))),
                     ),
@@ -402,18 +439,11 @@ impl TopologyView {
         }
         surface
     }
-}
 
-impl Render for TopologyView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let unavailable = self
-            .store
-            .cache
-            .snapshot()
-            .is_some_and(TopologySnapshot::all_remote_failed);
+    fn render_map(&self, cx: &Context<Self>) -> gpui::Div {
         let context = self.store.cache.snapshot().map(|snapshot| &snapshot.context);
         let layout = &self.store.layout;
-        let map = topology_map::board(layout.width, layout.height)
+        topology_map::board(layout.width, layout.height)
             .child(topology_map::links(layout, cx.theme().border))
             .children(layout.nodes.iter().enumerate().map(|(index, placed)| {
                 let id = placed.node.id.clone();
@@ -431,12 +461,7 @@ impl Render for TopologyView {
                     .child(
                         Button::new(SharedString::from(format!("topology-map:{id:?}")))
                             .child(topology_map::node_label(placed, index, context))
-                            .tooltip(format!(
-                                "{} · {}{}",
-                                tr(id.kind_label()),
-                                node_name(&id, &placed.node.label, context),
-                                if placed.stale { tr(" · cached") } else { "" }
-                            ))
+                            .live_tooltip(node_tooltip(cx.weak_entity(), id.clone(), Presentation::Map))
                             .outline()
                             .when(selected, |button| button.primary())
                             .w_full()
@@ -445,14 +470,19 @@ impl Render for TopologyView {
                             .debug_selector(move || format!("topology-node-{index}"))
                             .on_click(cx.listener(move |view, _, window, cx| view.select(id.clone(), window, cx))),
                     )
-            }));
-        let list = div()
+            }))
+    }
+
+    fn render_list(&self, cx: &Context<Self>) -> gpui::Div {
+        let context = self.store.cache.snapshot().map(|snapshot| &snapshot.context);
+        div()
             .w_full()
             .flex()
             .flex_col()
             .gap_2()
-            .children(layout.nodes.iter().enumerate().map(|(index, placed)| {
+            .children(self.store.layout.nodes.iter().enumerate().map(|(index, placed)| {
                 let id = placed.node.id.clone();
+                let name = node_name(&id, &placed.node.label, context);
                 let selected = self
                     .store
                     .selection
@@ -462,26 +492,39 @@ impl Render for TopologyView {
                     .label(format!(
                         "{} · {}{}",
                         tr(id.kind_label()),
-                        node_name(&id, &placed.node.label, context),
+                        name,
                         if placed.stale { tr(" · cached") } else { "" }
                     ))
-                    .tooltip(node_name(&id, &placed.node.label, context).into_owned())
+                    .live_tooltip(node_tooltip(cx.weak_entity(), id.clone(), Presentation::List))
                     .outline()
                     .when(selected, |button| button.primary())
                     .w_full()
                     .debug_selector(move || format!("topology-list-node-{index}"))
                     .on_click(cx.listener(move |view, _, window, cx| view.select(id.clone(), window, cx)))
-            }));
+            }))
+    }
+}
+
+impl Render for TopologyView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let unavailable = self
+            .store
+            .cache
+            .snapshot()
+            .is_some_and(TopologySnapshot::all_remote_failed);
         let projection = if self.presentation == Presentation::Sphere {
             self.store.sphere.projection.as_ref().ok().cloned()
         } else {
             None
         };
-        let drawing = match self.presentation {
-            Presentation::Map => div().size_full().overflow_scrollbar().child(map).into_any_element(),
-            Presentation::List => div().size_full().overflow_scrollbar().child(list).into_any_element(),
-            Presentation::Sphere if projection.is_some() => self.render_sphere(cx).into_any_element(),
-            Presentation::Sphere => div().size_full().overflow_scrollbar().child(map).into_any_element(),
+        let drawing = if projection.is_some() {
+            self.render_sphere(cx).into_any_element()
+        } else {
+            let content = match self.presentation {
+                Presentation::List => self.render_list(cx),
+                Presentation::Map | Presentation::Sphere => self.render_map(cx),
+            };
+            div().size_full().overflow_scrollbar().child(content).into_any_element()
         };
         let weak = cx.entity().downgrade();
         let observer = topology_sphere::surface(

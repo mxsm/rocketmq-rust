@@ -20,8 +20,8 @@ pub(crate) use preferences::Preferences;
 use std::fmt;
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Div, ElementId, Entity, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
     IndexPath, Sizable as _,
@@ -66,6 +66,10 @@ impl Language {
 
     pub(crate) fn translate(self, english: &'static str) -> &'static str {
         lookup(self, english, english)
+    }
+
+    pub(crate) fn partial_observation(self) -> &'static str {
+        lookup(self, "observation.partial", "Partial")
     }
 
     pub(crate) fn current() -> Self {
@@ -134,7 +138,7 @@ impl LanguagePicker {
             .w(px(116.))
             .h(px(30.))
             .flex_shrink_0()
-            .tooltip(|window, cx| Tooltip::element(|_, _| div().child(tr("Language"))).build(window, cx))
+            .live_tooltip(|_| tr("Language"))
             .child(Select::new(&self.state).small())
     }
 }
@@ -153,6 +157,30 @@ pub(crate) fn tr(english: &str) -> &str {
 
 pub(crate) fn tr_context(key: &'static str, english: &'static str) -> &'static str {
     lookup(Language::current(), key, english)
+}
+
+pub(crate) trait LiveTooltip {
+    fn live_tooltip<E: IntoElement>(self, content: impl Fn(&App) -> E + Clone + 'static) -> Self;
+}
+
+impl<T: gpui::InteractiveElement> LiveTooltip for T {
+    fn live_tooltip<E: IntoElement>(mut self, content: impl Fn(&App) -> E + Clone + 'static) -> Self {
+        let state = self.interactivity();
+        let language = Language::current();
+        // Translated layouts can move the control away from a stationary pointer.
+        // Expire the old hover state. Button and Select keep their own focus handles.
+        if language != Language::English {
+            state.element_id = state.element_id.take().map(|id| match id {
+                ElementId::Name(name) => ElementId::NamedInteger(name, language as u64),
+                id => (id, language.tag()).into(),
+            });
+        }
+        state.tooltip(move |window, cx| {
+            let content = content.clone();
+            Tooltip::element(move |_, cx| content(cx)).build(window, cx)
+        });
+        self
+    }
 }
 
 macro_rules! tr_format {

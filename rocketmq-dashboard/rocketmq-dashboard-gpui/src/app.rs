@@ -65,7 +65,7 @@ use crate::{
         proxy::ProxyView,
         topics::TopicsView,
     },
-    i18n::{LanguagePicker, tr, tr_format},
+    i18n::{LanguagePicker, LiveTooltip as _, tr, tr_format},
     route::{AppRoute, NavigationHistory, PageCapability},
     services::{
         AppServices, ConfigMutation, ConfigRouteTransition, ConfigUpdatePhase, ConfigUpdated, SessionState,
@@ -1340,7 +1340,7 @@ impl RocketmqDashboard {
             .debug_selector(|| "toggle-fullscreen".to_owned())
             .icon(icon)
             .label(tr(label))
-            .tooltip(tr(label))
+            .live_tooltip(move |_| tr(label))
             .ghost()
             .on_click(cx.listener(|_, _, window, cx| {
                 window.toggle_fullscreen();
@@ -1393,7 +1393,7 @@ impl RocketmqDashboard {
                                 .tab_stop(false)
                                 .icon(IconName::Menu)
                                 .ghost()
-                                .tooltip(tr("Open navigation")),
+                                .live_tooltip(|_| tr("Open navigation")),
                         ),
                 )
             })
@@ -1454,16 +1454,12 @@ impl RocketmqDashboard {
                     .flex_shrink()
                     .truncate()
                     .id("compact-connection-status")
-                    .tooltip(move |window, cx| {
-                        let dashboard = dashboard.clone();
-                        gpui_component::tooltip::Tooltip::element(move |_, cx| {
-                            div().children(
-                                dashboard
-                                    .upgrade()
-                                    .map(|view| view.read(cx).connection_summary().compact_label()),
-                            )
-                        })
-                        .build(window, cx)
+                    .live_tooltip(move |cx| {
+                        div().children(
+                            dashboard
+                                .upgrade()
+                                .map(|view| view.read(cx).connection_summary().compact_label()),
+                        )
                     })
                     .debug_selector(|| "topbar-compact-status".to_owned()),
             );
@@ -1476,7 +1472,7 @@ impl RocketmqDashboard {
                     .debug_selector(|| "go-back".to_owned())
                     .icon(IconName::ArrowLeft)
                     .ghost()
-                    .tooltip(tr("Back"))
+                    .live_tooltip(|_| tr("Back"))
                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
             )
             .child(
@@ -1484,21 +1480,21 @@ impl RocketmqDashboard {
                     .debug_selector(|| "go-forward".to_owned())
                     .icon(IconName::ArrowRight)
                     .ghost()
-                    .tooltip(tr("Forward"))
+                    .live_tooltip(|_| tr("Forward"))
                     .on_click(cx.listener(|this, _, window, cx| this.forward(window, cx))),
             )
             .child(
                 Button::new("refresh-settings")
                     .icon(IconName::Redo)
                     .ghost()
-                    .tooltip(tr("Refresh configuration"))
+                    .live_tooltip(|_| tr("Refresh configuration"))
                     .on_click(cx.listener(|this, _, window, cx| this.start_bootstrap(window, cx))),
             )
             .child(
                 Button::new("open-ops-settings")
                     .icon(IconName::Settings)
                     .ghost()
-                    .tooltip(tr("Operations settings"))
+                    .live_tooltip(|_| tr("Operations settings"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.navigate(AppRoute::OpsSettings, window, cx);
                     })),
@@ -1508,7 +1504,7 @@ impl RocketmqDashboard {
                     Button::new("sign-out")
                         .icon(IconName::CircleUser)
                         .ghost()
-                        .tooltip(tr("Sign out"))
+                        .live_tooltip(|_| tr("Sign out"))
                         .on_click(cx.listener(|this, _, window, cx| this.request_sign_out(window, cx))),
                 )
             })
