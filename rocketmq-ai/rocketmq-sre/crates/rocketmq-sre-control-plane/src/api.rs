@@ -67,7 +67,7 @@ use crate::forecast::ForecastService;
 use crate::inspection::InspectionService;
 use crate::knowledge::KnowledgeService;
 use crate::model::ClusterOnboardingResponse;
-use crate::model::HandshakeOutcome;
+use crate::model::ConnectorHandshakeResponse;
 use crate::models::ModelGatewayService;
 use crate::observability::ConnectorHealthSample;
 use crate::observability::DatabaseHealthSample;
@@ -1363,7 +1363,7 @@ async fn handshake(
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(request): Json<HandshakeRequest>,
-) -> Result<Json<HandshakeOutcome>, ControlPlaneRequestFailure> {
+) -> Result<Json<ConnectorHandshakeResponse>, ControlPlaneRequestFailure> {
     authorize_mutation(&headers, &state.internal_token)?;
     let id = parse_cluster_id(&id)?;
     let decision = request.validate()?;
@@ -1375,7 +1375,7 @@ async fn connector_handshake(
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(request): Json<HandshakeRequest>,
-) -> Result<Json<HandshakeOutcome>, ControlPlaneRequestFailure> {
+) -> Result<Json<ConnectorHandshakeResponse>, ControlPlaneRequestFailure> {
     let principal = state.connector_channel.authenticate(&headers)?;
     if request.connector_subject != principal.subject || request.connector_issuer != principal.issuer {
         return Err(ControlPlaneRequestFailure::forbidden(

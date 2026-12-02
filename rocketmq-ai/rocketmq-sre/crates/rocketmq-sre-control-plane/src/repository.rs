@@ -37,8 +37,8 @@ use crate::OffboardRequest;
 use crate::OnboardClusterRequest;
 use crate::OnboardingState;
 use crate::model::ClusterOnboardingResponse;
+use crate::model::ConnectorHandshakeResponse;
 use crate::model::HandshakeDecision;
-use crate::model::HandshakeOutcome;
 
 pub(crate) trait ClusterRepository: Clone + Send + Sync + 'static {
     async fn ping(&self) -> Result<(), ControlPlaneRequestFailure>;
@@ -53,7 +53,7 @@ pub(crate) trait ClusterRepository: Clone + Send + Sync + 'static {
         id: ClusterId,
         request: &HandshakeRequest,
         decision: &HandshakeDecision,
-    ) -> Result<HandshakeOutcome, ControlPlaneRequestFailure>;
+    ) -> Result<ConnectorHandshakeResponse, ControlPlaneRequestFailure>;
     async fn capability(&self, id: ClusterId) -> Result<CapabilitySnapshot, ControlPlaneRequestFailure>;
     async fn offboard(&self, id: ClusterId, request: &OffboardRequest) -> Result<Cluster, ControlPlaneRequestFailure>;
 }
@@ -209,7 +209,7 @@ impl ClusterRepository for PostgresRepository {
         id: ClusterId,
         request: &HandshakeRequest,
         decision: &HandshakeDecision,
-    ) -> Result<HandshakeOutcome, ControlPlaneRequestFailure> {
+    ) -> Result<ConnectorHandshakeResponse, ControlPlaneRequestFailure> {
         let mut transaction = self.pool.begin().await?;
         let current = get_cluster_for_update(&mut transaction, id).await?;
         if current.state.is_terminal() {
@@ -233,7 +233,7 @@ impl ClusterRepository for PostgresRepository {
                 .is_some_and(|snapshot| capability_matches_request(snapshot, request))
         {
             transaction.commit().await?;
-            return Ok(HandshakeOutcome {
+            return Ok(ConnectorHandshakeResponse {
                 cluster: current,
                 capability: existing_capability,
                 reason: effective_decision.reason,
@@ -330,7 +330,7 @@ impl ClusterRepository for PostgresRepository {
         .await?;
         let cluster = get_cluster_in_transaction(&mut transaction, id).await?;
         transaction.commit().await?;
-        Ok(HandshakeOutcome {
+        Ok(ConnectorHandshakeResponse {
             cluster,
             capability,
             reason: effective_decision.reason,
@@ -709,7 +709,7 @@ pub(crate) mod memory {
             id: ClusterId,
             request: &HandshakeRequest,
             decision: &HandshakeDecision,
-        ) -> Result<HandshakeOutcome, ControlPlaneRequestFailure> {
+        ) -> Result<ConnectorHandshakeResponse, ControlPlaneRequestFailure> {
             let mut state = self.state.write().await;
             let current = state
                 .clusters
@@ -740,7 +740,7 @@ pub(crate) mod memory {
                     .as_ref()
                     .is_some_and(|capability| capability_matches_request(capability, request))
             {
-                return Ok(HandshakeOutcome {
+                return Ok(ConnectorHandshakeResponse {
                     cluster: current,
                     capability: existing_capability,
                     reason: effective_decision.reason,
@@ -790,7 +790,7 @@ pub(crate) mod memory {
             cluster.updated_at = Utc::now();
             let cluster = cluster.clone();
             state.events.push((id, "cluster_handshake_completed".to_owned()));
-            Ok(HandshakeOutcome {
+            Ok(ConnectorHandshakeResponse {
                 cluster,
                 capability,
                 reason: effective_decision.reason,
