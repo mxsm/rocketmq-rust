@@ -45,7 +45,7 @@ pub use config::ExecutorConfig;
 pub use engine::ChangeExecutor;
 pub use engine::ExecuteOutcome;
 pub use engine::ExecutorMetricsSnapshot;
-pub use engine::RecoverySweepOutcome;
+pub use engine::RecoverySweepSummary;
 pub use error::ExecutorError;
 pub use error::ExecutorOperationOutcome;
 pub use error::ExecutorRejection;

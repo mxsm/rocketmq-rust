@@ -77,7 +77,7 @@ pub struct ExecuteOutcome {
 
 /// Bounded startup recovery summary.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
-pub struct RecoverySweepOutcome {
+pub struct RecoverySweepSummary {
     pub attempted: u32,
     pub recovered: u32,
     pub blocked: u32,
@@ -288,11 +288,11 @@ impl ChangeExecutor {
     pub async fn recover_interrupted_executions(
         &self,
         limit: u32,
-    ) -> Result<RecoverySweepOutcome, ExecutorRequestFailure> {
+    ) -> Result<RecoverySweepSummary, ExecutorRequestFailure> {
         let ids = self
             .read_owned(async { self.journal.compensating_execution_ids(limit).await.map_err(Into::into) })
             .await?;
-        let mut summary = RecoverySweepOutcome::default();
+        let mut summary = RecoverySweepSummary::default();
         for id in ids {
             if self.observation_cancelled() {
                 return Err(ExecutorRequestFailure::ObservationUnknown);
