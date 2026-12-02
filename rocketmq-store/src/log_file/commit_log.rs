@@ -599,7 +599,7 @@ impl CommitLog {
             message_store_config: Arc::clone(&self.message_store_config),
             store_runtime_state: Arc::clone(&self.store_runtime_state),
             enabled_append_prop_crc: self.enabled_append_prop_crc,
-            append_port: self.append_runtime.port(),
+            append_port: self.append_runtime.port().clone(),
             telemetry_handle: self.telemetry_handle.clone(),
             store_context: self.store_context.clone(),
         }
@@ -3999,7 +3999,7 @@ mod tests {
         commit_log
             .ensure_active_mapped_file_locked_with(&mapped_file, |_| Ok(()), |_, _| Ok(()))
             .expect("active file lock should succeed");
-        let append_port = commit_log.append_runtime.port();
+        let append_port = commit_log.append_runtime.port().clone();
         let mut unlock_calls = 0;
 
         let destroyed = commit_log.destroy_with(|manager, handle| {
@@ -4163,7 +4163,7 @@ mod tests {
             .get_commit_log_mut()
             .ensure_active_mapped_file_locked_with(&mapped_file, |_| Ok(()), |_, _| Ok(()))
             .expect("active file lock should succeed");
-        let append_port = store.get_commit_log().append_runtime.port();
+        let append_port = store.get_commit_log().append_runtime.port().clone();
         let mut unlock_calls = 0;
 
         store
