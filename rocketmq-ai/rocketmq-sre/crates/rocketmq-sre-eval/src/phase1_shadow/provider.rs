@@ -25,7 +25,7 @@ use rocketmq_sre_model_gateway::FinishReason;
 use rocketmq_sre_model_gateway::InvocationContext;
 use rocketmq_sre_model_gateway::InvocationMetadata;
 use rocketmq_sre_model_gateway::InvocationPurpose;
-use rocketmq_sre_model_gateway::ModelInvocationOutcome;
+use rocketmq_sre_model_gateway::ModelRoutingResult;
 use rocketmq_sre_model_gateway::ProviderCapabilities;
 use rocketmq_sre_model_gateway::ProviderError;
 use rocketmq_sre_model_gateway::ProviderHealth;
@@ -137,7 +137,7 @@ pub(super) fn invoke_provider(
     mode: ProviderMode,
     request: &CanonicalModelRequest,
     response_content: String,
-) -> Result<ModelInvocationOutcome, ShadowEvalFailure> {
+) -> Result<ModelRoutingResult, ShadowEvalFailure> {
     let mut registry = ProviderRegistry::new();
     if mode != ProviderMode::RulesOnly {
         let profile = builtin_provider_profiles()
@@ -187,7 +187,7 @@ pub(super) fn invoke_provider(
         Ok(outcome) => Ok(outcome),
         Err(ProviderOperationFailure::Operational(error)) => Err(ShadowEvalFailure::Provider(error)),
         Err(rejection @ ProviderOperationFailure::Rejected { .. }) => {
-            Ok(ModelInvocationOutcome::RulesOnly(RulesOnlyResult {
+            Ok(ModelRoutingResult::RulesOnly(RulesOnlyResult {
                 primary_model_invocation_id: None,
                 execution_eligible: false,
                 correlation_id: rocketmq_sre_contracts::CorrelationId::new(),

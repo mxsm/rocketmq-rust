@@ -29,9 +29,9 @@ use rocketmq_sre_model_gateway::FinishReason;
 use rocketmq_sre_model_gateway::InvocationContext;
 use rocketmq_sre_model_gateway::InvocationMetadata;
 use rocketmq_sre_model_gateway::InvocationPurpose;
-use rocketmq_sre_model_gateway::ModelInvocationOutcome;
 use rocketmq_sre_model_gateway::ModelMessage;
 use rocketmq_sre_model_gateway::ModelRole;
+use rocketmq_sre_model_gateway::ModelRoutingResult;
 use rocketmq_sre_model_gateway::ModelTool;
 use rocketmq_sre_model_gateway::ModelTransport;
 use rocketmq_sre_model_gateway::ProviderCapabilities;
@@ -472,7 +472,7 @@ fn router_uses_only_limited_fallback_and_records_actual_identity() {
     let outcome = router
         .invoke(&text_request(), &requirements, &metadata)
         .expect("fallback invocation");
-    let ModelInvocationOutcome::Completed(result) = outcome else {
+    let ModelRoutingResult::Completed(result) = outcome else {
         panic!("expected completed model invocation");
     };
 
@@ -576,7 +576,7 @@ fn router_returns_rules_only_when_no_profile_is_eligible() {
             &InvocationMetadata::default(),
         )
         .expect("rules-only is an explicit successful degradation");
-    let ModelInvocationOutcome::RulesOnly(result) = outcome else {
+    let ModelRoutingResult::RulesOnly(result) = outcome else {
         panic!("expected rules-only");
     };
 
@@ -611,7 +611,7 @@ fn router_filters_residency_region_and_budget_before_requested_priority() {
     let outcome = router
         .invoke(&text_request(), &requirements, &metadata)
         .expect("local route");
-    let ModelInvocationOutcome::Completed(result) = outcome else {
+    let ModelRoutingResult::Completed(result) = outcome else {
         panic!("expected local provider");
     };
 

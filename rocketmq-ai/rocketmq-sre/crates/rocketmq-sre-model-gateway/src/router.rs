@@ -164,10 +164,10 @@ pub struct RulesOnlyResult {
     pub reason: String,
 }
 
-/// Model or deterministic degradation outcome.
+/// Result of routing one request: a completed model call, or rules only when no provider ran.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
-pub enum ModelInvocationOutcome {
+pub enum ModelRoutingResult {
     Completed(Box<ModelInvocationResult>),
     RulesOnly(RulesOnlyResult),
 }
@@ -313,7 +313,7 @@ impl ProviderRouter {
         request: &CanonicalModelRequest,
         requirements: &RoutingRequirements,
         metadata: &InvocationMetadata,
-    ) -> Result<ModelInvocationOutcome, ProviderOperationFailure> {
+    ) -> Result<ModelRoutingResult, ProviderOperationFailure> {
         let mut required = requirements.required_capabilities.clone();
         required.extend(ProviderCapabilitiesForRequest::from_request(request));
         self.ensure_static_eligibility(&required, requirements)?;
@@ -379,7 +379,7 @@ impl ProviderRouter {
                         started_at_unix_ms: started_at,
                         completed_at_unix_ms: current_unix_ms(),
                     };
-                    return Ok(ModelInvocationOutcome::Completed(Box::new(ModelInvocationResult {
+                    return Ok(ModelRoutingResult::Completed(Box::new(ModelInvocationResult {
                         response,
                         diagnosis_selection: DiagnosisModelSelection {
                             primary_model_invocation_id: metadata.mark_primary.then(|| record.invocation_id.clone()),
@@ -479,12 +479,8 @@ fn budget_allows(profile: &ProviderProfile, requirements: &RoutingRequirements) 
     }
 }
 
-fn rules_only(
-    correlation_id: CorrelationId,
-    fallback_chain: Vec<FallbackAttempt>,
-    reason: &str,
-) -> ModelInvocationOutcome {
-    ModelInvocationOutcome::RulesOnly(RulesOnlyResult {
+fn rules_only(correlation_id: CorrelationId, fallback_chain: Vec<FallbackAttempt>, reason: &str) -> ModelRoutingResult {
+    ModelRoutingResult::RulesOnly(RulesOnlyResult {
         primary_model_invocation_id: None,
         execution_eligible: false,
         correlation_id,
