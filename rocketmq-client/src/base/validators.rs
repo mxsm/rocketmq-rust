@@ -53,6 +53,15 @@ impl Validators {
         Ok(())
     }
 
+    pub(crate) fn check_properties<M: MessageTrait>(
+        msg: &M,
+    ) -> crate::ClientResult<&rocketmq_model::message::Properties> {
+        msg.message_properties()
+            .as_wire()
+            .and_then(rocketmq_model::message::Properties::validate_outgoing)
+            .map_err(|error| mq_client_err!(ResponseCode::MessageIllegal as i32, error.to_string()))
+    }
+
     pub fn check_message<M>(msg: Option<&M>, producer_config: &ProducerConfig) -> crate::ClientResult<()>
     where
         M: MessageTrait,
@@ -91,6 +100,7 @@ impl Validators {
             ));
         }
 
+        Self::check_properties(msg)?;
         let lmq_path = msg.user_property(&CheetahString::from_static_str(
             MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
         ));
@@ -227,6 +237,21 @@ mod tests {
     }
 
     #[test]
+    fn imported_properties_over_the_wire_text_limit_are_rejected_locally() {
+        let mut msg = Message::builder()
+            .topic("TopicTest")
+            .body_slice(b"body")
+            .build()
+            .unwrap();
+        msg.set_properties(HashMap::from([("k".into(), "x".repeat(65_533).into())]));
+        let error = Validators::check_message(Some(&msg), &ProducerConfig::default()).unwrap_err();
+        assert_eq!(
+            client_exception(&error).response_code(),
+            ResponseCode::MessageIllegal as i32
+        );
+    }
+
+    #[test]
     fn check_message_rejects_missing_and_empty_body_with_the_same_code() {
         let producer_config = ProducerConfig::default();
 
@@ -246,6 +271,27 @@ mod tests {
             client_exception(&error).response_code(),
             ResponseCode::MessageIllegal as i32
         );
+    }
+
+    #[test]
+    fn producer_rejects_embedded_separators_in_legacy_user_map_inputs() {
+        let mut message = Message::builder()
+            .topic("orders")
+            .body(Bytes::from_static(b"body"))
+            .build()
+            .unwrap();
+        message.set_properties(std::collections::HashMap::from([(
+            "app".into(),
+            "left\u{1}right".into(),
+        )]));
+        assert_eq!(message.properties().get_str("app"), Some("left\u{1}right"));
+        let error = Validators::check_properties(&message).unwrap_err();
+        assert_eq!(
+            client_exception(&error).response_code(),
+            ResponseCode::MessageIllegal as i32
+        );
+        message.put_property("app".into(), "repaired".into());
+        assert!(Validators::check_properties(&message).is_ok());
     }
 
     #[test]

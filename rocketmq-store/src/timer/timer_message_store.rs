@@ -3053,11 +3053,11 @@ impl TimerMessageStore {
 
     /// Gives a converted timer a delivery token when it was admitted without one.
     fn ensure_delivery_token(message: &mut MessageExtBrokerInner, source_offset: i64, generation: u64) {
-        let properties = message.message_ext_inner.message.properties_mut().as_map_mut();
+        let properties = message.message_ext_inner.message.properties_mut();
         if !properties.contains_key(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN) {
             // V1 records predate admission-time tokens. The fallback is deterministic for
             // replay; new records always persist the token before entering the timer topic.
-            properties.insert(
+            properties.put(
                 CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
                 stable_delivery_token(source_offset, generation),
             );
@@ -3357,7 +3357,7 @@ impl TimerMessageStore {
         let timer_topic = message.topic().clone();
         let timer_queue_id = message.queue_id();
         let mut message_inner = message.message;
-        let mut properties = std::mem::take(message_inner.properties_mut().as_map_mut());
+        let mut properties = std::mem::take(message_inner.properties_mut());
 
         if let Some(body) = message_inner.get_body() {
             inner.set_body(body.clone());
@@ -3365,27 +3365,27 @@ impl TimerMessageStore {
         inner.set_flag(message_inner.flag());
         // A delivered message drops these again below; only a roll carries them on.
         if store_timestamp > 0 {
-            properties.insert(
+            properties.put(
                 CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS),
                 cheetah_from_integer(store_timestamp),
             );
         }
-        properties.insert(
+        properties.put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS),
             cheetah_from_integer(current_millis()),
         );
         if need_roll {
             let next_roll_times = properties
-                .get(MessageConst::PROPERTY_TIMER_ROLL_TIMES)
+                .get_str(MessageConst::PROPERTY_TIMER_ROLL_TIMES)
                 .and_then(|times| times.parse::<i32>().ok())
                 .unwrap_or_default()
                 + 1;
-            properties.insert(
+            properties.put(
                 CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ROLL_TIMES),
                 cheetah_from_integer(next_roll_times),
             );
         }
-        inner.message_ext_inner.set_properties(properties);
+        *inner.message_ext_inner.message.properties_mut() = properties;
         let topic_filter_type = message_single::parse_topic_filter_type(inner.sys_flag());
         inner.tags_code = MessageExtBrokerInner::tags_string2tags_code(
             &topic_filter_type,
@@ -3409,7 +3409,7 @@ impl TimerMessageStore {
                 if let Some(queue_id) = queue_id {
                     inner.message_ext_inner.queue_id = queue_id;
                 }
-                let properties = inner.message_ext_inner.message.properties_mut().as_map_mut();
+                let properties = inner.message_ext_inner.message.properties_mut();
                 for property in [
                     MessageConst::PROPERTY_REAL_TOPIC,
                     MessageConst::PROPERTY_REAL_QUEUE_ID,

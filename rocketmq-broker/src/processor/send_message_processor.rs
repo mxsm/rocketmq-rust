@@ -172,6 +172,21 @@ struct ParsedSendRequest {
     properties: HashMap<CheetahString, CheetahString>,
 }
 
+impl ParsedSendRequest {
+    fn from_header(header: SendMessageRequestHeader) -> Option<Self> {
+        if header
+            .properties
+            .as_ref()
+            .is_some_and(|text| text.len() > u16::MAX as usize)
+        {
+            return None;
+        }
+        let properties =
+            string_to_message_properties_with_additional(header.properties.as_ref(), BROKER_SEND_PROPERTY_COUNT);
+        Some(Self { header, properties })
+    }
+}
+
 fn add_send_response_metadata(response: &mut RemotingCommand, region_id: CheetahString, trace_on: bool) {
     response.add_ext_field(MessageConst::PROPERTY_MSG_REGION, region_id);
     response.add_ext_field(
@@ -391,11 +406,18 @@ where
             Some(parsed_request) => parsed_request,
             None => {
                 let header = parse_request_header(request, request_code)?;
-                let properties = string_to_message_properties_with_additional(
-                    header.properties.as_ref(),
-                    BROKER_SEND_PROPERTY_COUNT,
-                );
-                ParsedSendRequest { header, properties }
+                let Some(parsed) = ParsedSendRequest::from_header(header) else {
+                    let response = self
+                        .inner
+                        .context
+                        .command_factory
+                        .create_response_command_with_code_remark(
+                            ResponseCode::MessageIllegal,
+                            "Message property text exceeds 65535 bytes",
+                        );
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
+                };
+                parsed
             }
         };
         let mapping_context = self
@@ -470,13 +492,9 @@ where
             RequestCode::SendMessage | RequestCode::SendMessageV2 | RequestCode::SendBatchMessage
         )
         .then(|| {
-            parse_request_header(request, request_code).ok().map(|header| {
-                let properties = string_to_message_properties_with_additional(
-                    header.properties.as_ref(),
-                    BROKER_SEND_PROPERTY_COUNT,
-                );
-                ParsedSendRequest { header, properties }
-            })
+            parse_request_header(request, request_code)
+                .ok()
+                .and_then(ParsedSendRequest::from_header)
         })
         .flatten();
         #[cfg(feature = "otel-traces")]
@@ -619,15 +637,10 @@ where
         message_ext.message_ext_inner.born_host = inbound_peer;
         message_ext.message_ext_inner.store_host = policy.store_host;
         message_ext.message_ext_inner.reconsume_times = request_header.reconsume_times.unwrap_or(0);
-        message_ext
-            .message_ext_inner
-            .message
-            .properties_mut()
-            .as_map_mut()
-            .insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-                policy.broker_cluster_name.clone(),
-            );
+        message_ext.message_ext_inner.message.properties_mut().put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
+            policy.broker_cluster_name.clone(),
+        );
         message_ext.properties_string =
             MessageDecoder::message_properties_to_string(message_ext.message_ext_inner.message.properties().as_map());
 
@@ -2300,6 +2313,16 @@ mod tests {
     use super::StoreApiRetryDisposition;
     use super::StoreAwaitControl;
     use crate::send_message_constants::apply_topic_delivery_properties;
+
+    #[test]
+    fn received_header_enforces_the_byte_limit_before_parsing_properties() {
+        let header = |bytes: usize| super::SendMessageRequestHeader {
+            properties: Some(CheetahString::from_string(format!("k\u{1}{}", "v".repeat(bytes - 2)))),
+            ..Default::default()
+        };
+        assert!(super::ParsedSendRequest::from_header(header(65_535)).is_some());
+        assert!(super::ParsedSendRequest::from_header(header(65_536)).is_none());
+    }
 
     #[test]
     fn send_shared_seam_accepts_an_arc_held_leaf() {

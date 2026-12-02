@@ -237,17 +237,14 @@ impl MessageBuilder {
     ///
     /// Returns an error if the property name is reserved by the system.
     pub fn raw_property(mut self, key: impl Into<CheetahString>, value: impl Into<CheetahString>) -> Result<Self> {
-        let key = key.into();
+        let key =
+            crate::message::UserKey::new(key).map_err(|error| crate::error::invalid_property(error.to_string()))?;
         let value = value.into();
-
-        // Validate not a reserved key
-        if crate::common::message::STRING_HASH_SET.contains(key.as_str()) {
-            return Err(crate::error::invalid_property(format!(
-                "The Property<{key}> is used by system, input another please"
-            )));
-        }
-
-        self.properties.as_map_mut().insert(key, value);
+        key.validate_value(&value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        self.properties
+            .try_put(key.into_inner(), value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
         Ok(self)
     }
 
@@ -264,6 +261,9 @@ impl MessageBuilder {
             self.properties.insert(MessagePropertyKey::WaitStoreMsgOk, "true");
         }
 
+        self.properties
+            .as_wire()
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
         Ok(super::message_single::Message::from_builder(
             topic,
             self.body,

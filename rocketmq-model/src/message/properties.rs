@@ -57,6 +57,12 @@ impl UserKey {
     pub fn new(name: impl Into<CheetahString>) -> Result<Self, PropertyError> {
         let name = name.into();
         let key = name.as_str();
+        if invalid_name(key) || Self::reserved(key) {
+            return Err(PropertyError::InvalidName);
+        }
+        Ok(Self(name))
+    }
+    fn reserved(key: &str) -> bool {
         static RESERVED: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
             STRING_HASH_SET
                 .iter()
@@ -68,10 +74,19 @@ impl UserKey {
                 ])
                 .collect()
         });
-        if invalid_name(key) || RESERVED.contains(key) {
-            return Err(PropertyError::InvalidName);
+        RESERVED.contains(key)
+    }
+
+    pub(crate) fn into_inner(self) -> CheetahString {
+        self.0
+    }
+
+    pub(crate) fn validate_value(&self, value: &str) -> Result<(), PropertyError> {
+        if value.contains([NAME_VALUE_SEPARATOR, PROPERTY_SEPARATOR]) {
+            Err(PropertyError::InvalidValue)
+        } else {
+            Ok(())
         }
-        Ok(Self(name))
     }
 }
 
@@ -121,6 +136,7 @@ pub struct Properties {
     base_len: u16,
     base_may_repeat: bool,
     base_edited: bool,
+    may_have_nested_separator: bool,
 }
 
 impl fmt::Debug for Properties {
@@ -142,7 +158,7 @@ impl Properties {
     ///
     /// Returns `TooLong` for more than 65,535 UTF-8 bytes.
     pub fn from_text(text: CheetahString) -> Result<Self, PropertyError> {
-        Self::from_base(WireText::Owned(text))
+        Self::from_owned_recover(text).map_err(|_| PropertyError::TooLong)
     }
 
     /// Indexes validated UTF-8 backed by a stored frame or a response buffer.
@@ -151,12 +167,21 @@ impl Properties {
     ///
     /// Returns `TooLong` for more than 65,535 UTF-8 bytes.
     pub fn from_frame(text: CheetahText) -> Result<Self, PropertyError> {
-        Self::from_base(WireText::Frame(text))
+        Self::from_frame_recover(text).map_err(|_| PropertyError::TooLong)
     }
 
-    fn from_base(base: WireText) -> Result<Self, PropertyError> {
-        let len = u16::try_from(base.as_str().len()).map_err(|_| PropertyError::TooLong)?;
-        Ok(Self::index_base(base, len))
+    pub(crate) fn from_owned_recover(text: CheetahString) -> Result<Self, CheetahString> {
+        match u16::try_from(text.len()) {
+            Ok(len) => Ok(Self::index_base(WireText::Owned(text), len)),
+            Err(_) => Err(text),
+        }
+    }
+
+    pub(crate) fn from_frame_recover(text: CheetahText) -> Result<Self, CheetahText> {
+        match u16::try_from(text.len()) {
+            Ok(len) => Ok(Self::index_base(WireText::Frame(text), len)),
+            Err(_) => Err(text),
+        }
     }
 
     fn index_base(base: WireText, base_len: u16) -> Self {
@@ -166,7 +191,7 @@ impl Properties {
             ..Self::default()
         };
         let text = result.base.as_str();
-        scan(text, |key, sep, end| {
+        result.may_have_nested_separator = scan(text, |key, sep, end| {
             let bit = signature(&text.as_bytes()[key..sep]);
             result.base_may_repeat |= result.key_bloom & bit != 0;
             result.key_bloom |= bit;
@@ -207,6 +232,24 @@ impl Properties {
             .filter(|span| span.key_len() == key.len())
             .map(|span| self.pair(*span))
             .find_map(|(name, value)| (name == key).then_some(value))
+    }
+
+    /// Checks user property values before a producer transfers the message.
+    /// Received text remains readable even when a Java writer included a second name/value separator.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidValue` for a visible application property containing a wire separator.
+    pub fn validate_outgoing(&self) -> Result<&Self, PropertyError> {
+        if self.may_have_nested_separator
+            && self
+                .iter()
+                .any(|(key, value)| value.contains(NAME_VALUE_SEPARATOR) && !UserKey::reserved(key))
+        {
+            Err(PropertyError::InvalidValue)
+        } else {
+            Ok(self)
+        }
     }
 
     pub fn tags(&self) -> Option<&str> {
@@ -358,6 +401,7 @@ impl Properties {
         self.tail.push(NAME_VALUE_SEPARATOR);
         self.tail.push_str(value);
         self.tail.push(PROPERTY_SEPARATOR);
+        self.may_have_nested_separator |= value.contains(NAME_VALUE_SEPARATOR);
         self.key_bloom |= signature(key.as_bytes());
         self.index.push(
             Span {
@@ -376,9 +420,7 @@ impl Properties {
     /// Returns `InvalidValue` if either wire separator occurs in the value, or
     /// `TooLong` if the result exceeds the text limit.
     pub fn set_user(&mut self, key: &UserKey, value: &str) -> Result<(), PropertyError> {
-        if value.contains(NAME_VALUE_SEPARATOR) {
-            return Err(PropertyError::InvalidValue);
-        }
+        key.validate_value(value)?;
         self.set(key, value)
     }
 
@@ -423,6 +465,21 @@ impl Properties {
     pub fn encode_into(&self, out: &mut impl BufMut) {
         self.for_base_chunks(|text| out.put_slice(text.as_bytes()));
         out.put_slice(self.tail.as_bytes());
+    }
+
+    /// Returns the wire text for APIs that still require an owned header string.
+    pub fn to_wire_string(&self) -> CheetahString {
+        if self.tail.is_empty() && !self.base_edited {
+            return match &self.base {
+                WireText::Empty => CheetahString::empty(),
+                WireText::Owned(text) => text.clone(),
+                WireText::Frame(frame) => frame.to_cheetah_string(),
+            };
+        }
+        let mut text = CheetahBuilder::with_capacity(self.encoded_len());
+        self.for_base_chunks(|chunk| text.push_str(chunk));
+        text.push_str(&self.tail);
+        text.finish()
     }
 
     /// Freezes all edits into shared UTF-8. A producer's tail allocation moves into the result.

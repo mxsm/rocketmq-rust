@@ -1916,8 +1916,7 @@ impl MessageAccumulation {
         let body_size = msg.get_body().map(|b| b.len()).unwrap_or(0) as i32;
         if let Some(keys) = msg.get_keys_ref() {
             self.keys.extend(
-                keys.as_str()
-                    .split(MessageConst::KEY_SEPARATOR)
+                keys.split(MessageConst::KEY_SEPARATOR)
                     .filter(|key| !key.is_empty())
                     .map(ToOwned::to_owned),
             );

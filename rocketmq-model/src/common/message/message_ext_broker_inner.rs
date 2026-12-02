@@ -245,6 +245,20 @@ impl Debug for MessageExtBrokerInner {
 
 impl MessageTrait for MessageExtBrokerInner {
     #[inline]
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.message_ext_inner.message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.message_ext_inner.try_put_property(key, value)?;
+        self.properties_string = message_properties_to_string(self.message_ext_inner.get_properties());
+        Ok(())
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
         self.message_ext_inner.put_property(key, value);
         self.properties_string = message_properties_to_string(self.message_ext_inner.get_properties());
@@ -260,8 +274,8 @@ impl MessageTrait for MessageExtBrokerInner {
         self.message_ext_inner.property(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.message_ext_inner.property_ref(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     #[inline]

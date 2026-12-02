@@ -103,12 +103,12 @@ fn receive(header: &CheetahString, region: &CheetahString, cluster: &CheetahStri
     let mut inner = MessageExtBrokerInner::default();
     inner.message_ext_inner.message.set_properties(properties);
     inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(inner.tags().unwrap_or_default().as_str());
-    let properties = inner.message_ext_inner.message.properties_mut().as_map_mut();
-    properties.insert(
+    let properties = inner.message_ext_inner.message.properties_mut();
+    properties.put(
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         cluster.clone(),
     );
-    inner.properties_string = message_properties_to_string(properties);
+    inner.properties_string = message_properties_to_string(properties.as_map());
 
     frame.clear();
     frame.put_u16(inner.properties_string.len() as u16);

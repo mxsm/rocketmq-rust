@@ -189,7 +189,6 @@ impl HookUtils {
                 msg.message_ext_inner
                     .message
                     .properties_mut()
-                    .as_map_mut()
                     .remove(MessageConst::PROPERTY_TIMER_DELIVER_MS);
             }
             if msg
@@ -200,7 +199,6 @@ impl HookUtils {
                 msg.message_ext_inner
                     .message
                     .properties_mut()
-                    .as_map_mut()
                     .remove(MessageConst::PROPERTY_TIMER_DELAY_SEC);
             }
             if msg
@@ -211,7 +209,6 @@ impl HookUtils {
                 msg.message_ext_inner
                     .message
                     .properties_mut()
-                    .as_map_mut()
                     .remove(MessageConst::PROPERTY_TIMER_DELAY_MS);
             }
             return false;
@@ -253,11 +250,7 @@ impl HookUtils {
             MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
             MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT,
         ] {
-            msg.message_ext_inner
-                .message
-                .properties_mut()
-                .as_map_mut()
-                .remove(property);
+            msg.message_ext_inner.message.properties_mut().remove(property);
         }
 
         let route = message_store_config.timer_admission_route();
@@ -291,11 +284,11 @@ impl HookUtils {
             return Some(PutMessageResult::new_default(PutMessageStatus::WheelTimerFlowControl));
         }
 
-        msg.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        msg.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
             cheetah_from_integer(normalized.timer_out_ms),
         );
-        msg.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        msg.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS),
             cheetah_from_integer(normalized.original_deliver_ms),
         );
@@ -343,15 +336,14 @@ impl HookUtils {
             msg.message_ext_inner
                 .message
                 .properties_mut()
-                .as_map_mut()
-                .insert(CheetahString::from_static_str(key), value);
+                .put(CheetahString::from_static_str(key), value);
         }
         let topic_value = msg.topic().clone();
-        msg.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        msg.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
             topic_value,
         );
-        msg.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        msg.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
             cheetah_from_integer(msg.message_ext_inner.queue_id),
         );
@@ -382,11 +374,11 @@ impl HookUtils {
 
         // Backup real topic, queueId
         let topic_value = msg.topic().clone();
-        msg.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        msg.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC), // real topic: %RETRY% + consumerGroup
             topic_value,
         );
-        msg.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        msg.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
             cheetah_from_integer(msg.message_ext_inner.queue_id),
         );
@@ -453,10 +445,14 @@ mod tests {
         assert_eq!(msg.topic().as_str(), TIMER_TOPIC);
         assert_eq!(msg.message_ext_inner.queue_id, 0);
         let real_topic = msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
+            .property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
             .unwrap();
-        assert_eq!(real_topic, original);
-        assert_eq!(real_topic.as_ptr(), original.as_ptr());
+        assert_eq!(real_topic, original.as_str());
+        let stored = msg.message_properties().as_wire().unwrap();
+        assert!(std::ptr::eq(
+            real_topic,
+            stored.get(MessageConst::PROPERTY_REAL_TOPIC).unwrap()
+        ));
         assert_eq!(
             msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
                 .as_ref()

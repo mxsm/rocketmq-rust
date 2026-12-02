@@ -242,10 +242,7 @@ fn decode_with_previous_topic(
         MessageProperties::from_encoded(encoded_properties)
     };
     if is_set_properties_string && !frame.properties_string.is_empty() {
-        properties.put(
-            CheetahString::from_static_str("propertiesString"),
-            frame.properties_string,
-        );
+        properties.set_decoded_raw_text(frame.properties_string);
     }
     *message.properties_mut() = properties;
     Some(MessageExt {
@@ -285,60 +282,51 @@ pub fn count_inner_msg_num(bytes: Option<Bytes>) -> u32 {
     }
 }
 
-pub fn encode_messages(messages: &[Message]) -> Bytes {
+/// Encodes producer batch members in their original order.
+pub fn encode_messages(messages: &[Message]) -> rocketmq_error::Result<Bytes> {
     let mut bytes = BytesMut::new();
     for message in messages {
-        encode_message_into(message, &mut bytes);
+        encode_message_into(message, &mut bytes)?;
     }
-    bytes.freeze()
+    Ok(bytes.freeze())
 }
 
-pub fn encode_message(message: &Message) -> Bytes {
-    let mut bytes = BytesMut::new();
-    encode_message_into(message, &mut bytes);
-    bytes.freeze()
+pub fn encode_message(message: &Message) -> rocketmq_error::Result<Bytes> {
+    encode_messages(std::slice::from_ref(message))
 }
 
-/// Encodes one producer message directly into an existing aggregate buffer.
+fn frame_properties(message: &Message) -> rocketmq_error::Result<(&Properties, i16)> {
+    let props = message
+        .properties()
+        .as_wire()
+        .map_err(|e| crate::error::invalid_argument(e.to_string()))?;
+    let len = i16::try_from(props.encoded_len())
+        .map_err(|_| crate::error::invalid_argument("message properties exceed the signed frame length"))?;
+    Ok((props, len))
+}
+
+/// Appends one producer message to an aggregate buffer using the Java batch format.
 ///
-/// This uses the same Java-compatible batch wire layout as [`encode_message`] while avoiding a
-/// temporary allocation for every message in a batch.
-pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) {
-    let empty_body = Bytes::new();
-    let body = message.get_body().unwrap_or(&empty_body);
-    let body_len = body.len();
-    let properties = message_properties_to_string(message.properties().as_map());
-    let properties_bytes = properties.as_bytes();
-    let properties_length = properties_bytes.len();
-
-    let store_size = 4 // 1 TOTALSIZE
-             + 4 // 2 MAGICCOD
-             + 4 // 3 BODYCRC
-             + 4 // 4 FLAG
-             + 4 + body_len // 4 BODY
-             + 2 + properties_length;
-
-    bytes.reserve(store_size);
-
-    // 1 TOTALSIZE
-    bytes.put_i32(store_size as i32);
-
-    // 2 MAGICCODE
+/// # Errors
+///
+/// Returns an error before modifying the buffer if the message properties are invalid,
+/// their length exceeds 32,767 bytes, or the record size does not fit the wire header.
+pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) -> rocketmq_error::Result<()> {
+    let (properties, property_len) = frame_properties(message)?;
+    let body = message.get_body().map_or(&[][..], Bytes::as_ref);
+    // Five i32 header fields followed by the body and an i16-prefixed property block.
+    let store_size = i32::try_from(22u64 + body.len() as u64 + property_len as u64)
+        .map_err(|_| crate::error::invalid_argument("producer batch record exceeds the signed frame length"))?;
+    bytes.reserve(store_size as usize);
+    bytes.put_i32(store_size);
     bytes.put_i32(0);
-
-    // 3 BODYCRC
     bytes.put_u32(0);
-
-    // 4 FLAG
     bytes.put_i32(message.flag());
-
-    // 5 BODY
-    bytes.put_i32(body_len as i32);
+    bytes.put_i32(body.len() as i32);
     bytes.put_slice(body);
-
-    // 6 PROPERTIES
-    bytes.put_i16(properties_length as i16);
-    bytes.put_slice(properties_bytes);
+    bytes.put_i16(property_len);
+    properties.encode_into(bytes);
+    Ok(())
 }
 
 pub fn decodes_batch(byte_buffer: &mut Bytes, read_body: bool, decompress_body: bool) -> Vec<MessageExt> {
@@ -633,9 +621,8 @@ pub fn encode(message_ext: &MessageExt, need_compress: bool) -> rocketmq_error::
         .ok_or_else(|| crate::error::invalid_argument("message body is required"))?;
     let topic = message_ext.topic().as_bytes();
     let topic_len = topic.len();
-    let properties = message_properties_to_string(message_ext.get_properties());
-    let properties_bytes = properties.as_bytes();
-    let properties_length = properties_bytes.len();
+    let (properties, property_len) = frame_properties(&message_ext.message)?;
+    let properties_length = property_len as usize;
     let sys_flag = message_ext.sys_flag;
     let born_host_length = if (sys_flag & MessageSysFlag::BORNHOST_V6_FLAG) == 0 {
         8
@@ -747,8 +734,8 @@ pub fn encode(message_ext: &MessageExt, need_compress: bool) -> rocketmq_error::
     byte_buffer.put_slice(topic);
 
     // 17 properties
-    byte_buffer.put_i16(properties_length as i16);
-    byte_buffer.put_slice(properties_bytes);
+    byte_buffer.put_i16(property_len);
+    properties.encode_into(&mut byte_buffer);
 
     Ok(byte_buffer.freeze())
 }
@@ -759,9 +746,8 @@ pub fn encode_uniquely(message_ext: &MessageExt, need_compress: bool) -> rocketm
         .ok_or_else(|| crate::error::invalid_argument("message body is required"))?;
     let topics = message_ext.topic().as_bytes();
     let topic_len = topics.len();
-    let properties = message_properties_to_string(message_ext.get_properties());
-    let properties_bytes = properties.as_bytes();
-    let properties_length = properties_bytes.len();
+    let (properties, property_len) = frame_properties(&message_ext.message)?;
+    let properties_length = property_len as usize;
     let sys_flag = message_ext.sys_flag;
     let born_host_length = if (sys_flag & MessageSysFlag::BORNHOST_V6_FLAG) == 0 {
         8
@@ -857,8 +843,8 @@ pub fn encode_uniquely(message_ext: &MessageExt, need_compress: bool) -> rocketm
     byte_buffer.put_slice(topics);
 
     // 15 properties
-    byte_buffer.put_i16(properties_length as i16);
-    byte_buffer.put_slice(properties_bytes);
+    byte_buffer.put_i16(property_len);
+    properties.encode_into(&mut byte_buffer);
 
     Ok(byte_buffer.freeze())
 }
@@ -984,10 +970,28 @@ mod tests {
         ];
         let mut expected = BytesMut::new();
         for message in &messages {
-            expected.put_slice(&encode_message(message));
+            expected.put_slice(&encode_message(message).unwrap());
         }
 
-        assert_eq!(encode_messages(&messages), expected.freeze());
+        assert_eq!(encode_messages(&messages).unwrap(), expected.freeze());
+    }
+
+    #[test]
+    fn batch_member_rejects_oversized_properties_before_writing_to_the_output() {
+        let mut message = Message::default();
+        let key = CheetahString::from_static_str("k");
+        // One name byte and two wire separators.
+        message.put_property(
+            key.clone(),
+            CheetahString::from_string("v".repeat(i16::MAX as usize - 3)),
+        );
+        let mut out = BytesMut::new();
+        encode_message_into(&message, &mut out).unwrap();
+        let before = out.clone();
+        message.put_property(key, CheetahString::from_string("v".repeat(i16::MAX as usize - 2)));
+        assert!(encode_message_into(&message, &mut out).is_err());
+        assert_eq!(out, before);
+        assert!(encode_messages(&[Message::default(), message]).is_err());
     }
 
     #[test]
@@ -1004,7 +1008,7 @@ mod tests {
             parent.set_flag(0x7f);
             parent.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
             parent.set_queue_offset(base);
-            parent.set_body(encode_messages(&children));
+            parent.set_body(encode_messages(&children).unwrap());
 
             let mut frame = encode(&parent, false).unwrap();
             let mut unpacked = Vec::new();

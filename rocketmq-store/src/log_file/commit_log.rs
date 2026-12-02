@@ -3386,9 +3386,9 @@ mod tests {
                     let mut item = rocketmq_model::common::message::message_single::Message::default();
                     item.set_body(Some(Bytes::from_static(b"held")));
                     let mut message = append_test_message("hold-topic", b"unused");
-                    message.set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(&[
-                        item,
-                    ]));
+                    message.set_body(
+                        rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
+                    );
                     log.put_messages(MessageExtBatch {
                         message_ext_broker_inner: message,
                         ..Default::default()
@@ -3465,9 +3465,8 @@ mod tests {
                 let mut item = rocketmq_model::common::message::message_single::Message::default();
                 item.set_body(Some(Bytes::from_static(b"renewed")));
                 let mut message = append_test_message("renewal-topic", b"unused");
-                message.set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(&[
-                    item,
-                ]));
+                message
+                    .set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap());
                 log.put_messages(MessageExtBatch {
                     message_ext_broker_inner: message,
                     ..Default::default()
@@ -3524,9 +3523,9 @@ mod tests {
                     let mut item = rocketmq_model::common::message::message_single::Message::default();
                     item.set_body(Some(Bytes::from_static(b"evidence")));
                     let mut message = append_test_message("evidence-topic", b"unused");
-                    message.set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(&[
-                        item,
-                    ]));
+                    message.set_body(
+                        rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
+                    );
                     log.put_messages(MessageExtBatch {
                         message_ext_broker_inner: message,
                         ..Default::default()

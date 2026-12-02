@@ -2309,6 +2309,13 @@ fn build_send_message_request(
     request: &RemotingCommand,
     header: &SendMessageRequestHeader,
 ) -> crate::error::ProxyResult<SendMessageRequest> {
+    if header
+        .properties
+        .as_ref()
+        .is_some_and(|text| text.len() > u16::MAX as usize)
+    {
+        return Err(canonical::request_body_invalid("sendMessage", "message property text exceeds 65535 bytes").into());
+    }
     let topic = topic_identity(header);
     let body = request.body().cloned().ok_or_else(|| {
         canonical::request_body_invalid(
@@ -2341,6 +2348,10 @@ fn build_send_message_request(
             .map(|(index, mut message)| {
                 message.set_topic(topic_name.clone());
                 attach_transaction_producer_group(&mut message, header.producer_group.as_str());
+                message
+                    .message_properties()
+                    .as_wire()
+                    .map_err(|error| canonical::request_body_invalid("sendBatchMessage", error.to_string()))?;
                 let client_message_id = message
                     .property_ref(&CheetahString::from_static_str(
                         MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
@@ -2349,15 +2360,15 @@ fn build_send_message_request(
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| format!("remoting-batch-{}-{index}", request.opaque()));
 
-                SendMessageEntry {
+                Ok::<_, crate::error::ProxyError>(SendMessageEntry {
                     topic: topic.clone(),
                     client_message_id,
                     message: message_to_core(&message),
                     queue_id,
                     broker_name: broker_name.clone(),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
 
         return Ok(SendMessageRequest {
             messages: entries,
@@ -2375,6 +2386,10 @@ fn build_send_message_request(
     message.set_properties(properties.clone());
     attach_transaction_producer_group(&mut message, header.producer_group.as_str());
 
+    message
+        .message_properties()
+        .as_wire()
+        .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?;
     let client_message_id = properties
         .get(&CheetahString::from_static_str(
             MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
@@ -4017,6 +4032,17 @@ mod tests {
         assert_eq!(decoded.message_queue_assignments.len(), 1);
     }
 
+    #[test]
+    fn oversized_remoting_send_properties_are_rejected_before_normalization() {
+        let header = SendMessageRequestHeader {
+            properties: Some("x".repeat(65_536).into()),
+            ..Default::default()
+        };
+        let request = RemotingCommand::create_request_command(RequestCode::SendMessage, header.clone())
+            .set_body(Bytes::from_static(b"body"));
+        assert!(super::build_send_message_request(&request, &header).is_err());
+    }
+
     #[tokio::test]
     async fn dispatch_send_message_returns_send_response_header() {
         let dispatcher = test_dispatcher();
@@ -4094,7 +4120,7 @@ mod tests {
                 topic_request_header: None,
             },
         )
-        .set_body(MessageDecoder::encode_messages(&batch.messages));
+        .set_body(MessageDecoder::encode_messages(&batch.messages).unwrap());
         request.make_custom_header_to_net();
 
         let response = dispatcher.dispatch(&test_context(), &request).await;
@@ -4207,7 +4233,7 @@ mod tests {
         .expect("message batch should build");
         let mut batch =
             RemotingCommand::create_request_command(RequestCode::SendBatchMessage, header(Some("broker-b"), 0, true))
-                .set_body(MessageDecoder::encode_messages(&batch.messages));
+                .set_body(MessageDecoder::encode_messages(&batch.messages).unwrap());
         batch.make_custom_header_to_net();
         // An empty Broker name means the client did not pick one.
         let mut unnamed = RemotingCommand::create_request_command(RequestCode::SendMessage, header(Some(""), 2, false))

@@ -155,11 +155,11 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_transformed_timer_properties() {
         let mut message = message_with_topic(TIMER_TOPIC);
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        message.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
             CheetahString::from_static_str("123000"),
         );
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        message.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
             CheetahString::from_static_str("RecallTopic"),
         );
@@ -175,7 +175,7 @@ mod tests {
         let now = time_utils::current_millis();
         let deliver_ms = ((now + 60_000) / 1000) * 1000;
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        message.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
             CheetahString::from_string(deliver_ms.to_string()),
         );
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_ms_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        message.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("60000"),
         );
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_sec_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
+        message.message_ext_inner.message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
             CheetahString::from_static_str("60"),
         );

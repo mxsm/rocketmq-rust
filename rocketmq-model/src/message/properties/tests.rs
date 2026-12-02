@@ -136,3 +136,17 @@ fn user_names_and_values_cannot_introduce_reserved_fields() {
     properties.set(SystemKey::Tags, "TagA").unwrap();
     assert_eq!(properties.tags(), Some("TagA"));
 }
+
+#[test]
+fn producer_validation_uses_only_visible_user_values() {
+    let mut received =
+        Properties::from_frame(CheetahText::from_static("app\u{1}x\u{1}y\u{2}TAGS\u{1}a\u{1}b\u{2}")).unwrap();
+    assert_eq!(received.get("app"), Some("x\u{1}y"));
+    assert_eq!(received.validate_outgoing().unwrap_err(), PropertyError::InvalidValue);
+    received.set("app", "replacement").unwrap();
+    assert!(received.validate_outgoing().is_ok());
+    assert_eq!(received.tags(), Some("a\u{1}b"));
+
+    let shadowed = Properties::from_text("app\u{1}x\u{1}y\u{2}app\u{1}last".into()).unwrap();
+    assert!(shadowed.validate_outgoing().is_ok());
+}

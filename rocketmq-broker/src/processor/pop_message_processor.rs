@@ -35,6 +35,7 @@ use parking_lot::Mutex;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::key_builder::KeyBuilder;
+use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
@@ -61,7 +62,6 @@ use tokio::select;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Notify;
 use tokio::sync::RwLock;
-use tracing::error;
 use tracing::info;
 use tracing::warn;
 
@@ -97,6 +97,43 @@ pub struct PopMessageProcessor<MS: BrokerReadWriteStore> {
     #[cfg(feature = "rocksdb_store")]
     profile_store: Option<Arc<PopConsumerProfileStore>>,
     lifecycle: AsyncMutex<()>,
+}
+
+fn rewrite_retry_buffers(
+    selected: &[SelectMappedBufferResult],
+    topic: &CheetahString,
+    checkpoint: impl Fn(&MessageExt) -> String,
+) -> Option<Vec<SelectMappedBufferResult>> {
+    let mut output = Vec::with_capacity(selected.len());
+    for buffer in selected {
+        let mut bytes = buffer.get_bytes()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        while !bytes.is_empty() {
+            let remaining = bytes.len();
+            let mut message = MessageDecoder::decode(&mut bytes, true, false, false, false, false)?;
+            if usize::try_from(message.store_size()).ok()? != remaining - bytes.len() {
+                return None;
+            }
+            if !message.message.properties().contains_key(MessageConst::PROPERTY_POP_CK) {
+                let value = checkpoint(&message);
+                message
+                    .message
+                    .properties_mut()
+                    .try_put(
+                        CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
+                        value.into(),
+                    )
+                    .ok()?;
+            }
+            message.set_topic(topic.clone());
+            message.set_store_size(0);
+            let encoded = MessageDecoder::encode(&message, false).ok()?;
+            output.push(SelectMappedBufferResult::from_bytes(buffer.start_offset(), encoded)?);
+        }
+    }
+    Some(output)
 }
 
 impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
@@ -550,6 +587,36 @@ where
                 atomic_rest_num.store(num, Ordering::Release);
             }
             Some(result_inner) => {
+                // Prepare the entire retry response before advancing the checkpoint or composing
+                // offset tables. A rejected frame must leave every selected message available.
+                let rewritten = if !policy.pop_response_return_actual_retry_topic && is_retry {
+                    let result =
+                        rewrite_retry_buffers(result_inner.message_mapped_list(), &request_header.topic, |message| {
+                            ExtraInfoUtil::build_extra_info_with_offset_and_retry_policy(
+                                final_offset,
+                                pop_time as i64,
+                                request_header.invisible_time as i64,
+                                revive_qid,
+                                message.topic(),
+                                policy.broker_name.as_str(),
+                                message.queue_id(),
+                                message.queue_offset(),
+                                &retry_policy,
+                            )
+                        });
+                    let Some(buffers) = result else {
+                        warn!(
+                            queue_id,
+                            "cannot encode POP retry response; leaving the checkpoint unchanged"
+                        );
+                        self.queue_lock_manager().unlock_with_key(lock_key).await;
+                        return atomic_rest_num.load(Ordering::Acquire) + i64::from(result_inner.message_count());
+                    };
+                    Some(buffers)
+                } else {
+                    None
+                };
+
                 if !result_inner.message_mapped_list().is_empty() {
                     let broker_stats = &self.context.stats;
                     broker_stats.inc_broker_get_nums(request_header.topic.as_str(), result_inner.message_count());
@@ -655,50 +722,10 @@ where
                     result_inner.max_offset() - result_inner.next_begin_offset(),
                     Ordering::AcqRel,
                 );
-                let broker_name = policy.broker_name.as_str();
                 let message_count = result_inner.message_count();
-                for maped_buffer in result_inner.message_mapped_vec() {
-                    if policy.pop_response_return_actual_retry_topic || !is_retry {
-                        get_message_result.add_message_inner(maped_buffer);
-                    } else {
-                        let mut bytes = maped_buffer.get_bytes().unwrap_or_default();
-                        let message_ext_list = MessageDecoder::decodes_batch(&mut bytes, true, false);
-                        //maped_buffer.release();
-                        for mut message_ext in message_ext_list {
-                            let ck_info = ExtraInfoUtil::build_extra_info_with_offset_and_retry_policy(
-                                final_offset,
-                                pop_time as i64,
-                                request_header.invisible_time as i64,
-                                revive_qid,
-                                message_ext.topic(),
-                                broker_name,
-                                message_ext.queue_id(),
-                                message_ext.queue_offset(),
-                                &retry_policy,
-                            );
-                            message_ext
-                                .message
-                                .properties_mut()
-                                .as_map_mut()
-                                .entry(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                                .or_insert(ck_info.into());
-
-                            message_ext.set_topic(request_header.topic.clone());
-                            message_ext.set_store_size(0);
-
-                            let encode = MessageDecoder::encode(&message_ext, false).unwrap();
-                            let Some(tmp_result) =
-                                SelectMappedBufferResult::from_bytes(maped_buffer.start_offset(), encode)
-                            else {
-                                error!(
-                                    start_offset = maped_buffer.start_offset(),
-                                    "encoded POP response message exceeds the supported selection size"
-                                );
-                                continue;
-                            };
-                            get_message_result.add_message_inner(tmp_result);
-                        }
-                    }
+                let buffers = rewritten.unwrap_or_else(|| result_inner.message_mapped_vec());
+                for buffer in buffers {
+                    get_message_result.add_message_inner(buffer);
                 }
                 self.context.inflight.increment_in_flight_message_num(
                     topic,
@@ -1295,6 +1322,30 @@ mod tests {
 
     use super::*;
     use crate::broker_runtime::BrokerRuntime;
+
+    #[test]
+    fn retry_response_rewrites_every_frame_or_keeps_the_whole_selection_for_retry() {
+        let mut message = MessageExt::default();
+        message.set_topic("retry".into());
+        message.set_body(bytes::Bytes::from_static(b"body"));
+        let first = MessageDecoder::encode(&message, false).unwrap();
+        let original = SelectMappedBufferResult::from_bytes(0, first.clone()).unwrap();
+        let topic = CheetahString::from_static_str("orders");
+        let checkpoint = |_: &MessageExt| String::from("checkpoint");
+        let rewritten = rewrite_retry_buffers(std::slice::from_ref(&original), &topic, checkpoint).unwrap();
+        let mut bytes = rewritten[0].get_bytes().unwrap();
+        let restored = MessageDecoder::decode(&mut bytes, true, false, false, false, false).unwrap();
+        assert_eq!(restored.topic(), &topic);
+        assert_eq!(
+            restored.message.properties().get_str(MessageConst::PROPERTY_POP_CK),
+            Some("checkpoint")
+        );
+
+        message.put_property("k".into(), "v".repeat(i16::MAX as usize - 3).into());
+        let full = MessageDecoder::encode(&message, false).unwrap();
+        let second = SelectMappedBufferResult::from_bytes(first.len() as u64, full).unwrap();
+        assert!(rewrite_retry_buffers(&[original, second], &topic, checkpoint).is_none());
+    }
 
     #[test]
     fn priority_pop_scans_highest_queue_first_by_default() {

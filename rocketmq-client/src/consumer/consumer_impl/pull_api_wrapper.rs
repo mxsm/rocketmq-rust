@@ -70,7 +70,7 @@ fn should_filter_by_tag(subscription_data: &SubscriptionData) -> bool {
 fn matches_subscription_tag(message: &MessageExt, subscription_data: &SubscriptionData) -> bool {
     message
         .tags_ref()
-        .is_some_and(|tag| subscription_data.tags_set.contains(tag.as_str()))
+        .is_some_and(|tag| subscription_data.tags_set.contains(tag))
 }
 
 fn should_decode_pull_message_body(metadata: &MessageExt, subscription_data: &SubscriptionData) -> bool {
@@ -635,7 +635,7 @@ mod tests {
     }
 
     fn inner_batch_message(queue_offset: i64, inner: &[Message]) -> MessageExt {
-        let mut message_ext = message(queue_offset, None, MessageDecoder::encode_messages(inner));
+        let mut message_ext = message(queue_offset, None, MessageDecoder::encode_messages(inner).unwrap());
         message_ext.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
         message_ext
     }

@@ -26,6 +26,9 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::Result;
 
+use crate::common::message::message_property::MessageProperties;
+use crate::message::{PropertyError, UserKey};
+
 pub mod message_accessor;
 pub mod message_batch;
 pub mod message_batch_v2;
@@ -64,6 +67,16 @@ pub trait MessageTrait: Any + Display + Debug {
     /// Adds a property to the message.
     fn put_property(&mut self, key: CheetahString, value: CheetahString);
 
+    /// Adds a wire property atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error if the entire property collection cannot be encoded.
+    fn try_put_property(&mut self, key: CheetahString, value: CheetahString) -> std::result::Result<(), PropertyError>;
+
+    /// Read-only properties and checked wire access without materializing a map.
+    fn message_properties(&self) -> &MessageProperties;
+
     /// Removes the specified property from the message.
     fn clear_property(&mut self, name: &str);
 
@@ -79,13 +92,11 @@ pub trait MessageTrait: Any + Display + Debug {
                 "The name or value of property can not be null or blank string!",
             ));
         }
-        if STRING_HASH_SET.contains(name.as_str()) {
-            return Err(crate::error::invalid_property(format!(
-                "The Property<{name}> is used by system, input another please"
-            )));
-        }
-        self.put_property(name, value);
-        Ok(())
+        let key = UserKey::new(name).map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        key.validate_value(&value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        self.try_put_property(key.into_inner(), value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))
     }
 
     /// Retrieves a user-defined property value.
@@ -94,7 +105,7 @@ pub trait MessageTrait: Any + Display + Debug {
     }
 
     /// Retrieves a reference to a user-defined property value.
-    fn user_property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
+    fn user_property_ref(&self, name: &CheetahString) -> Option<&str> {
         self.property_ref(name)
     }
 
@@ -102,7 +113,7 @@ pub trait MessageTrait: Any + Display + Debug {
     fn property(&self, name: &CheetahString) -> Option<CheetahString>;
 
     /// Retrieves a reference to a property value.
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString>;
+    fn property_ref(&self, name: &CheetahString) -> Option<&str>;
 
     /// Returns the topic of the message.
     fn topic(&self) -> &CheetahString;
@@ -116,7 +127,7 @@ pub trait MessageTrait: Any + Display + Debug {
     }
 
     /// Returns a reference to the tags associated with the message.
-    fn tags_ref(&self) -> Option<&CheetahString> {
+    fn tags_ref(&self) -> Option<&str> {
         self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TAGS))
     }
 
@@ -130,7 +141,7 @@ pub trait MessageTrait: Any + Display + Debug {
         self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_KEYS))
     }
     /// Returns a reference to the keys associated with the message.
-    fn get_keys_ref(&self) -> Option<&CheetahString> {
+    fn get_keys_ref(&self) -> Option<&str> {
         self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_KEYS))
     }
     /// Sets the message keys from a collection, joining them with spaces.
@@ -226,7 +237,7 @@ pub trait MessageTrait: Any + Display + Debug {
     }
 
     /// Returns a reference to the buyer ID associated with the message.
-    fn buyer_id_ref(&self) -> Option<&CheetahString> {
+    fn buyer_id_ref(&self) -> Option<&str> {
         self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_BUYER_ID))
     }
 

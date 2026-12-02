@@ -103,12 +103,14 @@ pub(super) fn signature(key: &[u8]) -> u64 {
 
 /// Invokes `entry` for each Java-visible pair, including duplicates. All offsets are
 /// UTF-8 boundaries because the separators are single-byte ASCII characters.
-pub(super) fn scan(text: &str, mut entry: impl FnMut(usize, usize, usize)) {
+pub(super) fn scan(text: &str, mut entry: impl FnMut(usize, usize, usize)) -> bool {
+    let mut nested_separator = false;
     let mut start = 0;
     let mut separator = None;
     {
         let mut visit = |position, byte| match byte {
             1 if separator.is_none() => separator = Some(position),
+            1 => nested_separator = true,
             2 => {
                 if let Some(sep) = separator.take() {
                     if start < sep && sep + 1 < position {
@@ -139,6 +141,7 @@ pub(super) fn scan(text: &str, mut entry: impl FnMut(usize, usize, usize)) {
             entry(start, sep, text.len());
         }
     }
+    nested_separator
 }
 
 /// Only computed when the base index has colliding signature bits.

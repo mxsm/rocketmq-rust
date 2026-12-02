@@ -1501,12 +1501,13 @@ impl DefaultMQProducer {
         for message in &mut msg_batch.messages {
             Validators::check_message::<Message>(Some(message), &producer_config)?;
             MessageClientIDSetter::set_uniq_id(message);
+            Validators::check_properties(message)?;
             message.set_topic(self.with_namespace(message.topic()));
         }
         MessageClientIDSetter::set_uniq_id(&mut msg_batch.final_message);
         msg_batch.set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(
             &msg_batch.messages,
-        ));
+        )?);
         msg_batch.set_topic(self.with_namespace(msg_batch.topic()));
         Ok(msg_batch)
     }

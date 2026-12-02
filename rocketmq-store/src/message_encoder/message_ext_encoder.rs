@@ -64,8 +64,20 @@ impl MessageExtEncoder {
     pub fn encode(&mut self, msg_inner: &MessageExtBrokerInner) -> Option<PutMessageResult> {
         self.byte_buf.clear();
 
-        // Serialize message
-        let properties_data = msg_inner.properties_string().as_bytes();
+        let properties = msg_inner.message_ext_inner.message.properties();
+        let Ok(wire) = properties.as_wire() else {
+            return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
+        };
+
+        // Older builders may supply only properties_string. A decoder snapshot additionally
+        // exposes synthetic metadata in its compatibility map; that field must never be persisted.
+        let without_metadata;
+        let properties_data = if properties.has_decoded_raw_text() {
+            without_metadata = wire.to_wire_string();
+            without_metadata.as_bytes()
+        } else {
+            msg_inner.properties_string().as_bytes()
+        };
         let need_append_last_property_separator = self.crc32_reserved_length > 0
             && !properties_data.is_empty()
             && properties_data[properties_data.len() - 1..][0] != PROPERTY_SEPARATOR as u8;
@@ -167,12 +179,14 @@ impl MessageExtEncoder {
             return None;
         }
 
-        let batch_prop_str = MessageDecoder::message_properties_to_string(
-            message_ext_batch
-                .message_ext_broker_inner
-                .message_ext_inner
-                .properties(),
-        );
+        let batch_prop_str = message_ext_batch
+            .message_ext_broker_inner
+            .message_ext_inner
+            .message
+            .properties()
+            .as_wire()
+            .ok()?
+            .to_wire_string();
         let batch_prop_data = batch_prop_str.as_bytes();
         let batch_prop_data_len = batch_prop_data.len();
         if batch_prop_data_len > i16::MAX as usize {
@@ -390,7 +404,7 @@ mod tests {
                 message.queue_offset = 0;
                 message.prepared_transaction_offset = 0;
                 let expected_batch = MessageDecoder::encode(message, false).unwrap();
-                let packed = MessageDecoder::encode_message(&message.message);
+                let packed = MessageDecoder::encode_message(&message.message).unwrap();
                 message.sys_flag ^= 0x30;
                 inner.set_body(packed);
                 let batch = MessageExtBatch {
@@ -410,6 +424,25 @@ mod tests {
         let encoder = MessageExtEncoder::new(Arc::clone(&config));
 
         assert_eq!(encoder.max_message_body_size, config.max_message_size);
+    }
+
+    #[test]
+    fn encoder_excludes_requested_decoder_metadata_from_legacy_property_snapshots() {
+        let mut message = message_with_body_size(1);
+        let text = "TAGS\u{1}events\u{2}";
+        let properties = message.message_ext_inner.message.properties_mut();
+        *properties = rocketmq_model::common::message::message_property::MessageProperties::from_encoded(
+            Bytes::from_static(text.as_bytes()),
+        );
+        properties.set_decoded_raw_text(text.into());
+        message.refresh_properties_string();
+        let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
+        assert!(encoder.encode(&message).is_none());
+        let record = encoder.get_encoder_buffer();
+        assert!(record.windows(text.len()).any(|window| window == text.as_bytes()));
+        assert!(!record
+            .windows("propertiesString".len())
+            .any(|window| window == b"propertiesString"));
     }
 
     #[test]
@@ -500,7 +533,7 @@ mod tests {
         inner.with_version(MessageVersion::V1);
         inner.set_topic(CheetahString::from_static_str("BatchCrcTopic"));
         inner.message_ext_inner.set_queue_id(0);
-        inner.set_body(MessageDecoder::encode_messages(&messages));
+        inner.set_body(MessageDecoder::encode_messages(&messages).unwrap());
         inner.message_ext_inner.set_store_timestamp(1234);
         let batch = MessageExtBatch {
             message_ext_broker_inner: inner,

@@ -2171,9 +2171,13 @@ fn build_send_message_request(
         sys_flag: send_message_sys_flag(&entry.message),
         born_timestamp: current_millis() as i64,
         flag: entry.message.flag(),
-        properties: Some(MessageDecoder::message_properties_to_string(
-            &message_properties_from_core(&entry.message),
-        )),
+        properties: Some(
+            rocketmq_model::common::message::message_property::MessageProperties::try_from_map(
+                message_properties_from_core(&entry.message),
+            )
+            .and_then(|props| props.as_wire().map(|wire| wire.to_wire_string()))
+            .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?,
+        ),
         reconsume_times: None,
         unit_mode: Some(false),
         batch: Some(false),
@@ -2211,7 +2215,8 @@ fn build_send_batch_message_request(
         .map(|entry| message_from_core(&entry.message))
         .collect::<Result<Vec<_>, _>>()?;
     let batch = MessageBatch::generate_from_messages(messages)?;
-    let body = MessageDecoder::encode_messages(&batch.messages);
+    let body = MessageDecoder::encode_messages(&batch.messages)
+        .map_err(|_| canonical::request_body_invalid("sendMessage", "invalid message batch member"))?;
     let header = SendMessageRequestHeader {
         producer_group: CheetahString::from(producer_group),
         topic: first.topic.to_cheetah_string(),
