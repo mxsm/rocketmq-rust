@@ -535,7 +535,7 @@ impl DashboardMutationSession for FakeMutationSession {
         &'a mut self,
         request: &'a rocketmq_admin_core::core::topic::TopicConfigFieldsPatchRequest,
     ) -> SessionFuture<'a, AdminResult<rocketmq_admin_core::core::topic::TopicConfigFieldsPatchReport>> {
-        use rocketmq_admin_core::core::topic::{TopicConfigFieldsPatchReport, TopicConfigFieldsTargetOutcome};
+        use rocketmq_admin_core::core::topic::{TopicConfigFieldsPatchReport, TopicConfigFieldsTargetReport};
         Box::pin(async move {
             self.controls.topic_field_requests.lock().unwrap().push(request.clone());
             if let Some(report) = self.controls.topic_field_report.lock().unwrap().take() {
@@ -545,7 +545,7 @@ impl DashboardMutationSession for FakeMutationSession {
                 targets: request
                     .targets()
                     .iter()
-                    .map(|target| TopicConfigFieldsTargetOutcome {
+                    .map(|target| TopicConfigFieldsTargetReport {
                         target: target.clone(),
                         applied: true,
                         failure: None,
@@ -729,7 +729,7 @@ fn topic_persistence_failures_do_not_become_rebase_candidates() {
         supervised_mutation::{MutationFailureCode, TopicMessageType as AdminMessageType, TopicReplacement},
         topic::{
             TopicConfigFieldsPatchReport, TopicConfigFieldsState, TopicConfigFieldsTarget,
-            TopicConfigFieldsTargetOutcome,
+            TopicConfigFieldsTargetReport,
         },
     };
     use rocketmq_dashboard_common::{
@@ -743,7 +743,7 @@ fn topic_persistence_failures_do_not_become_rebase_candidates() {
         provider.switch(snapshot(1, ConnectionScope::NameServer)).await.unwrap();
         for unknown in [false, true] {
             *controls.topic_field_report.lock().unwrap() = Some(TopicConfigFieldsPatchReport {
-                targets: vec![TopicConfigFieldsTargetOutcome {
+                targets: vec![TopicConfigFieldsTargetReport {
                     target: TopicConfigFieldsTarget {
                         cluster_name: "cluster-a".into(),
                         broker_name: "broker-a".into(),
