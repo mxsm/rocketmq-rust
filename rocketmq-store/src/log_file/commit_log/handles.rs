@@ -319,12 +319,6 @@ impl CommitLogInternalMessageWriteHandle {
         if self.message_store_config.auto_message_version_on_topic_len && msg.topic().len() > i8::MAX as usize {
             msg.with_version(MessageVersion::V2);
         }
-        if msg.born_host().is_ipv6() {
-            msg.with_born_host_v6_flag();
-        }
-        if msg.store_host().is_ipv6() {
-            msg.with_store_host_v6_flag();
-        }
 
         let need_assign_offset = !(self.message_store_config.duplication_enable
             && self.store_runtime_state.broker_role() != BrokerRole::Slave);

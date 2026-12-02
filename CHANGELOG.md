@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
 - **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
 - **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
 - **fix(protocol):** Reject physical message IDs whose encoded port is outside the socket port range ([#13319](https://github.com/mxsm/rocketmq-rust/issues/13319)).

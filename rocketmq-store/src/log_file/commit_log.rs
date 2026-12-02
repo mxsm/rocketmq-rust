@@ -1169,17 +1169,6 @@ impl CommitLog {
             return PutMessageResult::rejected_before_append(PutMessageStatus::MessageIllegal);
         }
 
-        //setting ip type:IPV4 OR IPV6, default is ipv4
-        let born_host = msg_batch.message_ext_broker_inner.born_host();
-        if born_host.is_ipv6() {
-            msg_batch.message_ext_broker_inner.with_born_host_v6_flag();
-        }
-
-        let store_host = msg_batch.message_ext_broker_inner.store_host();
-        if store_host.is_ipv6() {
-            msg_batch.message_ext_broker_inner.with_store_host_v6_flag();
-        }
-
         let curr_offset = self.mapped_file_queue.current_append_offset();
         let need_handle_ha = self.need_handle_ha(&msg_batch.message_ext_broker_inner);
         let need_ack_nums = match self.handle_ha_service(curr_offset, need_handle_ha) {
@@ -1245,17 +1234,6 @@ impl CommitLog {
         // setting auto message on topic length
         if self.message_store_config.auto_message_version_on_topic_len && topic.len() > i8::MAX as usize {
             msg.with_version(MessageVersion::V2);
-        }
-
-        //setting ip type:IPV4 OR IPV6, default is ipv4
-        let born_host = msg.born_host();
-        if born_host.is_ipv6() {
-            msg.with_born_host_v6_flag();
-        }
-
-        let store_host = msg.store_host();
-        if store_host.is_ipv6() {
-            msg.with_store_host_v6_flag();
         }
 
         //get last mapped file from mapped file queue
@@ -3053,7 +3031,6 @@ mod tests {
     use crate::config::message_store_config::LinuxStorageProfile;
     use crate::config::message_store_config::MessageStoreConfig;
     use crate::config::store_runtime_config::StoreRuntimeConfig;
-    use crate::message_encoder::message_ext_encoder::MessageExtEncoder;
     use crate::message_store::local_file_message_store::LocalFileMessageStore;
     use bytes::BufMut;
     use bytes::Bytes;
@@ -3262,13 +3239,7 @@ mod tests {
     }
 
     fn build_message_with_property_crc(body: &[u8], topic: &str) -> Bytes {
-        let total_size = MessageExtEncoder::cal_msg_length(
-            MessageVersion::V1,
-            0,
-            body.len() as i32,
-            topic.len() as i32,
-            CRC32_RESERVED_LEN,
-        ) as usize;
+        let total_size = 88 + body.len() + 1 + topic.len() + 2 + CRC32_RESERVED_LEN as usize;
         let crc_start = total_size - CRC32_RESERVED_LEN as usize;
         let mut encoded = BytesMut::with_capacity(total_size);
         encoded.put_i32(total_size as i32);
