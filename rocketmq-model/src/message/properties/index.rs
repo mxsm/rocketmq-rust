@@ -1,0 +1,188 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::collections::HashSet;
+
+const INLINE: usize = 12;
+
+/// Half-open byte ranges for a valid UTF-8 key and value in the logical base plus tail.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Span {
+    pub key: u16,
+    pub sep: u16,
+    pub end: u16,
+}
+
+impl Span {
+    pub fn key_len(self) -> usize {
+        usize::from(self.sep - self.key)
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Index {
+    Inline { len: u8, items: [Span; INLINE] },
+    Heap(Vec<Span>),
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self::Inline {
+            len: 0,
+            items: [Span::default(); INLINE],
+        }
+    }
+}
+
+impl Index {
+    pub fn as_slice(&self) -> &[Span] {
+        match self {
+            Self::Inline { len, items } => &items[..usize::from(*len)],
+            Self::Heap(items) => items,
+        }
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [Span] {
+        match self {
+            Self::Inline { len, items } => &mut items[..usize::from(*len)],
+            Self::Heap(items) => items,
+        }
+    }
+
+    pub fn push(&mut self, span: Span, remaining_bytes: usize) {
+        match self {
+            Self::Inline { len, items } if usize::from(*len) < INLINE => {
+                items[usize::from(*len)] = span;
+                *len += 1;
+            }
+            Self::Inline { items, .. } => {
+                let mut heap = Vec::with_capacity(INLINE + 1 + remaining_bytes / 8 + 4);
+                heap.extend_from_slice(items);
+                heap.push(span);
+                *self = Self::Heap(heap);
+            }
+            Self::Heap(items) => items.push(span),
+        }
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(Span) -> bool) {
+        match self {
+            Self::Inline { len, items } => {
+                let mut live = 0;
+                for i in 0..usize::from(*len) {
+                    if keep(items[i]) {
+                        items[live] = items[i];
+                        live += 1;
+                    }
+                }
+                *len = live as u8;
+            }
+            Self::Heap(items) => items.retain(|span| keep(*span)),
+        }
+    }
+}
+
+/// The caller has discarded empty keys before computing the signature.
+#[inline]
+pub(super) fn signature(key: &[u8]) -> u64 {
+    let len = key.len();
+    let sample = u32::from_le_bytes([len as u8, key[0], key[len / 2], key[len - 1]]);
+    1 << (sample.wrapping_mul(0x9e37_79b1) >> 26)
+}
+
+/// Invokes `entry` for each Java-visible pair, including duplicates. All offsets are
+/// UTF-8 boundaries because the separators are single-byte ASCII characters.
+pub(super) fn scan(text: &str, mut entry: impl FnMut(usize, usize, usize)) {
+    let mut start = 0;
+    let mut separator = None;
+    {
+        let mut visit = |position, byte| match byte {
+            1 if separator.is_none() => separator = Some(position),
+            2 => {
+                if let Some(sep) = separator.take() {
+                    if start < sep && sep + 1 < position {
+                        entry(start, sep, position);
+                    }
+                }
+                start = position + 1;
+            }
+            _ => {}
+        };
+        let (words, rest) = text.as_bytes().as_chunks::<8>();
+        for (i, word) in words.iter().enumerate() {
+            let n = u64::from_le_bytes(*word);
+            // Borrow flags may include an adjacent byte; visit checks the actual byte.
+            let mut matches = n.wrapping_sub(0x0303_0303_0303_0303) & !n & 0x8080_8080_8080_8080;
+            while matches != 0 {
+                let lane = (matches.trailing_zeros() / 8) as usize;
+                visit(i * 8 + lane, word[lane]);
+                matches &= matches - 1;
+            }
+        }
+        for (i, byte) in rest.iter().enumerate() {
+            visit(words.len() * 8 + i, *byte);
+        }
+    }
+    if let Some(sep) = separator {
+        if start < sep && sep + 1 < text.len() {
+            entry(start, sep, text.len());
+        }
+    }
+}
+
+/// Only computed when the base index has colliding signature bits.
+pub(super) enum Hidden {
+    Small(u64),
+    Large(Vec<bool>),
+}
+
+impl Hidden {
+    pub fn duplicates(text: &str, base: &[Span]) -> Self {
+        let key = |i: usize| &text[usize::from(base[i].key)..usize::from(base[i].sep)];
+        if base.len() <= 64 {
+            let mut buckets = [0u64; 4];
+            let mut hashes = [0u32; 64];
+            let mut hidden = 0;
+            for i in (0..base.len()).rev() {
+                let name = key(i);
+                let hash = name
+                    .bytes()
+                    .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+                hashes[i] = hash;
+                let bucket = (hash >> 24) as usize;
+                let mask = 1 << (bucket % 64);
+                if buckets[bucket / 64] & mask != 0 && (i + 1..base.len()).any(|j| hashes[j] == hash && key(j) == name)
+                {
+                    hidden |= 1 << i;
+                }
+                buckets[bucket / 64] |= mask;
+            }
+            Self::Small(hidden)
+        } else {
+            let mut seen = HashSet::with_capacity(base.len());
+            let mut hidden = vec![false; base.len()];
+            for i in (0..base.len()).rev() {
+                hidden[i] = !seen.insert(key(i));
+            }
+            Self::Large(hidden)
+        }
+    }
+
+    pub fn contains(&self, i: usize) -> bool {
+        match self {
+            Self::Small(bits) => i < 64 && bits & (1 << i) != 0,
+            Self::Large(bits) => bits.get(i).copied().unwrap_or_default(),
+        }
+    }
+}

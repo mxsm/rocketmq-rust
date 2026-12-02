@@ -20,6 +20,7 @@ use rocketmq_error::Error;
 use rocketmq_error::Result;
 
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_model::message::Properties;
 
 pub const MESSAGE_MAGIC_CODE: i32 = -626_843_481;
 pub const MESSAGE_MAGIC_CODE_V2: i32 = -626_843_477;
@@ -146,18 +147,7 @@ pub(crate) fn decode_message_frame_with_encoded_properties(
 }
 
 pub fn decode_properties(bytes: &[u8]) -> HashMap<CheetahString, CheetahString> {
-    bytes
-        .split(|byte| *byte == PROPERTY_SEPARATOR)
-        .filter_map(|entry| {
-            let separator = entry.iter().position(|byte| *byte == NAME_VALUE_SEPARATOR)?;
-            if separator == 0 || separator + 1 >= entry.len() {
-                return None;
-            }
-            let key = String::from_utf8_lossy(&entry[..separator]);
-            let value = String::from_utf8_lossy(&entry[separator + 1..]);
-            Some((CheetahString::from(key.as_ref()), CheetahString::from(value.as_ref())))
-        })
-        .collect()
+    Properties::decode_map(&String::from_utf8_lossy(bytes), 0)
 }
 
 fn invalid(reason: &'static str) -> Error {
