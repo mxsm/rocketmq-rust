@@ -24,6 +24,14 @@ use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
 
+mod host;
+mod sys_flag;
+
+pub use host::HostAddr;
+pub use sys_flag::CompressionType;
+pub use sys_flag::SysFlag;
+pub use sys_flag::TransactionType;
+
 /// Identifies a queue within a broker for a topic.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
