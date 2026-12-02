@@ -231,11 +231,12 @@ impl MessageBuilder {
         self
     }
 
-    /// Sets a raw property with string key (for advanced use).
+    /// Sets a user property by name. An empty value removes the property.
     ///
     /// # Errors
     ///
-    /// Returns an error if the property name is reserved by the system.
+    /// Returns an error for an empty or reserved name, a wire separator in the name or value,
+    /// or property text exceeding 65,535 bytes.
     pub fn raw_property(mut self, key: impl Into<CheetahString>, value: impl Into<CheetahString>) -> Result<Self> {
         let key =
             crate::message::UserKey::new(key).map_err(|error| crate::error::invalid_property(error.to_string()))?;
@@ -252,7 +253,8 @@ impl MessageBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if required fields (topic) are not set.
+    /// Returns an error if the topic is missing or the complete properties, including the
+    /// default wait-store flag, cannot be encoded.
     pub fn build(mut self) -> Result<super::message_single::Message> {
         let topic = self
             .topic
@@ -273,9 +275,11 @@ impl MessageBuilder {
         ))
     }
 
-    /// Builds the message, panicking if validation fails.
+    /// Builds the message when the caller knows the input is valid.
     ///
-    /// This is convenient for test code where you know the message is valid.
+    /// # Panics
+    ///
+    /// Panics if [`Self::build`] would return an error.
     #[track_caller]
     pub fn build_unchecked(self) -> super::message_single::Message {
         self.build().expect("message validation failed")

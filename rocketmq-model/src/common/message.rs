@@ -84,8 +84,8 @@ pub trait MessageTrait: Any + Display + Debug {
     ///
     /// # Errors
     ///
-    /// Returns an error if the property name is reserved by the system or if the name or value is
-    /// empty.
+    /// Returns an error for an empty name or value, a reserved name, a wire separator in either
+    /// argument, or property text exceeding 65,535 bytes.
     fn put_user_property(&mut self, name: CheetahString, value: CheetahString) -> Result<()> {
         if name.is_empty() || value.is_empty() {
             return Err(crate::error::invalid_property(
