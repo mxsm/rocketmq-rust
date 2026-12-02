@@ -149,4 +149,12 @@ fn producer_validation_uses_only_visible_user_values() {
 
     let shadowed = Properties::from_text("app\u{1}x\u{1}y\u{2}app\u{1}last".into()).unwrap();
     assert!(shadowed.validate_outgoing().is_ok());
+
+    let mut built = Properties::new();
+    built.set("app", "x\u{1}y").unwrap();
+    assert_eq!(built.validate_outgoing().unwrap_err(), PropertyError::InvalidValue);
+    built.freeze();
+    assert!(built.remove("app"));
+    built.set(SystemKey::Tags, "a\u{1}b").unwrap();
+    assert!(built.validate_outgoing().is_ok());
 }

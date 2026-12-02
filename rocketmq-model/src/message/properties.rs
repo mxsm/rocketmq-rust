@@ -188,10 +188,12 @@ impl Properties {
         let mut result = Self {
             base,
             base_len,
+            // Received values follow Java's first-separator rule. Validate them only on send.
+            may_have_nested_separator: base_len != 0,
             ..Self::default()
         };
         let text = result.base.as_str();
-        result.may_have_nested_separator = scan(text, |key, sep, end| {
+        scan(text, |key, sep, end| {
             let bit = signature(&text.as_bytes()[key..sep]);
             result.base_may_repeat |= result.key_bloom & bit != 0;
             result.key_bloom |= bit;
@@ -401,7 +403,9 @@ impl Properties {
         self.tail.push(NAME_VALUE_SEPARATOR);
         self.tail.push_str(value);
         self.tail.push(PROPERTY_SEPARATOR);
-        self.may_have_nested_separator |= value.contains(NAME_VALUE_SEPARATOR);
+        if !self.may_have_nested_separator {
+            self.may_have_nested_separator = value.contains(NAME_VALUE_SEPARATOR);
+        }
         self.key_bloom |= signature(key.as_bytes());
         self.index.push(
             Span {
