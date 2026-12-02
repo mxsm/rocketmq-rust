@@ -29,7 +29,7 @@ use gpui_component::{
 use rocketmq_dashboard_common::{MonitorMutationOutcome, MonitorRuleStatus, MonitorRuleView};
 
 use super::{monitor_dialog::MonitorDialog, monitors_store::MonitorsStore};
-use crate::i18n::{placeholder, table_header, tr};
+use crate::i18n::{editable_dialog_title, placeholder, table_header, tr};
 use crate::{services::AppServices, state::Loadable};
 
 struct MonitorTable {
@@ -298,11 +298,11 @@ impl MonitorsView {
             let owner = owner.clone();
             let close_owner = close_owner.clone();
             dialog
-                .title(if deleting {
-                    tr("Delete Monitor rule")
+                .title(editable_dialog_title(if deleting {
+                    "Delete Monitor rule"
                 } else {
-                    tr("Configure Monitor rule")
-                })
+                    "Configure Monitor rule"
+                }))
                 .margin_top(gpui::px(16.))
                 .max_h(window.viewport_size().height - gpui::px(32.))
                 .footer(|ok, cancel, window, cx| {

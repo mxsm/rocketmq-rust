@@ -32,7 +32,7 @@ use super::{
     storage_setup::engine_label,
 };
 use crate::{
-    i18n::{placeholder, table_header, tr, tr_context, tr_format},
+    i18n::{editable_dialog_title, placeholder, table_header, tr, tr_context, tr_format},
     services::{
         AppServices, SessionState,
         sessions::{RevokeAllRequest, SessionRow, validate_username},
@@ -337,7 +337,7 @@ impl SessionsView {
             let closing_owner = closing_owner.clone();
             let closing_form = closing_form.clone();
             dialog
-                .title(tr("Revoke persistent sessions"))
+                .title(editable_dialog_title("Revoke persistent sessions"))
                 .w(window.viewport_size().width.min(px(620.)) - px(32.))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     components::topic_picker,
-    i18n::{placeholder, tr, tr_format},
+    i18n::{editable_dialog_title, placeholder, tr, tr_format},
     services::{AppServices, acl::AclRequest},
     state::Loadable,
 };
@@ -375,7 +375,7 @@ impl AclView {
                 AclForm::Policy(form) => form.clone().into_any_element(),
             };
             dialog
-                .title(tr("Confirm ACL operation"))
+                .title(editable_dialog_title("Confirm ACL operation"))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .button_props(

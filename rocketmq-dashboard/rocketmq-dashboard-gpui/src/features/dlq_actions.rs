@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::features::message_dialogs::connection_message;
-use crate::i18n::{Message, tr};
+use crate::i18n::{Message, editable_dialog_title, tr};
 
 impl DlqView {
     pub(super) fn review_recovery(&mut self, retry_failed: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -49,11 +49,11 @@ impl DlqView {
             let close = owner.clone();
             let footer = confirmation.clone();
             dialog
-                .title(if retry_failed {
-                    tr("Review failed DLQ entries")
+                .title(editable_dialog_title(if retry_failed {
+                    "Review failed DLQ entries"
                 } else {
-                    tr("Confirm DLQ recovery")
-                })
+                    "Confirm DLQ recovery"
+                }))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()

@@ -15,7 +15,7 @@
 //! Real Message search, lazy inspector, and one explicitly confirmed consume attempt.
 
 use crate::components::table_columns::TableColumns;
-use crate::i18n::{Message, placeholder, tr, tr_format};
+use crate::i18n::{Message, editable_dialog_title, placeholder, tr, tr_format};
 use crate::{
     components::topic_picker,
     features::dashboard_store::ResourceSlot,
@@ -474,7 +474,7 @@ impl MessagesView {
             let footer = form.clone();
             let clear = form.clone();
             dialog
-                .title(tr("Confirm direct consume"))
+                .title(editable_dialog_title("Confirm direct consume"))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()

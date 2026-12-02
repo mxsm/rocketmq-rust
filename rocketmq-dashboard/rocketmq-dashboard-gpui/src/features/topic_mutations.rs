@@ -14,7 +14,7 @@
 
 //! Bounded Topic mutation coordinator and authoritative store reconciliation.
 
-use crate::i18n::{Message, tr};
+use crate::i18n::{Message, editable_dialog_title, tr};
 use gpui::{AppContext as _, Context, Entity, ParentElement as _, Window};
 use gpui_component::{
     WindowExt as _,
@@ -95,7 +95,7 @@ impl TopicsView {
             let form_for_cancel = form.clone();
             let form_for_close = form.clone();
             dialog
-                .title(tr(title))
+                .title(editable_dialog_title(title))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()

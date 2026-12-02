@@ -14,7 +14,7 @@
 
 //! Broker Sheet inspector with independently loaded Overview, Runtime, and Config tabs.
 
-use crate::i18n::{Message, placeholder, tr};
+use crate::i18n::{Message, editable_dialog_title, placeholder, tr};
 use std::collections::BTreeMap;
 
 use gpui::{
@@ -398,7 +398,7 @@ impl BrokerInspector {
             let on_cancel = on_cancel.clone();
             let on_close = on_close.clone();
             dialog
-                .title(tr("Edit Broker configuration"))
+                .title(editable_dialog_title("Edit Broker configuration"))
                 .w(px(700.))
                 .max_w(px(760.))
                 .confirm()

@@ -200,7 +200,12 @@ impl Render for TopicDialogForm {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().id("topic-create-name").child(Input::new(topic)))
+                    .child(
+                        div()
+                            .id("topic-create-name")
+                            .debug_selector(|| "topic-create-name".into())
+                            .child(Input::new(topic)),
+                    )
                     .child(div().id("topic-create-read-queues").child(Input::new(read_queues)))
                     .child(div().id("topic-create-write-queues").child(Input::new(write_queues)))
                     .child(div().text_sm().child(tr("Exact Broker targets")))

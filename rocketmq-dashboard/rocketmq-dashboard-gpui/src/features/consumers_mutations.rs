@@ -14,7 +14,7 @@
 
 //! Reviewed Consumer creation with selected Broker targets and app-owned mutation results.
 use super::ConsumersView;
-use crate::i18n::{Message, tr};
+use crate::i18n::{Message, editable_dialog_title, tr};
 use crate::{
     features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand},
     services::consumers::{ConsumerMutationResult, ConsumerRequestScope},
@@ -44,7 +44,7 @@ impl ConsumersView {
             let close_owner = owner.clone();
             let cancel_form = form.clone();
             dialog
-                .title(tr("Create Consumer group"))
+                .title(editable_dialog_title("Create Consumer group"))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .confirm()

@@ -14,7 +14,7 @@
 
 //! Exact-target Consumer mutation and D4 offset-action coordination.
 
-use crate::i18n::{Message, tr};
+use crate::i18n::{Message, editable_dialog_title, tr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{AppContext as _, Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, px};
@@ -87,7 +87,7 @@ impl ConsumerDetail {
             let close = owner.clone();
             let cancel_form = form.clone();
             dialog
-                .title(tr(title))
+                .title(editable_dialog_title(title))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .confirm()
@@ -399,7 +399,7 @@ impl ConsumerDetail {
             let cancel_form = form.clone();
             let close_form = form.clone();
             dialog
-                .title(tr(title))
+                .title(editable_dialog_title(title))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()

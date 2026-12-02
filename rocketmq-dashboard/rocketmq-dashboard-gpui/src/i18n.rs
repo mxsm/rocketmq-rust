@@ -20,11 +20,12 @@ pub(crate) use preferences::Preferences;
 use std::fmt;
 
 use gpui::{
-    App, AppContext as _, Context, Div, ElementId, Entity, Global, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Div, ElementId, Entity, Global, InteractiveElement as _, IntoElement, KeyBinding,
     ParentElement as _, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use gpui_component::{
-    IndexPath, Sizable as _,
+    IndexPath, Selectable as _, Sizable as _,
+    button::Button,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     table::Column,
@@ -43,6 +44,8 @@ pub(crate) enum Language {
 impl Global for Language {}
 
 impl Language {
+    const ALL: [Self; 2] = [Self::English, Self::SimplifiedChinese];
+
     fn from_tag(tag: &str) -> Self {
         match tag {
             "zh-CN" => Self::SimplifiedChinese,
@@ -78,12 +81,13 @@ impl Language {
 }
 
 pub(crate) fn initialize(language: Language, preferences: Preferences, cx: &mut App) {
+    bind_dialog_language_keys(cx);
     cx.set_global(preferences);
     gpui_component::set_locale(language.tag());
     cx.set_global(language);
 }
 
-fn select(language: Language, cx: &mut App) {
+fn select(language: Language, window: &mut Window, cx: &mut App) {
     if language == Language::current() {
         return;
     }
@@ -92,6 +96,7 @@ fn select(language: Language, cx: &mut App) {
     if let Some(preferences) = cx.try_global::<Preferences>() {
         preferences.save(language);
     }
+    window.set_window_title(tr("RocketMQ Dashboard"));
     cx.refresh_windows();
 }
 
@@ -108,12 +113,12 @@ impl SelectItem for Language {
 /// A stable native Select retains its focus and selection while the rest of the window redraws.
 pub(crate) struct LanguagePicker {
     state: Entity<SelectState<Vec<Language>>>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl LanguagePicker {
     pub(crate) fn new<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> Self {
-        let choices = vec![Language::English, Language::SimplifiedChinese];
+        let choices = Language::ALL.to_vec();
         let selected = choices
             .iter()
             .position(|choice| *choice == Language::current())
@@ -121,13 +126,19 @@ impl LanguagePicker {
         let state = cx.new(|cx| SelectState::new(choices, selected, window, cx));
         let subscription = cx.subscribe_in(&state, window, |_, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(language)) = event {
-                select(*language, cx);
-                window.set_window_title(tr("RocketMQ Dashboard"));
+                select(*language, window, cx);
+            }
+        });
+        let shell_select = state.clone();
+        let sync = cx.observe_global_in::<Language>(window, move |_, window, cx| {
+            let language = *cx.global::<Language>();
+            if shell_select.read(cx).selected_value() != Some(&language) {
+                shell_select.update(cx, |state, cx| state.set_selected_value(&language, window, cx));
             }
         });
         Self {
             state,
-            _subscription: subscription,
+            _subscriptions: [subscription, sync],
         }
     }
 
@@ -141,6 +152,45 @@ impl LanguagePicker {
             .live_tooltip(|_| tr("Language"))
             .child(Select::new(&self.state).small())
     }
+}
+
+gpui::actions!(dashboard, [ChooseDialogLanguage]);
+
+pub(crate) fn bind_dialog_language_keys(cx: &mut App) {
+    // Enter on a language choice must not submit the enclosing form.
+    cx.bind_keys([KeyBinding::new(
+        "enter",
+        ChooseDialogLanguage,
+        Some("DialogLanguageChoice"),
+    )]);
+}
+
+/// Keep language choices inside the dialog's focus group, above the blocking overlay.
+pub(crate) fn editable_dialog_title(english: &'static str) -> impl IntoElement {
+    let title = tr(english);
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        // Some editable dialogs also have a native close button in the top-right corner.
+        .pr_5()
+        .child(
+            div()
+                .debug_selector(move || format!("dialog-title-{title}"))
+                .child(title),
+        )
+        .child(div().flex().gap_1().children(Language::ALL.map(|language| {
+            Button::new(language.tag())
+                .small()
+                .label(language.name())
+                .selected(language == Language::current())
+                .debug_selector(move || format!("dialog-language-{}", language.tag()))
+                .key_context("DialogLanguageChoice")
+                .on_action(move |_: &ChooseDialogLanguage, window, cx| select(language, window, cx))
+                .on_click(move |_, window, cx| select(language, window, cx))
+        })))
 }
 
 fn lookup<'a>(language: Language, key: &str, english: &'a str) -> &'a str {
