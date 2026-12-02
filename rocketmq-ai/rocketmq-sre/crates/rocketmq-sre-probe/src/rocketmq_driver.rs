@@ -298,7 +298,7 @@ impl MessageListenerConcurrently for CountingListener {
             .filter(|message| {
                 message
                     .get_keys_ref()
-                    .is_some_and(|keys| contains_expected_key(keys.as_str(), self.expected_key_prefix.as_ref()))
+                    .is_some_and(|keys| contains_expected_key(keys, self.expected_key_prefix.as_ref()))
             })
             .count();
         if matched > 0 {

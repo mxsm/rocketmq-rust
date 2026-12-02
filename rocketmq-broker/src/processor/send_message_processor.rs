@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::config::broker_config::BrokerConfig;
-use crate::send_message_constants::apply_topic_delivery_properties;
-use crate::send_message_constants::has_valid_compaction_key;
+use crate::send_message_constants::apply_indexed_topic_delivery_properties;
+use crate::send_message_constants::valid_compaction_key;
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rand::RngExt;
@@ -36,6 +36,7 @@ use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSe
 use rocketmq_model::common::message::message_enum::MessageType;
 use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
@@ -48,6 +49,7 @@ use rocketmq_model::common::FAQUrl;
 use rocketmq_model::common::TopicFilterType;
 use rocketmq_model::common::TopicSysFlag;
 use rocketmq_model::common::TopicSysFlag::build_sys_flag;
+use rocketmq_model::message::Properties;
 use rocketmq_model::utils::cleanup_policy_utils;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
@@ -56,8 +58,6 @@ use rocketmq_protocol::code::response_code::RemotingSysResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode::SystemError;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
-use rocketmq_protocol::common::message::message_decoder::string_to_message_properties_with_additional;
 use rocketmq_protocol::protocol::header::consumer_send_msg_back_request_header::ConsumerSendMsgBackRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
@@ -111,12 +111,10 @@ pub(super) mod structured_store;
 
 use capability::SendMessagePolicy;
 use capability::SendMessageProcessorContext;
-use message_builder::clear_reserved_properties;
-use message_builder::enrich_parsed_send_message_request_properties;
-use message_builder::enrich_send_message_properties;
+pub(super) use message_builder::enrich_send_message_properties;
+use message_builder::is_broker_reserved_property;
 use message_builder::recall_handle_topic_and_timestamp;
 use message_builder::should_create_uniq_key;
-use message_builder::BROKER_SEND_PROPERTY_COUNT;
 use structured_store::append_message_with_control_reply;
 use structured_store::await_store;
 use structured_store::StoreAwaitControl;
@@ -169,7 +167,18 @@ impl SendHookMetadata {
 
 struct ParsedSendRequest {
     header: SendMessageRequestHeader,
-    properties: HashMap<CheetahString, CheetahString>,
+    properties: MessageProperties,
+}
+
+impl ParsedSendRequest {
+    fn from_header(header: SendMessageRequestHeader) -> Option<Self> {
+        let mut wire = Properties::from_text(header.properties.clone().unwrap_or_default()).ok()?;
+        wire.remove_base_where(is_broker_reserved_property);
+        Some(Self {
+            header,
+            properties: wire.into(),
+        })
+    }
 }
 
 fn add_send_response_metadata(response: &mut RemotingCommand, region_id: CheetahString, trace_on: bool) {
@@ -386,16 +395,23 @@ where
         let policy = self.inner.context.policy.snapshot();
         let ParsedSendRequest {
             header: mut request_header,
-            properties: parsed_properties,
+            properties: mut request_properties,
         } = match parsed_request {
             Some(parsed_request) => parsed_request,
             None => {
                 let header = parse_request_header(request, request_code)?;
-                let properties = string_to_message_properties_with_additional(
-                    header.properties.as_ref(),
-                    BROKER_SEND_PROPERTY_COUNT,
-                );
-                ParsedSendRequest { header, properties }
+                let Some(parsed) = ParsedSendRequest::from_header(header) else {
+                    let response = self
+                        .inner
+                        .context
+                        .command_factory
+                        .create_response_command_with_code_remark(
+                            ResponseCode::MessageIllegal,
+                            "Message property text exceeds 65535 bytes",
+                        );
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
+                };
+                parsed
             }
         };
         let mapping_context = self
@@ -411,21 +427,25 @@ where
             return BrokerResponseParts::from_command(response)?.into_response_action();
         }
 
-        // The Broker registers no send hooks of its own. Without one, only the Broker-owned
-        // properties are added; no hook context is built and no after-reply record is kept.
-        let (send_message_context, mut request_properties) = if self.has_send_message_hook() {
-            let built =
+        if let Err(error) =
+            enrich_send_message_properties(&mut request_properties, policy.region_id.clone(), policy.trace_on)
+        {
+            let response = self
+                .inner
+                .context
+                .command_factory
+                .create_response_command_with_code_remark(ResponseCode::MessageIllegal, error.to_string());
+            return BrokerResponseParts::from_command(response)?.into_response_action();
+        }
+        let send_message_context = if self.has_send_message_hook() {
+            let context =
                 self.inner
-                    .build_msg_context_at(&policy, inbound_peer, &mut request_header, request, parsed_properties);
-            self.inner.execute_send_message_hook_before(&built.0);
-            built
+                    .build_msg_context_at(&policy, inbound_peer, &request_header, request, &request_properties);
+            self.inner.execute_send_message_hook_before(&context);
+            context
         } else {
-            (
-                SendMessageContext::default(),
-                enrich_send_message_properties(parsed_properties, policy.region_id.clone(), policy.trace_on),
-            )
+            SendMessageContext::default()
         };
-        clear_reserved_properties(&mut request_header, &mut request_properties);
 
         if request_header.is_batch() {
             self.send_batch_message(
@@ -470,13 +490,9 @@ where
             RequestCode::SendMessage | RequestCode::SendMessageV2 | RequestCode::SendBatchMessage
         )
         .then(|| {
-            parse_request_header(request, request_code).ok().map(|header| {
-                let properties = string_to_message_properties_with_additional(
-                    header.properties.as_ref(),
-                    BROKER_SEND_PROPERTY_COUNT,
-                );
-                ParsedSendRequest { header, properties }
-            })
+            parse_request_header(request, request_code)
+                .ok()
+                .and_then(ParsedSendRequest::from_header)
         })
         .flatten();
         #[cfg(feature = "otel-traces")]
@@ -547,7 +563,7 @@ where
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
-        request_properties: HashMap<CheetahString, CheetahString>,
+        request_properties: MessageProperties,
         mut mapping_context: TopicQueueMappingContext,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut response = self.pre_send_at(&policy, inbound_peer, request, &request_header).await;
@@ -587,22 +603,28 @@ where
         {
             return BrokerResponseParts::from_command(response)?.into_response_action();
         }
-        apply_topic_delivery_properties(&topic_config, request_header.topic(), &mut properties, &mut queue_id);
+        apply_indexed_topic_delivery_properties(&topic_config, request_header.topic(), &mut properties, &mut queue_id);
         message_ext.message_ext_inner.queue_id = queue_id;
         message_ext.message_ext_inner.message.set_body(request.body().cloned());
         message_ext.message_ext_inner.message.set_flag(request_header.flag);
         if should_create_uniq_key(&properties) {
-            properties.insert(
+            properties.put(
                 CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
                 MessageClientIDSetter::create_uniq_id_cheetah(),
             );
         }
         let tra_flag = properties
-            .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+            .get_str(MessageConst::PROPERTY_TRANSACTION_PREPARED)
             .is_some_and(|value| value.parse().unwrap_or(false));
-        message_ext.message_ext_inner.message.set_properties(properties);
+        *message_ext.message_ext_inner.message.properties_mut() = properties;
         if cleanup_policy_utils::get_delete_policy(Some(&topic_config)) == CleanupPolicy::COMPACTION
-            && !has_valid_compaction_key(message_ext.message_ext_inner.message.properties().as_map())
+            && !valid_compaction_key(
+                message_ext
+                    .message_ext_inner
+                    .message
+                    .properties()
+                    .get_str(MessageConst::PROPERTY_KEYS),
+            )
         {
             return BrokerResponseParts::from_command(
                 response
@@ -613,23 +635,16 @@ where
         }
         message_ext.tags_code = MessageExtBrokerInner::tags_string2tags_code(
             &topic_config.topic_filter_type,
-            message_ext.tags().unwrap_or_default().as_str(),
+            message_ext.message_ext_inner.message.tags().unwrap_or_default(),
         );
         message_ext.message_ext_inner.born_timestamp = request_header.born_timestamp;
         message_ext.message_ext_inner.born_host = inbound_peer;
         message_ext.message_ext_inner.store_host = policy.store_host;
         message_ext.message_ext_inner.reconsume_times = request_header.reconsume_times.unwrap_or(0);
-        message_ext
-            .message_ext_inner
-            .message
-            .properties_mut()
-            .as_map_mut()
-            .insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-                policy.broker_cluster_name.clone(),
-            );
-        message_ext.properties_string =
-            MessageDecoder::message_properties_to_string(message_ext.message_ext_inner.message.properties().as_map());
+        message_ext.message_ext_inner.message.properties_mut().put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
+            policy.broker_cluster_name.clone(),
+        );
 
         let transactional = if tra_flag
             && !(message_ext.reconsume_times() > 0 && message_ext.message_ext_inner.message.delay_time_level() > 0)
@@ -756,7 +771,7 @@ where
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
-        request_properties: HashMap<CheetahString, CheetahString>,
+        request_properties: MessageProperties,
         mut mapping_context: TopicQueueMappingContext,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut response = self.pre_send_at(&policy, inbound_peer, request, &request_header).await;
@@ -798,7 +813,7 @@ where
         }
         message_ext.message_ext_inner.sys_flag = sys_flag;
         message_ext.message_ext_inner.message.set_flag(request_header.flag);
-        message_ext.message_ext_inner.message.set_properties(request_properties);
+        *message_ext.message_ext_inner.message.properties_mut() = request_properties;
         message_ext.message_ext_inner.message.set_body(request.body().cloned());
         message_ext.message_ext_inner.born_timestamp = request_header.born_timestamp;
         message_ext.message_ext_inner.born_host = inbound_peer;
@@ -820,17 +835,28 @@ where
             MessageClientIDSetter::get_uniq_id(&batch_message.message_ext_broker_inner.message_ext_inner.message);
         if batch_uniq_id.is_some() && QueueTypeUtils::is_batch_cq_arc_mut(Some(&topic_config)) {
             let sys_flag = batch_message.message_ext_broker_inner.message_ext_inner.sys_flag;
+            let inner_num = if MessageSysFlag::check(sys_flag, MessageSysFlag::COMPRESSED_FLAG) {
+                None
+            } else {
+                MessageDecoder::validated_inner_batch_count(
+                    batch_message
+                        .message_ext_broker_inner
+                        .message_ext_inner
+                        .message
+                        .body_slice(),
+                )
+            };
+            let Some(inner_num) = inner_num else {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark("invalid inner batch body"),
+                )?
+                .into_response_action();
+            };
             batch_message.message_ext_broker_inner.message_ext_inner.sys_flag =
                 sys_flag | MessageSysFlag::NEED_UNWRAP_FLAG | MessageSysFlag::INNER_BATCH_FLAG;
             batch_message.is_inner_batch = true;
-            let inner_num = MessageDecoder::count_inner_msg_num(
-                batch_message
-                    .message_ext_broker_inner
-                    .message_ext_inner
-                    .message
-                    .get_body()
-                    .cloned(),
-            );
             batch_message
                 .message_ext_broker_inner
                 .message_ext_inner
@@ -839,14 +865,6 @@ where
                     CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
                     cheetah_from_integer(inner_num),
                 );
-            batch_message.message_ext_broker_inner.properties_string = message_properties_to_string(
-                batch_message
-                    .message_ext_broker_inner
-                    .message_ext_inner
-                    .message
-                    .properties()
-                    .as_map(),
-            );
             response_header.set_batch_uniq_id(batch_uniq_id);
             is_inner_batch = true;
         }
@@ -1338,7 +1356,7 @@ where
         request: &RemotingCommand,
         msg: &mut MessageExt,
         topic_config: &mut Arc<rocketmq_model::common::config::TopicConfig>,
-        properties: &mut HashMap<CheetahString, CheetahString>,
+        properties: &mut MessageProperties,
     ) -> bool {
         let mut new_topic = request_header.topic();
         if !new_topic.is_empty() && new_topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
@@ -1383,7 +1401,7 @@ where
                 send_retry_message_to_dead_letter_queue_directly = true;
             }
             if reconsume_times > max_reconsume_times || send_retry_message_to_dead_letter_queue_directly {
-                properties.insert(
+                properties.put(
                     CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL),
                     CheetahString::from_static_str("-1"),
                 );
@@ -1860,7 +1878,7 @@ where
         {
             rocketmq_observability::trace::record_current_message_properties_with_handle(
                 &self.context.telemetry,
-                msg_ext.get_properties(),
+                msg_ext.message_properties(),
                 msg_ext.get_body().map(|body| body.len()),
             );
         }
@@ -1922,8 +1940,7 @@ where
             msg_inner.set_body(body.clone());
         }
         msg_inner.set_flag(msg_ext.get_flag());
-        MessageAccessor::set_properties(&mut msg_inner, msg_ext.get_properties().clone());
-        msg_inner.properties_string = message_properties_to_string(msg_ext.get_properties());
+        *msg_inner.message_ext_inner.message.properties_mut() = msg_ext.message.properties().clone();
         msg_inner.tags_code =
             MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
         msg_inner.message_ext_inner.queue_id = queue_id_int;
@@ -1939,7 +1956,6 @@ where
             msg_ext.msg_id.clone()
         };
         MessageAccessor::set_origin_message_id(&mut msg_inner, origin_msg_id);
-        msg_inner.properties_string = message_properties_to_string(msg_inner.get_properties());
 
         let inner_topic = msg_inner.get_topic().clone();
         let mut response = self.context.command_factory.create_success_response_command();
@@ -2036,12 +2052,11 @@ where
         &self,
         policy: &SendMessagePolicy,
         inbound_peer: SocketAddr,
-        request_header: &mut SendMessageRequestHeader,
+        request_header: &SendMessageRequestHeader,
         request: &RemotingCommand,
-        properties: HashMap<CheetahString, CheetahString>,
-    ) -> (SendMessageContext, HashMap<CheetahString, CheetahString>) {
+        properties: &MessageProperties,
+    ) -> SendMessageContext {
         let namespace = NamespaceUtil::get_namespace_from_resource(request_header.topic.as_str());
-        let region_id = policy.region_id.to_string();
 
         let mut send_message_context = SendMessageContext {
             namespace: CheetahString::from_string(namespace),
@@ -2054,21 +2069,14 @@ where
         send_message_context.born_host(CheetahString::from_string(inbound_peer.to_string()));
         send_message_context.broker_addr(policy.broker_addr.clone());
         send_message_context.queue_id(Some(request_header.queue_id));
-        send_message_context.broker_region_id(CheetahString::from_string(region_id.clone()));
+        send_message_context.broker_region_id(policy.region_id.clone());
         send_message_context.born_time_stamp(request_header.born_timestamp);
         send_message_context.request_time_stamp(time_utils::current_millis() as i64);
 
         if let Some(value) = request.ext_field(BrokerStatsManager::COMMERCIAL_OWNER) {
             send_message_context.commercial_owner(CheetahString::from(value));
         }
-        let properties = enrich_parsed_send_message_request_properties(
-            request_header,
-            properties,
-            region_id.as_str(),
-            policy.trace_on,
-        );
-
-        if let Some(unique_key) = properties.get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
+        if let Some(unique_key) = properties.get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
             send_message_context.msg_unique_key = CheetahString::from_slice(unique_key);
         } else {
             send_message_context.msg_unique_key = CheetahString::empty();
@@ -2079,7 +2087,7 @@ where
         } else {
             send_message_context.msg_type = MessageType::NormalMsg;
         }
-        (send_message_context, properties)
+        send_message_context
     }
 
     pub(crate) async fn msg_check_at(
@@ -2288,7 +2296,6 @@ mod tests {
     use super::await_store;
     use super::broker_send_permission_denied;
     use super::has_registered_send_message_hooks;
-    use super::has_valid_compaction_key;
     use super::map_put_status_to_response;
     use super::map_store_api_error;
     use super::message_body_limit_violation;
@@ -2300,6 +2307,17 @@ mod tests {
     use super::StoreApiRetryDisposition;
     use super::StoreAwaitControl;
     use crate::send_message_constants::apply_topic_delivery_properties;
+    use crate::send_message_constants::has_valid_compaction_key;
+
+    #[test]
+    fn received_header_enforces_the_byte_limit_before_parsing_properties() {
+        let header = |bytes: usize| super::SendMessageRequestHeader {
+            properties: Some(CheetahString::from_string(format!("k\u{1}{}", "v".repeat(bytes - 2)))),
+            ..Default::default()
+        };
+        assert!(super::ParsedSendRequest::from_header(header(65_535)).is_some());
+        assert!(super::ParsedSendRequest::from_header(header(65_536)).is_none());
+    }
 
     #[test]
     fn send_shared_seam_accepts_an_arc_held_leaf() {

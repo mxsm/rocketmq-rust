@@ -692,7 +692,7 @@ impl DefaultMQProducerImpl {
         #[cfg(feature = "observability")]
         rocketmq_observability::trace::record_current_message_properties_with_handle(
             telemetry_handle,
-            msg.get_properties(),
+            msg.message_properties(),
             msg.get_body().map(|body| body.len()),
         );
 
@@ -734,11 +734,8 @@ impl DefaultMQProducerImpl {
 
         // Build send message request header
         #[cfg(feature = "observability")]
-        {
-            let mut properties = msg.get_properties().clone();
-            rocketmq_observability::inject_current_context_with_handle(telemetry_handle, &mut properties);
-            msg.set_properties(properties);
-        }
+        rocketmq_observability::inject_current_context_into_message(telemetry_handle, msg)
+            .map_err(Validators::invalid_properties)?;
 
         let producer_group = &runtime.send_config.producer_group;
         let topic = msg.topic();
@@ -753,7 +750,7 @@ impl DefaultMQProducerImpl {
             sys_flag,
             born_timestamp: current_millis() as i64,
             flag: msg.get_flag(),
-            properties: Some(MessageDecoder::message_properties_to_string(msg.get_properties())),
+            properties: Some(Validators::check_properties(msg)?.to_wire_string()),
             reconsume_times: Some(0),
             unit_mode: Some(runtime.send_config.unit_mode),
             batch: Some(batch),
@@ -1841,7 +1838,7 @@ where
         sys_flag: 0,
         born_timestamp: current_millis() as i64,
         flag: msg.get_flag(),
-        properties: Some(MessageDecoder::message_properties_to_string(msg.get_properties())),
+        properties: Some(Validators::check_properties(msg)?.to_wire_string()),
         reconsume_times: Some(0),
         unit_mode: Some(send_config.unit_mode),
         batch: Some(false),

@@ -84,7 +84,7 @@ pub(super) async fn read_original_message(
     if message.topic() != &parsed.topic
         || message.queue_id() != parsed.queue_id
         || message.queue_offset() != parsed.queue_offset
-        || (request.message_id != public_id.as_str() && request.message_id != message.msg_id().as_str())
+        || (request.message_id != public_id && request.message_id != message.msg_id().as_str())
     {
         return Err(ProxyError::invalid_receipt_handle(
             "receipt source does not match the requested message",

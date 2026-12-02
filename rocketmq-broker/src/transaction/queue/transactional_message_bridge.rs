@@ -22,6 +22,7 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::common::message::message_ext_broker_inner::AppendWait;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
@@ -29,7 +30,6 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store::BrokerMasterAddressStore;
@@ -227,10 +227,7 @@ where
     /// 4. **Transaction Flag Reset**: Resets the transaction flag to NOT_TYPE
     /// 5. **Topic Redirection**: Changes the topic to the internal half message topic
     /// 6. **Queue Reset**: Sets queue ID to 0 (all half messages go to queue 0)
-    /// 7. **Properties Serialization**: Updates the properties string representation
     pub fn parse_half_message_inner(message: &mut MessageExtBrokerInner) {
-        // Properties go into the map and are encoded once at the end:
-        // `MessageExtBrokerInner::put_property` would re-encode the whole string per call.
         let ext = &mut message.message_ext_inner;
         if let Some(uniq_id) = ext.user_property(&CheetahString::from_static_str(
             MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
@@ -254,11 +251,11 @@ where
         //TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC topic is a special topic for half messages
         // write queue number is always 1, read queue number is always 1
         ext.queue_id = 0;
-        message.refresh_properties_string();
     }
 
     pub fn renew_immunity_half_message_inner(msg_ext: &MessageExt) -> MessageExtBrokerInner {
         let mut message_inner = Self::renewed_half_message(msg_ext);
+        message_inner.message_ext_inner.set_wait_store_msg_ok(false);
         let queue_offset_from_prepare = msg_ext
             .user_property(&CheetahString::from_static_str(
                 MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET,
@@ -268,33 +265,26 @@ where
             CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET),
             queue_offset_from_prepare,
         );
-        // As in Java, the re-encoded properties include the wait flag the renewal cleared.
-        message_inner.refresh_properties_string();
         message_inner
     }
 
     #[inline]
     pub fn renew_half_message_inner(msg_ext: &MessageExt) -> MessageExtBrokerInner {
         let mut inner = Self::renewed_half_message(msg_ext);
-        // As in Java, the stored properties are the half message's own; the cleared wait flag only
-        // tells this put not to wait for flush or replication.
-        inner.properties_string = MessageDecoder::message_properties_to_string(msg_ext.get_properties());
+        inner.append_wait = AppendWait::Skip;
         inner
     }
 
-    /// Copies a half message for re-append, with the wait flag cleared in its property map and
-    /// `properties_string` left for the caller to fill.
+    /// Copies the stored fields of a half message for re-append.
     fn renewed_half_message(msg_ext: &MessageExt) -> MessageExtBrokerInner {
-        let mut inner = MessageExtBrokerInner {
+        MessageExtBrokerInner {
             message_ext_inner: msg_ext.clone(),
-            properties_string: CheetahString::empty(),
+            append_wait: AppendWait::default(),
             tags_code: MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str()),
             encoded_buff: None,
             encode_completed: false,
             version: Default::default(),
-        };
-        inner.message_ext_inner.set_wait_store_msg_ok(false);
-        inner
+        }
     }
 
     fn make_op_message_inner(&self, message: Message, message_queue: &MessageQueue) -> MessageExtBrokerInner {
@@ -309,7 +299,6 @@ where
         msg_inner.message_ext_inner.store_host = self.store_host;
         msg_inner.message_ext_inner.set_wait_store_msg_ok(false);
         MessageClientIDSetter::set_uniq_id(&mut msg_inner.message_ext_inner);
-        msg_inner.refresh_properties_string();
         msg_inner
     }
 
@@ -368,6 +357,7 @@ fn get_op_queue_by_half(queue_id: i32, broker_name: CheetahString) -> MessageQue
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_store::MessageStore;
 
     use super::*;
@@ -379,7 +369,9 @@ mod tests {
     }
 
     fn stored_properties(message: &MessageExtBrokerInner) -> HashMap<CheetahString, CheetahString> {
-        MessageDecoder::string_to_message_properties(Some(&message.properties_string))
+        MessageDecoder::string_to_message_properties(Some(
+            &message.message_properties().as_wire().unwrap().to_wire_string(),
+        ))
     }
 
     fn half_message_ext() -> MessageExt {
@@ -406,7 +398,6 @@ mod tests {
         message
             .message_ext_inner
             .put_property(key(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX), key("uniq-1"));
-        message.refresh_properties_string();
 
         Bridge::parse_half_message_inner(&mut message);
 

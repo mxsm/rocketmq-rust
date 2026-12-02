@@ -24,7 +24,6 @@ use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerI
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::FAQUrl;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::notification_request_header::NotificationRequestHeader;
 use rocketmq_protocol::protocol::header::notification_response_header::NotificationResponseHeader;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
@@ -191,7 +190,6 @@ fn stored_message_for(topic: &str) -> MessageExtBrokerInner {
     message.message_ext_inner.set_queue_id(0);
     message.set_body(Bytes::from_static(b"deferred-notification-message"));
     message.set_wait_store_msg_ok(false);
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 

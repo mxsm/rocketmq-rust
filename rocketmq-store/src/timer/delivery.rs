@@ -614,7 +614,6 @@ fn build_final_message(
     ] {
         MessageAccessor::put_property(&mut final_message, CheetahString::from_static_str(property), value);
     }
-    final_message.properties_string = MessageDecoder::message_properties_to_string(final_message.get_properties());
     Ok(final_message)
 }
 
@@ -626,13 +625,13 @@ fn copy_message(source: MessageExt) -> MessageExtBrokerInner {
     let store_host = source.store_host();
     let reconsume_times = source.reconsume_times();
     let store_timestamp = source.store_timestamp();
-    let source_message = source.message;
+    let mut source_message = source.message;
     let mut inner = MessageExtBrokerInner::default();
     if let Some(body) = source_message.get_body() {
         inner.set_body(body.clone());
     }
     inner.set_flag(source_message.flag());
-    MessageAccessor::set_properties(&mut inner, source_message.properties().as_map().clone());
+    *inner.message_ext_inner.message.properties_mut() = std::mem::take(source_message.properties_mut());
     MessageAccessor::put_property(
         &mut inner,
         CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS),

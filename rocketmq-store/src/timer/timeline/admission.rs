@@ -138,7 +138,9 @@ impl TimelineAdmissionController {
         else {
             return Ok(TimelineAdmissionDecision::MalformedTimer);
         };
-        let encoded_bytes = estimated_payload_bytes(message, &real_topic);
+        let Some(encoded_bytes) = estimated_payload_bytes(message, &real_topic) else {
+            return Ok(TimelineAdmissionDecision::MalformedTimer);
+        };
         if encoded_bytes > self.config.payload_record_bytes as u64 {
             return Ok(TimelineAdmissionDecision::RecordTooLarge);
         }
@@ -235,14 +237,17 @@ fn admission_io_error(source: std::io::Error) -> StoreError {
         .with_source(source)
 }
 
-fn estimated_payload_bytes(message: &MessageExtBrokerInner, real_topic: &str) -> u64 {
+fn estimated_payload_bytes(message: &MessageExtBrokerInner, real_topic: &str) -> Option<u64> {
     let body = message.get_body().map_or(0usize, |body| body.len());
-    u64::try_from(
-        body.saturating_add(message.properties_string.len())
-            .saturating_add(real_topic.len())
-            .saturating_add(RECORD_OVERHEAD_RESERVE as usize),
+    let properties = message.message_ext_inner.message.properties().as_wire().ok()?;
+    Some(
+        u64::try_from(
+            body.saturating_add(properties.encoded_len())
+                .saturating_add(real_topic.len())
+                .saturating_add(RECORD_OVERHEAD_RESERVE as usize),
+        )
+        .unwrap_or(u64::MAX),
     )
-    .unwrap_or(u64::MAX)
 }
 
 pub(crate) struct UsageSummaryKeys {

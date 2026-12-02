@@ -46,7 +46,6 @@ use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -1052,20 +1051,18 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         let born_host = msg_ext.born_host();
         let store_host = msg_ext.store_host();
         let reconsume_times = msg_ext.reconsume_times();
-        let message = msg_ext.message;
-        let message_properties = message.properties().as_map().clone();
+        let mut message = msg_ext.message;
         if let Some(body) = message.get_body() {
             inner.set_body(body.clone());
         }
         inner.set_flag(message.flag());
-        MessageAccessor::set_properties(&mut inner, message_properties);
+        *inner.message_ext_inner.message.properties_mut() = std::mem::take(message.properties_mut());
         let topic_filter_type = message_single::parse_topic_filter_type(inner.sys_flag());
         let tags_code = MessageExtBrokerInner::tags_string2tags_code(
             &topic_filter_type,
             inner.tags().as_ref().unwrap_or(&CheetahString::empty()),
         );
         inner.tags_code = tags_code;
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
         inner.message_ext_inner.sys_flag = sys_flag;
         inner.message_ext_inner.born_timestamp = born_timestamp;
         inner.message_ext_inner.born_host = born_host;
@@ -2165,6 +2162,41 @@ mod tests {
     use super::*;
     use crate::broker_runtime::BrokerRuntime;
     use crate::schedule::delay_offset_serialize_wrapper::DelayOffsetSerializeWrapper;
+
+    #[tokio::test]
+    async fn delay_level_delivery_persists_edited_properties_to_commit_log() {
+        let runtime = BrokerRuntime::new_commit_log_readback_test("schedule-property-readback").await;
+        let admin = runtime.admin_runtime_for_test();
+        let mut source = MessageExt::default();
+        source.set_body(bytes::Bytes::from_static(b"scheduled"));
+        for (key, value) in [
+            ("OrderId", "A-17"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "OrderTopic"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "1"),
+            (MessageConst::PROPERTY_DELAY_TIME_LEVEL, "1"),
+            (MessageConst::PROPERTY_TIMER_DELIVER_MS, "1000"),
+            (MessageConst::PROPERTY_TIMER_DELAY_SEC, "1"),
+        ] {
+            source.put_property(key.into(), value.into());
+        }
+        let message = ScheduleMessageService::<crate::broker_runtime::BrokerMessageStore>::message_time_up(source);
+        let append = admin.put_message(message).await.unwrap();
+        let offset = append.append_message_result().unwrap().wrote_offset;
+        let stored = admin.message_store().unwrap().look_message_by_offset(offset).unwrap();
+        assert_eq!(stored.topic(), "OrderTopic");
+        assert_eq!(stored.queue_id(), 1);
+        assert_eq!(
+            stored.get_properties(),
+            &HashMap::from([
+                ("OrderId".into(), "A-17".into()),
+                (MessageConst::PROPERTY_REAL_TOPIC.into(), "OrderTopic".into()),
+                (MessageConst::PROPERTY_REAL_QUEUE_ID.into(), "1".into()),
+                (MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into(), "false".into()),
+            ])
+        );
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
 
     #[test]
     fn schedule_offset_state_advances_version_on_exact_threshold() {

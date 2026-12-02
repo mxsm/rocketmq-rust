@@ -448,8 +448,7 @@ fn to_half_message_ext_broker_inner(msg_ext: &MessageExt) -> MessageExtBrokerInn
         inner.set_body(body.clone());
     }
     inner.set_flag(msg_ext.get_flag());
-    MessageAccessor::set_properties(&mut inner, msg_ext.get_properties().clone());
-    inner.properties_string = MessageDecoder::message_properties_to_string(msg_ext.get_properties());
+    *inner.message_ext_inner.message.properties_mut() = msg_ext.message.properties().clone();
     inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
     inner.message_ext_inner.queue_id = 0;
     inner.message_ext_inner.sys_flag = msg_ext.sys_flag();
@@ -591,6 +590,8 @@ mod tests {
         ));
         half_message.message_ext_inner.set_queue_id(0);
         half_message.set_body(Bytes::from_static(b"half-message"));
+        half_message.put_property("OrderId".into(), "A-17".into());
+        half_message.put_property(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES.into(), "3".into());
         half_message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
             CheetahString::from_static_str("real-topic"),
@@ -625,6 +626,19 @@ mod tests {
 
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
         assert!(admin.message_store().unwrap().get_max_phy_offset() > max_phy_offset_before_resume);
+        let stored = admin
+            .message_store()
+            .unwrap()
+            .look_message_by_offset(max_phy_offset_before_resume)
+            .unwrap();
+        for (name, expected) in [
+            ("OrderId", "A-17"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "real-topic"),
+            (MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES, "0"),
+            (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
+        ] {
+            assert_eq!(stored.property(&name.into()).as_deref(), Some(expected), "{name}");
+        }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }

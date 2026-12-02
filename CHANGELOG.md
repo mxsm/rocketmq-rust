@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
+
 ### Fixed
 
+- **fix(store):** Keep ordinary messages and inner batches readable on batch consume queues. Store the assigned batch base in new CommitLog frames and recover it from the header of older Rust frames ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
+- **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
+- **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
+- **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
 - **fix(protocol):** Reject physical message IDs whose encoded port is outside the socket port range ([#13319](https://github.com/mxsm/rocketmq-rust/issues/13319)).
 - **fix(client):** Reuse the IPv6 Broker connection when looking up messages by physical ID ([#13289](https://github.com/mxsm/rocketmq-rust/issues/13289)).
 - **fix(client):** Send full Admin direct-consume requests to the Broker that served the message ID, even when the stored message advertises a different address ([#13277](https://github.com/mxsm/rocketmq-rust/issues/13277)).
@@ -20,8 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **refactor(proxy):** Rename the benchmark `Outcome` struct to `ConnectionSendStats` in the gRPC send benchmark example ([#13454](https://github.com/mxsm/rocketmq-rust/issues/13454)).
+- **refactor(broker)!:** Remove the writable `MessageExtBrokerInner::properties_string` and its refresh method. Broker-generated messages and CommitLog frames now encode the message's properties directly, including CRC-enabled batches ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
+- **refactor(model)!:** Property accessors such as `property_ref` now borrow `&str`. Use key updates in place of mutable map access. The protocol batch encoders `encode_message`, `encode_messages`, and `encode_message_into` now return `Result` for invalid properties or frames that exceed the wire size limits ([#13461](https://github.com/mxsm/rocketmq-rust/issues/13461)).
 - **refactor(sre)!:** Rename `DriverDispatchOutcome` to `DriverActionReport` for the sanitized report shared by action dispatch and compensation ([#13437](https://github.com/mxsm/rocketmq-rust/issues/13437)).
+- **refactor(proxy):** Rename the benchmark `Outcome` struct to `ConnectionSendStats` in the gRPC send benchmark example ([#13454](https://github.com/mxsm/rocketmq-rust/issues/13454)).
 - **refactor(client):** Use the same checked Java `long` conversions for Admin timestamps and Broker response fields throughout the Rust client ([#13321](https://github.com/mxsm/rocketmq-rust/issues/13321)).
 - **refactor(client):** Share the timestamp-based consumer offset reset between the full and mutation Admin APIs ([#13291](https://github.com/mxsm/rocketmq-rust/issues/13291)).
 - Advance the shared Cargo workspace and its internal dependency requirements to `1.2.0` for development.

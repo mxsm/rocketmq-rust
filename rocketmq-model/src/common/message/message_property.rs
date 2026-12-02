@@ -12,257 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
-use std::fmt;
-use std::sync::OnceLock;
+mod storage;
+
+pub use storage::MessageProperties;
 
 use cheetah_string::CheetahString;
-use cheetah_string::CheetahText;
 
 use crate::common::message::MessageConst;
 
-/// Separates the entries of encoded properties text.
-const PROPERTY_SEPARATOR: char = '\u{2}';
-/// Separates a key from its value in encoded properties text.
-const NAME_VALUE_SEPARATOR: char = '\u{1}';
-
-/// Type-safe message properties.
-///
-/// Properties decoded from a message keep their encoded `key\u{1}value\u{2}` text and are parsed
-/// into a map only when the whole map is needed: [`Self::as_map`], [`Self::as_map_mut`],
-/// [`Self::len`] or a removal. Until then, the first single-key read indexes the text in one pass
-/// that records offsets and copies no string, later reads compare keys through that index, and
-/// writes collect in a small overlay that takes precedence over the text. A reader that looks up
-/// a few properties and sets a few more therefore never builds a map, and cloning the message
-/// copies no map. Lookups return the same values the map would: entries with an empty key or value
-/// are skipped, and the last of duplicate keys wins.
-///
-/// Client-decoded properties can share the response frame with the message body. Cloning the
-/// properties also retains that frame. Call [`Self::detach_from_frame`] on the clone before
-/// caching it beyond the lifetime of the original message.
-#[derive(Clone, Default)]
-pub struct MessageProperties {
-    /// Encoded properties not parsed into `map` yet; always valid UTF-8.
-    encoded: Option<EncodedProperties>,
-    /// Offsets of the entries of `encoded` that a map would keep, in text order; built by the first
-    /// lookup and dropped with `encoded`.
-    index: OnceLock<Vec<EncodedEntry>>,
-    /// Entries set since decoding, at most one per key, taking precedence over `encoded`.
-    overlay: Vec<(CheetahString, CheetahString)>,
-    /// The authoritative map once a mutable whole-map access or a removal built it.
-    map: Option<HashMap<CheetahString, CheetahString>>,
-    /// The map built for a shared whole-map access while `map` is `None`.
-    parsed: OnceLock<HashMap<CheetahString, CheetahString>>,
-}
-
-#[derive(Clone)]
-enum EncodedProperties {
-    Owned(CheetahString),
-    Frame(CheetahText),
-}
-
-impl std::ops::Deref for EncodedProperties {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        match self {
-            Self::Owned(text) => text.as_str(),
-            Self::Frame(text) => text.as_str(),
-        }
-    }
-}
-
-impl fmt::Debug for MessageProperties {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MessageProperties")
-            .field("inner", self.as_map())
-            .finish()
-    }
-}
-
 impl MessageProperties {
-    /// Creates a new empty properties collection.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Creates properties from their encoded `key\u{1}value\u{2}` form, as stored in a message.
-    ///
-    /// Valid UTF-8 is kept as text and parsed on demand. Other input is parsed at once, replacing
-    /// invalid sequences as `String::from_utf8_lossy` does. The input buffer can be released immediately.
-    pub fn from_encoded(encoded: bytes::Bytes) -> Self {
-        Self::from_validated(CheetahString::try_copy_from_bytes(encoded).map(EncodedProperties::Owned))
-    }
-
-    /// Borrows valid property text from a client response whose message body retains the same frame.
-    /// Call [`Self::detach_from_frame`] before independently caching these properties.
-    pub fn from_frame_bytes(encoded: bytes::Bytes) -> Self {
-        Self::from_validated(CheetahText::try_from_bytes(encoded).map(EncodedProperties::Frame))
-    }
-
-    fn from_validated(text: Result<EncodedProperties, cheetah_string::FromUtf8BytesError>) -> Self {
-        match text {
-            Ok(text) if text.is_empty() => Self::default(),
-            Ok(text) => Self {
-                encoded: Some(text),
-                ..Self::default()
-            },
-            Err(error) => Self::from_map(parse_lossy(&error.into_parts().0)),
-        }
-    }
-
-    /// Releases the frame backing the encoded text, preserving its lazy index and any overlay.
-    pub fn detach_from_frame(&mut self) {
-        if let Some(EncodedProperties::Frame(text)) = &self.encoded {
-            self.encoded = Some(EncodedProperties::Owned(text.to_cheetah_string()));
-        }
-    }
-
-    /// Gets a property value by key.
-    #[inline]
-    pub fn get(&self, key: MessagePropertyKey) -> Option<&str> {
-        self.get_str(key.as_str())
-    }
-
-    /// Gets a property value by its key name without building the whole map.
-    pub fn get_str(&self, key: &str) -> Option<&str> {
-        if let Some(map) = self.built() {
-            return map.get(key).map(CheetahString::as_str);
-        }
-        if let Some((_, value)) = self.overlay.iter().find(|(name, _)| name.as_str() == key) {
-            return Some(value.as_str());
-        }
-        self.find_in_text(key)
-    }
-
-    /// Gets an owned copy of a property value without building the whole map.
-    pub fn get_owned(&self, key: &str) -> Option<CheetahString> {
-        if let Some(map) = self.built() {
-            return map.get(key).cloned();
-        }
-        if let Some((_, value)) = self.overlay.iter().find(|(name, _)| name.as_str() == key) {
-            return Some(value.clone());
-        }
-        self.find_in_text(key).map(CheetahString::from_slice)
-    }
-
-    /// Returns whether a property is set, without building the whole map.
-    #[inline]
-    pub fn contains_key(&self, key: &str) -> bool {
-        self.get_str(key).is_some()
-    }
-
-    /// An estimate of the bytes the properties occupy: the encoded text while it is unparsed, and
-    /// the key and value bytes of the map or the overlay otherwise. It builds no map.
-    pub fn approximate_byte_len(&self) -> usize {
-        let entries = |entries: &mut dyn Iterator<Item = (&CheetahString, &CheetahString)>| {
-            entries.fold(0usize, |size, (key, value)| {
-                size.saturating_add(key.len()).saturating_add(value.len())
-            })
-        };
-        if let Some(map) = self.built() {
-            return entries(&mut map.iter());
-        }
-        let text = self.encoded.as_deref().map_or(0, str::len);
-        text.saturating_add(entries(&mut self.overlay.iter().map(|(key, value)| (key, value))))
-    }
-
-    /// The index of `encoded`, built on first use.
-    #[inline]
-    fn index(&self, encoded: &str) -> &[EncodedEntry] {
-        self.index.get_or_init(|| index_entries(encoded))
-    }
-
-    /// The value of `key` in the encoded text, as a map built from it would hold it.
-    #[inline]
-    fn find_in_text(&self, key: &str) -> Option<&str> {
-        let encoded = self.encoded.as_deref()?;
-        find_indexed(encoded, self.index(encoded), key)
-    }
-
-    /// Sets a property, replacing any earlier value of `key`.
-    pub fn put(&mut self, key: CheetahString, value: CheetahString) {
-        if self.map.is_some() || self.parsed.get().is_some() {
-            self.map_mut().insert(key, value);
-            return;
-        }
-        match self.overlay.iter_mut().find(|(name, _)| *name == key) {
-            Some((_, existing)) => *existing = value,
-            None => self.overlay.push((key, value)),
-        }
-    }
-
-    /// Removes a property and returns its value.
-    pub fn remove(&mut self, key: &str) -> Option<CheetahString> {
-        self.map_mut().remove(key)
-    }
-
-    /// Sets a property value.
-    pub(crate) fn insert(&mut self, key: MessagePropertyKey, value: impl Into<CheetahString>) {
-        self.put(key.to_cheetah_string(), value.into());
-    }
-
-    /// Returns all properties as a map (for serialization and external crates).
-    ///
-    /// The first call on decoded properties parses them.
-    #[inline]
-    pub fn as_map(&self) -> &HashMap<CheetahString, CheetahString> {
-        match &self.map {
-            Some(map) => map,
-            None => self
-                .parsed
-                .get_or_init(|| build_map(self.encoded.as_deref(), &self.overlay)),
-        }
-    }
-
-    /// Returns all properties as a mutable map (for internal use).
-    #[doc(hidden)]
-    #[inline]
-    pub fn as_map_mut(&mut self) -> &mut HashMap<CheetahString, CheetahString> {
-        self.map_mut()
-    }
-
-    /// Creates MessageProperties from a HashMap.
-    #[inline]
-    pub fn from_map(map: HashMap<CheetahString, CheetahString>) -> Self {
-        Self {
-            map: Some(map),
-            ..Self::default()
-        }
-    }
-
-    /// Returns the number of properties.
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.as_map().len()
-    }
-
-    /// Returns true if there are no properties.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.as_map().is_empty()
-    }
-
-    /// The map, if a whole-map access already built it.
-    fn built(&self) -> Option<&HashMap<CheetahString, CheetahString>> {
-        self.map.as_ref().or_else(|| self.parsed.get())
-    }
-
-    /// The authoritative map, built first if needed; the encoded text and overlay are dropped.
-    fn map_mut(&mut self) -> &mut HashMap<CheetahString, CheetahString> {
-        if self.map.is_none() {
-            let map = self
-                .parsed
-                .take()
-                .unwrap_or_else(|| build_map(self.encoded.as_deref(), &self.overlay));
-            self.encoded = None;
-            self.index = OnceLock::new();
-            self.overlay = Vec::new();
-            self.map = Some(map);
-        }
-        self.map.get_or_insert_with(HashMap::new)
-    }
-
     // Convenience accessors for well-known properties
 
     /// Returns the tags, if any.
@@ -374,125 +132,8 @@ impl MessageProperties {
     }
 }
 
-/// The entries of encoded properties text that a parsed map keeps: an empty key or value drops an
-/// entry, as the Java decoder does.
-fn encoded_entries(encoded: &str) -> impl Iterator<Item = (&str, &str)> {
-    encoded.split(PROPERTY_SEPARATOR).filter_map(|entry| {
-        let (key, value) = entry.split_once(NAME_VALUE_SEPARATOR)?;
-        (!key.is_empty() && !value.is_empty()).then_some((key, value))
-    })
-}
-
-/// One entry of encoded text that a map would keep: key `key_start..key_end`, value
-/// `key_end + 1..value_end`.
-#[derive(Clone, Copy, Debug)]
-struct EncodedEntry {
-    key_start: u32,
-    key_end: u32,
-    value_end: u32,
-}
-
-impl EncodedEntry {
-    #[inline]
-    fn text(self, encoded: &str) -> (&str, &str) {
-        // The offsets sit next to ASCII separators of `encoded`, so they are character boundaries.
-        let key = &encoded[self.key_start as usize..self.key_end as usize];
-        let value = &encoded[self.key_end as usize + 1..self.value_end as usize];
-        (key, value)
-    }
-}
-
-/// Indexes the entries a map would keep, in one pass that copies no string: an entry splits at its
-/// first name-value separator, and an empty key or value drops it, as the Java decoder does.
-fn index_entries(encoded: &str) -> Vec<EncodedEntry> {
-    fn keep(entries: &mut Vec<EncodedEntry>, entry_start: u32, separator: Option<u32>, end: u32) {
-        if let Some(key_end) = separator {
-            if key_end > entry_start && end > key_end + 1 {
-                entries.push(EncodedEntry {
-                    key_start: entry_start,
-                    key_end,
-                    value_end: end,
-                });
-            }
-        }
-    }
-
-    let bytes = encoded.as_bytes();
-    let Ok(length) = u32::try_from(bytes.len()) else {
-        // Text this large is not a message property block; lookups fall back to scanning it.
-        return Vec::new();
-    };
-    let mut entries = Vec::with_capacity(16);
-    let mut entry_start = 0u32;
-    let mut separator = None;
-    for (offset, &byte) in bytes.iter().enumerate() {
-        // `offset < length <= u32::MAX`.
-        let offset = offset as u32;
-        if byte == NAME_VALUE_SEPARATOR as u8 {
-            separator.get_or_insert(offset);
-        } else if byte == PROPERTY_SEPARATOR as u8 {
-            keep(&mut entries, entry_start, separator, offset);
-            entry_start = offset + 1;
-            separator = None;
-        }
-    }
-    keep(&mut entries, entry_start, separator, length);
-    entries
-}
-
-/// The value the parsed map would hold for `key`: the last entry wins.
-#[inline]
-fn find_indexed<'a>(encoded: &'a str, index: &[EncodedEntry], key: &str) -> Option<&'a str> {
-    if index.is_empty() && u32::try_from(encoded.len()).is_err() {
-        return encoded_entries(encoded)
-            .filter(|(name, _)| *name == key)
-            .last()
-            .map(|(_, value)| value);
-    }
-    index.iter().rev().find_map(|entry| {
-        if (entry.key_end - entry.key_start) as usize != key.len() {
-            return None;
-        }
-        let (name, value) = entry.text(encoded);
-        (name == key).then_some(value)
-    })
-}
-
-fn build_map(
-    encoded: Option<&str>,
-    overlay: &[(CheetahString, CheetahString)],
-) -> HashMap<CheetahString, CheetahString> {
-    let mut map =
-        HashMap::with_capacity(overlay.len() + encoded.map_or(0, |text| text.matches(PROPERTY_SEPARATOR).count() + 1));
-    if let Some(encoded) = encoded {
-        for (key, value) in encoded_entries(encoded) {
-            map.insert(CheetahString::from_slice(key), CheetahString::from_slice(value));
-        }
-    }
-    for (key, value) in overlay {
-        map.insert(key.clone(), value.clone());
-    }
-    map
-}
-
-/// Parses encoded properties that are not valid UTF-8, replacing invalid sequences.
-fn parse_lossy(encoded: &[u8]) -> HashMap<CheetahString, CheetahString> {
-    encoded
-        .split(|byte| *byte == PROPERTY_SEPARATOR as u8)
-        .filter_map(|entry| {
-            let separator = entry.iter().position(|byte| *byte == NAME_VALUE_SEPARATOR as u8)?;
-            if separator == 0 || separator + 1 >= entry.len() {
-                return None;
-            }
-            let key = String::from_utf8_lossy(&entry[..separator]);
-            let value = String::from_utf8_lossy(&entry[separator + 1..]);
-            Some((CheetahString::from(key.as_ref()), CheetahString::from(value.as_ref())))
-        })
-        .collect()
-}
-
 /// Type-safe property keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 pub enum MessagePropertyKey {
     Tags,
     Keys,
@@ -666,6 +307,8 @@ impl MessagePropertyKey {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -700,7 +343,12 @@ mod tests {
 
     /// The map the decoder built before properties were lazy.
     fn reference(encoded: &[u8]) -> HashMap<CheetahString, CheetahString> {
-        parse_lossy(encoded)
+        String::from_utf8_lossy(encoded)
+            .split('\u{2}')
+            .filter_map(|entry| entry.split_once('\u{1}'))
+            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect()
     }
 
     #[test]
@@ -840,6 +488,63 @@ mod tests {
         let properties = MessageProperties::from_encoded(bytes::Bytes::new());
         assert!(properties.is_empty());
         assert_eq!(properties.get_str("TAGS"), None);
+    }
+
+    #[test]
+    fn unencodable_legacy_data_stays_readable_until_repaired() {
+        use crate::message::PropertyError;
+
+        let mut properties = MessageProperties::new();
+        properties.put("ok".into(), "one".into());
+        properties.put("extra".into(), "v".repeat(65_535).into());
+        assert_eq!(properties.as_wire().unwrap_err(), PropertyError::TooLong);
+        assert_eq!(properties.get_str("extra").unwrap().len(), 65_535);
+        assert_eq!(properties.as_map()["ok"], "one");
+        assert!(properties.try_put("bad".into(), "x\u{2}y".into()).is_err());
+        assert_eq!(properties.get_str("bad"), None);
+        properties.put("extra".into(), "two".into());
+        assert_eq!(properties.as_wire().unwrap().get("extra"), Some("two"));
+        assert_eq!(properties.as_wire().unwrap().get("ok"), Some("one"));
+
+        let mut bytes = b"k\x01".to_vec();
+        bytes.resize(32_767, 0xff);
+        let mut historical = MessageProperties::from_frame_bytes(bytes.into());
+        assert_eq!(historical.get_str("k").unwrap().len(), 3 * 32_765);
+        assert_eq!(historical.as_wire().unwrap_err(), PropertyError::TooLong);
+        historical.remove("k");
+        assert_eq!(historical.as_wire().unwrap().encoded_len(), 0);
+    }
+
+    #[test]
+    fn requested_decoder_text_remains_readable_without_becoming_a_wire_property() {
+        let text = "TAGS\u{1}tag-a\u{2}";
+        let mut properties = MessageProperties::from_frame_bytes(bytes::Bytes::from_static(text.as_bytes()));
+        properties.set_decoded_raw_text(text.into());
+        assert_eq!(properties.get_str("propertiesString"), Some(text));
+        assert_eq!(properties.as_map()["propertiesString"], text);
+        assert_eq!(properties.as_wire().unwrap().get("propertiesString"), None);
+        let mut encoded = Vec::new();
+        properties.as_wire().unwrap().encode_into(&mut encoded);
+        assert_eq!(encoded, text.as_bytes());
+        properties.remove("propertiesString");
+        assert_eq!(properties.get_str("propertiesString"), None);
+        assert_eq!(properties.get_str("TAGS"), Some("tag-a"));
+    }
+
+    #[test]
+    fn decoder_text_preserves_a_user_property_with_the_same_name_on_the_wire() {
+        let text = "propertiesString\u{1}original\u{2}";
+        let mut properties = MessageProperties::from_frame_bytes(bytes::Bytes::from_static(text.as_bytes()));
+        properties.set_decoded_raw_text(text.into());
+        assert_eq!(properties.as_map()["propertiesString"], text);
+        properties.put("next".into(), "value".into());
+        assert_eq!(properties.get_str("propertiesString"), Some(text));
+        let mut encoded = Vec::new();
+        properties.as_wire().unwrap().encode_into(&mut encoded);
+        assert_eq!(encoded, b"propertiesString\x01original\x02next\x01value\x02");
+        properties.put("propertiesString".into(), "edited".into());
+        assert_eq!(properties.get_str("propertiesString"), Some("edited"));
+        assert_eq!(properties.as_wire().unwrap().get("propertiesString"), Some("edited"));
     }
 
     #[test]

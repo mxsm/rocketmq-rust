@@ -706,7 +706,6 @@ where
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             PopMessageProcessor::<MS>::gen_ack_unique_id(ack_msg.as_ref()),
         );
-        inner.refresh_properties_string();
         let put_message_result = match self.context.message_store.put_message(inner).await {
             Ok(result) => result,
             Err(MessageStoreUnavailable) => {

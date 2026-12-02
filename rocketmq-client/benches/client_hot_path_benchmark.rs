@@ -239,7 +239,7 @@ fn build_producer_batch_messages(batch_size: usize, body_size: usize) -> Vec<Mes
 fn encode_batch_with_per_message_temporaries(messages: &[Message]) -> Bytes {
     let mut aggregate = BytesMut::new();
     for message in messages {
-        let encoded = rocketmq_protocol::common::message::message_decoder::encode_message(message);
+        let encoded = rocketmq_protocol::common::message::message_decoder::encode_message(message).unwrap();
         aggregate.extend_from_slice(&encoded);
     }
     aggregate.freeze()
@@ -276,9 +276,9 @@ fn bench_producer_batch_encode(c: &mut Criterion) {
             &batch,
             |b, batch| {
                 b.iter(|| {
-                    black_box(rocketmq_protocol::common::message::message_decoder::encode_messages(
-                        &batch.messages,
-                    ))
+                    black_box(
+                        rocketmq_protocol::common::message::message_decoder::encode_messages(&batch.messages).unwrap(),
+                    )
                 })
             },
         );

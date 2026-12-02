@@ -664,7 +664,6 @@ mod tests {
     use rocketmq_model::common::message::message_property::MessageProperties;
     use rocketmq_model::common::message::MessageConst;
     use rocketmq_model::common::message::MessageTrait;
-    use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
     use rocketmq_store_api::TimerEngineId;
     use rocketmq_store_api::TimerStoreMode;
 
@@ -773,7 +772,6 @@ mod tests {
         message.set_topic(CheetahString::from_static_str(REAL_TOPIC));
         message.message_ext_inner.queue_id = 0;
         message.set_body(Bytes::from(format!("plain-{index}")));
-        message.properties_string = message_properties_to_string(message.get_properties());
         message
     }
 
@@ -782,7 +780,6 @@ mod tests {
         for (key, value) in final_fact_properties(timer_id) {
             message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
         }
-        message.properties_string = message_properties_to_string(message.get_properties());
         message
     }
 

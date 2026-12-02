@@ -170,22 +170,34 @@ impl fmt::Display for MessageBatch {
 #[allow(unused_variables)]
 impl MessageTrait for MessageBatch {
     #[inline]
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.final_message.message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.final_message.try_put_property(key, value)
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.final_message.properties_mut().as_map_mut().insert(key, value);
+        self.final_message.properties_mut().put(key, value);
     }
 
     #[inline]
     fn clear_property(&mut self, name: &str) {
-        self.final_message.properties_mut().as_map_mut().remove(name);
+        self.final_message.properties_mut().remove(name);
     }
 
     #[inline]
     fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.final_message.properties().as_map().get(name).cloned()
+        self.final_message.properties().get_owned(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.final_message.properties().as_map().get(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     #[inline]

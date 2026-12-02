@@ -66,6 +66,18 @@ impl Display for MessageClientExt {
 
 impl MessageTrait for MessageClientExt {
     #[inline]
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.message_ext_inner.message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.message_ext_inner.try_put_property(key, value)
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
         self.message_ext_inner.put_property(key, value);
     }
@@ -80,8 +92,8 @@ impl MessageTrait for MessageClientExt {
         self.message_ext_inner.property(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.message_ext_inner.property_ref(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     #[inline]

@@ -21,7 +21,6 @@ use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store::MessageStoreConfig;
@@ -95,7 +94,6 @@ fn stored_message() -> MessageExtBrokerInner {
     message.message_ext_inner.set_queue_id(0);
     message.set_body(Bytes::from_static(b"deferred-pop-message"));
     message.set_wait_store_msg_ok(false);
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 
