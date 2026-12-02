@@ -16,26 +16,24 @@
 
 mod support;
 
-use rocketmq_client_rust::AuthAdmin;
-use rocketmq_client_rust::BrokerAdmin;
 use rocketmq_client_rust::ClientSessionProvider;
-use rocketmq_client_rust::ConsumerAdmin;
 use rocketmq_client_rust::DefaultLitePullConsumer;
 use rocketmq_client_rust::DefaultMQAdminExt;
-use rocketmq_client_rust::DefaultMQAdminExtImpl;
 use rocketmq_client_rust::DefaultMQProducer;
-use rocketmq_client_rust::OffsetAdmin;
-use rocketmq_client_rust::RouteAdmin;
-use rocketmq_client_rust::TopicAdmin;
 
-fn assert_admin_capabilities<T>()
-where
-    T: RouteAdmin + TopicAdmin + ConsumerAdmin + BrokerAdmin + AuthAdmin + OffsetAdmin,
-{
-}
-
+#[cfg(feature = "admin-full")]
 #[test]
 fn concrete_admin_handles_implement_scoped_capabilities() {
+    use rocketmq_client_rust::{
+        AuthAdmin, BrokerAdmin, ConsumerAdmin, DefaultMQAdminExtImpl, OffsetAdmin, RouteAdmin, TopicAdmin,
+    };
+
+    fn assert_admin_capabilities<T>()
+    where
+        T: RouteAdmin + TopicAdmin + ConsumerAdmin + BrokerAdmin + AuthAdmin + OffsetAdmin,
+    {
+    }
+
     assert_admin_capabilities::<DefaultMQAdminExt>();
     assert_admin_capabilities::<DefaultMQAdminExtImpl>();
 }
