@@ -57,10 +57,10 @@ pub(super) fn coverage(cases: &[Case]) -> Vec<CoverageSummary> {
                     action,
                     descriptor_version: "1.0.0",
                     evidence_class,
-                    passed_case_claims: count(Outcome::Passed),
-                    failed_case_claims: count(Outcome::Failed),
-                    blocked_case_claims: count(Outcome::Blocked),
-                    not_run_case_claims: count(Outcome::NotRun),
+                    passed_case_claims: count(ReportedDrillCaseStatus::Passed),
+                    failed_case_claims: count(ReportedDrillCaseStatus::Failed),
+                    blocked_case_claims: count(ReportedDrillCaseStatus::Blocked),
+                    not_run_case_claims: count(ReportedDrillCaseStatus::NotRun),
                 }
             })
         })
@@ -200,7 +200,7 @@ fn validate_case(case: &Case) -> Result<(), Rejection> {
     {
         return Err(Rejection::InvalidRecord);
     }
-    if case.outcome != Outcome::Passed {
+    if case.outcome != ReportedDrillCaseStatus::Passed {
         return Ok(());
     }
     if case.artifact_references.is_empty()

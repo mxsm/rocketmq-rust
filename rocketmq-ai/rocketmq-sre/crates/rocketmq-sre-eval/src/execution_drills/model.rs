@@ -100,7 +100,7 @@ pub(super) struct Case {
     pub scenario: Scenario,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
-    pub outcome: Outcome,
+    pub outcome: ReportedDrillCaseStatus,
     pub observed_state: ObservedState,
     pub guard: Option<Guard>,
     pub guard_reached: Option<bool>,
@@ -194,7 +194,7 @@ pub(super) enum Scenario {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Outcome {
+pub(super) enum ReportedDrillCaseStatus {
     Passed,
     Failed,
     Blocked,
