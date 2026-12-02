@@ -204,7 +204,8 @@ pub fn decode_client(
 /// Decodes one stored message frame from the front of `byte_buffer` and advances past it.
 ///
 /// - `read_body` keeps the body, as a slice of `byte_buffer` unless it is decompressed.
-/// - `de_compress_body` decompresses a body whose system flag marks it compressed.
+/// - `de_compress_body` decompresses a body whose system flag marks it compressed and clears
+///   the compressed bit on success, preserving the compression type.
 /// - `is_client` lets the properties share the frame with a retained wire body instead of copying
 ///   them. Use it only where the message owns the reply frame, as client Pull and POP decoding do.
 ///   The frame then stays alive as long as the message or any clone of its properties; call
@@ -284,6 +285,7 @@ fn decode_with_previous_topic(
         if decompress {
             let compression_type = MessageSysFlag::try_get_compression_type(frame.sys_flag).ok()?;
             body = compression_type.try_decompression(&body).ok()?;
+            msg_ext.set_sys_flag(MessageSysFlag::clear_compressed_flag(frame.sys_flag));
         }
         msg_ext.message.set_body(Some(body));
     }
@@ -521,6 +523,7 @@ fn decompress_message_body(msg_ext: &mut MessageExt) -> bool {
     match compression_type.try_decompression(body) {
         Ok(decompressed) => {
             msg_ext.message.set_body(Some(decompressed));
+            msg_ext.set_sys_flag(MessageSysFlag::clear_compressed_flag(sys_flag));
             true
         }
         Err(_) => false,
@@ -536,18 +539,15 @@ pub fn decode_messages_from(mut message_ext: MessageExt, vec_: &mut Vec<MessageE
         return;
     };
     let messages = decode_messages(body);
-    for message in messages {
+    for (index, message) in messages.into_iter().enumerate() {
         let mut message_ext_inner = MessageExt {
             message,
             ..MessageExt::default()
         };
         message_ext_inner.set_topic(message_ext.topic().to_owned());
-        message_ext_inner.queue_offset = message_ext.queue_offset;
+        // Java computes the child offset using signed long addition.
+        message_ext_inner.queue_offset = message_ext.queue_offset.wrapping_add(index as i64);
         message_ext_inner.queue_id = message_ext.queue_id;
-        message_ext_inner.set_flag(message_ext.get_flag());
-        //MessageAccessor::set_properties(&mut
-        // message_client_ext,message.get_properties().clone()); messageClientExt.
-        // setBody(message.getBody())
         message_ext_inner.store_host = message_ext.store_host;
         message_ext_inner.born_host = message_ext.born_host;
         message_ext_inner.store_timestamp = message_ext.store_timestamp;
@@ -1033,6 +1033,35 @@ mod tests {
     }
 
     #[test]
+    fn unpacked_children_keep_their_flags_and_advance_the_parent_queue_offset() {
+        let flags = [0x32, -1, 0];
+        let children = flags.map(|flag| {
+            let mut child = Message::default();
+            child.set_flag(flag);
+            child
+        });
+        for (base, offsets) in [(41, [41, 42, 43]), (i64::MAX - 1, [i64::MAX - 1, i64::MAX, i64::MIN])] {
+            let mut parent = MessageExt::default();
+            parent.set_topic(CheetahString::from_static_str("BatchTopic"));
+            parent.set_flag(0x7f);
+            parent.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
+            parent.set_queue_offset(base);
+            parent.set_body(encode_messages(&children));
+
+            let mut frame = encode(&parent, false).unwrap();
+            let mut unpacked = Vec::new();
+            for message in decode_client_batch(&mut frame, true, true) {
+                decode_messages_from(message, &mut unpacked);
+            }
+            assert_eq!(
+                unpacked.iter().map(MessageExt::queue_offset).collect::<Vec<_>>(),
+                offsets
+            );
+            assert_eq!(unpacked.iter().map(MessageTrait::get_flag).collect::<Vec<_>>(), flags);
+        }
+    }
+
+    #[test]
     fn client_batch_reuses_adjacent_long_topics_and_rejects_invalid_topic_bytes() {
         let first = "%RETRY%payments-long-consumer-group-a";
         let second = "%RETRY%payments-long-consumer-group-b";
@@ -1143,6 +1172,10 @@ mod tests {
         let mut accepted_wire = accepted_wire.freeze();
 
         let filtered = decodes_batch_with_metadata_filter(&mut payload, true, true, |metadata| {
+            assert_eq!(
+                metadata.sys_flag(),
+                MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZSTD_TYPE
+            );
             metadata.tags().as_deref() == Some("Keep")
         });
         let expected = decodes_batch(&mut accepted_wire, true, true);
@@ -1160,6 +1193,7 @@ mod tests {
             assert_eq!(decoded.msg_id(), reference.msg_id());
             assert_eq!(decoded.get_properties(), reference.get_properties());
             assert_eq!(decoded.sys_flag(), reference.sys_flag());
+            assert_eq!(decoded.sys_flag(), MessageSysFlag::COMPRESSION_ZSTD_TYPE);
         }
     }
 
@@ -1407,14 +1441,26 @@ mod tests {
         ] {
             let mut message_ext = MessageExt::default();
             message_ext.set_body(body.clone());
-            message_ext.set_sys_flag(MessageSysFlag::COMPRESSED_FLAG | compression_flag);
+            let metadata = compression_flag | MessageSysFlag::TRANSACTION_COMMIT_TYPE;
+            message_ext.set_sys_flag(MessageSysFlag::COMPRESSED_FLAG | metadata);
             let mut encoded = encode(&message_ext, true).expect("compressed message should encode");
+            let wire_body = decode(&mut encoded.clone(), true, false, true, false, false).unwrap();
+            assert_eq!(wire_body.sys_flag(), message_ext.sys_flag());
 
             let decoded =
                 decode(&mut encoded, true, true, false, false, false).expect("compressed message should decode");
 
             assert_eq!(decoded.get_body(), Some(&body));
+            assert_eq!(decoded.sys_flag(), metadata);
         }
+
+        let mut plain = MessageExt::default();
+        plain.set_body(body.clone());
+        plain.set_sys_flag(MessageSysFlag::TRANSACTION_COMMIT_TYPE);
+        let mut encoded = encode(&plain, false).unwrap();
+        let decoded = decode(&mut encoded, true, true, true, false, false).unwrap();
+        assert_eq!(decoded.get_body(), Some(&body));
+        assert_eq!(decoded.sys_flag(), plain.sys_flag());
     }
 
     #[test]
