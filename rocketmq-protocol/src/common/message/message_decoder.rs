@@ -20,8 +20,6 @@ use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::str;
 
-use byteorder::BigEndian;
-use byteorder::ByteOrder;
 use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
@@ -29,6 +27,8 @@ use bytes::BytesMut;
 use cheetah_string::CheetahString;
 
 use crate::common::compression::compressor_factory::CompressorFactory;
+use crate::message::batch_codec::{BatchMember, BATCH_MEMBER_HEADER};
+use crate::message::frame::{RawFrame, ReadPolicy};
 use rocketmq_model::codec::string_to_bytes;
 use rocketmq_model::common::message::message_client_ext::MessageClientExt;
 use rocketmq_model::common::message::message_ext::MessageExt;
@@ -37,10 +37,8 @@ use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::message::Properties;
-use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 
 pub const CHARSET_UTF8: &str = "UTF-8";
@@ -174,69 +172,52 @@ fn decode_with_previous_topic(
     check_crc: bool,
     previous_topic: Option<&CheetahString>,
 ) -> Option<MessageExt> {
-    use crate::protocol::body::message_codec::PropertiesString;
-
-    let properties_string = if is_set_properties_string {
-        PropertiesString::Keep
-    } else {
-        PropertiesString::Skip
-    };
-    let (frame, encoded_properties) =
-        crate::protocol::body::message_codec::decode_message_frame_with_encoded_properties(
-            byte_buffer,
-            properties_string,
-            previous_topic,
-        )
-        .ok()?;
-
-    let has_body = read_body && !frame.body.is_empty();
-    if has_body && check_crc && crc32(&frame.body) != frame.body_crc {
-        return None;
-    }
-
-    let decompress = has_body && de_compress_body && frame.sys_flag & MessageSysFlag::COMPRESSED_FLAG != 0;
-    let retain_frame = is_client && has_body && !decompress;
-    let mut message = Message::default();
-    message.set_flag(frame.flag);
-    message.set_topic(frame.topic);
-    let sys_flag = if decompress {
-        let codec = MessageSysFlag::try_get_compression_type(frame.sys_flag).ok()?;
-        message.set_body(Some(codec.try_decompression(&frame.body).ok()?));
-        MessageSysFlag::clear_compressed_flag(frame.sys_flag)
-    } else {
-        if has_body {
-            message.set_body(Some(frame.body));
-        }
-        frame.sys_flag
-    };
-
-    // Parsed on first whole-map access: a consumer that reads its tags and sets a few properties
-    // never builds the map.
+    let frame = RawFrame::at(byte_buffer, 0).ok()?;
+    let meta = frame.meta;
+    let topic = frame.owned_topic(previous_topic).ok()?;
+    let encoded = frame.properties_bytes();
+    let raw_text = (is_set_properties_string && !encoded.is_empty()).then(|| cheetah_from_utf8_lossy(&encoded));
+    let has_wire_body = !frame.layout.body.is_empty();
+    let decoded_body = frame.read_body(ReadPolicy {
+        read_body,
+        decompress_body: de_compress_body,
+        check_crc,
+    });
+    // A complete legacy frame is consumed even if its CRC or compression is invalid.
+    byte_buffer.advance(meta.store_size as usize);
+    let (body, sys_flag) = decoded_body.ok()?;
+    let body = body.filter(|_| has_wire_body);
+    let retain_frame = is_client && body.is_some() && sys_flag == meta.sys_flag;
     let mut properties = if retain_frame {
-        MessageProperties::from_frame_bytes(encoded_properties)
+        MessageProperties::from_frame_bytes(encoded)
     } else {
-        MessageProperties::from_encoded(encoded_properties)
+        MessageProperties::from_encoded(encoded)
     };
-    if is_set_properties_string && !frame.properties_string.is_empty() {
-        properties.set_decoded_raw_text(frame.properties_string);
+    if let Some(raw_text) = raw_text {
+        properties.set_decoded_raw_text(raw_text);
     }
+    let mut message = Message::default();
+    message.set_flag(meta.flag);
+    message.set_topic(topic);
+    message.set_body(body);
     *message.properties_mut() = properties;
+    let store_host = meta.store_host.into();
     Some(MessageExt {
         message,
         broker_name: CheetahString::default(),
-        queue_id: frame.queue_id,
-        store_size: frame.store_size,
-        queue_offset: frame.queue_offset,
-        sys_flag,
-        born_timestamp: frame.born_timestamp,
-        born_host: frame.born_host,
-        store_timestamp: frame.store_timestamp,
-        store_host: frame.store_host,
-        msg_id: build_message_id_cheetah(frame.store_host, frame.commit_log_offset),
-        commit_log_offset: frame.commit_log_offset,
-        body_crc: frame.body_crc,
-        reconsume_times: frame.reconsume_times,
-        prepared_transaction_offset: frame.prepared_transaction_offset,
+        queue_id: meta.queue_id,
+        store_size: meta.store_size,
+        queue_offset: meta.queue_offset,
+        sys_flag: sys_flag.bits(),
+        born_timestamp: meta.born_timestamp,
+        born_host: meta.born_host.into(),
+        store_timestamp: meta.store_timestamp,
+        store_host,
+        msg_id: build_message_id_cheetah(store_host, meta.commit_log_offset),
+        commit_log_offset: meta.commit_log_offset,
+        body_crc: meta.body_crc,
+        reconsume_times: meta.reconsume_times,
+        prepared_transaction_offset: meta.prepared_transaction_offset,
     })
 }
 
@@ -256,37 +237,6 @@ pub fn count_inner_msg_num(bytes: Option<Bytes>) -> u32 {
     count
 }
 
-const BATCH_MEMBER_HEADER: usize = 5 * std::mem::size_of::<i32>();
-
-struct BatchMember<'a> {
-    size: usize,
-    flag: i32,
-    body_end: usize,
-    properties: &'a str,
-}
-
-impl<'a> BatchMember<'a> {
-    fn parse(input: &'a [u8]) -> Option<Self> {
-        let header = input.get(..BATCH_MEMBER_HEADER)?;
-        let size = usize::try_from(BigEndian::read_i32(header)).ok()?;
-        let record = input.get(..size)?;
-        let flag = BigEndian::read_i32(&header[12..16]);
-        let body_len = usize::try_from(BigEndian::read_i32(&header[16..])).ok()?;
-        let body_end = BATCH_MEMBER_HEADER.checked_add(body_len)?;
-        let (length, text) = record.get(body_end..)?.split_first_chunk::<2>()?;
-        let property_len = usize::try_from(i16::from_be_bytes(*length)).ok()?;
-        if text.len() != property_len {
-            return None;
-        }
-        Some(Self {
-            size,
-            flag,
-            body_end,
-            properties: str::from_utf8(text).ok()?,
-        })
-    }
-}
-
 /// Counts a complete, uncompressed producer batch for the signed Store batch-size field.
 /// Returns `None` for an empty batch, inconsistent frame lengths, invalid property UTF-8,
 /// or a count above 32,767. Borrows the child frames without decoding their messages.
@@ -294,6 +244,7 @@ pub fn validated_inner_batch_count(mut body: &[u8]) -> Option<i16> {
     let mut count = 0i16;
     while !body.is_empty() {
         let member = BatchMember::parse(body)?;
+        str::from_utf8(member.properties).ok()?;
         body = &body[member.size..];
         count = count.checked_add(1)?;
     }
@@ -542,7 +493,7 @@ fn try_decode_message(buffer: &mut Bytes) -> Option<Message> {
     let member = BatchMember::parse(buffer)?;
     let mut message = Message::default();
     message.set_body(Some(buffer.slice(BATCH_MEMBER_HEADER..member.body_end)));
-    message.set_properties(str_to_message_properties(Some(member.properties)));
+    message.set_properties(str_to_message_properties(Some(str::from_utf8(member.properties).ok()?)));
     message.set_flag(member.flag);
     buffer.advance(member.size);
     Some(message)
@@ -855,68 +806,18 @@ pub fn create_crc32(mut input: &mut [u8], crc32: u32) {
 /// Reads the properties of the first CommitLog record. On success the input cursor points to
 /// that record's topic, even if additional records follow.
 pub fn decode_properties(bytes: &mut Bytes) -> Option<HashMap<CheetahString, CheetahString>> {
-    let frame_size = usize::try_from(i32::from_be_bytes(*bytes.first_chunk()?)).ok()?;
-    if frame_size < SYSFLAG_POSITION + 4 || frame_size > bytes.len() {
-        return None;
-    }
-
-    // Read sysFlag and magicCode using fixed positions.
-    let sys_flag = BigEndian::read_i32(&bytes[SYSFLAG_POSITION..SYSFLAG_POSITION + 4]);
-    let magic_code = BigEndian::read_i32(&bytes[MESSAGE_MAGIC_CODE_POSITION..MESSAGE_MAGIC_CODE_POSITION + 4]);
-    let version = match MessageVersion::value_of_magic_code(magic_code) {
-        Ok(value) => value,
-        Err(_) => return None,
-    };
-
-    // Determine address lengths.
-    let bornhost_length = if (sys_flag & MessageSysFlag::BORNHOST_V6_FLAG) == 0 {
-        8
+    let frame = RawFrame::at(bytes, 0).ok()?;
+    let topic_start = frame.layout.topic.start;
+    let properties = &bytes[frame.layout.properties];
+    let decoded = if properties.is_empty() {
+        None
     } else {
-        20
+        str::from_utf8(properties)
+            .ok()
+            .map(|text| str_to_message_properties(Some(text)))
     };
-    let storehost_address_length = if (sys_flag & MessageSysFlag::STOREHOSTADDRESS_V6_FLAG) == 0 {
-        8
-    } else {
-        20
-    };
-
-    // Calculate the bodySizePosition as in Java.
-    let body_size_position = 4   // TOTALSIZE
-        + 4   // MAGICCODE
-        + 4   // BODYCRC
-        + 4   // QUEUEID
-        + 4   // FLAG
-        + 8   // QUEUEOFFSET
-        + 8   // PHYSICALOFFSET
-        + 4   // SYSFLAG
-        + 8   // BORNTIMESTAMP
-        + bornhost_length // BORNHOST
-        + 8   // STORETIMESTAMP
-        + storehost_address_length // STOREHOSTADDRESS
-        + 4   // RECONSUMETIMES
-        + 8; // Prepared Transaction Offset
-
-    if frame_size < body_size_position + 4 {
-        return None;
-    }
-
-    // Read the body size stored as an int.
-    let body_size = usize::try_from(BigEndian::read_i32(&bytes[body_size_position..body_size_position + 4])).ok()?;
-    let topic_length_position = body_size_position + 4 + body_size;
-    let topic_and_properties_size = frame_size.checked_sub(topic_length_position + version.get_topic_length_size())?;
-    bytes.advance(topic_length_position);
-    let topic_length = version.get_topic_length(bytes);
-
-    // The cursor now points to the topic, followed by the properties length and payload.
-    let (length, properties) = bytes
-        .get(topic_length..topic_and_properties_size)?
-        .split_first_chunk::<2>()?;
-    let length = usize::try_from(i16::from_be_bytes(*length)).ok()?;
-    if length == 0 {
-        return None;
-    }
-    let text = str::from_utf8(properties.get(..length)?).ok()?;
-    Some(str_to_message_properties(Some(text)))
+    bytes.advance(topic_start);
+    decoded
 }
 
 #[cfg(test)]
