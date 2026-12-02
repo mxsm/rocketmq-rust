@@ -14,7 +14,6 @@
 
 //! Atomic lifecycle state for responses retained beyond the handler call.
 
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -22,6 +21,7 @@ use std::sync::Arc;
 use rocketmq_protocol::code::request_code::RequestCode;
 
 use super::ResponseTerminalState;
+use super::ResponseTransportDropHandle;
 use super::WriteProgress;
 use crate::contract::TransportContractViolation;
 use crate::telemetry::TransportTelemetry;
@@ -267,19 +267,19 @@ impl ResponseStateSnapshot {
 pub(crate) struct ResponseSendClaim {
     state: Arc<ResponseState>,
     drop_progress: WriteProgress,
-    delegated: Option<Arc<AtomicBool>>,
+    delegated: Option<ResponseTransportDropHandle>,
     active: bool,
 }
 
 /// Deferred-state half of the canonical queued-write Drop completion.
 pub(crate) struct DeferredTransportDropHandle {
     state: Arc<ResponseState>,
-    delegated: Arc<AtomicBool>,
+    delegated: ResponseTransportDropHandle,
 }
 
 impl DeferredTransportDropHandle {
     pub(crate) fn finish_dropped(&self, progress: WriteProgress) {
-        if self.delegated.load(Ordering::Acquire) {
+        if self.delegated.is_delegated() {
             let _ = self.state.finish_sending(ResponseTerminalState::Failed { progress });
         }
     }
@@ -466,8 +466,11 @@ impl ResponseSendClaim {
         self.drop_progress = WriteProgress::PossiblyPartial;
     }
 
-    pub(crate) fn observe_transport_drop(&mut self, delegated: Arc<AtomicBool>) -> DeferredTransportDropHandle {
-        self.delegated = Some(Arc::clone(&delegated));
+    pub(crate) fn observe_transport_drop(
+        &mut self,
+        delegated: ResponseTransportDropHandle,
+    ) -> DeferredTransportDropHandle {
+        self.delegated = Some(delegated.clone());
         DeferredTransportDropHandle {
             state: Arc::clone(&self.state),
             delegated,
@@ -501,7 +504,7 @@ impl Drop for ResponseSendClaim {
         if self
             .delegated
             .as_ref()
-            .is_some_and(|delegated| delegated.load(Ordering::Acquire))
+            .is_some_and(ResponseTransportDropHandle::is_delegated)
         {
             self.active = false;
             return;

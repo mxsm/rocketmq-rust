@@ -359,6 +359,31 @@ fn counting_file_response(
     (response, accesses, drops)
 }
 
+#[tokio::test]
+async fn duplicate_claimants_wait_for_the_primary_after_an_external_stop() {
+    for stop in [
+        ResponseStop::Cancelled,
+        ResponseStop::SessionClosed,
+        ResponseStop::DeadlineExceeded,
+    ] {
+        let slot = Arc::new(ResponseCompletionSlot::new());
+        let primary = slot.claim().await.expect("first claim");
+        let mut abandoned = Box::pin(slot.claim());
+        let mut duplicate = Box::pin(slot.claim());
+        assert!(futures_util::poll!(&mut abandoned).is_pending());
+        assert!(futures_util::poll!(&mut duplicate).is_pending());
+        drop(abandoned);
+
+        slot.finish_external(stop);
+        assert!(futures_util::poll!(&mut duplicate).is_pending());
+        drop(primary);
+        assert!(matches!(
+            futures_util::poll!(&mut duplicate),
+            Poll::Ready(Err(ResponseCompletionResult::AlreadyCompleted(terminal))) if terminal == stop.terminal()
+        ));
+    }
+}
+
 #[path = "delivery/local.rs"]
 mod local;
 
