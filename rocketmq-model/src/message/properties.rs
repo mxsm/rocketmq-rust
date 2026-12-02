@@ -225,17 +225,27 @@ impl Properties {
     }
 
     pub fn get(&self, key: impl AsRef<str>) -> Option<&str> {
-        let key = key.as_ref();
-        if key.is_empty() || self.key_bloom & signature(key.as_bytes()) == 0 {
+        let key = key.as_ref().as_bytes();
+        if key.is_empty() || self.key_bloom & signature(key) == 0 {
             return None;
         }
-        self.index
-            .as_slice()
-            .iter()
-            .rev()
-            .filter(|span| span.key_len() == key.len())
-            .map(|span| self.pair(*span))
-            .find_map(|(name, value)| (name == key).then_some(value))
+        let base = self.base.as_str();
+        for span in self.index.as_slice().iter().rev() {
+            if span.key_len() != key.len() {
+                continue;
+            }
+            let (text, offset) = if span.end <= self.base_len {
+                (base, 0)
+            } else {
+                (self.tail.as_str(), self.base_len)
+            };
+            let start = usize::from(span.key - offset);
+            let sep = usize::from(span.sep - offset);
+            if &text.as_bytes()[start..sep] == key {
+                return Some(&text[sep + 1..usize::from(span.end - offset)]);
+            }
+        }
+        None
     }
 
     /// Checks user property values before a producer transfers the message.
