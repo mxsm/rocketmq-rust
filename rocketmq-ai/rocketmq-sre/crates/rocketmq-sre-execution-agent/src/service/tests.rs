@@ -59,7 +59,7 @@ use crate::AgentDriverRegistry;
 use crate::AgentEffectStore;
 use crate::AuthorityFuture;
 use crate::DispatchBarrier;
-use crate::DriverDispatchOutcome;
+use crate::DriverActionReport;
 use crate::DriverFuture;
 use crate::ExecutionAgentError;
 use crate::ExecutionAgentRequestFailure;
@@ -174,10 +174,10 @@ impl AgentActionHandler for CountingConfigDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "applied".to_owned(),
                 sanitized_summary: "bounded test change".to_owned(),
@@ -205,10 +205,10 @@ impl AgentActionHandler for CountingConfigDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "compensated".to_owned(),
                 sanitized_summary: "bounded test compensation".to_owned(),
