@@ -62,3 +62,7 @@ harness = false
 [[bench]]
 name = "remoting_command_hot_paths"
 harness = false
+
+[[bench]]
+name = "message_model"
+harness = false

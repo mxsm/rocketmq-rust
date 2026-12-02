@@ -36,6 +36,7 @@ use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_store_local::consume_queue::root::clamp_consume_queue_offset;
@@ -1294,16 +1295,20 @@ impl ConsumeQueueStoreTrait for ConsumeQueueStore {
                 let consume_queue = consume_queue.read();
                 let key = topic_queue_key(consume_queue.get_topic(), consume_queue.get_queue_id());
                 let max_offset_in_queue = consume_queue.get_max_offset_in_queue();
-                if consume_queue.get_cq_type() == CQType::SimpleCQ {
-                    cq_offset_table.insert(key, max_offset_in_queue);
-                } else {
-                    bcq_offset_table.insert(key, max_offset_in_queue);
+                match QueueOffsetTable::of(consume_queue.get_cq_type()) {
+                    QueueOffsetTable::Simple => &mut cq_offset_table,
+                    QueueOffsetTable::Batch => &mut bcq_offset_table,
                 }
+                .insert(key, max_offset_in_queue);
                 self.correct_min_offset(consume_queue.as_ref(), min_phy_offset)
             }
         }
         if self.inner.message_store_config.duplication_enable || self.inner.broker_config.enable_controller_mode {
-            self.compensate_for_ha(&mut cq_offset_table, dispatch_frontier.max(min_phy_offset));
+            self.compensate_for_ha(
+                &mut cq_offset_table,
+                &mut bcq_offset_table,
+                dispatch_frontier.max(min_phy_offset),
+            );
         }
         self.set_topic_queue_table(cq_offset_table);
         self.set_batch_topic_queue_table(bcq_offset_table);
@@ -1448,7 +1453,12 @@ impl ConsumeQueueStore {
     /// offset, so messages after the dispatch frontier already own queue offsets. This mirrors Java's
     /// `ConsumeQueueStore#compensateForHA`, except that an entry only moves forward: a stale queue
     /// offset left in the CommitLog cannot rewind a queue.
-    fn compensate_for_ha(&self, cq_offset_table: &mut HashMap<CheetahString, i64>, scan_from: i64) {
+    fn compensate_for_ha(
+        &self,
+        cq_offset_table: &mut HashMap<CheetahString, i64>,
+        bcq_offset_table: &mut HashMap<CheetahString, i64>,
+        scan_from: i64,
+    ) {
         let Some(context) = self.inner.context.read().clone() else {
             warn!("consume queue store context is not wired; queue offsets are not compensated");
             return;
@@ -1494,14 +1504,43 @@ impl ConsumeQueueStore {
                 if size <= 0 {
                     break 'segments;
                 }
-                let next_queue_offset = request.consume_queue_offset + 1;
-                cq_offset_table
+                offset += i64::from(size);
+                read_size += size;
+                if !matches!(
+                    MessageSysFlag::get_transaction_value(request.sys_flag),
+                    MessageSysFlag::TRANSACTION_NOT_TYPE | MessageSysFlag::TRANSACTION_COMMIT_TYPE
+                ) {
+                    continue;
+                }
+                // A replica may have received records for a queue that Reput has never created.
+                // Use the same topic configuration the first append or dispatch will use.
+                let queue_type = self
+                    .inner
+                    .find_indexed_queue(&request.topic, request.queue_id)
+                    .map_or_else(
+                        || QueueTypeUtils::get_cq_type(context.get_topic_config(&request.topic).as_deref()),
+                        |queue| queue.read().get_cq_type(),
+                    );
+                let (table, base, span) = match QueueOffsetTable::of(queue_type) {
+                    QueueOffsetTable::Simple => (&mut *cq_offset_table, request.consume_queue_offset, 1),
+                    QueueOffsetTable::Batch => (
+                        &mut *bcq_offset_table,
+                        request.msg_base_offset,
+                        i64::from(request.batch_size),
+                    ),
+                };
+                let Some(next_queue_offset) = base.checked_add(span).filter(|_| base >= 0) else {
+                    warn!(
+                        physical_offset = request.commit_log_offset,
+                        base, span, "skipping invalid logical offset range in HA recovery"
+                    );
+                    continue;
+                };
+                table
                     .entry(topic_queue_key(&request.topic, request.queue_id))
                     .and_modify(|queue_offset| *queue_offset = (*queue_offset).max(next_queue_offset))
                     .or_insert(next_queue_offset);
                 compensated_messages += 1;
-                offset += i64::from(size);
-                read_size += size;
             }
             if offset == segment_start {
                 break;
@@ -1778,6 +1817,107 @@ mod tests {
     use crate::message_store::local_file_message_store::LocalFileMessageStore;
     use crate::queue::batch_consume_queue;
     use crate::queue::FileQueueLifeCycle;
+
+    #[tokio::test]
+    async fn ha_recovery_reserves_undispatched_batch_spans_and_visible_transactions() {
+        use crate::base::message_store_engine::MessageStoreEngine;
+        use crate::ha::test_support::new_test_message_store;
+        use rocketmq_model::common::message::message_ext::MessageExt;
+        use rocketmq_model::common::message::message_single::Message;
+        use rocketmq_model::common::message::MessageConst;
+        use rocketmq_model::common::message::MessageTrait;
+        use rocketmq_protocol::common::message::message_decoder;
+
+        let root = tempdir().unwrap();
+        let mut store = new_test_message_store(root.path(), true);
+        let topic = CheetahString::from_static_str("ReplicatedBatch");
+        let mut config = TopicConfig::new(topic.clone());
+        config.attributes.insert(
+            TopicAttributes::queue_type_attribute().name().clone(),
+            CQType::BatchCQ.to_string().into(),
+        );
+        store
+            .consume_queue_context()
+            .topic_config_table
+            .insert(topic.clone(), Arc::new(config));
+        store.init().await.unwrap();
+        let queues = store
+            .get_queue_store()
+            .downcast_ref::<ConsumeQueueStore>()
+            .unwrap()
+            .clone();
+        let child = Message::builder()
+            .topic(topic.clone())
+            .body_slice(b"child")
+            .build_unchecked();
+        let packed = message_decoder::encode_message(&child).unwrap();
+        let inner = MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG;
+        for (queue_id, queue_offset, sys_flag) in [
+            (0, 0, 0),
+            (0, 1, inner),
+            (1, 0, MessageSysFlag::TRANSACTION_COMMIT_TYPE),
+            (2, 0, MessageSysFlag::TRANSACTION_PREPARED_TYPE),
+            (2, 0, MessageSysFlag::TRANSACTION_ROLLBACK_TYPE),
+        ] {
+            let start = store.get_max_phy_offset();
+            let mut record = MessageExt {
+                message: child.clone(),
+                queue_id,
+                queue_offset,
+                sys_flag,
+                commit_log_offset: start,
+                ..Default::default()
+            };
+            if sys_flag == inner {
+                record.message = Message::builder()
+                    .topic(topic.clone())
+                    .body(packed.repeat(3))
+                    .build_unchecked();
+                record.put_property(
+                    MessageConst::PROPERTY_INNER_BASE.into(),
+                    queue_offset.to_string().into(),
+                );
+                record.put_property(MessageConst::PROPERTY_INNER_NUM.into(), "3".into());
+            }
+            let mut bytes = message_decoder::encode(&record, false).unwrap();
+            store
+                .get_commit_log_mut()
+                .append_data(start, &bytes, 0, bytes.len() as i32)
+                .await
+                .unwrap();
+            if start == 0 {
+                // Reput has dispatched only the first record. Its physical end is the scan frontier.
+                let request = check_message_and_return_size(
+                    &mut bytes,
+                    false,
+                    false,
+                    false,
+                    &queues.inner.message_store_config,
+                    0,
+                    &BTreeMap::new(),
+                );
+                assert!(request.success);
+                queues.put_message_position_info_wrapper(&request);
+                assert_eq!(
+                    queues.get_max_phy_offset_in_consume_queue_global(),
+                    store.get_max_phy_offset()
+                );
+            }
+        }
+        assert!(queues.get_max_phy_offset_in_consume_queue_global() < store.get_max_phy_offset());
+        store.recover_topic_queue_table();
+
+        for (queue_id, next) in [(0, 4), (1, 1), (2, 0)] {
+            let mut next_message = MessageExtBrokerInner::default();
+            next_message.set_topic(topic.clone());
+            next_message.message_ext_inner.queue_id = queue_id;
+            store.assign_offset(&mut next_message).unwrap();
+            assert_eq!(next_message.message_ext_inner.queue_offset, next);
+            assert!(!queues
+                .get_topic_queue_table()
+                .contains_key(&topic_queue_key(&topic, queue_id)));
+        }
+    }
 
     #[test]
     fn consume_queue_store_root_uses_standard_arc_and_narrow_context() {

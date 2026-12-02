@@ -210,7 +210,7 @@ impl BrokerMessage {
 
     /// Gets a property value
     pub fn property(&self, name: &str) -> Option<CheetahString> {
-        self.envelope.properties().get(name).cloned()
+        self.envelope.message().properties().get_owned(name)
     }
 }
 
@@ -252,6 +252,20 @@ impl Default for BrokerMessage {
 
 // Delegate common trait implementations to envelope
 impl MessageTrait for BrokerMessage {
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.envelope.message().message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.envelope.message_mut().try_put_property(key, value)?;
+        self.properties_string = Self::serialize_properties(self.envelope.properties());
+        Ok(())
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
         self.envelope.message_mut().put_property(key, value);
         // Update properties_string
@@ -263,11 +277,11 @@ impl MessageTrait for BrokerMessage {
     }
 
     fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.envelope.properties().get(name).cloned()
+        self.envelope.message().properties().get_owned(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.envelope.properties().get(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     fn topic(&self) -> &CheetahString {

@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 
 #[path = "event_limit.rs"]
 mod event_limit;
+#[path = "pop_property_readback.rs"]
+mod pop_property_readback;
 #[path = "send_back_identity.rs"]
 mod send_back_identity;
 #[path = "send_policy.rs"]
@@ -180,6 +182,33 @@ mod pop_lite_deferred_wire_tests;
 const TEST_COMMIT_LOG_FILE_SIZE: usize = 50 * 1024 * 1024;
 
 impl BrokerRuntime {
+    pub(crate) async fn new_commit_log_readback_test(label: &str) -> Self {
+        new_phase3_test_runtime(label).await
+    }
+
+    pub(crate) async fn new_timer_commit_log_readback_test(label: &str) -> Self {
+        new_phase3_test_runtime_with_store(
+            label,
+            MessageStoreConfig {
+                timer_wheel_enable: true,
+                mapped_file_size_timer_log: 1024 * 1024,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub(crate) fn pop_revive_context_for_test(&self) -> Arc<PopReviveContext<BrokerMessageStore>> {
+        self.composition.state.build_pop_revive_context()
+    }
+
+    pub(crate) async fn finish_commit_log_readback_test(mut self) {
+        let root = self.message_store_config().store_path_root_dir.clone();
+        self.shutdown_message_store_for_test().await;
+        drop(self);
+        std::fs::remove_dir_all(root.as_str()).unwrap();
+    }
+
     pub(crate) fn pull_message_context_for_test(&self) -> Arc<PullMessageProcessorContext<BrokerMessageStore>> {
         self.composition.state.build_pull_message_context()
     }
@@ -1815,6 +1844,10 @@ async fn new_lite_test_runtime(label: &str) -> BrokerRuntime {
 }
 
 async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
+    new_phase3_test_runtime_with_store(label, MessageStoreConfig::default()).await
+}
+
+async fn new_phase3_test_runtime_with_store(label: &str, config: MessageStoreConfig) -> BrokerRuntime {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-{label}-{}", current_millis()));
     let broker_config = Arc::new(BrokerConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
@@ -1826,7 +1859,7 @@ async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
         flush_disk_type: FlushDiskType::AsyncFlush,
         ha_listen_port: allocate_broker_runtime_test_port() as usize,
         mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
-        ..MessageStoreConfig::default()
+        ..config
     });
     let mut runtime = BrokerRuntime::new(broker_config, message_store_config);
     assert!(runtime.initialize().await.is_ok());

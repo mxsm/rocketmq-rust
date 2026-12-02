@@ -21,9 +21,13 @@ use std::hint::black_box;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::broker_message::BrokerMessage;
+use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_envelope::MessageEnvelope;
+use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
 
 struct CountingAllocator;
@@ -83,5 +87,30 @@ fn broker_message_property_lookup_allocation_baseline_is_bounded() {
     assert_eq!(
         missing_key_allocations, 0,
         "missing key lookup allocated {missing_key_allocations} times"
+    );
+
+    let bytes = Bytes::from_static(b"TAGS\x01paid\x02KEYS\x01order-1001\x02");
+    let mut single = Message::default();
+    *single.properties_mut() = MessageProperties::from_frame_bytes(bytes);
+    assert_eq!(
+        allocations_for(|| {
+            assert_eq!(single.tags_ref(), Some("paid"));
+            assert_eq!(single.get_keys_ref(), Some("order-1001"));
+            assert_eq!(single.properties().iter().count(), 2);
+            assert!(!single.properties().contains_key("missing"));
+        }),
+        0
+    );
+
+    let id = "0123456789abcdef0123456789abcdef0123456789abcdef01234567";
+    single.put_property("UNIQ_KEY".into(), id.into());
+    single.put_property("DELAY".into(), id.into());
+    assert_eq!(
+        allocations_for(|| {
+            MessageClientIDSetter::set_uniq_id(&mut single);
+            assert_eq!(MessageTrait::delay_time_level(&single), 0);
+        }),
+        0,
+        "checking an existing ID and parsing a typed field should only borrow their values"
     );
 }

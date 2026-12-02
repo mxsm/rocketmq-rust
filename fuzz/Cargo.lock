@@ -2643,6 +2643,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rayon",
  "rocketmq-error",
+ "rocketmq-model",
  "rocketmq-runtime",
  "rocketmq-security-api",
  "rocketmq-store-api",

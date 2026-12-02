@@ -129,6 +129,8 @@ pub use propagation::add_current_span_event_with_status;
 #[doc(hidden)]
 pub use propagation::bench_extract_trace_context;
 #[cfg(feature = "otel-traces")]
+pub use propagation::inject_current_context_into_message;
+#[cfg(feature = "otel-traces")]
 pub use propagation::inject_current_context_with_handle;
 #[cfg(feature = "otel-traces")]
 pub use propagation::record_span_parent_assignment_error;

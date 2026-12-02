@@ -2321,6 +2321,184 @@ async fn init_allows_timer_rocksdb_backend_when_store_type_is_rocksdb() {
 }
 
 #[tokio::test]
+async fn inner_batch_persists_sequenced_bases_and_dispatches_every_logical_offset() {
+    use rocketmq_model::common::compression::compression_type::CompressionType;
+    use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+    use rocketmq_protocol::common::compression::compressor_factory::CompressorFactory;
+    use rocketmq_protocol::common::message::message_decoder;
+
+    let temp_dir = tempdir().unwrap();
+    let topic = CheetahString::from_static_str("inner-batch-offsets");
+    let open_store = || {
+        let store = new_configured_test_store(
+            &temp_dir,
+            MessageStoreConfig {
+                enabled_append_prop_crc: true,
+                force_verify_prop_crc: true,
+                flush_disk_type: FlushDiskType::AsyncFlush,
+                ha_listen_port: 0,
+                ..MessageStoreConfig::default()
+            },
+        );
+        let mut config = TopicConfig::new(topic.clone());
+        config.attributes.insert(
+            TopicAttributes::queue_type_attribute().name().clone(),
+            CQType::BatchCQ.to_string().into(),
+        );
+        store.topic_config_table.insert(topic.clone(), Arc::new(config));
+        store
+    };
+    let mut store = open_store();
+    store.init().await.unwrap();
+    assert!(store.load().await);
+    store.start().await.unwrap();
+
+    let batch = |count: i16| {
+        let child = build_test_message(&topic, Bytes::from_static(&[b'x'; 4096]));
+        let packed = message_decoder::encode_message(&child.message_ext_inner.message).unwrap();
+        let mut message = build_test_message(&topic, Bytes::from(packed.repeat(count as usize)));
+        message.message_ext_inner.sys_flag = MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG;
+        message.put_property(MessageConst::PROPERTY_INNER_NUM.into(), count.to_string().into());
+        message.put_property(MessageConst::PROPERTY_INNER_BASE.into(), "999".into());
+        message
+    };
+    let log = store.get_commit_log();
+    let mut invalid = batch(1);
+    invalid.put_property(MessageConst::PROPERTY_INNER_NUM.into(), "bad".into());
+    assert_eq!(
+        log.put_message(invalid).await.put_message_status(),
+        PutMessageStatus::MessageIllegal
+    );
+    let mut wrong_count = batch(2);
+    wrong_count.put_property(MessageConst::PROPERTY_INNER_NUM.into(), "3".into());
+    assert_eq!(
+        log.put_message(wrong_count).await.put_message_status(),
+        PutMessageStatus::MessageIllegal
+    );
+    let mut compressed_parent = batch(1);
+    compressed_parent.message_ext_inner.sys_flag |= MessageSysFlag::COMPRESSED_FLAG;
+    assert_eq!(
+        log.put_message(compressed_parent).await.put_message_status(),
+        PutMessageStatus::MessageIllegal
+    );
+    let mut overflow = batch(1);
+    overflow.put_property("F".into(), "p".repeat(32740).into());
+    assert_eq!(
+        log.put_message(overflow).await.put_message_status(),
+        PutMessageStatus::PropertiesSizeExceeded
+    );
+    let mut first = batch(10);
+    first.put_property(
+        MessageConst::PROPERTY_INNER_BASE.into(),
+        "9".repeat(i16::MAX as usize).into(),
+    );
+    let first = log.put_message(first).await;
+    let plain = log
+        .put_message(build_test_message(&topic, Bytes::from_static(b"single")))
+        .await;
+    let compressed_body = CompressorFactory::get_compressor(CompressionType::Zlib)
+        .compress(b"compressed single", 5)
+        .unwrap();
+    let mut single = build_test_message(&topic, compressed_body);
+    single.message_ext_inner.sys_flag = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+    let compressed = log.put_message(single).await;
+    let mut second = batch(2);
+    // Hidden duplicates and malformed records remain in the received backing text after
+    // removing the untrusted base property. Admission must still account for these bytes.
+    let received = format!(
+        "malformed\u{2}INNER_BASE\u{1}{}\u{2}INNER_NUM\u{1}2\u{2}INNER_BASE\u{1}999\u{2}",
+        "9".repeat(6144)
+    );
+    *second.message_ext_inner.message.properties_mut() = MessageProperties::from_encoded(Bytes::from(received));
+    let third = batch(3);
+    let bodies = second.body_len() + third.body_len();
+    let minimum_retained = bodies
+        + 2 * topic.len()
+        + second.message_properties().as_wire().unwrap().encoded_len()
+        + third.message_properties().as_wire().unwrap().encoded_len();
+    let guard = log.release_checkpoint_write_lock().lock_owned().await;
+    let (second, third, ()) = tokio::join!(log.put_message(second), log.put_message(third), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while log.append_sequencer_runtime_info().reserved_count < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both contending inner batches should be admitted");
+        let retained = log.append_sequencer_runtime_info().retained_bytes;
+        assert!(retained >= minimum_retained);
+        assert!(
+            retained < minimum_retained + bodies,
+            "inner batch bodies were charged twice"
+        );
+        drop(guard);
+    });
+    let mut appends = [(first, 10), (plain, 1), (compressed, 1), (second, 2), (third, 3)].map(|(put, count)| {
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+        let append = put.append_message_result().unwrap();
+        (append.logics_offset, append.wrote_offset, append.wrote_bytes, count)
+    });
+    appends.sort_by_key(|(base, ..)| *base);
+    let mut next = 0;
+    for (base, physical, size, count) in &appends {
+        assert_eq!(*base, next);
+        let mapped = store.select_one_message_by_offset(*physical).unwrap();
+        let mut bytes = mapped.get_bytes_ref().unwrap().clone();
+        let parsed = crate::log_file::commit_log::check_message_and_return_size(
+            &mut bytes,
+            true,
+            false,
+            true,
+            &store.message_store_config(),
+            0,
+            &Default::default(),
+        );
+        assert!(parsed.success);
+        assert!(bytes.is_empty());
+        assert_eq!(parsed.msg_size, *size);
+        assert_eq!(parsed.consume_queue_offset, *base);
+        assert_eq!(parsed.msg_base_offset, *base);
+        assert_eq!(parsed.batch_size, *count);
+        let props = parsed.properties_map.unwrap();
+        if *count == 1 {
+            assert!(props.get_str(MessageConst::PROPERTY_INNER_BASE).is_none());
+        } else {
+            assert_eq!(
+                props.get_str(MessageConst::PROPERTY_INNER_BASE),
+                Some(base.to_string().as_str())
+            );
+        }
+        assert!(props.contains_key(MessageConst::PROPERTY_CRC32));
+        next += i64::from(*count);
+    }
+    assert_eq!(next, 17);
+    store.reput_once().await;
+    let check_queue = |store: &LocalFileMessageStore| {
+        assert_eq!(store.get_max_offset_in_queue(&topic, 0), 17);
+        for (base, physical, _, count) in appends {
+            for offset in base..base + i64::from(count) {
+                assert_eq!(store.get_commit_log_offset_in_queue(&topic, 0, offset), physical);
+            }
+        }
+    };
+    check_queue(&store);
+    store.shutdown().await;
+    drop(store);
+    let mut reopened = open_store();
+    reopened.init().await.unwrap();
+    assert!(reopened.load().await);
+    check_queue(&reopened);
+    let physical = reopened.get_commit_log_offset_in_queue(&topic, 0, 11);
+    let mut stored = reopened
+        .select_one_message_by_offset(physical)
+        .unwrap()
+        .get_bytes()
+        .unwrap();
+    let decoded = message_decoder::decode(&mut stored, true, true, false, false, true).unwrap();
+    assert_eq!(decoded.message.get_body().unwrap().as_ref(), b"compressed single");
+}
+
+#[tokio::test]
 async fn compaction_topic_dispatches_and_reads_from_compaction_store() {
     let temp_dir = tempdir().unwrap();
     let topic = CheetahString::from_static_str("compaction-dispatch-topic");
@@ -4548,6 +4726,71 @@ async fn store_stats_records_batch_put_append_totals() {
     assert_eq!(append_result.msg_num, 3);
     assert_eq!(stats.get_put_message_times_total(), 3);
     assert_eq!(stats.get_put_message_size_total(), append_result.wrote_bytes as u64);
+}
+
+#[tokio::test]
+async fn property_crc_is_the_final_property_of_every_persisted_frame() {
+    use rocketmq_protocol::common::message::message_decoder;
+
+    let temp_dir = tempdir().unwrap();
+    let mut store = new_configured_test_store(
+        &temp_dir,
+        MessageStoreConfig {
+            enabled_append_prop_crc: true,
+            mapped_file_size_commit_log: 1024 * 1024,
+            ..MessageStoreConfig::default()
+        },
+    );
+    let topic = CheetahString::from_static_str("property-crc-roundtrip");
+    let mut single = build_test_message(&topic, Bytes::from_static(b"single"));
+    single.put_property("UserKey".into(), "single".into());
+    let single_result = store.put_message(single).await;
+    assert_eq!(single_result.put_message_status(), PutMessageStatus::PutOk);
+
+    // The last child property can end at the producer record boundary. With no batch
+    // properties, the checksum is the only field the Broker appends after it.
+    let mut batch = build_test_batch(&topic, &[]);
+    let mut input = BytesMut::new();
+    for (body, fields) in [
+        (b"a".as_slice(), b"UserKey\x01first".as_slice()),
+        (b"b", b"UserKey\x01second\x02"),
+    ] {
+        input.put_i32((22 + body.len() + fields.len()) as i32);
+        input.put_i32(0);
+        input.put_i32(0);
+        input.put_i32(0);
+        input.put_i32(body.len() as i32);
+        input.put_slice(body);
+        input.put_i16(fields.len() as i16);
+        input.put_slice(fields);
+    }
+    batch.message_ext_broker_inner.set_body(input.freeze());
+    let batch_result = store.put_messages(batch).await;
+    assert_eq!(batch_result.put_message_status(), PutMessageStatus::PutOk);
+
+    let mut offset = single_result.append_message_result().unwrap().wrote_offset;
+    for (body, value) in [(b"single".as_slice(), "single"), (b"a", "first"), (b"b", "second")] {
+        let message = store.look_message_by_offset(offset).expect("read persisted frame");
+        let mut raw = BytesMut::new();
+        assert!(store.get_data(offset, message.store_size(), &mut raw));
+        assert_eq!(i32::from_be_bytes(raw[..4].try_into().unwrap()), message.store_size());
+        assert_eq!(message.get_body().unwrap().as_ref(), body);
+        assert_eq!(message.property(&"UserKey".into()).as_deref(), Some(value));
+        let crc_start = raw.len() - crate::log_file::commit_log::CRC32_RESERVED_LEN as usize;
+        // Java writes ten decimal digits, least significant digit first.
+        let expected_crc: String = format!("{:010}", crc32(&raw[..crc_start])).chars().rev().collect();
+        assert_eq!(raw[crc_start - 1], message_decoder::PROPERTY_SEPARATOR as u8);
+        assert_eq!(
+            message.property(&MessageConst::PROPERTY_CRC32.into()).as_deref(),
+            Some(expected_crc.as_str())
+        );
+        assert_eq!(
+            &raw[crc_start..],
+            format!("{}\x01{expected_crc}\x02", MessageConst::PROPERTY_CRC32).as_bytes()
+        );
+        offset += i64::from(message.store_size());
+    }
+    assert_eq!(offset, store.get_max_phy_offset());
 }
 
 #[tokio::test]

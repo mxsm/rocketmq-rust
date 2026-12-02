@@ -341,14 +341,12 @@ pub(crate) mod test_support {
 
     use bytes::BufMut;
     use bytes::BytesMut;
-    use rocketmq_model::common::message::MessageVersion;
 
     use crate::base::message_store_engine::MessageStoreEngine;
     use crate::config::flush_disk_type::FlushDiskType;
     use crate::config::message_store_config::MessageStoreConfig;
     use crate::config::store_runtime_config::StoreRuntimeConfig;
     use crate::log_file::commit_log::MESSAGE_MAGIC_CODE;
-    use crate::message_encoder::message_ext_encoder::MessageExtEncoder;
     use crate::message_store::local_file_message_store::LocalFileMessageStore;
     use crate::queue::consume_queue_store::ConsumeQueueStoreTrait;
     use crate::queue::local_file_consume_queue_store::ConsumeQueueStore;
@@ -364,8 +362,7 @@ pub(crate) mod test_support {
         physical_offset: i64,
     ) -> BytesMut {
         let body = b"body";
-        let total_size =
-            MessageExtEncoder::cal_msg_length(MessageVersion::V1, 0, body.len() as i32, topic.len() as i32, 0);
+        let total_size = (88 + body.len() + 1 + topic.len() + 2) as i32;
         let mut record = BytesMut::with_capacity(total_size as usize);
         record.put_i32(total_size);
         record.put_i32(MESSAGE_MAGIC_CODE);

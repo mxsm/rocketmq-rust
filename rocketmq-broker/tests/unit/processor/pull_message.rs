@@ -27,7 +27,6 @@ use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
@@ -450,7 +449,6 @@ fn stored_message() -> MessageExtBrokerInner {
     message.message_ext_inner.set_queue_id(0);
     message.set_body(Bytes::from_static(b"broadcast-pull"));
     message.set_wait_store_msg_ok(false);
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 

@@ -434,6 +434,65 @@ fn duplicate_and_inner_batch_errors_leave_input_unchanged() {
 }
 
 #[test]
+fn legacy_inner_batch_recovers_header_base_and_rejects_damaged_metadata() {
+    use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+
+    let flags = MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG;
+    let child = rocketmq_protocol::common::message::message_decoder::encode_message(&Default::default()).unwrap();
+    let make_frame = |header_base: i64, number: Option<&str>, base: Option<&str>| {
+        let mut props = Vec::new();
+        if let Some(n) = number {
+            props.extend(property(MessageConst::PROPERTY_INNER_NUM, n));
+        }
+        if let Some(b) = base {
+            props.extend(property(MessageConst::PROPERTY_INNER_BASE, b));
+        }
+        let children = child.repeat(if number == Some("3") { 3 } else { 1 });
+        let mut encoded = frame(Version::V1, flags, &children, b"inner-topic", &props).to_vec();
+        encoded[20..28].copy_from_slice(&header_base.to_be_bytes());
+        Bytes::from(encoded)
+    };
+    let mut valid = make_frame(11, Some("3"), None);
+    let result = dispatch(&mut valid, true, true);
+    assert!(result.success);
+    assert_eq!(
+        (result.msg_base_offset, result.consume_queue_offset, result.batch_size),
+        (11, 11, 3)
+    );
+    assert!(valid.is_empty());
+    for base in [None, Some("11"), Some("ignored unpaired base")] {
+        let mut consecutive = Bytes::from(
+            [
+                make_frame(11, None, base).as_ref(),
+                make_frame(12, Some("3"), None).as_ref(),
+            ]
+            .concat(),
+        );
+        let single = dispatch(&mut consecutive, true, true);
+        assert!(single.success);
+        assert_eq!((single.msg_base_offset, single.batch_size), (11, 1));
+        let next = dispatch(&mut consecutive, true, true);
+        assert!(next.success);
+        assert_eq!((next.msg_base_offset, next.batch_size), (12, 3));
+        assert!(consecutive.is_empty());
+    }
+    for mut bad in [
+        make_frame(-1, Some("3"), None),
+        make_frame(i64::MAX, Some("3"), None),
+        make_frame(11, Some("0"), None),
+        make_frame(11, Some("x"), None),
+        make_frame(11, Some("3"), Some("12")),
+        make_frame(11, Some("3"), Some("bad")),
+    ] {
+        let original = bad.clone();
+        let result = dispatch(&mut bad, false, false);
+        assert!(!result.success);
+        assert_eq!(result.msg_size, -1);
+        assert_eq!(bad, original);
+    }
+}
+
+#[test]
 fn valid_v1_dispatch_request_whole_value_golden_preserves_policy_fields() {
     let entries = [
         (MessageConst::PROPERTY_TAGS, "tag-v1"),
@@ -516,6 +575,7 @@ fn valid_v2_dispatch_request_whole_value_goldens_preserve_delay_table_and_fallba
         tags_code: 4_019,
         store_timestamp: 19,
         consume_queue_offset: 11,
+        msg_base_offset: 11,
         success: true,
         sys_flag: 0,
         prepared_transaction_offset: 29,
@@ -557,6 +617,7 @@ fn valid_v2_dispatch_request_whole_value_goldens_preserve_delay_table_and_fallba
         tags_code: 1_019,
         store_timestamp: 19,
         consume_queue_offset: 11,
+        msg_base_offset: 11,
         success: true,
         sys_flag: 0,
         prepared_transaction_offset: 29,

@@ -285,6 +285,18 @@ impl fmt::Debug for MessageExt {
     }
 }
 impl MessageTrait for MessageExt {
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.message.message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.message.try_put_property(key, value)
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
         self.message.put_property(key, value);
     }
@@ -297,8 +309,8 @@ impl MessageTrait for MessageExt {
         self.message.get_property(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.message.property_ref(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     fn topic(&self) -> &CheetahString {

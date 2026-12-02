@@ -29,7 +29,6 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
@@ -116,7 +115,6 @@ fn build_timer_message(real_topic: &CheetahString, deliver_ms: u64) -> MessageEx
         CheetahString::from_static_str(TIMER_OUT_MS),
         CheetahString::from_string(deliver_ms.to_string()),
     );
-    msg.properties_string = message_properties_to_string(msg.get_properties());
     msg
 }
 

@@ -28,6 +28,7 @@ use crate::codec::NAME_VALUE_SEPARATOR;
 use crate::codec::PROPERTY_SEPARATOR;
 use crate::common::message::message_ext::MessageExt;
 use crate::common::message::MessageConst;
+use crate::message::id::{format_offset_msg_id, MessageIdText};
 
 pub fn get_sharding_key_index(sharding_key: &str, index_size: usize) -> usize {
     if index_size == 0 {
@@ -198,46 +199,21 @@ pub fn delete_property_to_cheetah_string(properties_string: &CheetahString, name
         .unwrap_or_else(|| properties_string.clone())
 }
 
-fn message_id_text<'a>(store_host: &[u8], offset: i64, text: &'a mut [u8; 56]) -> &'a str {
-    let text = &mut text[..(store_host.len() + 8) * 2];
-    for (pair, byte) in text
-        .chunks_exact_mut(2)
-        .zip(store_host.iter().copied().chain(offset.to_be_bytes()))
-    {
-        pair.copy_from_slice(&crate::codec::upper_hex_pair(byte));
-    }
-    std::str::from_utf8(text).unwrap_or_default()
-}
-
-fn socket_message_id_text(addr: SocketAddr, offset: i64, text: &mut [u8; 56]) -> &str {
-    let mut host = [0u8; 20];
-    let ip_len = match addr.ip() {
-        IpAddr::V4(ip) => {
-            host[..4].copy_from_slice(&ip.octets());
-            4
-        }
-        IpAddr::V6(ip) => {
-            host[..16].copy_from_slice(&ip.octets());
-            16
-        }
-    };
-    host[ip_len..ip_len + 4].copy_from_slice(&u32::from(addr.port()).to_be_bytes());
-    message_id_text(&host[..ip_len + 4], offset, text)
-}
-
 pub fn build_message_id(socket_addr: SocketAddr, wrote_offset: i64) -> String {
-    socket_message_id_text(socket_addr, wrote_offset, &mut [0; 56]).to_owned()
+    format_offset_msg_id(socket_addr.into(), wrote_offset)
+        .as_str()
+        .to_owned()
 }
 
 /// Encodes the store address and physical offset as an uppercase RocketMQ message ID.
 pub fn build_message_id_cheetah(socket_addr: SocketAddr, wrote_offset: i64) -> CheetahString {
-    CheetahString::from_slice(socket_message_id_text(socket_addr, wrote_offset, &mut [0; 56]))
+    CheetahString::from_slice(format_offset_msg_id(socket_addr.into(), wrote_offset).as_str())
 }
 
 /// Encodes a CommitLog store host verbatim. Returns `None` unless the host contains
 /// an IPv4 or IPv6 address followed by the four-byte wire port.
 pub fn build_message_id_from_store_host(host: &[u8], offset: i64) -> Option<CheetahString> {
-    matches!(host.len(), 8 | 20).then(|| CheetahString::from_slice(message_id_text(host, offset, &mut [0; 56])))
+    MessageIdText::from_wire_host(host, offset).map(|id| CheetahString::from_slice(id.as_str()))
 }
 
 pub fn socket_address_to_vec(socket_addr: SocketAddr) -> Vec<u8> {
@@ -405,8 +381,7 @@ mod tests {
         message
             .message
             .properties_mut()
-            .as_map_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), "example_key".into());
+            .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "example_key".into());
         let index_size = 10;
         let result = get_sharding_key_index_by_msg(&message, index_size);
         assert!(result < index_size);
@@ -419,15 +394,13 @@ mod tests {
         message1
             .message
             .properties_mut()
-            .as_map_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), "key1".into());
+            .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "key1".into());
         messages.push(message1);
         let mut message2 = MessageExt::default();
         message2
             .message
             .properties_mut()
-            .as_map_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), "key2".into());
+            .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "key2".into());
         messages.push(message2);
         let index_size = 10;
         let result = get_sharding_key_indexes(&messages, index_size);
@@ -639,6 +612,11 @@ mod tests {
             }
         }
         assert!(build_message_id_from_store_host(&[0; 7], 0).is_none());
+        let raw_host = [127, 0, 0, 1, 0x80, 0xef, 0x89, 0xcd];
+        assert_eq!(
+            build_message_id_from_store_host(&raw_host, -1).unwrap().as_str(),
+            "7F00000180EF89CDFFFFFFFFFFFFFFFF"
+        );
     }
 
     #[test]

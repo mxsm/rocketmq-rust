@@ -26,6 +26,9 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::Result;
 
+use crate::common::message::message_property::MessageProperties;
+use crate::message::{PropertyError, UserKey};
+
 pub mod message_accessor;
 pub mod message_batch;
 pub mod message_batch_v2;
@@ -64,6 +67,16 @@ pub trait MessageTrait: Any + Display + Debug {
     /// Adds a property to the message.
     fn put_property(&mut self, key: CheetahString, value: CheetahString);
 
+    /// Adds a wire property atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns a validation error if the entire property collection cannot be encoded.
+    fn try_put_property(&mut self, key: CheetahString, value: CheetahString) -> std::result::Result<(), PropertyError>;
+
+    /// Read-only properties and checked wire access without materializing a map.
+    fn message_properties(&self) -> &MessageProperties;
+
     /// Removes the specified property from the message.
     fn clear_property(&mut self, name: &str);
 
@@ -71,21 +84,19 @@ pub trait MessageTrait: Any + Display + Debug {
     ///
     /// # Errors
     ///
-    /// Returns an error if the property name is reserved by the system or if the name or value is
-    /// empty.
+    /// Returns an error for an empty name or value, a reserved name, a wire separator in either
+    /// argument, or property text exceeding 65,535 bytes.
     fn put_user_property(&mut self, name: CheetahString, value: CheetahString) -> Result<()> {
         if name.is_empty() || value.is_empty() {
             return Err(crate::error::invalid_property(
                 "The name or value of property can not be null or blank string!",
             ));
         }
-        if STRING_HASH_SET.contains(name.as_str()) {
-            return Err(crate::error::invalid_property(format!(
-                "The Property<{name}> is used by system, input another please"
-            )));
-        }
-        self.put_property(name, value);
-        Ok(())
+        let key = UserKey::new(name).map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        key.validate_value(&value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        self.try_put_property(key.into_inner(), value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))
     }
 
     /// Retrieves a user-defined property value.
@@ -94,7 +105,7 @@ pub trait MessageTrait: Any + Display + Debug {
     }
 
     /// Retrieves a reference to a user-defined property value.
-    fn user_property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
+    fn user_property_ref(&self, name: &CheetahString) -> Option<&str> {
         self.property_ref(name)
     }
 
@@ -102,7 +113,7 @@ pub trait MessageTrait: Any + Display + Debug {
     fn property(&self, name: &CheetahString) -> Option<CheetahString>;
 
     /// Retrieves a reference to a property value.
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString>;
+    fn property_ref(&self, name: &CheetahString) -> Option<&str>;
 
     /// Returns the topic of the message.
     fn topic(&self) -> &CheetahString;
@@ -116,7 +127,7 @@ pub trait MessageTrait: Any + Display + Debug {
     }
 
     /// Returns a reference to the tags associated with the message.
-    fn tags_ref(&self) -> Option<&CheetahString> {
+    fn tags_ref(&self) -> Option<&str> {
         self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TAGS))
     }
 
@@ -130,7 +141,7 @@ pub trait MessageTrait: Any + Display + Debug {
         self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_KEYS))
     }
     /// Returns a reference to the keys associated with the message.
-    fn get_keys_ref(&self) -> Option<&CheetahString> {
+    fn get_keys_ref(&self) -> Option<&str> {
         self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_KEYS))
     }
     /// Sets the message keys from a collection, joining them with spaces.
@@ -141,7 +152,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delay time level of the message, or 0 if not set.
     fn delay_time_level(&self) -> i32 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
@@ -158,10 +169,10 @@ pub trait MessageTrait: Any + Display + Debug {
     ///
     /// Defaults to `true` if not set.
     fn is_wait_store_msg_ok(&self) -> bool {
-        self.property(&CheetahString::from_static_str(
+        self.property_ref(&CheetahString::from_static_str(
             MessageConst::PROPERTY_WAIT_STORE_MSG_OK,
         ))
-        .map(|v| v.as_str().eq_ignore_ascii_case("true"))
+        .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(true)
     }
 
@@ -201,7 +212,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the message priority, or `-1` if not set or not parseable.
     fn priority(&self) -> i32 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY))
             .and_then(|v| v.parse().ok())
             .unwrap_or(-1)
     }
@@ -226,7 +237,7 @@ pub trait MessageTrait: Any + Display + Debug {
     }
 
     /// Returns a reference to the buyer ID associated with the message.
-    fn buyer_id_ref(&self) -> Option<&CheetahString> {
+    fn buyer_id_ref(&self) -> Option<&str> {
         self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_BUYER_ID))
     }
 
@@ -258,7 +269,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delay time for the message in seconds, or 0 if not set.
     fn get_delay_time_sec(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
@@ -273,7 +284,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delay time for the message in milliseconds, or 0 if not set.
     fn get_delay_time_ms(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
@@ -288,7 +299,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delivery time for the message in milliseconds, or 0 if not set.
     fn get_deliver_time_ms(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
