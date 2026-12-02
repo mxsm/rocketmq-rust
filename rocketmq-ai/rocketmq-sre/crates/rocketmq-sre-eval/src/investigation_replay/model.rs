@@ -43,7 +43,7 @@ pub struct ReplayBinding {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ReplayReadOutcome {
+pub enum ScriptedReadBehavior {
     SavedEvidence { snapshot: Box<EvidenceSnapshot> },
     RetryableUnavailable {},
     Rejected {},
@@ -57,7 +57,7 @@ pub enum ReplayReadOutcome {
 pub struct ReplayRead {
     pub source: String,
     pub resource: String,
-    pub outcomes: Vec<ReplayReadOutcome>,
+    pub outcomes: Vec<ScriptedReadBehavior>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

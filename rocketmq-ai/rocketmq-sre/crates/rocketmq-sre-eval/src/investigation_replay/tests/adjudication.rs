@@ -59,7 +59,7 @@ fn competing_saved_faults_preserve_context_and_accept_a_separate_wrong_baseline_
         .iter_mut()
         .find(|read| read.resource.starts_with("store-integrity/"))
         .unwrap();
-    read.outcomes = vec![ReplayReadOutcome::SavedEvidence {
+    read.outcomes = vec![ScriptedReadBehavior::SavedEvidence {
         snapshot: snapshot(
             &case.scope,
             "admin-query",

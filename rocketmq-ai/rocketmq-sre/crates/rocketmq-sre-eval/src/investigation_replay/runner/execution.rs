@@ -75,9 +75,9 @@ impl State {
             .find(|read| read.source == plan.source && read.resource == plan.resource)
             .and_then(|read| read.outcomes.get(position).or_else(|| read.outcomes.last()))
             .cloned()
-            .unwrap_or(ReplayReadOutcome::Rejected {});
+            .unwrap_or(ScriptedReadBehavior::Rejected {});
         let sequence = self.reads.iter().map(|read| u64::from(read.callbacks)).sum();
-        let response_bytes = if matches!(outcome, ReplayReadOutcome::OutcomeUnknown {}) {
+        let response_bytes = if matches!(outcome, ScriptedReadBehavior::OutcomeUnknown {}) {
             0
         } else {
             json_len(
@@ -86,7 +86,7 @@ impl State {
             )?
         };
         let report = match outcome {
-            ReplayReadOutcome::SavedEvidence { snapshot } => {
+            ScriptedReadBehavior::SavedEvidence { snapshot } => {
                 let new_id = !self.evidence.iter().any(|old| old.evidence_id == snapshot.evidence_id);
                 let id = snapshot.evidence_id;
                 if new_id {
@@ -102,7 +102,7 @@ impl State {
                     },
                 )
             }
-            ReplayReadOutcome::RetryableUnavailable {} => ReplayStepCompletion::failed(
+            ScriptedReadBehavior::RetryableUnavailable {} => ReplayStepCompletion::failed(
                 InvestigationStepFailure::SourceUnavailable,
                 InvestigationBudgetCost {
                     read_queries: 1,
@@ -110,7 +110,7 @@ impl State {
                     ..Default::default()
                 },
             ),
-            ReplayReadOutcome::Rejected {} => ReplayStepCompletion::failed(
+            ScriptedReadBehavior::Rejected {} => ReplayStepCompletion::failed(
                 InvestigationStepFailure::SourceRejected,
                 InvestigationBudgetCost {
                     read_queries: 1,
@@ -118,7 +118,7 @@ impl State {
                     ..Default::default()
                 },
             ),
-            ReplayReadOutcome::OutcomeUnknown {} => {
+            ScriptedReadBehavior::OutcomeUnknown {} => {
                 return self.interrupt(case, &admission, InvestigationInterruptionReason::SourceOutcomeUnknown);
             }
         };

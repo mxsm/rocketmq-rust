@@ -88,7 +88,7 @@ pub(super) fn counter_case() -> InvestigationReplayCase {
         resource: resource.to_owned(),
     })
     .collect();
-    case.reads = [("rocketmq-mcp","consumer-lag/orders",json!({"total_lag":100000,"lag_slope_per_min":100,"queue_skew_ratio":1,"consume_rate_per_sec":50,"produce_rate_per_sec":100})),("rocketmq-mcp","broker-runtime/broker-a",json!({"broker_ready":true,"store_healthy":true,"broker_up":true})),("prometheus","broker-health/broker-a",json!({"ready":true,"request_error_rate_percent":0,"active_connections":10,"cpu_percent":10,"rss_bytes":1024,"disk_used_percent":10,"flush_latency_ms":1,"dispatch_backlog":0,"ha_lag_bytes":0}))].into_iter().map(|(source,resource,content)|ReplayRead { source:source.to_owned(),resource:resource.to_owned(),outcomes:vec![ReplayReadOutcome::SavedEvidence { snapshot:snapshot(&case.scope,source,resource,case.as_of,content) }] }).collect();
+    case.reads = [("rocketmq-mcp","consumer-lag/orders",json!({"total_lag":100000,"lag_slope_per_min":100,"queue_skew_ratio":1,"consume_rate_per_sec":50,"produce_rate_per_sec":100})),("rocketmq-mcp","broker-runtime/broker-a",json!({"broker_ready":true,"store_healthy":true,"broker_up":true})),("prometheus","broker-health/broker-a",json!({"ready":true,"request_error_rate_percent":0,"active_connections":10,"cpu_percent":10,"rss_bytes":1024,"disk_used_percent":10,"flush_latency_ms":1,"dispatch_backlog":0,"ha_lag_bytes":0}))].into_iter().map(|(source,resource,content)|ReplayRead { source:source.to_owned(),resource:resource.to_owned(),outcomes:vec![ScriptedReadBehavior::SavedEvidence { snapshot:snapshot(&case.scope,source,resource,case.as_of,content) }] }).collect();
     case
 }
 
