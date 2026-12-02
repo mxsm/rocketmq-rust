@@ -272,7 +272,7 @@ impl Comparison {
 fn available_by_cutoff(case: &InvestigationReplayCase) -> bool {
     let mut seen = BTreeSet::new();
     for outcome in case.reads.iter().flat_map(|read| &read.outcomes) {
-        let ReplayReadOutcome::SavedEvidence { snapshot } = outcome else {
+        let ScriptedReadBehavior::SavedEvidence { snapshot } = outcome else {
             continue;
         };
         let Some(collected_at) = case.collected_at_by_evidence.get(&snapshot.evidence_id) else {

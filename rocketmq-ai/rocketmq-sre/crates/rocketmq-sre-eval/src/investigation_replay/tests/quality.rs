@@ -47,7 +47,7 @@ fn store_pressure_context_is_saved_with_real_findings_without_becoming_a_strong_
     case.reads = vec![ReplayRead {
         source: "admin-query".to_owned(),
         resource: "store-pressure/broker-a".to_owned(),
-        outcomes: vec![ReplayReadOutcome::SavedEvidence { snapshot: evidence }],
+        outcomes: vec![ScriptedReadBehavior::SavedEvidence { snapshot: evidence }],
     }];
     let pair = replay_pair(&case).unwrap();
     for arm in [&pair.baseline, &pair.multi_pack] {
@@ -77,7 +77,7 @@ fn store_pressure_context_is_saved_with_real_findings_without_becoming_a_strong_
     let mut old_partial = super::fixtures::case();
     for read in &mut old_partial.reads {
         for outcome in &mut read.outcomes {
-            if let ReplayReadOutcome::SavedEvidence { snapshot } = outcome {
+            if let ScriptedReadBehavior::SavedEvidence { snapshot } = outcome {
                 snapshot.partial = true;
                 snapshot.coverage = CoverageStatus::Partial;
             }
@@ -101,7 +101,7 @@ fn final_aggregation_rechecks_used_optional_support_at_a_fixed_later_clock() {
         .iter_mut()
         .find(|read| read.source == "rocketmq-mcp")
         .unwrap();
-    runtime.outcomes = vec![ReplayReadOutcome::SavedEvidence {
+    runtime.outcomes = vec![ScriptedReadBehavior::SavedEvidence {
         snapshot: snapshot(
             &case.scope,
             "rocketmq-mcp",
@@ -124,7 +124,7 @@ fn final_aggregation_rechecks_used_optional_support_at_a_fixed_later_clock() {
         .iter()
         .flat_map(|read| &read.outcomes)
         .filter_map(|outcome| match outcome {
-            ReplayReadOutcome::SavedEvidence { snapshot } => Some(snapshot.as_ref().clone()),
+            ScriptedReadBehavior::SavedEvidence { snapshot } => Some(snapshot.as_ref().clone()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -189,7 +189,7 @@ fn late_instant_snapshots_are_context_while_a_real_requested_window_source_remai
     let mut case = fixtures::broker_case();
     case.scope.time_range.end = case.as_of - chrono::Duration::seconds(1);
     for read in &mut case.reads {
-        if let ReplayReadOutcome::SavedEvidence { snapshot: old } = &read.outcomes[0] {
+        if let ScriptedReadBehavior::SavedEvidence { snapshot: old } = &read.outcomes[0] {
             let EvidenceContent::Inline(content) = old.content.clone() else {
                 unreachable!();
             };
@@ -198,7 +198,7 @@ fn late_instant_snapshots_are_context_while_a_real_requested_window_source_remai
             } else {
                 content
             };
-            read.outcomes = vec![ReplayReadOutcome::SavedEvidence {
+            read.outcomes = vec![ScriptedReadBehavior::SavedEvidence {
                 snapshot: snapshot(&case.scope, &read.source, &read.resource, case.as_of, content),
             }];
         }
@@ -268,7 +268,7 @@ fn response_byte_accounting_uses_the_complete_success_and_error_envelopes() {
         );
         assert!(expected > serde_json::to_vec(frame.evidence.as_ref().unwrap()).unwrap().len() as u64);
     }
-    case.reads[0].outcomes = vec![ReplayReadOutcome::Rejected {}];
+    case.reads[0].outcomes = vec![ScriptedReadBehavior::Rejected {}];
     let rejected = replay_pair(&case).unwrap().multi_pack;
     assert!(
         rejected.snapshot.steps[0].attempts[0]

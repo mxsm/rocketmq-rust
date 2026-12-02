@@ -36,7 +36,7 @@ fn freeze_fixture(case: &mut InvestigationReplayCase) {
         .iter()
         .flat_map(|read| &read.outcomes)
         .filter_map(|outcome| match outcome {
-            ReplayReadOutcome::SavedEvidence { snapshot } => Some((snapshot.evidence_id, case.as_of)),
+            ScriptedReadBehavior::SavedEvidence { snapshot } => Some((snapshot.evidence_id, case.as_of)),
             _ => None,
         })
         .collect();
@@ -69,7 +69,7 @@ fn observed_before_cutoff_but_collected_later_is_rejected_and_legacy_pairs_still
 #[test]
 fn future_observations_remain_unavailable_even_when_frozen_digests_match() {
     let mut c = case();
-    if let ReplayReadOutcome::SavedEvidence { snapshot } = &mut c.reads[0].outcomes[0] {
+    if let ScriptedReadBehavior::SavedEvidence { snapshot } = &mut c.reads[0].outcomes[0] {
         snapshot.observed_at = c.as_of + chrono::Duration::seconds(1);
     }
     let trial = trial(&c, ModelTreatment::InvokedFailure);
@@ -82,7 +82,7 @@ fn future_observations_remain_unavailable_even_when_frozen_digests_match() {
 #[test]
 fn blind_comparison_keeps_distinct_failure_accounting_and_real_abstention() {
     let mut missing = case();
-    missing.reads[1].outcomes = vec![ReplayReadOutcome::RetryableUnavailable {}];
+    missing.reads[1].outcomes = vec![ScriptedReadBehavior::RetryableUnavailable {}];
     for (mut c, treatment, invokes) in [
         (fixtures::broker_case(), ModelTreatment::NoEligibleProvider, 0),
         (counter_case(), ModelTreatment::InvokedFailure, 1),

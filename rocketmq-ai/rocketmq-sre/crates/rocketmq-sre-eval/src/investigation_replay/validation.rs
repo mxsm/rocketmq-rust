@@ -96,7 +96,7 @@ pub(super) fn validate_case(case: &InvestigationReplayCase) -> Result<(), Invest
             return Err(Error::ScopeMismatch);
         }
         for outcome in &read.outcomes {
-            if let ReplayReadOutcome::SavedEvidence { snapshot } = outcome {
+            if let ScriptedReadBehavior::SavedEvidence { snapshot } = outcome {
                 if snapshot.tenant_id != case.scope.tenant_id
                     || snapshot.cluster_id != case.scope.cluster_id
                     || snapshot.time_range != case.scope.time_range
@@ -130,12 +130,12 @@ pub(super) fn validate_case(case: &InvestigationReplayCase) -> Result<(), Invest
 
 /// Fixed wire-shaped accounting only. No session is registered and no RPC is
 /// sent; immutable saved query/correlation IDs remain intact in the Evidence.
-pub(super) fn response_frame(outcome: &ReplayReadOutcome, sequence: u64) -> ConnectorResponseEnvelope {
+pub(super) fn response_frame(outcome: &ScriptedReadBehavior, sequence: u64) -> ConnectorResponseEnvelope {
     let (evidence, error_code, retryable) = match outcome {
-        ReplayReadOutcome::SavedEvidence { snapshot } => (Some(snapshot.as_ref().clone()), None, false),
-        ReplayReadOutcome::RetryableUnavailable {} => (None, Some("source_unavailable".to_owned()), true),
-        ReplayReadOutcome::Rejected {} => (None, Some("source_rejected".to_owned()), false),
-        ReplayReadOutcome::OutcomeUnknown {} => (None, None, false),
+        ScriptedReadBehavior::SavedEvidence { snapshot } => (Some(snapshot.as_ref().clone()), None, false),
+        ScriptedReadBehavior::RetryableUnavailable {} => (None, Some("source_unavailable".to_owned()), true),
+        ScriptedReadBehavior::Rejected {} => (None, Some("source_rejected".to_owned()), false),
+        ScriptedReadBehavior::OutcomeUnknown {} => (None, None, false),
     };
     let correlation_id = evidence
         .as_ref()

@@ -110,7 +110,7 @@ fn absent_and_null_required_signals_keep_their_actual_gap_in_the_saved_assessmen
         .iter_mut()
         .find(|read| read.resource.starts_with("store-pressure/"))
         .unwrap();
-    read.outcomes = vec![ReplayReadOutcome::SavedEvidence {
+    read.outcomes = vec![ScriptedReadBehavior::SavedEvidence {
         snapshot: snapshot(
             &case.scope,
             "admin-query",
@@ -182,7 +182,7 @@ fn model_unavailable_is_once_only_and_keeps_rule_only_results_while_unknown_keep
 fn shared_retry_cap_applies_across_packs_and_permanent_refusal_is_never_retried() {
     let mut case = case();
     for read in &mut case.reads {
-        read.outcomes = vec![ReplayReadOutcome::RetryableUnavailable {}];
+        read.outcomes = vec![ScriptedReadBehavior::RetryableUnavailable {}];
     }
     let temporary = replay_pair(&case).unwrap();
     assert_eq!(temporary.multi_pack.snapshot.query_retry_count().unwrap(), 2);
@@ -193,7 +193,7 @@ fn shared_retry_cap_applies_across_packs_and_permanent_refusal_is_never_retried(
         Some(InvestigationStopReason::BudgetExhausted)
     );
     for read in &mut case.reads {
-        read.outcomes = vec![ReplayReadOutcome::Rejected {}];
+        read.outcomes = vec![ScriptedReadBehavior::Rejected {}];
     }
     let permanent = replay_pair(&case).unwrap();
     assert_eq!(permanent.multi_pack.read_callbacks, 3);
@@ -210,7 +210,7 @@ fn shared_retry_cap_applies_across_packs_and_permanent_refusal_is_never_retried(
 #[test]
 fn uncertain_source_never_reports_zero_measured_cost_or_automatically_reissues() {
     let mut case = case();
-    case.reads[0].outcomes = vec![ReplayReadOutcome::OutcomeUnknown {}];
+    case.reads[0].outcomes = vec![ScriptedReadBehavior::OutcomeUnknown {}];
     let result = replay_pair(&case).unwrap().multi_pack;
     assert_eq!(result.read_callbacks, 1);
     assert_eq!(result.known_reported_cost, InvestigationBudgetCost::default());
@@ -284,7 +284,7 @@ fn exact_version_scope_content_integrity_and_case_bounds_are_enforced_before_rep
         InvestigationReplayRejection::UnknownPack
     );
     let mut malformed = original.clone();
-    if let ReplayReadOutcome::SavedEvidence { snapshot } = &mut malformed.reads[0].outcomes[0] {
+    if let ScriptedReadBehavior::SavedEvidence { snapshot } = &mut malformed.reads[0].outcomes[0] {
         snapshot.cluster_id = ClusterId::new();
     }
     assert_eq!(
@@ -292,7 +292,7 @@ fn exact_version_scope_content_integrity_and_case_bounds_are_enforced_before_rep
         InvestigationReplayRejection::ScopeMismatch
     );
     let mut malformed = original.clone();
-    if let ReplayReadOutcome::SavedEvidence { snapshot } = &mut malformed.reads[0].outcomes[0] {
+    if let ScriptedReadBehavior::SavedEvidence { snapshot } = &mut malformed.reads[0].outcomes[0] {
         snapshot.content = EvidenceContent::Inline(json!({"tampered":true}));
     }
     assert_eq!(
@@ -306,7 +306,7 @@ fn exact_version_scope_content_integrity_and_case_bounds_are_enforced_before_rep
         InvestigationReplayRejection::AmbiguousFixture
     );
     let mut malformed = original;
-    malformed.reads[0].outcomes = vec![ReplayReadOutcome::SavedEvidence {
+    malformed.reads[0].outcomes = vec![ScriptedReadBehavior::SavedEvidence {
         snapshot: snapshot(
             &malformed.scope,
             "admin-query",
