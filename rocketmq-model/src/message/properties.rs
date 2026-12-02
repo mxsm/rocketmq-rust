@@ -158,7 +158,8 @@ impl Properties {
     ///
     /// Returns `TooLong` for more than 65,535 UTF-8 bytes.
     pub fn from_text(text: CheetahString) -> Result<Self, PropertyError> {
-        Self::from_owned_recover(text).map_err(|_| PropertyError::TooLong)
+        let len = u16::try_from(text.len()).map_err(|_| PropertyError::TooLong)?;
+        Ok(Self::index_base(WireText::Owned(text), len))
     }
 
     /// Indexes validated UTF-8 backed by a stored frame or a response buffer.
@@ -167,7 +168,8 @@ impl Properties {
     ///
     /// Returns `TooLong` for more than 65,535 UTF-8 bytes.
     pub fn from_frame(text: CheetahText) -> Result<Self, PropertyError> {
-        Self::from_frame_recover(text).map_err(|_| PropertyError::TooLong)
+        let len = u16::try_from(text.len()).map_err(|_| PropertyError::TooLong)?;
+        Ok(Self::index_base(WireText::Frame(text), len))
     }
 
     pub(crate) fn from_owned_recover(text: CheetahString) -> Result<Self, CheetahString> {
