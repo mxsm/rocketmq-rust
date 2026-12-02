@@ -17,9 +17,9 @@
 use byteorder::{BigEndian, ByteOrder};
 use cheetah_string::CheetahText;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
-use rocketmq_model::message::{Properties, StoredBatchMember, StoredMessage};
+use rocketmq_model::message::{StoredBatchMember, StoredMessage};
 
-use super::frame::FrameError;
+use super::frame::{received_properties, FrameError};
 
 pub(crate) const BATCH_MEMBER_HEADER: usize = 5 * std::mem::size_of::<i32>();
 
@@ -87,8 +87,8 @@ pub fn unpack_inner_batch(parent: &StoredMessage) -> Result<Vec<StoredMessage>, 
                 .and_then(|text| {
                     Ok(StoredBatchMember {
                         flag: member.flag,
+                        properties: received_properties(text, !data.is_empty())?,
                         body: data,
-                        properties: Properties::from_frame(text)?,
                     })
                 }),
         )

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::Arc;
+
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
@@ -106,6 +108,13 @@ fn batch_preserves_commitlog_fields_and_shares_the_receive_buffer() {
         assert_eq!(meta.store_timestamp, old.store_timestamp);
         assert_eq!(meta.born_host, old.born_host.into());
         assert_eq!(meta.store_host, old.store_host.into());
+        assert_eq!(meta.commit_log_offset, 0x1020 + 200 + i as i64);
+        assert_eq!(meta.born_timestamp, 0x0102_0304_0506_0708);
+        assert_eq!(meta.store_timestamp, 0x1112_1314_1516_1718);
+        assert_eq!(old.born_host.port(), 32_768);
+        assert_eq!(old.store_host.port(), 65_535);
+        assert_eq!(meta.born_host.is_ipv6(), i == 1 || i == 3);
+        assert_eq!(meta.store_host.is_ipv6(), i >= 2);
         assert_eq!(meta.sys_flag.bits(), flags[i]);
         assert_eq!((meta.reconsume_times, meta.prepared_transaction_offset), (2, 113));
         assert_eq!(message.offset_msg_id().as_str(), old.msg_id.as_str());
@@ -223,4 +232,55 @@ fn inner_children_keep_their_own_flags_and_inherit_the_parent_offset_and_hosts()
     }
     let corrupt = frame(b"batch", &encoded[..encoded.len() - 1], flags, 41);
     assert!(unpack_inner_batch(&decode_batch(&corrupt).unwrap()[0]).is_err());
+}
+
+#[test]
+fn properties_release_the_reply_when_the_message_does_not_keep_its_wire_body() {
+    let compressed = CompressionType::Zlib.try_compression(b"decompressed body").unwrap();
+    let flags = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+    for (wire, read_body, decompress) in [
+        (frame(b"skip", b"body", 0, 0), false, false),
+        (frame(b"empty", b"", 0, 0), true, false),
+        (frame(b"decompress", &compressed, flags, 0), true, true),
+    ] {
+        let owner: Arc<[u8]> = Arc::from(wire.as_ref());
+        let weak = Arc::downgrade(&owner);
+        let buffer = Bytes::from_owner(owner);
+        let policy = ReadPolicy {
+            read_body,
+            decompress_body: decompress,
+            check_crc: true,
+        };
+        let messages = decode_batch_with_policy(&buffer, policy).unwrap();
+        drop(buffer);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(messages[0].properties.get("TAGS"), Some("stored-tag"));
+        assert_eq!(messages[0].body.is_some(), read_body);
+    }
+}
+
+#[test]
+fn retaining_an_empty_child_releases_its_siblings_wire_storage() {
+    let mut empty = Message::builder().topic("batch").empty_body().build_unchecked();
+    empty.set_tags("a-tag-long-enough-to-exceed-inline-storage".into());
+    let sibling = Message::builder()
+        .topic("batch")
+        .body_slice(&[42; 128])
+        .build_unchecked();
+    let members = message_decoder::encode_messages(&[empty, sibling]).unwrap();
+    let flags = MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG;
+    let owner: Arc<[u8]> = Arc::from(frame(b"batch", &members, flags, 0).as_ref());
+    let weak = Arc::downgrade(&owner);
+    let buffer = Bytes::from_owner(owner);
+    let parent = decode_batch(&buffer).unwrap().remove(0);
+    let children = unpack_inner_batch(&parent).unwrap();
+    let empty = children.into_iter().next().unwrap();
+    drop(parent);
+    drop(buffer);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(empty.body.as_deref(), Some(b"".as_slice()));
+    assert_eq!(
+        empty.properties.get("TAGS"),
+        Some("a-tag-long-enough-to-exceed-inline-storage")
+    );
 }

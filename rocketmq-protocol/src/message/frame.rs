@@ -209,21 +209,31 @@ impl<'a> RawFrame<'a> {
             return Ok((None, flags));
         }
         let body = &self.frame[self.layout.body.clone()];
-        if !body.is_empty() {
-            if policy.check_crc && crc32(body) != self.meta.body_crc {
-                return Err(FrameError::CrcMismatch);
-            }
-            if policy.decompress_body {
-                if let Some(codec) = flags.compression().map_err(FrameError::Compression)? {
-                    let plain = codec.try_decompression(body).map_err(FrameError::Compression)?;
-                    return Ok((
-                        Some(plain),
-                        SysFlag::from_bits(MessageSysFlag::clear_compressed_flag(flags.bits())),
-                    ));
-                }
+        if body.is_empty() {
+            return Ok((Some(Bytes::new()), flags));
+        }
+        if policy.check_crc && crc32(body) != self.meta.body_crc {
+            return Err(FrameError::CrcMismatch);
+        }
+        if policy.decompress_body {
+            if let Some(codec) = flags.compression().map_err(FrameError::Compression)? {
+                let plain = codec.try_decompression(body).map_err(FrameError::Compression)?;
+                return Ok((
+                    Some(plain),
+                    SysFlag::from_bits(MessageSysFlag::clear_compressed_flag(flags.bits())),
+                ));
             }
         }
         Ok((Some(self.slice(&self.layout.body)), flags))
+    }
+}
+
+// A few property bytes must not keep the whole response alive on their own.
+pub(super) fn received_properties(text: CheetahText, retains_wire_body: bool) -> Result<Properties, PropertyError> {
+    if retains_wire_body {
+        Properties::from_frame(text)
+    } else {
+        Properties::from_text(text.to_cheetah_string())
     }
 }
 
@@ -292,17 +302,20 @@ impl<'a> FrameView<'a> {
         self.properties.as_str()
     }
 
-    /// Materializes the consumer message, retaining slices for its wire body and properties.
+    /// Shares properties with a retained, nonempty wire body. Skipped, empty and decompressed
+    /// bodies leave the message's property text independent of the response buffer.
     ///
     /// # Errors
     ///
     /// Returns an error if a requested CRC check or decompression fails.
     pub fn materialize(self, policy: ReadPolicy) -> Result<StoredMessage, FrameError> {
         let (body, sys_flag) = self.raw.read_body(policy)?;
+        let retains_wire_body =
+            policy.read_body && !self.raw.layout.body.is_empty() && sys_flag == self.raw.meta.sys_flag;
         Ok(StoredMessage {
             topic: self.topic.owned(),
             body,
-            properties: Properties::from_frame(self.properties)?,
+            properties: received_properties(self.properties, retains_wire_body)?,
             meta: StoreMeta {
                 sys_flag,
                 ..self.raw.meta
