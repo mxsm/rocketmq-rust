@@ -227,10 +227,7 @@ impl MessageProperties {
     /// Legacy infallible write. An unencodable update stays readable and rejects emission.
     pub fn put(&mut self, key: CheetahString, value: CheetahString) {
         let error = match &mut self.storage {
-            Storage::Indexed(properties) => match properties.set(key.as_str(), value.as_str()) {
-                Ok(()) => None,
-                Err(error) => Some(error),
-            },
+            Storage::Indexed(properties) => properties.set(key.as_str(), value.as_str()).err(),
             Storage::Unrepresentable(invalid) => {
                 Self::update_map(&mut invalid.entries, key.clone(), value.clone());
                 match Self::index_map(&invalid.entries) {
