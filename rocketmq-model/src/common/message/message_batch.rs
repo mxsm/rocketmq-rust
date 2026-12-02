@@ -36,15 +36,26 @@ pub struct MessageBatch {
     pub messages: Vec<Message>,
 }
 
-impl MessageBatch {
-    #[inline]
-    fn has_delay_property(message: &Message) -> bool {
-        message.delay_time_level() > 0
-            || message.properties().delay_time_ms().unwrap_or(0) > 0
-            || message.properties().delay_time_sec().unwrap_or(0) > 0
-            || message.properties().deliver_time_ms().unwrap_or(0) > 0
+pub(super) fn validate_batch_message(message: &Message) -> rocketmq_error::Result<()> {
+    let properties = message.properties();
+    if message.delay_time_level() > 0
+        || properties.delay_time_ms().unwrap_or(0) > 0
+        || properties.delay_time_sec().unwrap_or(0) > 0
+        || properties.deliver_time_ms().unwrap_or(0) > 0
+    {
+        return Err(crate::error::invalid_argument(
+            "Delayed messages are not supported for batching",
+        ));
     }
+    if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
+        return Err(crate::error::invalid_argument(
+            "Retry group topic is not supported for batching",
+        ));
+    }
+    Ok(())
+}
 
+impl MessageBatch {
     /// Get an iterator over the messages in the batch.
     #[inline]
     pub fn iter(&self) -> std::slice::Iter<'_, Message> {
@@ -91,16 +102,7 @@ impl MessageBatch {
 
         let mut first: Option<&Message> = None;
         for message in &messages {
-            if Self::has_delay_property(message) {
-                return Err(crate::error::invalid_argument(
-                    "Delayed messages are not supported for batching",
-                ));
-            }
-            if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-                return Err(crate::error::invalid_argument(
-                    "Retry group topic is not supported for batching",
-                ));
-            }
+            validate_batch_message(message)?;
 
             if let Some(first_message) = first {
                 if first_message.topic() != message.topic() {
