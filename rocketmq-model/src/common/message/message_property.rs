@@ -532,6 +532,22 @@ mod tests {
     }
 
     #[test]
+    fn decoder_text_preserves_a_user_property_with_the_same_name_on_the_wire() {
+        let text = "propertiesString\u{1}original\u{2}";
+        let mut properties = MessageProperties::from_frame_bytes(bytes::Bytes::from_static(text.as_bytes()));
+        properties.set_decoded_raw_text(text.into());
+        assert_eq!(properties.as_map()["propertiesString"], text);
+        properties.put("next".into(), "value".into());
+        assert_eq!(properties.get_str("propertiesString"), Some(text));
+        let mut encoded = Vec::new();
+        properties.as_wire().unwrap().encode_into(&mut encoded);
+        assert_eq!(encoded, b"propertiesString\x01original\x02next\x01value\x02");
+        properties.put("propertiesString".into(), "edited".into());
+        assert_eq!(properties.get_str("propertiesString"), Some("edited"));
+        assert_eq!(properties.as_wire().unwrap().get("propertiesString"), Some("edited"));
+    }
+
+    #[test]
     fn protocol_property_keys_include_java_message_const_gaps() {
         assert_eq!(MessagePropertyKey::OriginGroup.as_str(), "ORIGIN_GROUP");
         assert_eq!(MessagePropertyKey::TransOffset.as_str(), "TRANS_OFFSET");
