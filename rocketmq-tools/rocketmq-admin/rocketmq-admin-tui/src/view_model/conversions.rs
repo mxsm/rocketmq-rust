@@ -603,7 +603,7 @@ impl CommandResultViewModel {
                 vec![message_detail_row(
                     &status,
                     message,
-                    result.queue.broker_name().as_str(),
+                    Some(result.queue.broker_name().as_str()),
                     "",
                 )]
             })
@@ -627,7 +627,7 @@ impl CommandResultViewModel {
                     } => message_detail_row(
                         "found",
                         message,
-                        broker_addr,
+                        Some(broker_addr),
                         &format!("broker_addr={broker_addr}; query_time_ms={query_time_ms}"),
                     ),
                     MessageIdLookupStatus::NotFound { reason, query_time_ms } => empty_message_detail_row(
@@ -654,7 +654,7 @@ impl CommandResultViewModel {
                 .iter()
                 .map(|entry| {
                     let note = unique_key_track_note(entry);
-                    message_detail_row("found", &entry.message, "", &note)
+                    message_detail_row("found", &entry.message, None, &note)
                 })
                 .collect(),
             QueryMessageByUniqueKeyResult::Direct(result) => vec![empty_message_detail_row(
@@ -975,7 +975,7 @@ impl CommandResultViewModel {
             result
                 .messages
                 .iter()
-                .map(|message| message_detail_row("decoded", message, "", "compaction log"))
+                .map(|message| message_detail_row("decoded", message, None, "compaction log"))
                 .collect(),
         )
     }
@@ -1632,13 +1632,16 @@ const MESSAGE_DETAIL_HEADERS: [&str; 17] = [
     "Note",
 ];
 
-fn message_detail_row(status: &str, message: &StoredMessage, broker: &str, note: &str) -> Vec<String> {
+fn message_detail_row(status: &str, message: &StoredMessage, broker: Option<&str>, note: &str) -> Vec<String> {
     let body = message.body();
     vec![
         message.offset_msg_id().to_string(),
         status.to_string(),
         message.topic().to_string(),
-        broker.to_owned(),
+        broker.map_or_else(
+            || std::net::SocketAddr::from(message.meta.store_host).to_string(),
+            str::to_owned,
+        ),
         message.queue_id().to_string(),
         message.queue_offset().to_string(),
         message.meta.commit_log_offset.to_string(),

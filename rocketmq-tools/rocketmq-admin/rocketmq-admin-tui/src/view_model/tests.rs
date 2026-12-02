@@ -615,7 +615,7 @@ fn phase_two_message_detail_results_render_as_tables() {
             "7F00000100002A9F0000000000002329",
             "found",
             "TopicA",
-            "broker-a",
+            "127.0.0.1:10911",
             "3",
             "42",
             "9001",

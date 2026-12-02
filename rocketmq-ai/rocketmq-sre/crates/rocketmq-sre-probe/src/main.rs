@@ -567,7 +567,7 @@ impl MessageListenerConcurrently for CountingListener {
                 .iter()
                 .filter(|message| {
                     message
-                        .get_keys_ref()
+                        .keys()
                         .is_some_and(|keys| contains_expected_key(keys, expected.as_ref()))
                 })
                 .count(),
