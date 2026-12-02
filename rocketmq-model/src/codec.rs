@@ -17,6 +17,7 @@ pub const PROPERTY_SEPARATOR: char = '\u{0002}';
 
 use std::collections::HashMap;
 
+use crate::message::Properties;
 use cheetah_string::CheetahString;
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -65,27 +66,11 @@ pub fn write_short(buffer: &mut [char], position: usize, value: i16) {
 }
 
 pub fn message_properties_to_string(properties: &HashMap<CheetahString, CheetahString>) -> CheetahString {
-    let mut value = String::new();
-    for (name, property) in properties {
-        value.push_str(name);
-        value.push(NAME_VALUE_SEPARATOR);
-        value.push_str(property);
-        value.push(PROPERTY_SEPARATOR);
-    }
-    CheetahString::from_string(value)
+    Properties::encode_map(properties)
 }
 
 pub fn string_to_message_properties(properties: Option<&CheetahString>) -> HashMap<CheetahString, CheetahString> {
-    let Some(properties) = properties else {
-        return HashMap::new();
-    };
-    properties
-        .split_char(PROPERTY_SEPARATOR)
-        .filter_map(|entry| {
-            let (name, value) = entry.split_once(NAME_VALUE_SEPARATOR)?;
-            (!name.is_empty()).then(|| (CheetahString::from_slice(name), CheetahString::from_slice(value)))
-        })
-        .collect()
+    Properties::decode_map(properties.map_or("", CheetahString::as_str), 0)
 }
 
 fn hex_value(byte: u8) -> Option<u8> {

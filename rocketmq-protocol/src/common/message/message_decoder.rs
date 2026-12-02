@@ -26,9 +26,7 @@ use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
-use cheetah_string::CheetahBuilder;
 use cheetah_string::CheetahString;
-use memchr::memchr;
 
 use crate::common::compression::compressor_factory::CompressorFactory;
 use rocketmq_model::codec::string_to_bytes;
@@ -41,6 +39,7 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_model::message::Properties;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 
@@ -58,29 +57,6 @@ pub const PHY_POS_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8;
 pub const QUEUE_OFFSET_POSITION: usize = 4 + 4 + 4 + 4 + 4;
 pub const SYSFLAG_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8;
 pub const BORN_TIMESTAMP_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 8;
-
-macro_rules! decode_message_properties_into {
-    ($map:ident, $properties:expr) => {{
-        let properties = $properties;
-        let bytes = properties.as_bytes();
-        let mut index = 0;
-        let len = bytes.len();
-        while index < len {
-            let new_index = memchr(PROPERTY_SEPARATOR as u8, &bytes[index..]).map_or(len, |i| index + i);
-            if new_index - index >= 3 {
-                if let Some(kv_sep_index) = memchr(NAME_VALUE_SEPARATOR as u8, &bytes[index..new_index]) {
-                    let kv_sep_index = index + kv_sep_index;
-                    if kv_sep_index > index && kv_sep_index < new_index - 1 {
-                        let k = &properties[index..kv_sep_index];
-                        let v = &properties[kv_sep_index + 1..new_index];
-                        $map.insert(CheetahString::from_slice(k), CheetahString::from_slice(v));
-                    }
-                }
-            }
-            index = new_index + 1;
-        }
-    }};
-}
 
 fn get_i16_checked(buffer: &mut Bytes) -> Option<i16> {
     if buffer.remaining() < 2 {
@@ -133,43 +109,14 @@ pub fn str_to_message_properties_with_additional(
     properties: Option<&str>,
     additional: usize,
 ) -> HashMap<CheetahString, CheetahString> {
-    let Some(properties) = properties else {
-        return HashMap::with_capacity(additional);
-    };
-    // One name/value separator per encoded pair; malformed pairs only leave spare capacity.
-    let pairs = properties
-        .bytes()
-        .filter(|&byte| byte == NAME_VALUE_SEPARATOR as u8)
-        .count();
-    let mut map = HashMap::with_capacity(pairs + additional);
-    decode_message_properties_into!(map, properties);
-    map
+    Properties::decode_map(properties.unwrap_or_default(), additional)
 }
 
 /// Encodes message properties with RocketMQ's name/value and property
 /// separators.
 #[inline]
 pub fn message_properties_to_string(properties: &HashMap<CheetahString, CheetahString>) -> CheetahString {
-    if properties.is_empty() {
-        return CheetahString::empty();
-    }
-
-    // The exact length: the builder's string is frozen into shared storage, which shrinks a
-    // string with spare capacity by reallocating it first.
-    let capacity = properties
-        .iter()
-        .map(|(name, value)| name.len() + value.len() + 2)
-        .sum();
-
-    let mut builder = CheetahBuilder::with_capacity(capacity);
-    for (name, value) in properties.iter() {
-        builder.push_str(name.as_str());
-        builder.push(NAME_VALUE_SEPARATOR);
-
-        builder.push_str(value.as_str());
-        builder.push(PROPERTY_SEPARATOR);
-    }
-    builder.finish()
+    Properties::encode_map(properties)
 }
 
 /// Converts UTF-8 message protocol bytes into a [`CheetahString`], preserving

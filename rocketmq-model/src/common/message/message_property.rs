@@ -492,7 +492,7 @@ fn parse_lossy(encoded: &[u8]) -> HashMap<CheetahString, CheetahString> {
 }
 
 /// Type-safe property keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::VariantArray)]
 pub enum MessagePropertyKey {
     Tags,
     Keys,
