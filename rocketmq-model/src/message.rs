@@ -25,9 +25,13 @@ use serde::Deserialize;
 use serde::Serialize;
 
 mod host;
+pub mod id;
+pub mod stored;
 mod sys_flag;
 
 pub use host::HostAddr;
+pub use id::{ClientMsgId, MessageIdText};
+pub use stored::{StoreMeta, StoredBatchMember, StoredMessage};
 pub use sys_flag::CompressionType;
 pub use sys_flag::SysFlag;
 pub use sys_flag::TransactionType;

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
+
 ### Fixed
 
 - **fix(store):** Keep ordinary messages and inner batches readable on batch consume queues. Store the assigned batch base in new CommitLog frames and recover it from the header of older Rust frames ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).

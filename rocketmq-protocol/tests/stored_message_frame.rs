@@ -1,0 +1,226 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use bytes::BufMut;
+use bytes::Bytes;
+use bytes::BytesMut;
+use rocketmq_model::common::compression::compression_type::CompressionType;
+use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_model::utils::crc32_utils::crc32;
+use rocketmq_protocol::common::message::message_decoder;
+use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
+use rocketmq_protocol::message::frame::{decode_batch, decode_batch_with_policy, FrameView, ReadPolicy};
+use rocketmq_protocol::protocol::body::message_codec::{MESSAGE_MAGIC_CODE, MESSAGE_MAGIC_CODE_V2};
+
+const PROPERTIES: &[u8] = b"TAGS\x01stored-tag\x02UNIQ_KEY\x01client-chosen-id\x02";
+
+// Assemble Java's CommitLog layout independently of either Rust reader.
+fn frame(topic: &[u8], body: &[u8], flags: i32, offset: i64) -> Bytes {
+    let wide_topic = topic.len() > u8::MAX as usize;
+    let mut frame = BytesMut::new();
+    frame.put_i32(0);
+    frame.put_i32(if wide_topic {
+        MESSAGE_MAGIC_CODE_V2
+    } else {
+        MESSAGE_MAGIC_CODE
+    });
+    frame.put_u32(crc32(body));
+    frame.put_i32(3);
+    frame.put_i32(17);
+    frame.put_i64(offset);
+    frame.put_i64(0x1020 + offset);
+    frame.put_i32(flags);
+    frame.put_i64(0x0102_0304_0506_0708);
+    let put_host = |frame: &mut BytesMut, v6_bit: i32, host_end: u8, port: i32| {
+        if flags & v6_bit != 0 {
+            let mut ip = [0; 16];
+            ip[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+            ip[15] = host_end;
+            frame.put_slice(&ip);
+        } else {
+            frame.put_slice(&[192, 0, 2, host_end]);
+        }
+        frame.put_i32(port);
+    };
+    put_host(&mut frame, MessageSysFlag::BORNHOST_V6_FLAG, 1, 32_768);
+    frame.put_i64(0x1112_1314_1516_1718);
+    put_host(&mut frame, MessageSysFlag::STOREHOSTADDRESS_V6_FLAG, 9, 65_535);
+    frame.put_i32(2);
+    frame.put_i64(113);
+    frame.put_i32(body.len() as i32);
+    frame.put_slice(body);
+    if wide_topic {
+        frame.put_i16(topic.len() as i16);
+    } else {
+        frame.put_u8(topic.len() as u8);
+    }
+    frame.put_slice(topic);
+    frame.put_i16(PROPERTIES.len() as i16);
+    frame.put_slice(PROPERTIES);
+    let len = frame.len() as i32;
+    frame[..4].copy_from_slice(&len.to_be_bytes());
+    frame.freeze()
+}
+
+#[test]
+fn batch_preserves_commitlog_fields_and_shares_the_receive_buffer() {
+    let long_topic = "tenant.long.topic.".repeat(20);
+    let flags = [
+        0,
+        MessageSysFlag::BORNHOST_V6_FLAG,
+        MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
+        MessageSysFlag::BORNHOST_V6_FLAG | MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
+    ];
+    let mut input = BytesMut::new();
+    for (i, flag) in flags.into_iter().enumerate() {
+        let topic = if i == 3 { "short" } else { long_topic.as_str() };
+        input.put(frame(topic.as_bytes(), &[i as u8; 31], flag, 200 + i as i64));
+    }
+    let input = input.freeze();
+    let batch = decode_batch(&input).unwrap();
+    assert_eq!(batch.len(), 4);
+    let mut legacy = input.clone();
+    for (i, message) in batch.iter().enumerate() {
+        let old = message_decoder::decode(&mut legacy, true, false, false, false, true).unwrap();
+        let meta = message.meta;
+        assert_eq!(message.topic, *old.topic());
+        assert_eq!(meta.store_size, old.store_size);
+        assert_eq!(meta.body_crc, old.body_crc);
+        assert_eq!(meta.flag, 17);
+        assert_eq!(meta.queue_id, 3);
+        assert_eq!(meta.queue_offset, 200 + i as i64);
+        assert_eq!(meta.commit_log_offset, old.commit_log_offset);
+        assert_eq!(meta.born_timestamp, old.born_timestamp);
+        assert_eq!(meta.store_timestamp, old.store_timestamp);
+        assert_eq!(meta.born_host, old.born_host.into());
+        assert_eq!(meta.store_host, old.store_host.into());
+        assert_eq!(meta.sys_flag.bits(), flags[i]);
+        assert_eq!((meta.reconsume_times, meta.prepared_transaction_offset), (2, 113));
+        assert_eq!(message.offset_msg_id().as_str(), old.msg_id.as_str());
+        assert_eq!(message.client_msg_id().as_str(), "client-chosen-id");
+        let tag = message.properties.get("TAGS").unwrap();
+        assert_eq!(tag, "stored-tag");
+        assert!(input.as_ptr_range().contains(&tag.as_ptr()));
+        let body = message.body.as_deref().unwrap();
+        assert_eq!(body, &[i as u8; 31]);
+        assert!(input.as_ptr_range().contains(&body.as_ptr()));
+    }
+    assert!(legacy.is_empty());
+    assert_eq!(batch[0].topic.as_ptr(), batch[1].topic.as_ptr());
+    assert_eq!(batch[1].topic.as_ptr(), batch[2].topic.as_ptr());
+}
+
+#[test]
+fn a_bad_second_record_rejects_the_whole_batch() {
+    let first = frame(b"T", b"x", 0, 1);
+    let join = |tail: &[u8]| Bytes::from([first.as_ref(), tail].concat());
+    assert!(decode_batch(&Bytes::new()).unwrap().is_empty());
+    assert_eq!(decode_batch(&first).unwrap().len(), 1);
+    for end in 1..first.len() {
+        assert!(decode_batch(&join(&first[..end])).is_err(), "truncation at {end}");
+    }
+    // IPv4/IPv4 layout for one-byte body and one-byte topic.
+    let properties_len_at = first.len() - PROPERTIES.len() - 2;
+    for (at, invalid) in [
+        (0, &(-1_i32).to_be_bytes()[..]),
+        (0, &(first.len() as i32 + 1).to_be_bytes()),
+        (4, &0_i32.to_be_bytes()),
+        (84, &(-1_i32).to_be_bytes()),
+        (84, &i32::MAX.to_be_bytes()),
+        (89, &[255_u8]),
+        (90, &[255_u8]),
+        (properties_len_at, &(-1_i16).to_be_bytes()),
+        (properties_len_at, &i16::MAX.to_be_bytes()),
+        (properties_len_at + 2, &[255_u8]),
+    ] {
+        let mut bad = first.to_vec();
+        bad[at..at + invalid.len()].copy_from_slice(invalid);
+        assert!(decode_batch(&join(&bad)).is_err(), "invalid field at {at}");
+    }
+    let mut overlong = first.to_vec();
+    overlong.push(0);
+    let len = overlong.len() as i32;
+    overlong[..4].copy_from_slice(&len.to_be_bytes());
+    assert!(FrameView::parse(&Bytes::from(overlong.clone())).is_err());
+    assert!(decode_batch(&join(&overlong)).is_err());
+
+    let mut negative_wide_topic = frame(&[b't'; 300], b"x", 0, 2).to_vec();
+    negative_wide_topic[89..91].copy_from_slice(&(-1_i16).to_be_bytes());
+    assert!(decode_batch(&join(&negative_wide_topic)).is_err());
+
+    // A Java port occupies four bytes, but a valid socket port must fit in sixteen bits.
+    for (at, value) in [(52, 65_536_i32), (68, -1_i32)] {
+        let mut bad = first.to_vec();
+        bad[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        assert!(decode_batch(&join(&bad)).is_err());
+    }
+}
+
+#[test]
+fn crc_uses_the_stored_bytes_before_optional_decompression() {
+    let plain = b"body that is compressed on disk";
+    let flags = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+    let compressed = CompressionType::Zlib.try_compression(plain).unwrap();
+    let input = frame(b"compressed", &compressed, flags, 1);
+    let mut policy = ReadPolicy {
+        read_body: true,
+        decompress_body: false,
+        check_crc: true,
+    };
+    let raw = FrameView::parse(&input).unwrap().materialize(policy).unwrap();
+    assert_eq!(raw.body.as_deref(), Some(compressed.as_ref()));
+    assert_eq!(raw.meta.sys_flag.bits(), flags);
+    policy.decompress_body = true;
+    let expanded = decode_batch_with_policy(&input, policy).unwrap().remove(0);
+    assert_eq!(expanded.body.as_deref(), Some(plain.as_slice()));
+    assert_eq!(expanded.meta.sys_flag.bits(), flags & !MessageSysFlag::COMPRESSED_FLAG);
+    let mut invalid_crc = input.to_vec();
+    invalid_crc[8] ^= 1;
+    assert!(decode_batch_with_policy(&Bytes::from(invalid_crc), policy).is_err());
+    policy.read_body = false;
+    let skipped = decode_batch_with_policy(&input, policy).unwrap().remove(0);
+    assert!(skipped.body.is_none());
+    assert_eq!(skipped.meta.sys_flag.bits(), flags);
+
+    let empty = frame(b"empty", b"", 0, 2);
+    assert_eq!(decode_batch(&empty).unwrap()[0].body.as_deref(), Some(b"".as_slice()));
+}
+
+#[test]
+fn inner_children_keep_their_own_flags_and_inherit_the_parent_offset_and_hosts() {
+    let children = [(31, b"one".as_slice()), (32, b"two")].map(|(flag, body)| {
+        let mut message = Message::builder().topic("batch").body_slice(body).build_unchecked();
+        message.set_flag(flag);
+        message
+    });
+    let encoded = message_decoder::encode_messages(&children).unwrap();
+    let flags = MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG;
+    let parent = decode_batch(&frame(b"batch", &encoded, flags, 41)).unwrap().remove(0);
+    let expanded = unpack_inner_batch(&parent).unwrap();
+    assert_eq!(expanded.len(), 2);
+    for (i, child) in expanded.iter().enumerate() {
+        assert_eq!(child.meta.flag, 31 + i as i32);
+        assert_eq!(child.meta.queue_offset, 41 + i as i64);
+        assert_eq!(child.meta.born_host, parent.meta.born_host);
+        assert_eq!(child.meta.store_host, parent.meta.store_host);
+        assert_eq!(child.offset_msg_id(), parent.offset_msg_id());
+        assert_eq!(child.client_msg_id().as_str(), parent.offset_msg_id().as_str());
+        assert_eq!(child.body.as_deref(), Some([b"one", b"two"][i].as_slice()));
+        assert_eq!(child.topic, parent.topic);
+        assert!(child.properties.get("UNIQ_KEY").is_none());
+    }
+    let corrupt = frame(b"batch", &encoded[..encoded.len() - 1], flags, 41);
+    assert!(unpack_inner_batch(&decode_batch(&corrupt).unwrap()[0]).is_err());
+}
