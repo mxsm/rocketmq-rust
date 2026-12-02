@@ -61,6 +61,28 @@ describe('MonitorPage', () => {
     expect(monitorApi.listConsumerMonitors).toHaveBeenCalledTimes(1);
   });
 
+  it('translates a visible missing-environment error without retrying or clearing the draft', async () => {
+    const user = userEvent.setup();
+    vi.mocked(configApi.getConfig).mockRejectedValueOnce(new Error('offline'));
+    renderAtRoute(<MonitorPage />, '/monitors');
+    await screen.findByRole('alert');
+
+    await user.click(screen.getByRole('button', { name: 'Create rule' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const group = dialog.getByRole('textbox', { name: 'Group' });
+    await user.type(group, 'order-service');
+    await user.click(dialog.getByRole('button', { name: 'Save rule' }));
+    const error = await dialog.findByRole('alert');
+    expect(error).toHaveTextContent('No environment is available for monitor rules.');
+
+    act(() => selectLocale('zh-CN'));
+
+    expect(error).toHaveTextContent('没有可用于监控规则的环境。');
+    expect(group).toHaveValue('order-service');
+    expect(configApi.getConfig).toHaveBeenCalledTimes(1);
+    expect(monitorApi.saveConsumerMonitor).not.toHaveBeenCalled();
+  });
+
   it('renders API-backed rule metrics and a persisted rule list', async () => {
     renderAtRoute(<MonitorPage />, '/monitor');
 

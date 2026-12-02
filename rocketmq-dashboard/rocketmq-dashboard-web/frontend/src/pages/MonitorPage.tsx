@@ -69,7 +69,7 @@ export default function MonitorPage() {
     const request = ++listRequest.current;
     const config = await configApi.getConfig();
     if (config.environmentId !== ruleEnvironmentId) {
-      throw new ApiClientError('MONITOR_ENVIRONMENT_CHANGED', t('The monitor environment changed. Refresh before retrying.'));
+      throw ApiClientError.localized('MONITOR_ENVIRONMENT_CHANGED', 'The monitor environment changed. Refresh before retrying.');
     }
     const authoritativeRows = await monitorApi.listConsumerMonitors(ruleEnvironmentId);
     if (mounted.current && request === listRequest.current) {
@@ -80,8 +80,8 @@ export default function MonitorPage() {
   }, []);
 
   const saveRule = async (request: ConsumerMonitorUpsertRequest) => {
-    if (!environmentId) throw new ApiClientError('MONITOR_ENVIRONMENT_UNAVAILABLE', t('No environment is available for monitor rules.'));
-    if (request.environmentId !== environmentId) throw new ApiClientError('MONITOR_ENVIRONMENT_CHANGED', t('The monitor rule environment changed. Refresh before retrying the save.'));
+    if (!environmentId) throw ApiClientError.localized('MONITOR_ENVIRONMENT_UNAVAILABLE', 'No environment is available for monitor rules.');
+    if (request.environmentId !== environmentId) throw ApiClientError.localized('MONITOR_ENVIRONMENT_CHANGED', 'The monitor rule environment changed. Refresh before retrying the save.');
     await monitorApi.saveConsumerMonitor(request);
     void load();
   };

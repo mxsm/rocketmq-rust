@@ -2,6 +2,7 @@ import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { selectLocale } from '../../../i18n';
 import { renderAtRoute } from '../../../test/render';
 import { fixtureProducers, fixtureSnapshot, withReplication } from '../topology-fixtures';
 import { ALL_CLUSTERS, selectTopologyView } from '../topology-model';
@@ -129,6 +130,25 @@ describe('TopologySphere', () => {
     expect(fact('Sync state set')).toHaveTextContent('Out');
     expect(fact('Lag')).toHaveTextContent('0 B');
     expect(fact('Transfer')).toHaveTextContent('2.0 KB/s');
+  });
+
+  it.each([
+    ['available', 'Available', '可用'],
+    ['unavailable', 'Unavailable', '不可用'],
+    ['unknown', 'Unknown', '未知']
+  ] as const)('translates the selected NameServer status %s when the language changes', (status, english, chinese) => {
+    const { view } = sphereProps();
+    const nameServer = { ...view.nameServers[0], status };
+    renderSphere({ view: { ...view, nameServers: [nameServer] } });
+    act(() => handlers.onSelect(`nameserver:${nameServer.address}`));
+
+    const focus = within(screen.getByRole('complementary', { name: 'Focus' }));
+    expect(focus.getByText('Status').nextElementSibling?.textContent).toBe(english);
+
+    act(() => selectLocale('zh-CN'));
+
+    expect(focus.getByRole('heading', { name: nameServer.address })).toBeInTheDocument();
+    expect(focus.getByText('状态').nextElementSibling?.textContent).toBe(chinese);
   });
 
   it('pauses motion and turns the spheres back on request', async () => {

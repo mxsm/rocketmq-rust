@@ -101,6 +101,7 @@ function leaderOf(group: MasterNode['group'], model: SphereModel): ControllerNod
 }
 
 const ELECTION_TEXT = { get configured() { return t('Configured'); }, get controller() { return t('Controllers'); }, get unknown() { return t('Unknown'); } } as const;
+const NAME_SERVER_STATUS = { available: 'Available', unavailable: 'Unavailable', unknown: 'Unknown' } as const;
 
 /** Why a node needs attention, short enough to leave its name readable. */
 function attentionText(node: SphereNode) {
@@ -177,9 +178,8 @@ function factsOf(node: SphereNode, model: SphereModel): Fact[] {
     }
     case 'nameserver': {
       const { nameServer } = node;
-      const status = { available: 'Available', unavailable: 'Unavailable', unknown: 'Unknown' }[nameServer.status];
       const facts: Fact[] = [
-        [t('Status'), status, nameServer.status === 'available' ? 'success' : nameServer.status === 'unavailable' ? 'danger' : undefined],
+        [t('Status'), t(NAME_SERVER_STATUS[nameServer.status]), nameServer.status === 'available' ? 'success' : nameServer.status === 'unavailable' ? 'danger' : undefined],
         [t('Role'), nameServer.current ? t('Current') : t('Configured')]
       ];
       if (nameServer.checkedAt !== null) facts.push([t('Checked'), formatTime(nameServer.checkedAt)]);

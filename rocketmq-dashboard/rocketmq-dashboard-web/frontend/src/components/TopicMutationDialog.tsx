@@ -253,7 +253,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                 </div>
 
                 <TargetGroup
-                  legend="Clusters"
+                  legend={t('Clusters')}
                   names={clusterNames}
                   selected={selectedClusters}
                   disabled={submitting}
@@ -265,7 +265,7 @@ export default function TopicMutationDialog(props: TopicMutationDialogProps) {
                   }))}
                 />
                 <TargetGroup
-                  legend="Brokers"
+                  legend={t('Brokers')}
                   names={brokerNames}
                   selected={selectedBrokers}
                   disabled={submitting}
