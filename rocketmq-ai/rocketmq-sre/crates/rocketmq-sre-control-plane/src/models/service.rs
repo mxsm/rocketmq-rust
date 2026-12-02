@@ -42,9 +42,9 @@ use rocketmq_sre_model_gateway::HttpTransportConfig;
 use rocketmq_sre_model_gateway::InvocationContext;
 use rocketmq_sre_model_gateway::InvocationMetadata;
 use rocketmq_sre_model_gateway::InvocationPurpose;
-use rocketmq_sre_model_gateway::ModelInvocationOutcome;
 use rocketmq_sre_model_gateway::ModelMessage;
 use rocketmq_sre_model_gateway::ModelRole;
+use rocketmq_sre_model_gateway::ModelRoutingResult;
 use rocketmq_sre_model_gateway::ProviderCapabilities;
 use rocketmq_sre_model_gateway::ProviderCapability;
 use rocketmq_sre_model_gateway::ProviderDialect;
@@ -1485,11 +1485,11 @@ fn normalize_with_router(
         mark_primary: true,
     };
     match router.invoke(request, &requirements, &metadata)? {
-        ModelInvocationOutcome::Completed(mut result) => {
+        ModelRoutingResult::Completed(mut result) => {
             result.record.fallback_chain = fallback_attempts;
             Ok(result)
         }
-        ModelInvocationOutcome::RulesOnly(_) => Err(provider_error(
+        ModelRoutingResult::RulesOnly(_) => Err(provider_error(
             ProviderOperationalFailure::ServiceUnavailable,
             "model result could not be normalized",
         )
