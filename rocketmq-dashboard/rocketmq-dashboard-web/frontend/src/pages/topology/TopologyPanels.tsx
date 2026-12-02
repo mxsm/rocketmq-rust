@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { Badge } from '../../components/ui/Badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/Card';
@@ -13,22 +14,22 @@ export function TrafficPanel({ clusters }: { clusters: TopologyCluster[] }) {
   return (
     <Card className="topology-traffic">
       <CardHeader>
-        <CardTitle>Traffic by cluster</CardTitle>
-        <CardDescription>Sum of reported broker produce and consume TPS.</CardDescription>
+        <CardTitle>{t('Traffic by cluster')}</CardTitle>
+        <CardDescription>{t('Sum of reported broker produce and consume TPS.')}</CardDescription>
       </CardHeader>
       <CardContent className="topology-panel-body">
-        {clusters.length === 0 ? <p className="topology-panel-empty">No cluster reported traffic.</p> : null}
+        {clusters.length === 0 ? <p className="topology-panel-empty">{t('No cluster reported traffic.')}</p> : null}
         {clusters.map((cluster) => (
           <div key={cluster.clusterName} className="topology-traffic-cluster">
             <h3>{cluster.clusterName}</h3>
-            <TrafficBar label="Produce" kind="produce" value={cluster.produceTps} largest={largest} />
-            <TrafficBar label="Consume" kind="consume" value={cluster.consumeTps} largest={largest} />
+            <TrafficBar label={t('Produce')} kind="produce" value={cluster.produceTps} largest={largest} />
+            <TrafficBar label={t('Consume')} kind="consume" value={cluster.consumeTps} largest={largest} />
           </div>
         ))}
         {clusters.length > 0 ? (
           <div className="topology-traffic-total">
-            <span>All clusters</span>
-            <span className="topology-mono">{`in ${formatTps(produce)} · out ${formatTps(consume)}`}</span>
+            <span>{t('All clusters')}</span>
+            <span className="topology-mono">{t('in {value1} · out {value2}', { value1: formatTps(produce), value2: formatTps(consume) })}</span>
           </div>
         ) : null}
       </CardContent>
@@ -73,20 +74,20 @@ interface ChangesPanelProps {
 export function ChangesPanel({ changes, latestChangeCount }: ChangesPanelProps) {
   let announcement = '';
   if (latestChangeCount !== null && latestChangeCount > 0) {
-    announcement = `${latestChangeCount} ${latestChangeCount === 1 ? 'change' : 'changes'} since the last refresh.`;
+    announcement = t('{latestChangeCount} {value2} since the last refresh.', { latestChangeCount, value2: latestChangeCount === 1 ? t('change') : t('changes') });
   }
   return (
     <Card className="topology-changes">
       <CardHeader>
-        <CardTitle>Changes since last refresh</CardTitle>
-        <CardDescription>Differences between the two latest snapshots.</CardDescription>
+        <CardTitle>{t('Changes since last refresh')}</CardTitle>
+        <CardDescription>{t('Differences between the two latest snapshots.')}</CardDescription>
       </CardHeader>
       <CardContent className="topology-panel-body">
         {/* One summary per refresh, rather than one announcement per entry. */}
         <p className="sr-only" aria-live="polite">{announcement}</p>
         {changes.length === 0 ? (
           <p className="topology-panel-empty">
-            {latestChangeCount === null ? 'Changes appear here after the next refresh.' : 'Nothing has changed so far.'}
+            {latestChangeCount === null ? t('Changes appear here after the next refresh.') : t('Nothing has changed so far.')}
           </p>
         ) : (
           <ul className="topology-change-list">
@@ -106,9 +107,9 @@ export function ChangesPanel({ changes, latestChangeCount }: ChangesPanelProps) 
 }
 
 function sourceBadge(source: TopologySourceStatus) {
-  if (source.status === 'failed') return <Badge tone="destructive">Failed</Badge>;
-  if (source.durationMs > SLOW_SOURCE_MS) return <Badge tone="warning">Slow</Badge>;
-  return <Badge tone="success">OK</Badge>;
+  if (source.status === 'failed') return <Badge tone="destructive">{t('Failed')}</Badge>;
+  if (source.durationMs > SLOW_SOURCE_MS) return <Badge tone="warning">{t('Slow')}</Badge>;
+  return <Badge tone="success">{t('OK')}</Badge>;
 }
 
 interface SourcesPanelProps {
@@ -133,16 +134,16 @@ function useSecondsUntil(target: number | null) {
 
 export function SourcesPanel({ sources, querying, intervalMs, nextRefreshAt, refreshCount }: SourcesPanelProps) {
   const seconds = useSecondsUntil(nextRefreshAt);
-  let countdown = 'Paused';
-  if (intervalMs === null) countdown = 'Manual';
-  else if (querying) countdown = 'Querying…';
-  else if (seconds !== null) countdown = `in ${seconds} s`;
+  let countdown = t('Paused');
+  if (intervalMs === null) countdown = t('Manual');
+  else if (querying) countdown = t('Querying…');
+  else if (seconds !== null) countdown = t('in {seconds} s', { seconds });
 
   return (
     <Card className="topology-sources">
       <CardHeader>
-        <CardTitle>Snapshot sources</CardTitle>
-        <CardDescription>Timing and result of the latest query for each layer of the map.</CardDescription>
+        <CardTitle>{t('Snapshot sources')}</CardTitle>
+        <CardDescription>{t('Timing and result of the latest query for each layer of the map.')}</CardDescription>
       </CardHeader>
       <CardContent className="topology-panel-body">
         <ul className="topology-source-list">
@@ -155,7 +156,7 @@ export function SourcesPanel({ sources, querying, intervalMs, nextRefreshAt, ref
           ))}
         </ul>
         <div className="topology-next-refresh">
-          <span>Next refresh</span>
+          <span>{t('Next refresh')}</span>
           <span className="topology-countdown-track" aria-hidden="true">
             {intervalMs !== null && nextRefreshAt !== null && !querying ? (
               <span

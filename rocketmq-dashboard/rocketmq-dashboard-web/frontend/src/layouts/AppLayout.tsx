@@ -1,3 +1,5 @@
+import { AuditWriteWarning, auditWarningMessage } from '../api/client';
+import { t, useFeedback } from '../i18n';
 import type { ReactNode } from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -11,7 +13,7 @@ interface AppLayoutProps {
 
 export default function AppLayout({ children }: AppLayoutProps) {
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
-  const [auditWarning, setAuditWarning] = useState<string | null>(null);
+  const [auditWarning, setAuditWarning] = useFeedback<string | null>(null);
   const navigationTriggerRef = useRef<HTMLButtonElement>(null);
   const restoreNavigationFocusRef = useRef(false);
   const navigate = useNavigate();
@@ -29,7 +31,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
   useEffect(() => {
     const onAuditWarning = (event: Event) => {
       const warning = event as CustomEvent<string>;
-      setAuditWarning(warning.detail || 'The change was applied, but its audit event could not be persisted.');
+      setAuditWarning(() => event instanceof AuditWriteWarning ? t(auditWarningMessage) : warning.detail || t('The change was applied, but its audit event could not be persisted.'));
     };
     window.addEventListener('rocketmq-audit-warning', onAuditWarning);
     return () => window.removeEventListener('rocketmq-audit-warning', onAuditWarning);
@@ -83,8 +85,8 @@ export default function AppLayout({ children }: AppLayoutProps) {
             restoreNavigationFocusRef.current = false;
           }}
         >
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
-          <SheetDescription className="sr-only">RocketMQ dashboard workspaces</SheetDescription>
+          <SheetTitle className="sr-only">{t('Navigation')}</SheetTitle>
+          <SheetDescription className="sr-only">{t('RocketMQ dashboard workspaces')}</SheetDescription>
           <Sidebar onNavigate={() => setMobileNavigationOpen(false)} />
         </SheetContent>
       </Sheet>

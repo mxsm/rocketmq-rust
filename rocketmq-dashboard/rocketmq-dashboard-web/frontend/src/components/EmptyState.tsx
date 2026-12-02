@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { Inbox } from 'lucide-react';
 
 interface EmptyStateProps {
@@ -5,7 +6,7 @@ interface EmptyStateProps {
   detail?: string;
 }
 
-export default function EmptyState({ title = 'No data', detail = 'Nothing matched the current query.' }: EmptyStateProps) {
+export default function EmptyState({ title = t('No data'), detail = t('Nothing matched the current query.') }: EmptyStateProps) {
   return (
     <div className="state-block">
       <Inbox size={24} aria-hidden="true" />

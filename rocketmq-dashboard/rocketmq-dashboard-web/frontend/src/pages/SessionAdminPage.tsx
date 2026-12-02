@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import { LogOut, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { auditApi } from '../api/audit_api';
@@ -26,9 +27,9 @@ export default function SessionAdminPage() {
   const [page, setPage] = useState<SessionListPage>({ items: [] });
   const [cursorHistory, setCursorHistory] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [revoking, setRevoking] = useState(false);
-  const [revokeError, setRevokeError] = useState<RevokeErrorState | null>(null);
+  const [revokeError, setRevokeError] = useFeedback<RevokeErrorState | null>(null);
   const requestRef = useRef(0);
   const revokeRef = useRef(0);
   const mountedRef = useRef(false);
@@ -53,7 +54,7 @@ export default function SessionAdminPage() {
       if (resetHistory) setCursorHistory([]);
     } catch (cause) {
       if (mountedRef.current && requestId === requestRef.current) {
-        setError(errorMessage(cause, 'Unable to load active sessions.'));
+        setError(() => errorMessage(cause, t('Unable to load active sessions.')));
       }
     } finally {
       if (mountedRef.current && requestId === requestRef.current) setLoading(false);
@@ -75,10 +76,10 @@ export default function SessionAdminPage() {
       await load(ownerFilter, undefined, true);
     } catch (cause) {
       if (mountedRef.current && requestId === revokeRef.current && username.trim() === exactUsername) {
-        setRevokeError({
-          message: errorMessage(cause, 'Unable to revoke sessions.'),
+        setRevokeError(() => ({
+          message: errorMessage(cause, t('Unable to revoke sessions.')),
           retryable: true
-        });
+        }));
       }
     } finally {
       if (mountedRef.current && requestId === revokeRef.current && username.trim() === exactUsername) setRevoking(false);
@@ -101,13 +102,13 @@ export default function SessionAdminPage() {
   return (
     <>
       <PageHeader
-        title="Sessions"
-        description="Review active and revoked dashboard sign-ins. Session credentials are never shown."
+        title={t('Sessions')}
+        description={t('Review active and revoked dashboard sign-ins. Session credentials are never shown.')}
         actions={<RefreshButton onRefresh={() => void load(appliedUsername, undefined, true)} />}
       />
       <section className="table-shell audit-admin-shell" data-surface="panel">
         <div className="audit-filter-row">
-          <Input value={username} placeholder="Exact username" aria-label="Exact username" onChange={(event) => setUsername(event.target.value)} />
+          <Input value={username} placeholder={t('Exact username')} aria-label={t('Exact username')} onChange={(event) => setUsername(event.target.value)} />
           <Button
             type="button"
             variant="secondary"
@@ -119,40 +120,37 @@ export default function SessionAdminPage() {
                 setAppliedUsername(nextUsername);
               }
             }}
-          >
-            Filter
-          </Button>
+          >{t('Filter')}</Button>
           <ConfirmDialog
-            title="Revoke all sessions?"
+            title={t('Revoke all sessions?')}
             description={username.trim()
-              ? `Revoke every active session for ${username.trim()}. The current session is included when it belongs to this user.`
-              : 'Enter the exact username before revoking sessions.'}
-            confirmLabel={revoking ? 'Revoking' : 'Revoke all'}
+              ? t('Revoke every active session for {value}. The current session is included when it belongs to this user.', { value: username.trim() })
+              : t('Enter the exact username before revoking sessions.')}
+            confirmLabel={revoking ? t('Revoking') : t('Revoke all')}
             onConfirm={() => { void revokeAll(); }}
           >
             <Button type="button" variant="destructive" disabled={!username.trim() || revoking}>
-              <LogOut size={15} aria-hidden="true" /> Revoke all
-            </Button>
+              <LogOut size={15} aria-hidden="true" /> {t('Revoke all')}</Button>
           </ConfirmDialog>
         </div>
         {revokeError ? (
           <ErrorState
             message={revokeError.message}
             onRetry={revokeError.retryable ? () => void revokeAll() : undefined}
-            retryLabel="Retry revoke"
+            retryLabel={t('Retry revoke')}
           />
         ) : null}
-        {loading ? <LoadingState label="Loading dashboard sessions" /> : null}
-        {!loading && error ? <ErrorState message={error} onRetry={() => void load(appliedUsername, undefined, true)} retryLabel="Retry sessions" /> : null}
+        {loading ? <LoadingState label={t('Loading dashboard sessions')} /> : null}
+        {!loading && error ? <ErrorState message={error} onRetry={() => void load(appliedUsername, undefined, true)} retryLabel={t('Retry sessions')} /> : null}
         {!loading && !error ? (
           <>
             <div className="table-scroll">
               <table>
-                <thead><tr><th>User</th><th>Created</th><th>Expires</th><th>Last seen</th><th>Status</th></tr></thead>
+                <thead><tr><th>{t('User')}</th><th>{t('Created')}</th><th>{t('Expires')}</th><th>{t('Last seen')}</th><th>{t('Status')}</th></tr></thead>
                 <tbody>
                   {page.items.map((session) => (
                     <tr key={session.sessionId}>
-                      <td><div className="audit-actor"><ShieldCheck size={14} aria-hidden="true" /> {session.username}{session.current ? ' (current)' : ''}</div></td>
+                      <td><div className="audit-actor"><ShieldCheck size={14} aria-hidden="true" /> {session.username}{session.current ? ` ${t('(current)')}` : ''}</div></td>
                       <td>{formatTime(session.createdAtMs)}</td>
                       <td>{formatTime(session.expiresAtMs)}</td>
                       <td>{formatTime(session.lastSeenAtMs)}</td>
@@ -162,12 +160,12 @@ export default function SessionAdminPage() {
                 </tbody>
               </table>
             </div>
-            {page.items.length === 0 ? <EmptyState title="No sessions match this filter" /> : null}
+            {page.items.length === 0 ? <EmptyState title={t('No sessions match this filter')} /> : null}
             <div className="table-footer">
-              <span>{page.items.length} sessions</span>
+              <span>{page.items.length} {t('sessions')}</span>
               <div className="pagination">
-                <Button type="button" variant="secondary" disabled={cursorHistory.length === 0} onClick={previous}>Previous</Button>
-                <Button type="button" variant="secondary" disabled={!page.nextCursor} onClick={next}>Next</Button>
+                <Button type="button" variant="secondary" disabled={cursorHistory.length === 0} onClick={previous}>{t('Previous')}</Button>
+                <Button type="button" variant="secondary" disabled={!page.nextCursor} onClick={next}>{t('Next')}</Button>
               </div>
             </div>
           </>
@@ -179,7 +177,7 @@ export default function SessionAdminPage() {
 
 function formatTime(value: number) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? 'Unknown' : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? t('Unknown') : date.toLocaleString(getFormatLocale());
 }
 
 function sessionTone(session: SessionListPage['items'][number]) {
@@ -188,12 +186,12 @@ function sessionTone(session: SessionListPage['items'][number]) {
 }
 
 function sessionStatus(session: SessionListPage['items'][number]) {
-  if (session.revokedAtMs) return `Revoked ${formatTime(session.revokedAtMs)}`;
-  if (Date.now() >= session.expiresAtMs) return 'Expired';
-  return 'Active';
+  if (session.revokedAtMs) return t('Revoked {value}', { value: formatTime(session.revokedAtMs) });
+  if (Date.now() >= session.expiresAtMs) return t('Expired');
+  return t('Active');
 }
 
 function errorMessage(error: unknown, fallback: string) {
-  if (error instanceof ApiClientError && error.code === 'STORAGE_UNAVAILABLE') return `${error.message} Retry when storage is available.`;
+  if (error instanceof ApiClientError && error.code === 'STORAGE_UNAVAILABLE') return t('{message} Retry when storage is available.', { message: error.displayMessage });
   return userErrorMessage(error, fallback);
 }

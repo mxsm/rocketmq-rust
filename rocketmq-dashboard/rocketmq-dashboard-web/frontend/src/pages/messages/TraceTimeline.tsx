@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { GitBranch } from 'lucide-react';
 import EmptyState from '../../components/EmptyState';
 import ErrorState from '../../components/ErrorState';
@@ -14,12 +15,12 @@ interface TraceTimelineProps {
 }
 
 export default function TraceTimeline({ nodes, loading = false, error, onRetry }: TraceTimelineProps) {
-  if (loading) return <LoadingState label="Loading trace nodes" />;
-  if (error) return <ErrorState message={error} onRetry={onRetry} retryLabel="Reload trace" />;
-  if (nodes.length === 0) return <EmptyState title="No trace nodes" detail="The trace API returned no nodes for this message." />;
+  if (loading) return <LoadingState label={t('Loading trace nodes')} />;
+  if (error) return <ErrorState message={error} onRetry={onRetry} retryLabel={t('Reload trace')} />;
+  if (nodes.length === 0) return <EmptyState title={t('No trace nodes')} detail={t('The trace API returned no nodes for this message.')} />;
 
   return (
-    <ol className="trace-timeline" aria-label="Returned trace nodes">
+    <ol className="trace-timeline" aria-label={t('Returned trace nodes')}>
       {sortTraceNodes(nodes).map((node, index) => (
         <li key={`${node.timestamp}-${node.nodeType}-${node.name}-${index}`}>
           <span className={`trace-timeline-marker trace-timeline-marker-${traceNodeTone(node)}`}>
@@ -27,12 +28,12 @@ export default function TraceTimeline({ nodes, loading = false, error, onRetry }
           </span>
           <div className="trace-timeline-card">
             <div>
-              <strong>{node.name || 'Unnamed node'}</strong>
+              <strong>{node.name || t('Unnamed node')}</strong>
               <StatusBadge status={node.status || 'UNKNOWN'} tone={traceNodeTone(node)} />
             </div>
             <dl>
-              <div><dt>Node type</dt><dd>{node.nodeType || '-'}</dd></div>
-              <div><dt>Timestamp</dt><dd>{formatMessageTimestamp(node.timestamp)}</dd></div>
+              <div><dt>{t('Node type')}</dt><dd>{node.nodeType || '-'}</dd></div>
+              <div><dt>{t('Timestamp')}</dt><dd>{formatMessageTimestamp(node.timestamp)}</dd></div>
             </dl>
           </div>
         </li>

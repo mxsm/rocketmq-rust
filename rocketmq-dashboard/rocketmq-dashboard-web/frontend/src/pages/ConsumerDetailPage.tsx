@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { consumerApi } from '../api/consumer_api';
@@ -107,12 +108,12 @@ export default function ConsumerDetailPage() {
     <EntityDetailPage
       className="entity-workspace consumer-detail-page"
       title={group}
-      description="Inspect API-backed group identity, connections, progress, configuration, and protected offset maintenance."
+      description={t('Inspect API-backed group identity, connections, progress, configuration, and protected offset maintenance.')}
       backTo="/consumers"
-      backLabel="Back to groups"
+      backLabel={t('Back to groups')}
       actions={<>
-        <Button type="button" variant="outline" size="sm" disabled={!listItem || editMutationLocked} onClick={() => setEditOpen(true)}>Edit configuration</Button>
-        <Button type="button" variant="destructive" size="sm" disabled={!listItem || deleteMutationLocked} onClick={() => setDeleteOpen(true)}>Delete group</Button>
+        <Button type="button" variant="outline" size="sm" disabled={!listItem || editMutationLocked} onClick={() => setEditOpen(true)}>{t('Edit configuration')}</Button>
+        <Button type="button" variant="destructive" size="sm" disabled={!listItem || deleteMutationLocked} onClick={() => setDeleteOpen(true)}>{t('Delete group')}</Button>
       </>}
     >
       <ConsumerDetailContent group={group} initialTab={initialTab} />

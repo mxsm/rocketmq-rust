@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { forwardRef, type ComponentPropsWithoutRef, type ElementRef, type HTMLAttributes } from 'react';
@@ -17,7 +18,7 @@ export const SheetContent = forwardRef<ElementRef<typeof DialogPrimitive.Content
       <DialogPrimitive.Overlay className="ui-overlay" />
       <DialogPrimitive.Content ref={ref} className={cn('ui-sheet-content', className)} data-side={side} data-surface="overlay" {...props}>
         {children}
-        <DialogPrimitive.Close className="ui-overlay-close" aria-label="Close details">
+        <DialogPrimitive.Close className="ui-overlay-close" aria-label={t('Close details')}>
           <X size={16} aria-hidden="true" />
         </DialogPrimitive.Close>
       </DialogPrimitive.Content>

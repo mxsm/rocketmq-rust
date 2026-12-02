@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { ReactNode, RefObject } from 'react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui/Sheet';
 
@@ -27,7 +28,7 @@ export default function EntitySheet({ open, title, description, actions, onOpenC
           <SheetTitle>{title}</SheetTitle>
           {description ? <SheetDescription>{description}</SheetDescription> : null}
         </SheetHeader>
-        {actions ? <div className="entity-sheet-actions" role="toolbar" aria-label="Detail actions">{actions}</div> : null}
+        {actions ? <div className="entity-sheet-actions" role="toolbar" aria-label={t('Detail actions')}>{actions}</div> : null}
         <div className="entity-sheet-body">{children}</div>
       </SheetContent>
     </Sheet>

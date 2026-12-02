@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { forwardRef, type ComponentPropsWithoutRef, type ElementRef } from 'react';
@@ -19,7 +20,7 @@ export const DialogContent = forwardRef<ElementRef<typeof DialogPrimitive.Conten
         {children}
         <DialogPrimitive.Close
           className="ui-overlay-close"
-          aria-label="Close dialog"
+          aria-label={t('Close dialog')}
           disabled={closeDisabled}
           onClick={(event) => {
             if (closeDisabled) event.preventDefault();

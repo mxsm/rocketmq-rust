@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
 import { producerApi } from '../api/producer_api';
 import { topicApi } from '../api/topic_api';
+import { selectLocale } from '../i18n';
 import { renderAtRoute } from '../test/render';
 import type { ProducerConnectionView, ProducerInfo } from '../types/producer';
 import type { TopicInfo, TopicListView } from '../types/topic';
@@ -114,6 +115,12 @@ describe('ProducerListPage', () => {
     const producerRow = screen.getByRole('row', { name: /payment-producer/ });
     await user.click(producerRow);
     expect(producerApi.connections).not.toHaveBeenCalled();
+    const topicButton = screen.getByRole('button', { name: 'Producer topic' });
+    expect(topicButton).toHaveTextContent('Select a topic');
+    act(() => selectLocale('zh-CN'));
+    expect(topicButton).toHaveTextContent('选择主题');
+    expect(topicApi.list).toHaveBeenCalledTimes(1);
+    act(() => selectLocale('en'));
     await user.click(screen.getByRole('button', { name: 'Producer topic' }));
     const topicSearch = screen.getByRole('textbox', { name: 'Producer topic search' });
     await user.type(topicSearch, 'payment');

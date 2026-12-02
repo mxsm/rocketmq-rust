@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { TopicInfo } from '../../types/topic';
 
 export type TopicMessageType = 'NORMAL' | 'DELAY' | 'FIFO' | 'TRANSACTION' | 'UNSPECIFIED';
@@ -91,7 +92,7 @@ export function getTopicPermissionLabel(perm: number) {
   if (readable && writable) return 'RW';
   if (readable) return 'R';
   if (writable) return 'W';
-  return 'None';
+  return t('None');
 }
 
 export function getTopicMetrics(topics: TopicInfo[]): TopicMetrics {

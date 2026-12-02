@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import { ExternalLink, Gauge, Layers3, RadioTower, ScanSearch, ShieldCheck } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -28,7 +29,7 @@ export default function BrokerListPage() {
   const detailTriggerRef = useRef<HTMLElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const requestRef = useRef(0);
   const mountedRef = useRef(false);
 
@@ -42,7 +43,7 @@ export default function BrokerListPage() {
       if (mountedRef.current && requestId === requestRef.current) setData(nextData);
     } catch (requestError) {
       if (mountedRef.current && requestId === requestRef.current) {
-        setError(userErrorMessage(requestError, 'Unable to load brokers.'));
+        setError(() => userErrorMessage(requestError, t('Unable to load brokers.')));
       }
     } finally {
       if (mountedRef.current && requestId === requestRef.current) {
@@ -105,23 +106,22 @@ export default function BrokerListPage() {
           <strong>{broker.brokerName}</strong>
           <Link
             to={`/brokers/${encodeURIComponent(broker.brokerName)}`}
-            aria-label={`View ${broker.brokerName}`}
+            aria-label={t('View {brokerName}', { brokerName: broker.brokerName })}
             onClick={stopRowActivation}
-          >
-            Full page <ExternalLink size={12} aria-hidden="true" />
+          >{t('Full page')} <ExternalLink size={12} aria-hidden="true" />
           </Link>
         </div>
       )
     },
-    { id: 'cluster', header: 'Cluster', width: '150px', cell: (broker) => broker.clusterName },
-    { id: 'role', header: 'Role', width: '120px', cell: (broker) => <StatusBadge status={broker.role} tone={broker.role.toUpperCase().includes('MASTER') ? 'success' : 'info'} /> },
-    { id: 'address', header: 'Address', width: '190px', cell: (broker) => <code>{broker.address}</code> },
-    { id: 'version', header: 'Version', width: '120px', cell: (broker) => broker.version || '—' },
-    { id: 'produce', header: 'Produce TPS', width: '120px', align: 'right', cell: (broker) => broker.produceTps.toFixed(2) },
-    { id: 'consume', header: 'Consume TPS', width: '120px', align: 'right', cell: (broker) => broker.consumeTps.toFixed(2) },
+    { id: 'cluster', header: t('Cluster'), width: '150px', cell: (broker) => broker.clusterName },
+    { id: 'role', header: t('Role'), width: '120px', cell: (broker) => <StatusBadge status={broker.role} tone={broker.role.toUpperCase().includes('MASTER') ? 'success' : 'info'} /> },
+    { id: 'address', header: t('Address'), width: '190px', cell: (broker) => <code>{broker.address}</code> },
+    { id: 'version', header: t('Version'), width: '120px', cell: (broker) => broker.version || '—' },
+    { id: 'produce', header: t('Produce TPS'), width: '120px', align: 'right', cell: (broker) => broker.produceTps.toFixed(2) },
+    { id: 'consume', header: t('Consume TPS'), width: '120px', align: 'right', cell: (broker) => broker.consumeTps.toFixed(2) },
     {
       id: 'actions',
-      header: 'Actions',
+      header: t('Actions'),
       width: '90px',
       align: 'right',
       cell: (broker) => (
@@ -129,7 +129,7 @@ export default function BrokerListPage() {
           type="button"
           variant="outline"
           size="icon"
-          aria-label={`Inspect ${broker.brokerName}`}
+          aria-label={t('Inspect {brokerName}', { brokerName: broker.brokerName })}
           onClick={(event) => { event.stopPropagation(); openDetails(broker, event.currentTarget); }}
         >
           <ScanSearch size={15} aria-hidden="true" />
@@ -138,48 +138,48 @@ export default function BrokerListPage() {
     }
   ];
 
-  if (loading) return <LoadingState label="Loading brokers" />;
+  if (loading) return <LoadingState label={t('Loading brokers')} />;
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
 
   return (
     <div className="cluster-inventory-page">
       <PageHeader
-        title="Cluster inventory"
-        description="Filter broker topology, compare traffic evidence, and inspect runtime or configuration without leaving the list."
+        title={t('Cluster inventory')}
+        description={t('Filter broker topology, compare traffic evidence, and inspect runtime or configuration without leaving the list.')}
         actions={<RefreshButton refreshing={refreshing} onRefresh={() => void load()} />}
       />
 
       <div className="metric-grid cluster-metrics">
-        <MetricCard label="Clusters" value={clusters.length} detail="Unique cluster names" icon={<Layers3 size={18} />} />
-        <MetricCard label="Brokers" value={brokers.length} detail="Visible broker entries" icon={<RadioTower size={18} />} accent="blue" />
-        <MetricCard label="Roles" value={roles.length} detail="Distinct reported roles" icon={<ShieldCheck size={18} />} accent="pink" />
-        <MetricCard label="Combined TPS" value={combinedTps} detail="Produce plus consume" icon={<Gauge size={18} />} accent="cyan" />
+        <MetricCard label={t('Clusters')} value={clusters.length} detail={t('Unique cluster names')} icon={<Layers3 size={18} />} />
+        <MetricCard label={t('Brokers')} value={brokers.length} detail={t('Visible broker entries')} icon={<RadioTower size={18} />} accent="blue" />
+        <MetricCard label={t('Roles')} value={roles.length} detail={t('Distinct reported roles')} icon={<ShieldCheck size={18} />} accent="pink" />
+        <MetricCard label={t('Combined TPS')} value={combinedTps} detail={t('Produce plus consume')} icon={<Gauge size={18} />} accent="cyan" />
       </div>
 
       <section className="cluster-table-card" data-surface="panel">
         <QueryToolbar
           searchValue={search}
-          searchPlaceholder="Filter brokers"
+          searchPlaceholder={t('Filter brokers')}
           onSearchChange={updateFilter(setSearch)}
           onReset={() => { setSearch(''); setCluster('all'); setRole('all'); setPage(1); }}
         >
           <label className="native-filter-field">
-            <span>Cluster</span>
-            <select aria-label="Cluster filter" value={cluster} onChange={(event) => updateFilter(setCluster)(event.target.value)}>
-              <option value="all">All clusters</option>
+            <span>{t('Cluster')}</span>
+            <select aria-label={t('Cluster filter')} value={cluster} onChange={(event) => updateFilter(setCluster)(event.target.value)}>
+              <option value="all">{t('All clusters')}</option>
               {clusters.map((clusterName) => <option key={clusterName} value={clusterName}>{clusterName}</option>)}
             </select>
           </label>
           <label className="native-filter-field">
-            <span>Role</span>
-            <select aria-label="Role filter" value={role} onChange={(event) => updateFilter(setRole)(event.target.value)}>
-              <option value="all">All roles</option>
+            <span>{t('Role')}</span>
+            <select aria-label={t('Role filter')} value={role} onChange={(event) => updateFilter(setRole)(event.target.value)}>
+              <option value="all">{t('All roles')}</option>
               {roles.map((roleName) => <option key={roleName} value={roleName}>{roleName}</option>)}
             </select>
           </label>
         </QueryToolbar>
         <AppDataTable
-          ariaLabel="Broker inventory"
+          ariaLabel={t('Broker inventory')}
           rows={visibleRows}
           columns={columns}
           getRowId={(broker) => `${broker.brokerName}-${broker.brokerId}-${broker.address}`}
@@ -188,14 +188,14 @@ export default function BrokerListPage() {
           total={filteredRows.length}
           onPageChange={setPage}
           onRowActivate={openDetails}
-          emptyTitle="No brokers match"
-          emptyDetail="Adjust the search, cluster, or role filters."
+          emptyTitle={t('No brokers match')}
+          emptyDetail={t('Adjust the search, cluster, or role filters.')}
         />
       </section>
 
       <EntitySheet
         open={selectedBroker !== null}
-        title={selectedBroker?.brokerName ?? 'Broker details'}
+        title={selectedBroker?.brokerName ?? t('Broker details')}
         description={selectedBroker ? `${selectedBroker.clusterName} · ${selectedBroker.address}` : undefined}
         restoreFocusRef={detailTriggerRef}
         onOpenChange={(open) => { if (!open) setSelectedBroker(null); }}

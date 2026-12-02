@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { Database, Network, ShieldCheck } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/cn';
@@ -10,14 +11,14 @@ interface SettingsSectionNavProps {
 }
 
 const sections = [
-  { id: 'connection' as const, label: 'Connection', description: 'NameServers and selection', icon: Network },
-  { id: 'security' as const, label: 'Security', description: 'VIP and TLS transport', icon: ShieldCheck },
-  { id: 'storage' as const, label: 'Storage', description: 'Persistence backend', icon: Database }
+  { id: 'connection' as const, get label() { return t('Connection'); }, get description() { return t('NameServers and selection'); }, icon: Network },
+  { id: 'security' as const, get label() { return t('Security'); }, get description() { return t('VIP and TLS transport'); }, icon: ShieldCheck },
+  { id: 'storage' as const, get label() { return t('Storage'); }, get description() { return t('Persistence backend'); }, icon: Database }
 ];
 
 export default function SettingsSectionNav({ activeSection, onSelect }: SettingsSectionNavProps) {
   return (
-    <nav className="settings-section-nav" data-surface="panel" aria-label="OPS settings sections">
+    <nav className="settings-section-nav" data-surface="panel" aria-label={t('OPS settings sections')}>
       {sections.map((section) => {
         const Icon = section.icon;
         const isActive = activeSection === section.id;

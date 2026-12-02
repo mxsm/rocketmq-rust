@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { ChevronsDown, ChevronsUp, Layers, RadioTower, Send, Server, Users } from 'lucide-react';
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router-dom';
@@ -74,12 +75,12 @@ function boxStyle(box: { x: number; y: number; width: number; height: number }, 
 const plural = (count: number, one: string, many: string) => `${formatCount(count)} ${count === 1 ? one : many}`;
 
 function producerMetric(producer: TopologyProducer) {
-  return plural(producer.connectionCount, 'connection', 'connections');
+  return plural(producer.connectionCount, t('connection'), t('connections'));
 }
 
 function consumerMetric(consumer: TopologyConsumer) {
-  const lag = `lag ${formatCount(consumer.diffTotal)}`;
-  return consumer.connectionCount === 0 ? `no clients · ${lag}` : `${formatRate(consumer.consumeTps)} TPS · ${lag}`;
+  const lag = t('lag {value}', { value: formatCount(consumer.diffTotal) });
+  return consumer.connectionCount === 0 ? t('no clients · {lag}', { lag }) : `${formatRate(consumer.consumeTps)} TPS · ${lag}`;
 }
 
 /** The shortest particle period among a client's links, which its port halo follows. */
@@ -119,7 +120,7 @@ export default function TopologyMap({ view, refreshCount, newAlerts, reducedMoti
       <div
         className="topology-map"
         role="group"
-        aria-label="Cluster map"
+        aria-label={t('Cluster map')}
         aria-describedby={summaryId}
         data-paused={paused ? 'true' : undefined}
         data-hovering={hovered ? 'true' : undefined}
@@ -130,7 +131,7 @@ export default function TopologyMap({ view, refreshCount, newAlerts, reducedMoti
 
         <ColumnHeading
           side="producers"
-          label="Producers"
+          label={t('Producers')}
           x={layout.producerColumn.x}
           shown={view.producers.length}
           total={view.producersInScope}
@@ -139,7 +140,7 @@ export default function TopologyMap({ view, refreshCount, newAlerts, reducedMoti
         />
         <ColumnHeading
           side="consumers"
-          label="Consumers"
+          label={t('Consumers')}
           x={layout.consumerColumn.x}
           shown={view.consumers.length}
           total={view.consumersInScope}
@@ -248,13 +249,13 @@ interface ColumnHeadingProps {
 }
 
 function ColumnHeading({ side, label, x, shown, total, expanded, onToggle }: ColumnHeadingProps) {
-  const group = label === 'Producers' ? 'producer' : 'consumer';
-  const action = expanded ? `Show the top ${GROUP_PREVIEW} ${group} groups` : `Show all ${group} groups`;
+  const group = side === 'producers' ? t('producer') : t('consumer');
+  const action = expanded ? t('Show the top {GROUP_PREVIEW} {group} groups', { GROUP_PREVIEW, group }) : t('Show all {group} groups', { group });
   const Icon = expanded ? ChevronsUp : ChevronsDown;
   return (
     <div className="topology-column-heading" style={{ left: px(x), width: px(TOPOLOGY_LAYOUT.clientWidth) }}>
       <span className="topology-overline">{label}</span>
-      <span className="topology-heading-count">{`${formatCount(shown)} of ${plural(total, 'group', 'groups')}`}</span>
+      <span className="topology-heading-count">{t('{value1} of {value2}', { value1: formatCount(shown), value2: plural(total, t('group'), t('groups')) })}</span>
       {total > GROUP_PREVIEW ? (
         <button type="button" className="topology-expand" aria-label={action} title={action} aria-expanded={expanded} onClick={() => onToggle(side)}>
           <Icon size={14} aria-hidden="true" />
@@ -273,20 +274,20 @@ function nameServerTone(nameServer: TopologyNameServer): StatusDotTone {
 function NameServerTier({ tier, nameServers }: { tier: TopologyLayout['tier']; nameServers: TopologyNameServer[] }) {
   const checked = nameServers.filter((nameServer) => nameServer.status !== 'unknown');
   const available = checked.filter((nameServer) => nameServer.status === 'available').length;
-  let count = `${formatCount(nameServers.length)} configured`;
+  let count = t('{value} configured', { value: formatCount(nameServers.length) });
   let tone = 'neutral';
   if (checked.length > 0) {
-    count = `${formatCount(available)} of ${formatCount(nameServers.length)} available`;
+    count = t('{value1} of {value2} available', { value1: formatCount(available), value2: formatCount(nameServers.length) });
     tone = available === nameServers.length ? 'success' : 'warning';
   }
   return (
-    <section className="topology-tier" data-surface="panel" aria-label="NameServers" style={boxStyle(tier)}>
+    <section className="topology-tier" data-surface="panel" aria-label={t('NameServers')} style={boxStyle(tier)}>
       <div className="topology-tier-header">
         <RadioTower size={13} aria-hidden="true" />
-        <h3 className="topology-overline">NameServers</h3>
+        <h3 className="topology-overline">{t('NameServers')}</h3>
         <span className="topology-tier-count" data-tone={tone}>{count}</span>
       </div>
-      {nameServers.length === 0 ? <p className="topology-tier-empty">No NameServer is configured.</p> : null}
+      {nameServers.length === 0 ? <p className="topology-tier-empty">{t('No NameServer is configured.')}</p> : null}
       {tier.chips.map((chip) => <NameServerChip key={chip.id} chip={chip} tier={tier} />)}
     </section>
   );
@@ -294,7 +295,7 @@ function NameServerTier({ tier, nameServers }: { tier: TopologyLayout['tier']; n
 
 function NameServerChip({ chip, tier }: { chip: PlacedChip; tier: TopologyLayout['tier'] }) {
   const { nameServer } = chip;
-  const states = [nameServer.current ? 'current' : null, nameServer.status === 'unknown' ? 'status unknown' : nameServer.status].filter(Boolean);
+  const states = [nameServer.current ? t('current') : null, nameServer.status === 'unknown' ? t('status unknown') : t(nameServer.status)].filter(Boolean);
   return (
     <div
       className="topology-chip"
@@ -327,13 +328,13 @@ interface ClusterPanelProps {
 function ClusterPanel({ cluster, index, newAlerts, focusHandlers }: ClusterPanelProps) {
   const healthy = clusterIsHealthy(cluster.cluster);
   const { clusterName, produceTps, consumeTps } = cluster.cluster;
-  const traffic = `in ${formatTps(produceTps)} · out ${formatTps(consumeTps)}`;
+  const traffic = t('in {value1} · out {value2}', { value1: formatTps(produceTps), value2: formatTps(consumeTps) });
   return (
     <section
       className="topology-cluster"
       data-surface="panel"
       data-health={healthy ? 'healthy' : 'degraded'}
-      aria-label={`Cluster ${clusterName}`}
+      aria-label={t('Cluster {clusterName}', { clusterName })}
       style={{ ...boxStyle(cluster), '--enter-index': index } as CSSProperties}
     >
       <header className="topology-cluster-header">
@@ -342,7 +343,7 @@ function ClusterPanel({ cluster, index, newAlerts, focusHandlers }: ClusterPanel
         <span className="topology-cluster-tps" title={traffic}>
           <span key={traffic} className="topology-value">{traffic}</span>
         </span>
-        <StatusBadge status={healthy ? 'Healthy' : 'Degraded'} tone={healthy ? 'success' : 'warning'} />
+        <StatusBadge status={healthy ? t('Healthy') : t('Degraded')} tone={healthy ? 'success' : 'warning'} />
       </header>
       {cluster.brokers.map((placed) => (
         <BrokerRow key={placed.id} placed={placed} cluster={cluster} alert={newAlerts.has(placed.id)} {...focusHandlers(placed.id)} />
@@ -352,15 +353,15 @@ function ClusterPanel({ cluster, index, newAlerts, focusHandlers }: ClusterPanel
 }
 
 function brokerSubline(group: TopologyBrokerGroup) {
-  const master = group.masterAddress ?? 'no master';
-  if (group.slaveAddresses.length === 0) return `${master} · no slave`;
+  const master = group.masterAddress ?? t('no master');
+  if (group.slaveAddresses.length === 0) return t('{master} · no slave', { master });
   return group.version ? `${master} · ${group.version}` : master;
 }
 
 function brokerLabel(group: TopologyBrokerGroup) {
-  const master = group.masterAddress ? `master ${group.masterAddress}` : 'no master registered';
-  const slaves = group.slaveAddresses.length === 0 ? 'no slave registered' : plural(group.slaveAddresses.length, 'slave', 'slaves');
-  return `Broker ${group.brokerName}, ${master}, ${slaves}, in ${formatTps(group.produceTps)} TPS, out ${formatTps(group.consumeTps)} TPS`;
+  const master = group.masterAddress ? t('master {masterAddress}', { masterAddress: group.masterAddress }) : t('no master registered');
+  const slaves = group.slaveAddresses.length === 0 ? t('no slave registered') : plural(group.slaveAddresses.length, t('slave'), t('slaves'));
+  return t('Broker {brokerName}, {master}, {slaves}, in {value4} TPS, out {value5} TPS', { brokerName: group.brokerName, master, slaves, value4: formatTps(group.produceTps), value5: formatTps(group.consumeTps) });
 }
 
 interface BrokerRowProps extends FocusHandlers {
@@ -396,8 +397,8 @@ function BrokerRow({ placed, cluster, alert, ...handlers }: BrokerRowProps) {
         </span>
       </span>
       <span className="topology-broker-tps">
-        <span key={`in-${group.produceTps}`} className="topology-value"><small>in</small> {formatTps(group.produceTps)}</span>
-        <span key={`out-${group.consumeTps}`} className="topology-value"><small>out</small> {formatTps(group.consumeTps)}</span>
+        <span key={`in-${group.produceTps}`} className="topology-value"><small>{t('in')}</small> {formatTps(group.produceTps)}</span>
+        <span key={`out-${group.consumeTps}`} className="topology-value"><small>{t('out')}</small> {formatTps(group.consumeTps)}</span>
       </span>
     </Link>
   );
@@ -419,7 +420,7 @@ function ProducerNode({ placed, index, alert, ...handlers }: ClientNodeProps<Top
       data-side="producer"
       data-tone={producerTone(producer)}
       data-alert={alert ? 'new' : undefined}
-      aria-label={`Producer group ${producer.producerGroup}, ${metric}`}
+      aria-label={t('Producer group {producerGroup}, {metric}', { producerGroup: producer.producerGroup, metric })}
       style={{ ...boxStyle(placed), '--enter-index': index } as CSSProperties}
       {...handlers}
     >
@@ -442,7 +443,7 @@ function ConsumerNode({ placed, index, alert, ...handlers }: ClientNodeProps<Top
       data-side="consumer"
       data-tone={consumerTone(consumer)}
       data-alert={alert ? 'new' : undefined}
-      aria-label={`Consumer group ${consumer.displayName}, ${metric}`}
+      aria-label={t('Consumer group {displayName}, {metric}', { displayName: consumer.displayName, metric })}
       style={{ ...boxStyle(placed), '--enter-index': index } as CSSProperties}
       {...handlers}
     >

@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { topicApi } from '../api/topic_api';
@@ -28,7 +29,6 @@ interface ResetConfirmation {
   topic: string;
   consumerGroup: string;
   request: TopicResetOffsetRequest;
-  localTimeLabel: string;
 }
 
 export interface LocalDateTimeFields {
@@ -48,7 +48,7 @@ export default function TopicResetOffsetDialog({
   onSucceeded
 }: TopicResetOffsetDialogProps) {
   const [resetTime, setResetTime] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [result, setResult] = useState<TopicOffsetResult | null>(null);
   const [confirmation, setConfirmation] = useState<ResetConfirmation | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -93,7 +93,7 @@ export default function TopicResetOffsetDialog({
     event.preventDefault();
     const resetTimestamp = parseLocalDateTime(resetTime);
     if (resetTimestamp === null) {
-      setError('Select a valid reset time.');
+      setError(() => t('Select a valid reset time.'));
       setResult(null);
       return;
     }
@@ -104,8 +104,7 @@ export default function TopicResetOffsetDialog({
       generation: generationRef.current,
       topic,
       consumerGroup,
-      request: { consumerGroup, resetTimestamp, force: true },
-      localTimeLabel: new Date(resetTimestamp).toLocaleString()
+      request: { consumerGroup, resetTimestamp, force: true }
     });
   };
 
@@ -145,7 +144,7 @@ export default function TopicResetOffsetDialog({
       if (!isCurrentPresentation(snapshot)) return;
 
       setConfirmation(null);
-      setError(userErrorMessage(requestError, 'Unable to reset the consumer offset.'));
+      setError(() => userErrorMessage(requestError, t('Unable to reset the consumer offset.')));
       focusReview();
     } finally {
       if (pendingRef.current === requestId) {
@@ -160,24 +159,22 @@ export default function TopicResetOffsetDialog({
       <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) invalidateAndClose(); }}>
         <DialogContent className="entity-mutation-dialog">
           <DialogHeader>
-            <DialogTitle>Reset consumer offset</DialogTitle>
-            <DialogDescription>
-              Move this consumer group to an explicit local date and time with force enabled.
-            </DialogDescription>
+            <DialogTitle>{t('Reset consumer offset')}</DialogTitle>
+            <DialogDescription>{t('Move this consumer group to an explicit local date and time with force enabled.')}</DialogDescription>
           </DialogHeader>
 
           <form noValidate onSubmit={reviewReset}>
             <div className="form-grid topic-form-grid">
               <div className="field">
-                <Label htmlFor={`${formId}-topic`}>Topic</Label>
+                <Label htmlFor={`${formId}-topic`}>{t('Topic')}</Label>
                 <Input id={`${formId}-topic`} value={topic} disabled />
               </div>
               <div className="field">
-                <Label htmlFor={`${formId}-group`}>Consumer group</Label>
+                <Label htmlFor={`${formId}-group`}>{t('Consumer group')}</Label>
                 <Input id={`${formId}-group`} value={consumerGroup} disabled />
               </div>
               <div className="field field-wide">
-                <Label htmlFor={`${formId}-time`}>Reset time</Label>
+                <Label htmlFor={`${formId}-time`}>{t('Reset time')}</Label>
                 <Input
                   id={`${formId}-time`}
                   type="datetime-local"
@@ -189,13 +186,12 @@ export default function TopicResetOffsetDialog({
             </div>
 
             {error ? <div className="notice notice-danger" role="alert">{error}</div> : null}
-            {result ? <OffsetResult result={result} successLabel="Offset reset completed." /> : null}
+            {result ? <OffsetResult result={result} successLabel={t('Offset reset completed.')} /> : null}
 
             <DialogFooter>
-              <Button type="button" variant="secondary" onClick={invalidateAndClose}>Cancel</Button>
+              <Button type="button" variant="secondary" onClick={invalidateAndClose}>{t('Cancel')}</Button>
               <Button ref={reviewButtonRef} type="submit" disabled={submitting}>
-                <RotateCcw size={15} aria-hidden="true" /> Review reset
-              </Button>
+                <RotateCcw size={15} aria-hidden="true" /> {t('Review reset')}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -211,15 +207,14 @@ export default function TopicResetOffsetDialog({
         }}
       >
         <AlertDialogContent>
-          <AlertDialogTitle>Reset consumer offset?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Reset {confirmation?.consumerGroup ?? consumerGroup} on {confirmation?.topic ?? topic} to{' '}
-            {confirmation?.localTimeLabel ?? 'the selected local time'} with force enabled?
-          </AlertDialogDescription>
+          <AlertDialogTitle>{t('Reset consumer offset?')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('Reset {group} on {topic} to {time} with force enabled?', {
+            group: confirmation?.consumerGroup ?? consumerGroup, topic: confirmation?.topic ?? topic, time: confirmation ? new Date(confirmation.request.resetTimestamp).toLocaleString(getFormatLocale()) : t('the selected local time')
+          })}</AlertDialogDescription>
           <div className="ui-alert-dialog-actions">
-            <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={submitting}>{t('Cancel')}</AlertDialogCancel>
             <Button type="button" disabled={submitting} onClick={() => void submit()}>
-              {submitting ? 'Resetting' : 'Reset offset'}
+              {submitting ? t('Resetting') : t('Reset offset')}
             </Button>
           </div>
         </AlertDialogContent>
@@ -292,8 +287,8 @@ function OffsetResult({ result, successLabel }: { result: TopicOffsetResult; suc
     <div className={`notice ${result.success ? 'notice-success' : 'notice-danger'}`} role={result.success ? 'status' : 'alert'}>
       <strong>{result.success ? successLabel : result.message}</strong>
       <dl className="detail-list">
-        <div><dt>Affected queues</dt><dd>{result.affectedQueueCount}</dd></div>
-        <div><dt>Applied time</dt><dd>{new Date(result.appliedTimestamp).toLocaleString()}</dd></div>
+        <div><dt>{t('Affected queues')}</dt><dd>{result.affectedQueueCount}</dd></div>
+        <div><dt>{t('Applied time')}</dt><dd>{new Date(result.appliedTimestamp).toLocaleString(getFormatLocale())}</dd></div>
       </dl>
     </div>
   );

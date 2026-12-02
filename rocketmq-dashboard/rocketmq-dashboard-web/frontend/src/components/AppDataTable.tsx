@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useState, type AnimationEvent, type KeyboardEvent, type ReactNode } from 'react';
 import EmptyState from './EmptyState';
 import ErrorState from './ErrorState';
@@ -49,7 +50,7 @@ export default function AppDataTable<T>({
   error,
   onRetry,
   retryLabel,
-  emptyTitle = 'No rows',
+  emptyTitle = t('No rows'),
   emptyDetail
 }: AppDataTableProps<T>) {
   const countedPages = Math.max(1, Math.ceil(total / pageSize));
@@ -83,7 +84,7 @@ export default function AppDataTable<T>({
 
   return (
     <section className="app-data-table">
-      {loading ? <LoadingState label={`Loading ${ariaLabel.toLowerCase()}`} /> : null}
+      {loading ? <LoadingState label={t('Loading {value}', { value: ariaLabel.toLowerCase() })} /> : null}
       {!loading && error ? <ErrorState message={error} onRetry={onRetry} retryLabel={retryLabel} /> : null}
       {!loading && !error && rows.length === 0 ? <EmptyState title={emptyTitle} detail={emptyDetail} /> : null}
       {!loading && !error && rows.length > 0 ? (
@@ -123,30 +124,26 @@ export default function AppDataTable<T>({
       {!loading && !error ? (
         <footer className="app-data-table-footer">
           <span>
-            {firstRow}-{lastRow} of {total}{hasNextPage === true ? '+' : ''}
+            {t('{first}-{last} of {total}{more}', { first: firstRow, last: lastRow, total, more: hasNextPage === true ? '+' : '' })}
           </span>
           <div className="app-data-table-pagination">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              aria-label="Previous page"
+              aria-label={t('Previous page')}
               disabled={currentPage <= 1}
               onClick={() => onPageChange(currentPage - 1)}
-            >
-              Previous
-            </Button>
-            <span aria-label={`Page ${currentPage} of ${pageCount}`}>{currentPage} / {pageCount}</span>
+            >{t('Previous')}</Button>
+            <span aria-label={t('Page {currentPage} of {pageCount}', { currentPage, pageCount })}>{currentPage} / {pageCount}</span>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              aria-label="Next page"
+              aria-label={t('Next page')}
               disabled={hasNextPage === undefined ? currentPage >= pageCount : !hasNextPage}
               onClick={() => onPageChange(currentPage + 1)}
-            >
-              Next
-            </Button>
+            >{t('Next')}</Button>
           </div>
         </footer>
       ) : null}

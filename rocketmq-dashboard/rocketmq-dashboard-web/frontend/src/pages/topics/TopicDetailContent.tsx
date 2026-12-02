@@ -1,3 +1,4 @@
+import { getFormatLocale, t } from '../../i18n';
 import { Database, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { topicApi } from '../../api/topic_api';
@@ -63,13 +64,13 @@ const emptyResource = <T,>(topicName: string, data: T | null = null): ResourceSt
   error: null
 });
 
-const errorMessage = (error: unknown) => userErrorMessage(error, 'Unable to load topic details.');
+const errorMessage = (error: unknown) => userErrorMessage(error, t('Unable to load topic details.'));
 const EMPTY_REVISIONS: TopicDetailResourceRevisions = {};
 const TAB_LABELS: Record<TopicDetailTab, string> = {
-  overview: 'Overview',
-  routes: 'Routes and status',
-  consumers: 'Consumers',
-  configuration: 'Configuration'
+  get overview() { return t('Overview'); },
+  get routes() { return t('Routes and status'); },
+  get consumers() { return t('Consumers'); },
+  get configuration() { return t('Configuration'); }
 };
 
 export default function TopicDetailContent({
@@ -183,7 +184,7 @@ export default function TopicDetailContent({
         topicName: requestTopic,
         data: current.topicName === requestTopic ? current.data : null,
         loading: false,
-        error: errorMessage(requestError)
+        get error() { return errorMessage(requestError); }
       }));
     } finally {
       if (identityPendingRef.current.get(requestKey) === requestId) {
@@ -214,7 +215,7 @@ export default function TopicDetailContent({
         topicName: requestTopic,
         data: current.topicName === requestTopic ? current.data : null,
         loading: false,
-        error: errorMessage(requestError)
+        get error() { return errorMessage(requestError); }
       }));
     } finally {
       if (statsPendingRef.current.get(requestKey) === requestId) statsPendingRef.current.delete(requestKey);
@@ -243,7 +244,7 @@ export default function TopicDetailContent({
         topicName: requestTopic,
         data: current.topicName === requestTopic ? current.data : null,
         loading: false,
-        error: errorMessage(requestError)
+        get error() { return errorMessage(requestError); }
       }));
     } finally {
       if (routePendingRef.current.get(requestKey) === requestId) routePendingRef.current.delete(requestKey);
@@ -272,7 +273,7 @@ export default function TopicDetailContent({
         topicName: requestTopic,
         data: current.topicName === requestTopic ? current.data : null,
         loading: false,
-        error: errorMessage(requestError)
+        get error() { return errorMessage(requestError); }
       }));
     } finally {
       if (consumersPendingRef.current.get(requestKey) === requestId) consumersPendingRef.current.delete(requestKey);
@@ -305,7 +306,7 @@ export default function TopicDetailContent({
         topicName: requestTopic,
         data: current.topicName === requestTopic ? current.data : null,
         loading: false,
-        error: errorMessage(requestError)
+        get error() { return errorMessage(requestError); }
       }));
     } finally {
       if (configPendingRef.current.get(requestKey) === requestId) configPendingRef.current.delete(requestKey);
@@ -376,37 +377,37 @@ export default function TopicDetailContent({
 
   const routeColumns: AppDataTableColumn<TopicRouteInfo['queues'][number]>[] = [
     { id: 'broker', header: 'Broker', cell: (queue) => queue.brokerName },
-    { id: 'read', header: 'Read queues', align: 'right', cell: (queue) => queue.readQueueNums },
-    { id: 'write', header: 'Write queues', align: 'right', cell: (queue) => queue.writeQueueNums },
-    { id: 'permission', header: 'Permission', cell: (queue) => <code>{getTopicPermissionLabel(queue.perm)}</code> }
+    { id: 'read', header: t('Read queues'), align: 'right', cell: (queue) => queue.readQueueNums },
+    { id: 'write', header: t('Write queues'), align: 'right', cell: (queue) => queue.writeQueueNums },
+    { id: 'permission', header: t('Permission'), cell: (queue) => <code>{getTopicPermissionLabel(queue.perm)}</code> }
   ];
 
   const offsetColumns: AppDataTableColumn<TopicStatsInfo['offsets'][number]>[] = [
     { id: 'broker', header: 'Broker', cell: (offset) => offset.brokerName },
-    { id: 'queue', header: 'Queue', align: 'right', cell: (offset) => offset.queueId },
-    { id: 'minimum', header: 'Minimum offset', align: 'right', cell: (offset) => offset.minOffset },
-    { id: 'maximum', header: 'Maximum offset', align: 'right', cell: (offset) => offset.maxOffset },
+    { id: 'queue', header: t('Queue'), align: 'right', cell: (offset) => offset.queueId },
+    { id: 'minimum', header: t('Minimum offset'), align: 'right', cell: (offset) => offset.minOffset },
+    { id: 'maximum', header: t('Maximum offset'), align: 'right', cell: (offset) => offset.maxOffset },
     {
       id: 'messages',
-      header: 'Messages',
+      header: t('Messages'),
       align: 'right',
       cell: (offset) => Math.max(0, offset.maxOffset - offset.minOffset)
     },
     {
       id: 'updated',
-      header: 'Last update',
-      cell: (offset) => new Date(offset.lastUpdateTimestamp).toLocaleString()
+      header: t('Last update'),
+      cell: (offset) => new Date(offset.lastUpdateTimestamp).toLocaleString(getFormatLocale())
     }
   ];
 
   const consumersColumns: AppDataTableColumn<TopicConsumersView['items'][number]>[] = [
-    { id: 'group', header: 'Consumer group', cell: (consumer) => <code>{consumer.consumerGroup}</code> },
-    { id: 'total', header: 'Total backlog', align: 'right', cell: (consumer) => consumer.totalDiff },
-    { id: 'inflight', header: 'Inflight', align: 'right', cell: (consumer) => consumer.inflightDiff },
-    { id: 'tps', header: 'Consume TPS', align: 'right', cell: (consumer) => consumer.consumeTps },
+    { id: 'group', header: t('Consumer group'), cell: (consumer) => <code>{consumer.consumerGroup}</code> },
+    { id: 'total', header: t('Total backlog'), align: 'right', cell: (consumer) => consumer.totalDiff },
+    { id: 'inflight', header: t('Inflight'), align: 'right', cell: (consumer) => consumer.inflightDiff },
+    { id: 'tps', header: t('Consume TPS'), align: 'right', cell: (consumer) => consumer.consumeTps },
     ...(!topicInfo?.systemTopic && (onReset || onSkip) ? [{
       id: 'actions',
-      header: 'Actions',
+      header: t('Actions'),
       cell: (consumer: TopicConsumersView['items'][number]) => (
         <div className="query-actions">
           {onReset ? (
@@ -414,22 +415,18 @@ export default function TopicDetailContent({
               type="button"
               variant="outline"
               size="sm"
-              aria-label={`Reset ${consumer.consumerGroup}`}
+              aria-label={t('Reset {consumerGroup}', { consumerGroup: consumer.consumerGroup })}
               onClick={() => onReset(consumer.consumerGroup)}
-            >
-              Reset
-            </Button>
+            >{t('Reset')}</Button>
           ) : null}
           {onSkip ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
-              aria-label={`Skip ${consumer.consumerGroup}`}
+              aria-label={t('Skip {consumerGroup}', { consumerGroup: consumer.consumerGroup })}
               onClick={() => onSkip(consumer.consumerGroup)}
-            >
-              Skip
-            </Button>
+            >{t('Skip')}</Button>
           ) : null}
         </div>
       )
@@ -437,10 +434,10 @@ export default function TopicDetailContent({
   ];
 
   if (!topicInfo && (identity.loading || !identity.error)) {
-    return <LoadingState label="Loading topic identity" />;
+    return <LoadingState label={t('Loading topic identity')} />;
   }
   if (!topicInfo && identity.error) {
-    return <ErrorState message={identity.error} onRetry={() => void loadIdentity()} retryLabel="Retry topic identity" />;
+    return <ErrorState message={identity.error} onRetry={() => void loadIdentity()} retryLabel={t('Retry topic identity')} />;
   }
 
   const configBrokerOptions = config.data
@@ -492,39 +489,31 @@ export default function TopicDetailContent({
         onValueChange={handleTabChange}
       >
         <div className="topic-detail-tab-bar">
-          <TabsList aria-label="Topic detail sections">
+          <TabsList aria-label={t('Topic detail sections')}>
             <TabsTrigger
               value="overview"
               onPointerDownCapture={() => prepareTabClick('overview')}
               onClick={() => finishTabClick('overview')}
               onKeyDown={(event) => handleSelectedTabKeyDown(event, 'overview')}
-            >
-              Overview
-            </TabsTrigger>
+            >{t('Overview')}</TabsTrigger>
             <TabsTrigger
               value="routes"
               onPointerDownCapture={() => prepareTabClick('routes')}
               onClick={() => finishTabClick('routes')}
               onKeyDown={(event) => handleSelectedTabKeyDown(event, 'routes')}
-            >
-              Routes and status
-            </TabsTrigger>
+            >{t('Routes and status')}</TabsTrigger>
             <TabsTrigger
               value="consumers"
               onPointerDownCapture={() => prepareTabClick('consumers')}
               onClick={() => finishTabClick('consumers')}
               onKeyDown={(event) => handleSelectedTabKeyDown(event, 'consumers')}
-            >
-              Consumers
-            </TabsTrigger>
+            >{t('Consumers')}</TabsTrigger>
             <TabsTrigger
               value="configuration"
               onPointerDownCapture={() => prepareTabClick('configuration')}
               onClick={() => finishTabClick('configuration')}
               onKeyDown={(event) => handleSelectedTabKeyDown(event, 'configuration')}
-            >
-              Configuration
-            </TabsTrigger>
+            >{t('Configuration')}</TabsTrigger>
           </TabsList>
           <div className="topic-detail-refresh-control">
             <span
@@ -532,41 +521,41 @@ export default function TopicDetailContent({
               title={activeTabError ?? undefined}
               aria-live="polite"
             >
-              {activeTabError ? 'Refresh failed' : `${activeTabLabel} data`}
+              {activeTabError ? t('Refresh failed') : t('{activeTabLabel} data', { activeTabLabel })}
             </span>
             <Button
               type="button"
               variant="outline"
               size="sm"
               loading={activeTabLoading}
-              aria-label={activeTabLoading ? `Refreshing ${activeTabLabel}` : `Refresh ${activeTabLabel}`}
+              aria-label={activeTabLoading ? t('Refreshing {activeTabLabel}', { activeTabLabel }) : t('Refresh {activeTabLabel}', { activeTabLabel })}
               onClick={() => refreshTab(activeTab)}
             >
               {!activeTabLoading ? <RefreshCw size={15} aria-hidden="true" /> : null}
-              {activeTabLoading ? 'Refreshing' : 'Refresh'}
+              {activeTabLoading ? t('Refreshing') : t('Refresh')}
             </Button>
           </div>
         </div>
 
         <TabsContent value="overview">
           <div className="entity-identity-grid" data-surface="panel">
-            <IdentityItem label="Topic" value={topicName} mono />
-            <IdentityItem label="Broker scope" value={topicInfo?.brokerName || 'All brokers'} />
-            <IdentityItem label="Category" value={topicInfo?.category || 'Unknown'} status />
-            <IdentityItem label="Message type" value={topicInfo?.messageType || 'Unknown'} />
-            <IdentityItem label="Permission" value={getTopicPermissionLabel(topicInfo?.perm ?? 0)} mono />
-            <IdentityItem label="Ordered" value={topicInfo?.order ? 'Yes' : 'No'} />
+            <IdentityItem label={t('Topic')} value={topicName} mono />
+            <IdentityItem label={t('Broker scope')} value={topicInfo?.brokerName || t('All brokers')} />
+            <IdentityItem label={t('Category')} value={topicInfo?.category || t('Unknown')} status />
+            <IdentityItem label={t('Message type')} value={topicInfo?.messageType || t('Unknown')} />
+            <IdentityItem label={t('Permission')} value={getTopicPermissionLabel(topicInfo?.perm ?? 0)} mono />
+            <IdentityItem label={t('Ordered')} value={topicInfo?.order ? t('Yes') : t('No')} />
           </div>
-          {stats.loading && !stats.data ? <LoadingState label="Loading topic overview" /> : null}
+          {stats.loading && !stats.data ? <LoadingState label={t('Loading topic overview')} /> : null}
           {!stats.loading && stats.error && !stats.data ? (
-            <ErrorState message={stats.error} onRetry={() => void loadStats()} retryLabel="Retry stats" />
+            <ErrorState message={stats.error} onRetry={() => void loadStats()} retryLabel={t('Retry stats')} />
           ) : null}
           {stats.data ? (
             <div className="metric-grid entity-detail-metrics">
-              <MetricCard label="Queue entries" value={stats.data.queueCount} icon={<Database size={17} />} />
-              <MetricCard label="Messages" value={stats.data.totalMessageCount} icon={<Database size={17} />} accent="blue" />
-              <MetricCard label="Minimum offset" value={stats.data.totalMinOffset} icon={<SlidersHorizontal size={17} />} accent="pink" />
-              <MetricCard label="Maximum offset" value={stats.data.totalMaxOffset} icon={<SlidersHorizontal size={17} />} accent="cyan" />
+              <MetricCard label={t('Queue entries')} value={stats.data.queueCount} icon={<Database size={17} />} />
+              <MetricCard label={t('Messages')} value={stats.data.totalMessageCount} icon={<Database size={17} />} accent="blue" />
+              <MetricCard label={t('Minimum offset')} value={stats.data.totalMinOffset} icon={<SlidersHorizontal size={17} />} accent="pink" />
+              <MetricCard label={t('Maximum offset')} value={stats.data.totalMaxOffset} icon={<SlidersHorizontal size={17} />} accent="cyan" />
             </div>
           ) : null}
         </TabsContent>
@@ -574,11 +563,11 @@ export default function TopicDetailContent({
         <TabsContent value="routes">
           <section className="entity-detail-section">
             <div className="entity-detail-heading">
-              <div><h3>Route queues</h3><p>Broker queue allocation reported by the route API.</p></div>
-              {route.data ? <StatusBadge status={`${route.data.brokers.length} brokers`} tone="info" /> : null}
+              <div><h3>{t('Route queues')}</h3><p>{t('Broker queue allocation reported by the route API.')}</p></div>
+              {route.data ? <StatusBadge status={t('{count} brokers', { count: route.data.brokers.length })} tone="info" /> : null}
             </div>
             <AppDataTable
-              ariaLabel="Topic routes"
+              ariaLabel={t('Topic routes')}
               rows={route.data?.queues ?? []}
               columns={routeColumns}
               getRowId={(queue) => queue.brokerName}
@@ -589,18 +578,18 @@ export default function TopicDetailContent({
               loading={route.loading && !route.data}
               error={route.data ? null : route.error}
               onRetry={() => void loadRoute()}
-              retryLabel="Retry routes"
-              emptyTitle="No route queues"
+              retryLabel={t('Retry routes')}
+              emptyTitle={t('No route queues')}
             />
           </section>
 
           <section className="entity-detail-section">
             <div className="entity-detail-heading">
-              <div><h3>Queue offsets</h3><p>Per-queue status and message counts reported by the stats API.</p></div>
-              {stats.data ? <StatusBadge status={`${stats.data.offsets.length} queues`} tone="info" /> : null}
+              <div><h3>{t('Queue offsets')}</h3><p>{t('Per-queue status and message counts reported by the stats API.')}</p></div>
+              {stats.data ? <StatusBadge status={t('{count} queues', { count: stats.data.offsets.length })} tone="info" /> : null}
             </div>
             <AppDataTable
-              ariaLabel="Topic queue offsets"
+              ariaLabel={t('Topic queue offsets')}
               rows={stats.data?.offsets ?? []}
               columns={offsetColumns}
               getRowId={(offset) => `${offset.brokerName}:${offset.queueId}`}
@@ -611,8 +600,8 @@ export default function TopicDetailContent({
               loading={stats.loading && !stats.data}
               error={stats.data ? null : stats.error}
               onRetry={() => void loadStats()}
-              retryLabel="Retry status"
-              emptyTitle="No queue offsets"
+              retryLabel={t('Retry status')}
+              emptyTitle={t('No queue offsets')}
             />
           </section>
         </TabsContent>
@@ -620,11 +609,11 @@ export default function TopicDetailContent({
         <TabsContent value="consumers">
           <section className="entity-detail-section">
             <div className="entity-detail-heading">
-              <div><h3>Topic consumers</h3><p>Backlog and throughput for each subscribed consumer group.</p></div>
-              {consumers.data ? <StatusBadge status={`${consumers.data.items.length} groups`} tone="info" /> : null}
+              <div><h3>{t('Topic consumers')}</h3><p>{t('Backlog and throughput for each subscribed consumer group.')}</p></div>
+              {consumers.data ? <StatusBadge status={t('{count} groups', { count: consumers.data.items.length })} tone="info" /> : null}
             </div>
             <AppDataTable
-              ariaLabel="Topic consumers"
+              ariaLabel={t('Topic consumers')}
               rows={consumers.data?.items ?? []}
               columns={consumersColumns}
               getRowId={(consumer) => consumer.consumerGroup}
@@ -635,9 +624,9 @@ export default function TopicDetailContent({
               loading={consumers.loading && !consumers.data}
               error={consumers.data ? null : consumers.error}
               onRetry={() => void loadConsumers()}
-              retryLabel="Retry consumers"
-              emptyTitle="No consumers"
-              emptyDetail="No consumer groups currently subscribe to this topic."
+              retryLabel={t('Retry consumers')}
+              emptyTitle={t('No consumers')}
+              emptyDetail={t('No consumer groups currently subscribe to this topic.')}
             />
           </section>
         </TabsContent>
@@ -645,7 +634,7 @@ export default function TopicDetailContent({
         <TabsContent value="configuration">
           <section className="entity-detail-section">
             <div className="entity-detail-heading">
-              <div><h3>Topic configuration</h3><p>Effective broker-backed values and target metadata.</p></div>
+              <div><h3>{t('Topic configuration')}</h3><p>{t('Effective broker-backed values and target metadata.')}</p></div>
               {config.data ? (
                 <div className="query-actions">
                   {configBrokerOptions.length > 0 ? (
@@ -655,7 +644,7 @@ export default function TopicDetailContent({
                         value={selectedBroker ?? config.data.brokerName}
                         onValueChange={(brokerName) => void loadConfig(brokerName)}
                       >
-                        <SelectTrigger aria-label="Configuration broker"><SelectValue /></SelectTrigger>
+                        <SelectTrigger aria-label={t('Configuration broker')}><SelectValue /></SelectTrigger>
                         <SelectContent>
                           {configBrokerOptions.map((brokerName) => (
                             <SelectItem key={brokerName} value={brokerName}>{brokerName}</SelectItem>
@@ -665,44 +654,43 @@ export default function TopicDetailContent({
                     </div>
                   ) : null}
                   {mutationAllowed && onEdit && !config.loading && !config.error ? (
-                    <Button type="button" size="sm" onClick={() => onEdit(config.data!)}>Edit topic</Button>
+                    <Button type="button" size="sm" onClick={() => onEdit(config.data!)}>{t('Edit topic')}</Button>
                   ) : null}
                 </div>
               ) : null}
             </div>
 
-            {config.loading && !config.data ? <LoadingState label="Loading topic configuration" /> : null}
+            {config.loading && !config.data ? <LoadingState label={t('Loading topic configuration')} /> : null}
             {!config.loading && config.error && !config.data ? (
               <ErrorState
                 message={config.error}
                 onRetry={() => void loadConfig(selectedBroker)}
-                retryLabel="Retry configuration"
+                retryLabel={t('Retry configuration')}
               />
             ) : null}
             {config.data ? (
               <>
                 {config.data.inconsistentFields.length > 0 ? (
                   <div className="state-block state-block-error" role="alert">
-                    <span>
-                      Brokers disagree on: <strong>{config.data.inconsistentFields.join(', ')}</strong>
+                    <span>{t('Brokers disagree on:')} <strong>{config.data.inconsistentFields.join(', ')}</strong>
                     </span>
                   </div>
                 ) : null}
                 <div className="entity-identity-grid" data-surface="panel">
-                  <IdentityItem label="Topic" value={config.data.topicName} mono />
-                  <IdentityItem label="Effective broker" value={config.data.brokerName} />
-                  <IdentityItem label="Cluster" value={config.data.clusterName || 'Unknown'} />
-                  <IdentityItem label="Read queues" value={String(config.data.readQueueNums)} />
-                  <IdentityItem label="Write queues" value={String(config.data.writeQueueNums)} />
-                  <IdentityItem label="Permission" value={getTopicPermissionLabel(config.data.perm)} mono />
-                  <IdentityItem label="Message type" value={config.data.messageType} />
-                  <IdentityItem label="Ordered" value={config.data.order ? 'Yes' : 'No'} />
-                  <IdentityItem label="Broker targets" value={config.data.brokerNameList.join(', ') || 'None'} />
-                  <IdentityItem label="Cluster targets" value={config.data.clusterNameList.join(', ') || 'None'} />
+                  <IdentityItem label={t('Topic')} value={config.data.topicName} mono />
+                  <IdentityItem label={t('Effective broker')} value={config.data.brokerName} />
+                  <IdentityItem label={t('Cluster')} value={config.data.clusterName || t('Unknown')} />
+                  <IdentityItem label={t('Read queues')} value={String(config.data.readQueueNums)} />
+                  <IdentityItem label={t('Write queues')} value={String(config.data.writeQueueNums)} />
+                  <IdentityItem label={t('Permission')} value={getTopicPermissionLabel(config.data.perm)} mono />
+                  <IdentityItem label={t('Message type')} value={config.data.messageType} />
+                  <IdentityItem label={t('Ordered')} value={config.data.order ? t('Yes') : t('No')} />
+                  <IdentityItem label={t('Broker targets')} value={config.data.brokerNameList.join(', ') || t('None')} />
+                  <IdentityItem label={t('Cluster targets')} value={config.data.clusterNameList.join(', ') || t('None')} />
                 </div>
                 <section className="entity-detail-section">
                   <div className="entity-detail-heading">
-                    <div><h3>Attributes</h3><p>Broker-reported topic attributes.</p></div>
+                    <div><h3>{t('Attributes')}</h3><p>{t('Broker-reported topic attributes.')}</p></div>
                   </div>
                   {Object.keys(config.data.attributes).length > 0 ? (
                     <div className="entity-identity-grid" data-surface="panel">
@@ -711,7 +699,7 @@ export default function TopicDetailContent({
                       ))}
                     </div>
                   ) : (
-                    <div className="state-block"><span>No topic attributes</span></div>
+                    <div className="state-block"><span>{t('No topic attributes')}</span></div>
                   )}
                 </section>
               </>

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { BrokerInfo } from '../../types/broker';
 import type { DashboardConfigView, NameserverAvailabilityView } from '../../types/config';
 import type { ConsumerGroupListItem } from '../../types/consumer';
@@ -41,13 +42,13 @@ export const TOPOLOGY_SOURCES: readonly TopologyLayerId[] = [
 ];
 
 export const TOPOLOGY_SOURCE_LABELS: Record<TopologySourceId, string> = {
-  config: 'NameServer config',
-  nameservers: 'NameServer health',
-  brokers: 'Broker list',
-  topics: 'Topic routes',
-  producers: 'Producer inventory',
-  consumers: 'Consumer groups',
-  replication: 'Replication and Controllers'
+  get config() { return t('NameServer config'); },
+  get nameservers() { return t('NameServer health'); },
+  get brokers() { return t('Broker list'); },
+  get topics() { return t('Topic routes'); },
+  get producers() { return t('Producer inventory'); },
+  get consumers() { return t('Consumer groups'); },
+  get replication() { return t('Replication and Controllers'); }
 };
 
 /** Responses of the per-layer queries; `null` marks a layer whose query failed. */
@@ -393,16 +394,16 @@ function connectionChange(subject: string, before: number, after: number): Topol
   let tone: TopologyChangeTone = 'info';
   if (after === 0) tone = 'warning';
   else if (after > before) tone = 'success';
-  return { subject, detail: `connections ${formatCount(before)} → ${formatCount(after)}`, tone };
+  return { subject, get detail() { return t('connections {value1} → {value2}', { value1: formatCount(before), value2: formatCount(after) }); }, tone };
 }
 
 function backlogChange(subject: string, before: number, after: number): TopologyChange | null {
   const wasHigh = before > BACKLOG_ALERT_THRESHOLD;
   const isHigh = after > BACKLOG_ALERT_THRESHOLD;
-  const detail = `lag ${formatCount(before)} → ${formatCount(after)}`;
-  if (wasHigh !== isHigh) return { subject, detail, tone: isHigh ? 'warning' : 'success' };
+  const detail = () => t('lag {value1} → {value2}', { value1: formatCount(before), value2: formatCount(after) });
+  if (wasHigh !== isHigh) return { subject, get detail() { return detail(); }, tone: isHigh ? 'warning' : 'success' };
   if (isHigh && Math.abs(after - before) >= before * BACKLOG_CHANGE_RATIO) {
-    return { subject, detail, tone: after > before ? 'warning' : 'info' };
+    return { subject, get detail() { return detail(); }, tone: after > before ? 'warning' : 'info' };
   }
   return null;
 }
@@ -413,20 +414,20 @@ function diffNameServers(previous: TopologyNameServer[], next: TopologyNameServe
     const before = earlier.get(nameServer.address);
     earlier.delete(nameServer.address);
     if (!before) {
-      changes.push({ subject: nameServer.address, detail: 'added to the NameServer list', tone: 'info' });
+      changes.push({ subject: nameServer.address, get detail() { return t('added to the NameServer list'); }, tone: 'info' });
       continue;
     }
     if (before.status !== nameServer.status && before.status !== 'unknown' && nameServer.status !== 'unknown') {
       changes.push(nameServer.status === 'unavailable'
-        ? { subject: nameServer.address, detail: 'became unavailable', tone: 'danger' }
-        : { subject: nameServer.address, detail: 'became available', tone: 'success' });
+        ? { subject: nameServer.address, get detail() { return t('became unavailable'); }, tone: 'danger' }
+        : { subject: nameServer.address, get detail() { return t('became available'); }, tone: 'success' });
     }
     if (nameServer.current && !before.current) {
-      changes.push({ subject: nameServer.address, detail: 'is now the current NameServer', tone: 'info' });
+      changes.push({ subject: nameServer.address, get detail() { return t('is now the current NameServer'); }, tone: 'info' });
     }
   }
   for (const removed of earlier.values()) {
-    changes.push({ subject: removed.address, detail: 'removed from the NameServer list', tone: 'info' });
+    changes.push({ subject: removed.address, get detail() { return t('removed from the NameServer list'); }, tone: 'info' });
   }
 }
 
@@ -444,32 +445,33 @@ function diffBrokers(previous: TopologyCluster[], next: TopologyCluster[], chang
     const before = earlier.get(brokerName)?.group;
     earlier.delete(brokerName);
     if (!before) {
-      changes.push({ subject: brokerName, detail: `joined ${clusterName}`, tone: 'success' });
+      changes.push({ subject: brokerName, get detail() { return t('joined {clusterName}', { clusterName }); }, tone: 'success' });
       continue;
     }
     if (before.masterAddress && !group.masterAddress) {
-      changes.push({ subject: brokerName, detail: 'master no longer registered', tone: 'danger' });
+      changes.push({ subject: brokerName, get detail() { return t('master no longer registered'); }, tone: 'danger' });
     } else if (!before.masterAddress && group.masterAddress) {
-      changes.push({ subject: brokerName, detail: 'master registered', tone: 'success' });
+      changes.push({ subject: brokerName, get detail() { return t('master registered'); }, tone: 'success' });
     } else if (before.masterAddress && group.masterAddress && before.masterAddress !== group.masterAddress) {
-      changes.push({ subject: brokerName, detail: `master ${before.masterAddress} → ${group.masterAddress}`, tone: 'warning' });
+      const addresses = { before: before.masterAddress, after: group.masterAddress };
+      changes.push({ subject: brokerName, get detail() { return t('master {before} → {after}', addresses); }, tone: 'warning' });
     }
     const slavesBefore = before.slaveAddresses.length;
     const slavesAfter = group.slaveAddresses.length;
     if (slavesBefore > 0 && slavesAfter === 0) {
-      changes.push({ subject: brokerName, detail: 'slave no longer registered', tone: 'warning' });
+      changes.push({ subject: brokerName, get detail() { return t('slave no longer registered'); }, tone: 'warning' });
     } else if (slavesBefore === 0 && slavesAfter > 0) {
-      changes.push({ subject: brokerName, detail: 'slave registered', tone: 'success' });
+      changes.push({ subject: brokerName, get detail() { return t('slave registered'); }, tone: 'success' });
     } else if (slavesBefore !== slavesAfter) {
       changes.push({
         subject: brokerName,
-        detail: `slaves ${slavesBefore} → ${slavesAfter}`,
+        get detail() { return t('slaves {slavesBefore} → {slavesAfter}', { slavesBefore, slavesAfter }); },
         tone: slavesAfter < slavesBefore ? 'warning' : 'success'
       });
     }
   }
   for (const [brokerName] of earlier) {
-    changes.push({ subject: brokerName, detail: 'no longer registered', tone: 'danger' });
+    changes.push({ subject: brokerName, get detail() { return t('no longer registered'); }, tone: 'danger' });
   }
 }
 
@@ -487,7 +489,7 @@ function diffClients<T extends { connectionCount: number }>(
     earlier.delete(identity(client));
     const subject = label(client);
     if (!before) {
-      changes.push({ subject, detail: 'group appeared', tone: 'info' });
+      changes.push({ subject, get detail() { return t('group appeared'); }, tone: 'info' });
       continue;
     }
     if (before.connectionCount !== client.connectionCount) {
@@ -497,7 +499,7 @@ function diffClients<T extends { connectionCount: number }>(
     if (additional) changes.push(additional);
   }
   for (const removed of earlier.values()) {
-    changes.push({ subject: label(removed), detail: 'no longer reported', tone: 'info' });
+    changes.push({ subject: label(removed), get detail() { return t('no longer reported'); }, tone: 'info' });
   }
 }
 
@@ -604,12 +606,12 @@ export function buildSignals(snapshot: TopologySnapshot): TopologySignals {
   return {
     clusters: { value: formatCount(snapshot.clusters.length), tone: snapshot.clusters.length > 0 ? 'success' : 'danger' },
     nameServers: {
-      value: checked.length > 0 ? `${available} of ${snapshot.nameServers.length}` : formatCount(snapshot.nameServers.length),
+      value: checked.length > 0 ? t('{available} of {total}', { available, total: snapshot.nameServers.length }) : formatCount(snapshot.nameServers.length),
       tone: nameServerTone
     },
-    brokers: { value: `${formatCount(instances)} online`, tone: instances > 0 ? 'success' : 'danger' },
-    producers: { value: `${formatCount(snapshot.totals.producerGroups)} groups` },
-    consumers: { value: `${formatCount(snapshot.totals.consumerGroups)} groups` },
+    brokers: { value: t('{count} online', { count: formatCount(instances) }), tone: instances > 0 ? 'success' : 'danger' },
+    producers: { value: t('{count} groups', { count: formatCount(snapshot.totals.producerGroups) }) },
+    consumers: { value: t('{count} groups', { count: formatCount(snapshot.totals.consumerGroups) }) },
     backlog: { value: formatBacklog(snapshot.totals.messageBacklog), tone: lagging ? 'warning' : 'success' }
   };
 }
@@ -618,23 +620,23 @@ export function buildSignals(snapshot: TopologySnapshot): TopologySignals {
 export function describeTopology(view: TopologyView): string {
   const groups = view.clusters.flatMap((cluster) => cluster.brokers);
   const parts = [
-    `${view.clusters.length} ${view.clusters.length === 1 ? 'cluster' : 'clusters'}`,
-    `${groups.length} broker ${groups.length === 1 ? 'group' : 'groups'}`
+    t(view.clusters.length === 1 ? '{count} cluster' : '{count} clusters', { count: view.clusters.length }),
+    t(groups.length === 1 ? '{count} broker group' : '{count} broker groups', { count: groups.length })
   ];
   const unavailable = view.nameServers.filter((nameServer) => nameServer.status === 'unavailable').map((nameServer) => nameServer.address);
-  if (unavailable.length > 0) parts.push(`NameServer unavailable: ${unavailable.join(', ')}`);
+  if (unavailable.length > 0) parts.push(t('NameServer unavailable: {value}', { value: unavailable.join(', ') }));
   if (view.controllers.length > 0) {
     const leader = view.controllers.find((controller) => controller.leader === true);
-    const count = `${view.controllers.length} ${view.controllers.length === 1 ? 'Controller' : 'Controllers'}`;
-    parts.push(`${count}, ${leader ? `leader ${leader.address}` : 'no leader known'}`);
+    const count = `${view.controllers.length} ${view.controllers.length === 1 ? t('Controller') : t('Controllers')}`;
+    parts.push(`${count}, ${leader ? t('leader {address}', { address: leader.address }) : t('no leader known')}`);
     const down = view.controllers.filter((controller) => controller.status === 'unavailable').map((controller) => controller.address);
-    if (down.length > 0) parts.push(`Controller unavailable: ${down.join(', ')}`);
+    if (down.length > 0) parts.push(t('Controller unavailable: {value}', { value: down.join(', ') }));
   }
   const withoutSlave = groups.filter((group) => group.masterAddress && group.slaveAddresses.length === 0).map((group) => group.brokerName);
-  if (withoutSlave.length > 0) parts.push(`no slave registered: ${withoutSlave.join(', ')}`);
+  if (withoutSlave.length > 0) parts.push(t('no slave registered: {value}', { value: withoutSlave.join(', ') }));
   const withoutMaster = groups.filter((group) => brokerTone(group) === 'danger').map((group) => group.brokerName);
-  if (withoutMaster.length > 0) parts.push(`no master registered: ${withoutMaster.join(', ')}`);
+  if (withoutMaster.length > 0) parts.push(t('no master registered: {value}', { value: withoutMaster.join(', ') }));
   const lagging = view.consumers.filter((consumer) => consumerTone(consumer) === 'warning').map((consumer) => consumer.displayName);
-  if (lagging.length > 0) parts.push(`consumer backlog above ${formatCount(BACKLOG_ALERT_THRESHOLD)}: ${lagging.join(', ')}`);
+  if (lagging.length > 0) parts.push(t('consumer backlog above {value1}: {value2}', { value1: formatCount(BACKLOG_ALERT_THRESHOLD), value2: lagging.join(', ') }));
   return `${parts.join('; ')}.`;
 }

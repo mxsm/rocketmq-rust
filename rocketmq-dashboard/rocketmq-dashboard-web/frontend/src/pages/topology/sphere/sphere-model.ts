@@ -1,3 +1,4 @@
+import { t } from '../../../i18n';
 import type {
   TopologyBrokerGroup,
   TopologyConsumer,
@@ -573,7 +574,7 @@ export function nodeTitle(node: SphereNode): string {
 }
 
 function slaveRole(node: SlaveNode): string {
-  return node.group.election === 'controller' ? 'replica' : 'slave';
+  return node.group.election === 'controller' ? t('replica') : t('slave');
 }
 
 /** Second line of a node's label, the reading that changes between refreshes. */
@@ -581,24 +582,24 @@ export function nodeMetric(node: SphereNode): string {
   switch (node.kind) {
     case 'master':
       return node.group.masterAddress
-        ? `in ${formatTps(node.group.produceTps)} · out ${formatTps(node.group.consumeTps)}`
-        : 'no master registered';
+        ? t('in {value1} · out {value2}', { value1: formatTps(node.group.produceTps), value2: formatTps(node.group.consumeTps) })
+        : t('no master registered');
     case 'slave':
-      return `${slaveRole(node)} · ${node.address}${replicaBehind(node) ? ' · out of sync' : ''}`;
+      return `${slaveRole(node)} · ${node.address}${replicaBehind(node) ? ` · ${t('out of sync')}` : ''}`;
     case 'producer':
-      return plural(node.producer.connectionCount, 'connection', 'connections');
+      return plural(node.producer.connectionCount, t('connection'), t('connections'));
     case 'consumer': {
-      const lag = `lag ${formatCount(node.consumer.diffTotal)}`;
-      return node.consumer.connectionCount === 0 ? `no clients · ${lag}` : `${formatRate(node.consumer.consumeTps)} TPS · ${lag}`;
+      const lag = t('lag {value}', { value: formatCount(node.consumer.diffTotal) });
+      return node.consumer.connectionCount === 0 ? t('no clients · {lag}', { lag }) : `${formatRate(node.consumer.consumeTps)} TPS · ${lag}`;
     }
     case 'nameserver':
-      if (node.nameServer.status === 'unavailable') return 'unavailable';
-      if (node.nameServer.status === 'unknown') return 'status unknown';
-      return node.nameServer.current ? 'current' : 'available';
+      if (node.nameServer.status === 'unavailable') return t('unavailable');
+      if (node.nameServer.status === 'unknown') return t('status unknown');
+      return node.nameServer.current ? t('current') : t('available');
     case 'controller':
-      if (node.controller.status === 'unavailable') return 'unavailable';
-      if (node.controller.leader === undefined) return 'no leader known';
-      return node.controller.leader ? 'leader' : 'follower';
+      if (node.controller.status === 'unavailable') return t('unavailable');
+      if (node.controller.leader === undefined) return t('no leader known');
+      return node.controller.leader ? t('leader') : t('follower');
   }
 }
 
@@ -607,17 +608,17 @@ export function nodeMetric(node: SphereNode): string {
  * too wide for one label line, so the state goes on a line of its own.
  */
 export function nodeLabelMetric(node: SphereNode): string {
-  if (node.kind === 'slave' && replicaBehind(node)) return `${slaveRole(node)} · ${node.address}\nout of sync`;
+  if (node.kind === 'slave' && replicaBehind(node)) return `${slaveRole(node)} · ${node.address}\n${t('out of sync')}`;
   return nodeMetric(node);
 }
 
 const KIND_NAMES: Record<SphereNodeKind, string> = {
-  master: 'Broker group',
-  slave: 'Slave',
-  producer: 'Producer group',
-  consumer: 'Consumer group',
+  get master() { return t('Broker group'); },
+  get slave() { return t('Slave'); },
+  get producer() { return t('Producer group'); },
+  get consumer() { return t('Consumer group'); },
   nameserver: 'NameServer',
-  controller: 'Controller'
+  get controller() { return t('Controller'); }
 };
 
 export function kindName(kind: SphereNodeKind): string {

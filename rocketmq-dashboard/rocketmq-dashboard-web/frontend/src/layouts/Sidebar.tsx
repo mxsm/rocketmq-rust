@@ -1,3 +1,4 @@
+import { t, type Message } from '../i18n';
 import {
   Activity,
   Bell,
@@ -23,13 +24,13 @@ import { cn } from '../lib/cn';
 
 interface NavItem {
   to: string;
-  label: string;
+  label: Message;
   icon: LucideIcon;
   match?: (pathname: string, hash: string) => boolean;
 }
 
 interface NavGroup {
-  label: string;
+  label: Message;
   items: NavItem[];
 }
 
@@ -82,13 +83,13 @@ export default function Sidebar({ className, onNavigate }: SidebarProps) {
         </div>
         <div>
           <strong>RocketMQ</strong>
-          <span>Operations</span>
+          <span>{t('Operations')}</span>
         </div>
       </div>
-      <nav aria-label="Primary navigation">
+      <nav aria-label={t('Primary navigation')}>
         {navGroups.map((group) => (
           <div key={group.label} className="nav-group">
-            <span className="nav-group-label">{group.label}</span>
+            <span className="nav-group-label">{t(group.label)}</span>
             {group.items.map((item) => {
               const Icon = item.icon;
               const isItemActive = item.match
@@ -104,7 +105,7 @@ export default function Sidebar({ className, onNavigate }: SidebarProps) {
                   className={() => (isItemActive ? 'nav-link active' : 'nav-link')}
                 >
                   <Icon size={17} aria-hidden="true" />
-                  <span>{item.label}</span>
+                  <span>{t(item.label)}</span>
                 </NavLink>
               );
             })}
@@ -113,7 +114,7 @@ export default function Sidebar({ className, onNavigate }: SidebarProps) {
       </nav>
       <div className="sidebar-footer">
         <Globe size={16} aria-hidden="true" />
-        <span>Web Dashboard</span>
+        <span>{t('Web Dashboard')}</span>
       </div>
     </aside>
   );

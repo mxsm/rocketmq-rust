@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TopologySnapshot, TopologySourceId } from '../../types/topology';
 import { createTopologyLoader, failedTopologySnapshot } from './topology-loader';
@@ -70,7 +71,7 @@ const isVisible = () => document.visibilityState === 'visible';
  * is hidden and resumes with an immediate refresh, and results arriving after unmount are dropped.
  */
 export function useTopologySnapshot({ intervalMs, load = defaultLoad }: UseTopologySnapshotOptions) {
-  const [state, setState] = useState<TopologySnapshotState>(initialState);
+  const [state, setState] = useState<Omit<TopologySnapshotState, 'error'> & { error: (() => string) | null }>({ ...initialState, error: null });
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const timer = useRef<number | null>(null);
@@ -123,7 +124,8 @@ export function useTopologySnapshot({ intervalMs, load = defaultLoad }: UseTopol
 
     const previous = latest.current.snapshot;
     if (allSourcesFailed(result) && !previous) {
-      const message = result.sources.find((source) => source.message)?.message ?? 'The topology could not be loaded.';
+      const failedSource = result.sources.find((source) => source.message);
+      const message = () => failedSource?.message ?? t('The topology could not be loaded.');
       setState((current) => ({ ...current, querying: false, error: message }));
       schedule();
       return;
@@ -140,7 +142,10 @@ export function useTopologySnapshot({ intervalMs, load = defaultLoad }: UseTopol
     const skip = new Set([...failed, ...TOPOLOGY_SOURCES.filter((source) => loadedBefore[source] === undefined)]);
     const found = previous ? diffSnapshots(previous, merged, skip) : [];
     const refreshCount = latest.current.refreshCount + 1;
-    const entries = found.map((change, index) => ({ ...change, id: `${refreshCount}-${index}`, at: merged.generatedAt }));
+    const entries = found.map((change, index) => ({
+      id: `${refreshCount}-${index}`, at: merged.generatedAt, subject: change.subject, tone: change.tone,
+      get detail() { return change.detail; }
+    }));
     latest.current = { snapshot: merged, loadedAt, refreshCount };
 
     setState((current) => ({
@@ -189,5 +194,5 @@ export function useTopologySnapshot({ intervalMs, load = defaultLoad }: UseTopol
     void runRef.current();
   }, []);
 
-  return { ...state, refresh };
+  return { ...state, error: state.error?.() ?? null, refresh };
 }

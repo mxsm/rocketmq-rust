@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import {
   Database,
   Eye,
@@ -100,7 +101,7 @@ const emptyConsumers = (topicName = '', kind: TopicConsumerActionKind = 'reset')
   loading: false,
   error: null
 });
-const errorMessage = (error: unknown) => userErrorMessage(error, 'Unable to load topic data.');
+const errorMessage = (error: unknown) => userErrorMessage(error, t('Unable to load topic data.'));
 
 export default function TopicListPage() {
   const [data, setData] = useState<TopicListView | null>(null);
@@ -109,9 +110,9 @@ export default function TopicListPage() {
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
+  const [refreshError, setRefreshError] = useFeedback<string | null>(null);
+  const [notice, setNotice] = useFeedback<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<TopicInfo | null>(null);
   const [detailRevisions, setDetailRevisions] = useState({ stats: 0, route: 0, consumers: 0, config: 0 });
@@ -154,8 +155,8 @@ export default function TopicListPage() {
       }
     } catch (requestError) {
       if (mountedRef.current && topicListRequestRef.current === requestId) {
-        if (hasCatalog) setRefreshError(errorMessage(requestError));
-        else setError(errorMessage(requestError));
+        if (hasCatalog) setRefreshError(() => errorMessage(requestError));
+        else setError(() => errorMessage(requestError));
       }
     } finally {
       if (mountedRef.current && topicListRequestRef.current === requestId) {
@@ -237,7 +238,7 @@ export default function TopicListPage() {
     } catch (requestError) {
       if (isCurrentAction(actionRef.current, generation, 'edit', topic.topic, actionGenerationRef.current)
         && configRequestRef.current === requestId && mountedRef.current) {
-        setEditConfig({ topicName: topic.topic, data: null, loading: false, error: errorMessage(requestError) });
+        setEditConfig({ topicName: topic.topic, data: null, loading: false, get error() { return errorMessage(requestError); } });
       }
     }
   };
@@ -269,7 +270,7 @@ export default function TopicListPage() {
     } catch (requestError) {
       if (isCurrentAction(actionRef.current, generation, kind, topic.topic, actionGenerationRef.current)
         && consumersRequestRef.current === requestId && mountedRef.current) {
-        setConsumerDiscovery({ topicName: topic.topic, kind, items: [], loading: false, error: errorMessage(requestError) });
+        setConsumerDiscovery({ topicName: topic.topic, kind, items: [], loading: false, get error() { return errorMessage(requestError); } });
       }
     }
   };
@@ -329,12 +330,12 @@ export default function TopicListPage() {
 
   const saveCreate = async (request: TopicMutationRequest) => {
     if ((dataRef.current?.items ?? []).some((topic) => topic.topic === request.topic)) {
-      throw new Error(`Topic \`${request.topic}\` already exists. Choose a new name.`);
+      throw new Error(t('Topic `{topic}` already exists. Choose a new name.', { topic: request.topic }));
     }
     const generation = createGenerationRef.current;
     const result = await topicApi.create(request);
     if (mountedRef.current && createOpenRef.current && createGenerationRef.current === generation && result.success) {
-      setNotice(result.message || `Topic ${request.topic} created.`);
+      setNotice(() => result.message || t('Topic {topic} created.', { topic: request.topic }));
     }
     void load();
     return result;
@@ -344,12 +345,12 @@ export default function TopicListPage() {
     const currentAction = actionRef.current;
     const generation = actionGenerationRef.current;
     if (currentAction?.kind !== 'edit' || currentAction.topic.topic !== request.topic) {
-      throw new Error('The selected topic changed before the update started.');
+      throw new Error(t('The selected topic changed before the update started.'));
     }
     const topicName = currentAction.topic.topic;
     const result = await topicApi.update(topicName, request);
     if (isCurrentAction(actionRef.current, generation, 'edit', topicName, actionGenerationRef.current) && result.success) {
-      setNotice(result.message || `Topic ${topicName} updated.`);
+      setNotice(() => result.message || t('Topic {topicName} updated.', { topicName }));
     }
     if (result.success && selectedTopicRef.current?.topic === topicName) refreshDetailResources('config');
     void load();
@@ -364,7 +365,7 @@ export default function TopicListPage() {
       selectedTopicRef.current = null;
       setSelectedTopic(null);
     }
-    setNotice(result.message || `Topic ${deletedTopic} deleted.`);
+    setNotice(() => result.message || t('Topic {deletedTopic} deleted.', { deletedTopic }));
     closeAction();
   };
 
@@ -382,43 +383,43 @@ export default function TopicListPage() {
   const columns: AppDataTableColumn<TopicInfo>[] = [
     {
       id: 'topic',
-      header: 'Topic',
+      header: t('Topic'),
       width: '250px',
       cell: (topic) => (
         <div className="entity-name-cell">
           <strong>{topic.topic}</strong>
-          <Link to={`/topics/${encodeURIComponent(topic.topic)}`}>Full page</Link>
+          <Link to={`/topics/${encodeURIComponent(topic.topic)}`}>{t('Full page')}</Link>
         </div>
       )
     },
     {
       id: 'category',
-      header: 'Category',
+      header: t('Category'),
       width: '120px',
       cell: (topic) => (
         <StatusBadge status={topic.category || 'UNKNOWN'} tone={categoryTone(getTopicCategory(topic))} />
       )
     },
-    { id: 'messageType', header: 'Message type', width: '120px', cell: (topic) => topic.messageType || 'UNSPECIFIED' },
+    { id: 'messageType', header: t('Message type'), width: '120px', cell: (topic) => topic.messageType || 'UNSPECIFIED' },
     {
       id: 'targets',
-      header: 'Targets',
+      header: t('Targets'),
       width: '190px',
       cell: (topic) => <TopicTargetSummary clusters={topic.clusters} brokers={topic.brokers} />
     },
-    { id: 'queues', header: 'Queues R / W', width: '120px', cell: (topic) => `${topic.readQueueCount} / ${topic.writeQueueCount}` },
-    { id: 'ordered', header: 'Ordered', width: '88px', cell: (topic) => topic.order ? 'Yes' : 'No' },
-    { id: 'permission', header: 'Permission', width: '100px', cell: (topic) => <code>{getTopicPermissionLabel(topic.perm)}</code> },
+    { id: 'queues', header: t('Queues R / W'), width: '120px', cell: (topic) => `${topic.readQueueCount} / ${topic.writeQueueCount}` },
+    { id: 'ordered', header: t('Ordered'), width: '88px', cell: (topic) => topic.order ? t('Yes') : t('No') },
+    { id: 'permission', header: t('Permission'), width: '100px', cell: (topic) => <code>{getTopicPermissionLabel(topic.perm)}</code> },
     {
       id: 'actions',
-      header: 'Actions',
+      header: t('Actions'),
       width: '78px',
       align: 'right',
       cell: (topic) => <TopicActionMenu topic={topic} onAction={handleMenuAction} />
     }
   ];
 
-  if (loading) return <LoadingState label="Loading topics" />;
+  if (loading) return <LoadingState label={t('Loading topics')} />;
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
 
   const consumerAction = action?.kind === 'reset' || action?.kind === 'skip' ? action : null;
@@ -432,11 +433,11 @@ export default function TopicListPage() {
   return (
     <div className="entity-workspace topic-workspace">
       <PageHeader
-        title="Topics"
-        description="Manage topic inventory, queue permissions, routes, and API-backed operations from one workspace."
+        title={t('Topics')}
+        description={t('Manage topic inventory, queue permissions, routes, and API-backed operations from one workspace.')}
         actions={
           <>
-            <Button type="button" onClick={openCreate}><Plus size={15} aria-hidden="true" /> Create topic</Button>
+            <Button type="button" onClick={openCreate}><Plus size={15} aria-hidden="true" /> {t('Create topic')}</Button>
             <RefreshButton refreshing={refreshing} onRefresh={() => void load()} />
           </>
         }
@@ -446,16 +447,16 @@ export default function TopicListPage() {
       {refreshError ? (
         <div className="notice notice-danger entity-auxiliary-error" role="alert">
           <span>{refreshError}</span>
-          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>Retry topic catalog</Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => void load()}>{t('Retry topic catalog')}</Button>
         </div>
       ) : null}
 
       <div className="metric-grid entity-metrics">
-        <MetricCard label="Total topics" value={metrics.total} detail="Visible API inventory" icon={<Database size={18} />} />
-        <MetricCard label="Application" value={metrics.application} detail="Non-system workloads" icon={<Layers3 size={18} />} accent="blue" />
-        <MetricCard label="Retry" value={metrics.retry} detail="Retry delivery topics" icon={<RotateCcw size={18} />} accent="amber" />
-        <MetricCard label="DLQ" value={metrics.dlq} detail="Dead-letter topics" icon={<ShieldAlert size={18} />} accent="pink" />
-        <MetricCard label="System" value={metrics.system} detail="RocketMQ internal topics" icon={<Database size={18} />} accent="cyan" />
+        <MetricCard label={t('Total topics')} value={metrics.total} detail={t('Visible API inventory')} icon={<Database size={18} />} />
+        <MetricCard label={t('Application')} value={metrics.application} detail={t('Non-system workloads')} icon={<Layers3 size={18} />} accent="blue" />
+        <MetricCard label={t('Retry')} value={metrics.retry} detail={t('Retry delivery topics')} icon={<RotateCcw size={18} />} accent="amber" />
+        <MetricCard label={t('DLQ')} value={metrics.dlq} detail={t('Dead-letter topics')} icon={<ShieldAlert size={18} />} accent="pink" />
+        <MetricCard label={t('System')} value={metrics.system} detail={t('RocketMQ internal topics')} icon={<Database size={18} />} accent="cyan" />
       </div>
 
       <section className="entity-table-card" data-surface="panel">
@@ -466,7 +467,7 @@ export default function TopicListPage() {
           onFiltersChange={(nextFilters) => { setFilters(nextFilters); setPage(1); }}
         />
         <AppDataTable
-          ariaLabel="Topic inventory"
+          ariaLabel={t('Topic inventory')}
           rows={visibleTopics}
           columns={columns}
           getRowId={(topic) => topic.topic}
@@ -475,8 +476,8 @@ export default function TopicListPage() {
           total={filteredTopics.length}
           onPageChange={setPage}
           onRowActivate={openDetails}
-          emptyTitle="No topics match"
-          emptyDetail="Adjust the search, target, message type, or category filters."
+          emptyTitle={t('No topics match')}
+          emptyDetail={t('Adjust the search, target, message type, or category filters.')}
         />
       </section>
 
@@ -500,8 +501,8 @@ export default function TopicListPage() {
       />
       <EntitySheet
         open={selectedTopic !== null}
-        title={selectedTopic?.topic ?? 'Topic details'}
-        description={selectedTopic ? `${selectedTopic.category} · ${selectedTopic.brokerName || 'All brokers'}` : undefined}
+        title={selectedTopic?.topic ?? t('Topic details')}
+        description={selectedTopic ? `${selectedTopic.category} · ${selectedTopic.brokerName || t('All brokers')}` : undefined}
         restoreFocusRef={detailTriggerRef}
         actions={selectedTopic && getTopicActionAvailability(selectedTopic).deleteTopic ? (
           <>
@@ -511,16 +512,14 @@ export default function TopicListPage() {
               size="sm"
               onClick={() => handleMenuAction('delete-broker', selectedTopic)}
             >
-              <Trash2 size={15} aria-hidden="true" /> Delete from broker
-            </Button>
+              <Trash2 size={15} aria-hidden="true" /> {t('Delete from broker')}</Button>
             <Button
               type="button"
               variant="destructive"
               size="sm"
               onClick={() => handleMenuAction('delete-topic', selectedTopic)}
             >
-              <Trash2 size={15} aria-hidden="true" /> Delete topic
-            </Button>
+              <Trash2 size={15} aria-hidden="true" /> {t('Delete topic')}</Button>
           </>
         ) : undefined}
         onOpenChange={(open) => {
@@ -596,19 +595,19 @@ function TopicActionMenu({ topic, onAction }: TopicActionMenuProps) {
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button ref={triggerRef} type="button" variant="ghost" size="icon" aria-label={`Actions for ${topic.topic}`}>
+        <Button ref={triggerRef} type="button" variant="ghost" size="icon" aria-label={t('Actions for {topic}', { topic: topic.topic })}>
           <MoreHorizontal size={16} aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => onAction('view', topic, triggerRef.current ?? undefined)}><Eye size={15} aria-hidden="true" /> View details</DropdownMenuItem>
-        {availability.edit ? <DropdownMenuItem onSelect={() => onAction('edit', topic)}><Pencil size={15} aria-hidden="true" /> Edit configuration</DropdownMenuItem> : null}
-        {availability.send ? <DropdownMenuItem onSelect={() => onAction('send', topic)}><Send size={15} aria-hidden="true" /> Send test message</DropdownMenuItem> : null}
-        {availability.reset ? <DropdownMenuItem onSelect={() => onAction('reset', topic)}><RotateCcw size={15} aria-hidden="true" /> Reset consumer offset</DropdownMenuItem> : null}
-        {availability.skip ? <DropdownMenuItem onSelect={() => onAction('skip', topic)}><SkipForward size={15} aria-hidden="true" /> Skip accumulated messages</DropdownMenuItem> : null}
+        <DropdownMenuItem onSelect={() => onAction('view', topic, triggerRef.current ?? undefined)}><Eye size={15} aria-hidden="true" /> {t('View details')}</DropdownMenuItem>
+        {availability.edit ? <DropdownMenuItem onSelect={() => onAction('edit', topic)}><Pencil size={15} aria-hidden="true" /> {t('Edit configuration')}</DropdownMenuItem> : null}
+        {availability.send ? <DropdownMenuItem onSelect={() => onAction('send', topic)}><Send size={15} aria-hidden="true" /> {t('Send test message')}</DropdownMenuItem> : null}
+        {availability.reset ? <DropdownMenuItem onSelect={() => onAction('reset', topic)}><RotateCcw size={15} aria-hidden="true" /> {t('Reset consumer offset')}</DropdownMenuItem> : null}
+        {availability.skip ? <DropdownMenuItem onSelect={() => onAction('skip', topic)}><SkipForward size={15} aria-hidden="true" /> {t('Skip accumulated messages')}</DropdownMenuItem> : null}
         {availability.deleteBroker || availability.deleteTopic ? <DropdownMenuSeparator /> : null}
-        {availability.deleteBroker ? <DropdownMenuItem className="ui-menu-item-danger" onSelect={() => onAction('delete-broker', topic)}><Trash2 size={15} aria-hidden="true" /> Delete from broker</DropdownMenuItem> : null}
-        {availability.deleteTopic ? <DropdownMenuItem className="ui-menu-item-danger" onSelect={() => onAction('delete-topic', topic)}><Trash2 size={15} aria-hidden="true" /> Delete topic</DropdownMenuItem> : null}
+        {availability.deleteBroker ? <DropdownMenuItem className="ui-menu-item-danger" onSelect={() => onAction('delete-broker', topic)}><Trash2 size={15} aria-hidden="true" /> {t('Delete from broker')}</DropdownMenuItem> : null}
+        {availability.deleteTopic ? <DropdownMenuItem className="ui-menu-item-danger" onSelect={() => onAction('delete-topic', topic)}><Trash2 size={15} aria-hidden="true" /> {t('Delete topic')}</DropdownMenuItem> : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

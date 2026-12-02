@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi } from 'vitest';
+import { selectLocale } from '../i18n';
 import { deferred } from '../test/deferred';
 import type {
   TopicConfigView,
@@ -72,6 +73,20 @@ async function openConfirmation(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('TopicMutationDialog', () => {
+  it('translates target group legends while preserving cluster and broker names', async () => {
+    const user = userEvent.setup();
+    const targets = [{ clusterName: 'Dashboard', brokerNames: ['Available'] }];
+    render(<TopicMutationDialog {...defaultProps} targets={targets} />);
+
+    await user.click(within(screen.getByRole('group', { name: 'Clusters' })).getByRole('checkbox', { name: 'Dashboard' }));
+    expect(within(screen.getByRole('group', { name: 'Brokers' })).getByRole('checkbox', { name: 'Available' })).toBeInTheDocument();
+
+    act(() => selectLocale('zh-CN'));
+
+    expect(within(screen.getByRole('group', { name: '集群' })).getByRole('checkbox', { name: 'Dashboard' })).toBeChecked();
+    expect(within(screen.getByRole('group', { name: 'Broker' })).getByRole('checkbox', { name: 'Available' })).toBeInTheDocument();
+  });
+
   it('uses discovered targets, validates queue bounds, and submits exact Create values', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn().mockResolvedValue({
