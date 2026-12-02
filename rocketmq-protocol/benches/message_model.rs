@@ -77,7 +77,7 @@ fn producer(c: &mut Criterion) {
                     ))
                     .and_then(|value| value.parse::<bool>().ok())
                     .unwrap_or(false);
-                let encoded = message_decoder::message_properties_to_string(message.get_properties());
+                let encoded = message.properties().as_wire().unwrap().to_wire_string();
                 black_box((transaction, encoded, message));
             });
         });
@@ -90,7 +90,7 @@ fn producer(c: &mut Criterion) {
             let messages: Vec<_> = (0..32).map(|_| outgoing(batch_body.clone(), &[])).collect();
             buffer.clear();
             for message in &messages {
-                message_decoder::encode_message_into(message, &mut buffer);
+                message_decoder::encode_message_into(message, &mut buffer).unwrap();
             }
             black_box((&buffer, messages));
         });
@@ -188,11 +188,7 @@ fn properties(c: &mut Criterion) {
         group.bench_function(BenchmarkId::new("properties_iterate", count), |b| {
             b.iter(|| {
                 let properties = MessageProperties::from_frame_bytes(frame.clone());
-                let length: usize = properties
-                    .as_map()
-                    .iter()
-                    .map(|(key, value)| key.len() + value.len())
-                    .sum();
+                let length: usize = properties.iter().map(|(key, value)| key.len() + value.len()).sum();
                 black_box((length, properties));
             });
         });

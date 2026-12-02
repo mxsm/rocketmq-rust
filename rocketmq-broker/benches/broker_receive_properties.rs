@@ -27,10 +27,9 @@ use criterion::BenchmarkId;
 use criterion::Criterion;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
-use rocketmq_protocol::common::message::message_decoder::string_to_message_properties_with_additional;
+use rocketmq_model::message::Properties;
 use rocketmq_protocol::common::message::message_decoder::NAME_VALUE_SEPARATOR;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
 
@@ -82,33 +81,38 @@ fn is_broker_reserved_property(name: &str) -> bool {
 }
 
 fn receive(header: &CheetahString, region: &CheetahString, cluster: &CheetahString, frame: &mut BytesMut) {
-    let mut properties = string_to_message_properties_with_additional(Some(header), 2);
-    properties.reserve(2);
-    properties.insert(
-        CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-        region.clone(),
-    );
-    properties.insert(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
-        CheetahString::from_static_str("true"),
-    );
-    properties.retain(|name, _| !is_broker_reserved_property(name.as_str()));
+    let mut wire = Properties::from_text(header.clone()).unwrap();
+    wire.remove_base_where(is_broker_reserved_property);
+    let mut properties = MessageProperties::from(wire);
+    properties
+        .try_put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
+            region.clone(),
+        )
+        .unwrap();
+    properties
+        .try_put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
+            CheetahString::from_static_str("true"),
+        )
+        .unwrap();
 
     let create_uniq_key = properties
-        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .is_none_or(|value| value.is_empty());
     let transactional = properties
-        .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+        .get_str(MessageConst::PROPERTY_TRANSACTION_PREPARED)
         .is_some_and(|value| value.parse().unwrap_or(false));
     let mut inner = MessageExtBrokerInner::default();
-    inner.message_ext_inner.message.set_properties(properties);
-    inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(inner.tags().unwrap_or_default().as_str());
-    let properties = inner.message_ext_inner.message.properties_mut().as_map_mut();
-    properties.insert(
+    *inner.message_ext_inner.message.properties_mut() = properties;
+    inner.tags_code =
+        MessageExtBrokerInner::tags_string_to_tags_code(inner.message_ext_inner.message.tags().unwrap_or_default());
+    let properties = inner.message_ext_inner.message.properties_mut();
+    properties.put(
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         cluster.clone(),
     );
-    inner.properties_string = message_properties_to_string(properties);
+    inner.properties_string = properties.as_wire().unwrap().to_wire_string();
 
     frame.clear();
     frame.put_u16(inner.properties_string.len() as u16);

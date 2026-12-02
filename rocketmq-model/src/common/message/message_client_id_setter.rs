@@ -222,7 +222,7 @@ impl MessageClientIDSetter {
         T: MessageTrait,
     {
         if message
-            .property(&CheetahString::from_static_str(
+            .property_ref(&CheetahString::from_static_str(
                 MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
             ))
             .is_none()

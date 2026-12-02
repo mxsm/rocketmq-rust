@@ -389,6 +389,18 @@ impl MessageTrait for Message {
     }
 
     #[inline]
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        &self.properties
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.properties.try_put(key, value)
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
         self.properties.put(key, value);
     }
@@ -403,8 +415,8 @@ impl MessageTrait for Message {
         self.properties.get_owned(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.properties.as_map().get(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     #[inline]

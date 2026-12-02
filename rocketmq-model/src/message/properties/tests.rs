@@ -108,6 +108,12 @@ fn index_spill_and_duplicate_masks_keep_last_occurrences_in_order() {
         assert_eq!(props.iter().count(), count);
         assert_eq!(props.iter().last(), Some(("key0", "last")));
         assert_eq!(props.get("key0"), Some("last"));
+        props.set("new", "tail").unwrap();
+        assert_eq!(props.get("key0"), Some("last"));
+        assert_eq!(props.get("new"), Some("tail"));
+        props.freeze();
+        assert_eq!(props.get("key0"), Some("last"));
+        assert!(props.remove("new"));
         assert!(props.remove("key0"));
         assert!(props.get("key0").is_none());
         assert_eq!(props.iter().count(), count - 1);
@@ -135,4 +141,26 @@ fn user_names_and_values_cannot_introduce_reserved_fields() {
     assert_eq!(properties.set("", "v"), Err(PropertyError::InvalidName));
     properties.set(SystemKey::Tags, "TagA").unwrap();
     assert_eq!(properties.tags(), Some("TagA"));
+}
+
+#[test]
+fn producer_validation_uses_only_visible_user_values() {
+    let mut received =
+        Properties::from_frame(CheetahText::from_static("app\u{1}x\u{1}y\u{2}TAGS\u{1}a\u{1}b\u{2}")).unwrap();
+    assert_eq!(received.get("app"), Some("x\u{1}y"));
+    assert_eq!(received.validate_outgoing().unwrap_err(), PropertyError::InvalidValue);
+    received.set("app", "replacement").unwrap();
+    assert!(received.validate_outgoing().is_ok());
+    assert_eq!(received.tags(), Some("a\u{1}b"));
+
+    let shadowed = Properties::from_text("app\u{1}x\u{1}y\u{2}app\u{1}last".into()).unwrap();
+    assert!(shadowed.validate_outgoing().is_ok());
+
+    let mut built = Properties::new();
+    built.set("app", "x\u{1}y").unwrap();
+    assert_eq!(built.validate_outgoing().unwrap_err(), PropertyError::InvalidValue);
+    built.freeze();
+    assert!(built.remove("app"));
+    built.set(SystemKey::Tags, "a\u{1}b").unwrap();
+    assert!(built.validate_outgoing().is_ok());
 }

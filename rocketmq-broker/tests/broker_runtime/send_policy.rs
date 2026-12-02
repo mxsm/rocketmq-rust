@@ -98,7 +98,7 @@ fn request(code: RequestCode, topic: &str, transactional: bool) -> RemotingComma
     let body = if batch {
         let mut message = Message::default();
         message.set_body(Some(Bytes::from_static(b"policy-body")));
-        MessageDecoder::encode_messages(&[message])
+        MessageDecoder::encode_messages(&[message]).unwrap()
     } else {
         Bytes::from_static(b"policy-body")
     };

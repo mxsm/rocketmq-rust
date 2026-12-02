@@ -28,12 +28,25 @@ impl Span {
     pub fn key_len(self) -> usize {
         usize::from(self.sep - self.key)
     }
+
+    pub fn value_if_key_matches<'a>(self, key: &[u8], text: &'a str, offset: u16) -> Option<&'a str> {
+        let start = usize::from(self.key - offset);
+        let sep = usize::from(self.sep - offset);
+        (&text.as_bytes()[start..sep] == key).then(|| &text[sep + 1..usize::from(self.end - offset)])
+    }
 }
 
 #[derive(Clone)]
 pub(super) enum Index {
-    Inline { len: u8, items: [Span; INLINE] },
-    Heap(Vec<Span>),
+    Inline {
+        len: u8,
+        items: [Span; INLINE],
+    },
+    Heap {
+        items: Vec<Span>,
+        /// A clear bit rules out duplicate base keys with that signature.
+        repeated: u64,
+    },
 }
 
 impl Default for Index {
@@ -49,14 +62,14 @@ impl Index {
     pub fn as_slice(&self) -> &[Span] {
         match self {
             Self::Inline { len, items } => &items[..usize::from(*len)],
-            Self::Heap(items) => items,
+            Self::Heap { items, .. } => items,
         }
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [Span] {
         match self {
             Self::Inline { len, items } => &mut items[..usize::from(*len)],
-            Self::Heap(items) => items,
+            Self::Heap { items, .. } => items,
         }
     }
 
@@ -70,9 +83,14 @@ impl Index {
                 let mut heap = Vec::with_capacity(INLINE + 1 + remaining_bytes / 8 + 4);
                 heap.extend_from_slice(items);
                 heap.push(span);
-                *self = Self::Heap(heap);
+                // Appending to a previously inline index has no base collision history.
+                // A complete base scan supplies its actual mask after indexing.
+                *self = Self::Heap {
+                    items: heap,
+                    repeated: u64::MAX,
+                };
             }
-            Self::Heap(items) => items.push(span),
+            Self::Heap { items, .. } => items.push(span),
         }
     }
 
@@ -88,7 +106,7 @@ impl Index {
                 }
                 *len = live as u8;
             }
-            Self::Heap(items) => items.retain(|span| keep(*span)),
+            Self::Heap { items, .. } => items.retain(|span| keep(*span)),
         }
     }
 }
