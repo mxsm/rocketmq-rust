@@ -44,9 +44,9 @@ use tokio::sync::Mutex;
 use tokio::sync::Semaphore;
 
 use crate::CapabilityManifest;
+use crate::CapabilityManifestVerification;
 use crate::ConnectorAdmissionOutcome;
 use crate::ConnectorAdmissionRejection;
-use crate::ConnectorCapabilityOutcome;
 use crate::ConnectorCapabilityRejection;
 use crate::ConnectorConfig;
 use crate::ConnectorError;
@@ -361,8 +361,8 @@ impl RmcpGateway {
                 &resources,
                 self.config.expected_tool_surface_digest.as_deref(),
             )? {
-                ConnectorCapabilityOutcome::Verified(verified) => verified,
-                ConnectorCapabilityOutcome::Rejected(rejection) => {
+                CapabilityManifestVerification::Verified(verified) => verified,
+                CapabilityManifestVerification::Rejected(rejection) => {
                     let incompatible = VerifiedCapability {
                         manifest,
                         observed_at: chrono::Utc::now(),

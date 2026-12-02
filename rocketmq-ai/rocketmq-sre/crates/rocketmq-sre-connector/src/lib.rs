@@ -34,8 +34,8 @@ mod wire;
 
 pub use api::run;
 pub use capability::CapabilityManifest;
+pub use capability::CapabilityManifestVerification;
 pub use capability::CapabilityTool;
-pub use capability::ConnectorCapabilityOutcome;
 pub use capability::ConnectorCapabilityRejection;
 pub use capability::MCP_BUSINESS_SCHEMA;
 pub use capability::MCP_PROTOCOL_VERSION;
