@@ -112,11 +112,11 @@ fn receive(header: &CheetahString, region: &CheetahString, cluster: &CheetahStri
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         cluster.clone(),
     );
-    inner.properties_string = properties.as_wire().unwrap().to_wire_string();
+    let wire = properties.as_wire().unwrap();
 
     frame.clear();
-    frame.put_u16(inner.properties_string.len() as u16);
-    frame.put_slice(inner.properties_string.as_bytes());
+    frame.put_u16(wire.encoded_len() as u16);
+    wire.encode_into(frame);
     black_box((create_uniq_key, transactional, frame.as_ref(), inner));
 }
 

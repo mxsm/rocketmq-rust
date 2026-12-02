@@ -62,7 +62,10 @@ impl MessageEncoderPool {
     /// Get or create an encoder for the current thread
     fn get_or_create_encoder(&self, config: &Arc<MessageStoreConfig>) -> std::cell::RefMut<'_, MessageExtEncoder> {
         let mut encoder_ref = self.encoder.borrow_mut();
-        if encoder_ref.is_none() {
+        if encoder_ref
+            .as_ref()
+            .is_none_or(|encoder| !encoder.matches_config(config))
+        {
             *encoder_ref = Some(MessageExtEncoder::new(Arc::clone(config)));
         }
 
@@ -248,6 +251,75 @@ mod tests {
         batch.message_ext_broker_inner.set_body(Bytes::new());
         assert_eq!(
             pool.prepare_message_batch(&batch, &mut context, &config).unwrap_err(),
+            PutMessageStatus::MessageIllegal
+        );
+    }
+
+    #[test]
+    fn batch_preparation_rejects_inconsistent_child_lengths_before_reuse() {
+        use rocketmq_model::common::message::message_single::Message;
+        use rocketmq_protocol::common::message::message_decoder::encode_message;
+
+        let pool = MessageEncoderPool::new();
+        let config = Arc::new(MessageStoreConfig::default());
+        let mut context = PutMessageContext::default();
+        let mut child = Message::default();
+        child.set_body(Some(Bytes::from_static(b"abc")));
+        child.put_property("name".into(), "value".into());
+        let valid = encode_message(&child).unwrap();
+        let mut batch = MessageExtBatch::default();
+        batch.message_ext_broker_inner.set_topic("Topic".into());
+
+        let mut wrong_record_size = valid.to_vec();
+        wrong_record_size[..4].copy_from_slice(&(valid.len() as i32 - 1).to_be_bytes());
+        let mut negative_body_size = valid.to_vec();
+        negative_body_size[16..20].copy_from_slice(&(-1_i32).to_be_bytes());
+        let mut wrong_property_size = valid.to_vec();
+        wrong_property_size[23..25].copy_from_slice(&0_i16.to_be_bytes());
+        for bytes in [
+            wrong_record_size,
+            negative_body_size,
+            wrong_property_size,
+            valid[..valid.len() - 1].to_vec(),
+        ] {
+            batch.message_ext_broker_inner.set_body(bytes.into());
+            assert_eq!(
+                pool.prepare_message_batch(&batch, &mut context, &config).unwrap_err(),
+                PutMessageStatus::MessageIllegal
+            );
+        }
+        batch.message_ext_broker_inner.set_body(valid);
+        assert_eq!(
+            pool.prepare_message_batch(&batch, &mut context, &config)
+                .unwrap()
+                .frame_count(),
+            1
+        );
+    }
+
+    #[test]
+    fn same_thread_switches_crc_layout_and_body_limits_between_stores() {
+        let mut message = MessageExtBrokerInner::default();
+        message.set_topic("Topic".into());
+        message.set_body(Bytes::from_static(b"ab"));
+        let config = |crc, limit| {
+            Arc::new(MessageStoreConfig {
+                enabled_append_prop_crc: crc,
+                max_message_size: limit,
+                ..Default::default()
+            })
+        };
+        let plain = config(false, 2);
+        let checksummed = config(true, 2);
+        let first = prepare_message_with_pool(&message, &plain).unwrap();
+        let second = prepare_message_with_pool(&message, &checksummed).unwrap();
+        assert_eq!(second.bytes().len(), first.bytes().len() + CRC32_RESERVED_LEN as usize);
+        assert_eq!(
+            prepare_message_with_pool(&message, &plain).unwrap().bytes(),
+            first.bytes()
+        );
+        assert_eq!(
+            prepare_message_with_pool(&message, &config(false, 1)).unwrap_err(),
             PutMessageStatus::MessageIllegal
         );
     }

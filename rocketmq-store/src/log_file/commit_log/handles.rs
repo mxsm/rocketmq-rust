@@ -25,7 +25,6 @@ use rocketmq_store_local::commit_log::runtime_state::CommitLogRuntimeState;
 use tracing::Instrument;
 
 use crate::base::dispatch_request::DispatchRequest;
-use crate::base::message_encoder_pool;
 use crate::base::message_result::PutMessageResult;
 use crate::base::message_status_enum::PutMessageStatus;
 use crate::base::select_result::SelectMappedBufferResult;
@@ -307,7 +306,7 @@ impl CommitLogInternalMessageWriteHandle {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg.get_properties(),
+            msg.message_properties(),
             msg.get_body().map(|body| body.len()),
         );
         msg.message_ext_inner.body_crc = crc32_bytes(msg.message_ext_inner.message.get_body());
@@ -322,13 +321,9 @@ impl CommitLogInternalMessageWriteHandle {
 
         let need_assign_offset = !(self.message_store_config.duplication_enable
             && self.store_runtime_state.broker_role() != BrokerRole::Slave);
-        let prepared = match message_encoder_pool::prepare_message_with_pool(&msg, &self.message_store_config) {
-            Ok(prepared) => prepared,
-            Err(status) => return PutMessageResult::rejected_before_append(status),
-        };
         let mut result = self
             .append_port
-            .append_message(msg, prepared, need_assign_offset)
+            .append_message(msg, need_assign_offset)
             .instrument(append_span)
             .await
             .result;

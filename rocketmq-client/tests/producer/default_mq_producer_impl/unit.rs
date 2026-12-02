@@ -1645,6 +1645,30 @@ async fn transaction_send_without_impl_listener_fails_before_send_like_java() {
 }
 
 #[test]
+fn transaction_response_preserves_broker_and_client_ids_for_the_listener() {
+    let key = CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_ID);
+    let mut msg = Message::default();
+    msg.put_property(
+        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
+        "client-id".into(),
+    );
+    assert!(msg.put_user_property(key.clone(), "user-value".into()).is_err());
+
+    DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, Some("broker-id")).unwrap();
+    assert_eq!(msg.property_ref(&key), Some("broker-id"));
+    assert_eq!(msg.transaction_id(), Some("client-id"));
+
+    DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, None).unwrap();
+    assert_eq!(msg.property_ref(&key), Some("broker-id"));
+    for id in ["", "bad\u{2}id"] {
+        let error = DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, Some(id)).unwrap_err();
+        assert!(error.is(&rocketmq_error::PROTOCOL_MESSAGE_PROPERTY_INVALID));
+        assert_eq!(msg.property_ref(&key), Some("broker-id"));
+        assert_eq!(msg.transaction_id(), Some("client-id"));
+    }
+}
+
+#[test]
 fn transaction_send_future_is_send() {
     fn assert_send<T: Send>(_: T) {}
 

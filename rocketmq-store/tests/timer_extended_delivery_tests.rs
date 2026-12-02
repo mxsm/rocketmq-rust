@@ -28,7 +28,6 @@ use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerI
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
@@ -121,6 +120,7 @@ fn canonical_timer(deliver_at_ms: i64) -> MessageExtBrokerInner {
     message.set_body(Bytes::from_static(b"formal-long-horizon-payload"));
     for (key, value) in [
         (MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC.to_owned()),
+        ("OrderId", "A-17".to_owned()),
         (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
         (TIMER_OUT_MS, deliver_at_ms.to_string()),
         (
@@ -141,7 +141,6 @@ fn canonical_timer(deliver_at_ms: i64) -> MessageExtBrokerInner {
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 
@@ -194,6 +193,14 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
     let mut bytes = result.message_mapped_list()[0].get_bytes().expect("final frame bytes");
     let delivered = MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode final message");
     assert_eq!(delivered.topic(), REAL_TOPIC);
+    assert_eq!(delivered.property(&"OrderId".into()).as_deref(), Some("A-17"));
+    for removed in [
+        MessageConst::PROPERTY_REAL_TOPIC,
+        MessageConst::PROPERTY_REAL_QUEUE_ID,
+        TIMER_OUT_MS,
+    ] {
+        assert_eq!(delivered.property(&removed.into()), None, "{removed}");
+    }
     assert_eq!(
         delivered.body(),
         Some(Bytes::from_static(b"formal-long-horizon-payload"))

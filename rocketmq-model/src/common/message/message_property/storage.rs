@@ -158,12 +158,6 @@ impl MessageProperties {
         self.raw_text = Some(Box::new(text));
     }
 
-    /// Indicates whether a legacy reader requested its synthetic copy of the original text.
-    #[doc(hidden)]
-    pub fn has_decoded_raw_text(&self) -> bool {
-        self.raw_text.is_some()
-    }
-
     pub fn get(&self, key: MessagePropertyKey) -> Option<&str> {
         self.get_str(key.as_str())
     }

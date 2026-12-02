@@ -478,6 +478,30 @@ impl Properties {
         }
     }
 
+    /// Whether another property needs a separator after this wire text.
+    /// Edited base entries and appended entries already include their terminators.
+    pub fn needs_trailing_separator(&self) -> bool {
+        !self.base_edited
+            && self.tail.is_empty()
+            && !self.base.as_str().is_empty()
+            && !self.base.as_str().ends_with(PROPERTY_SEPARATOR)
+    }
+
+    /// Estimates bytes retained outside this value for a bounded queue. Includes received text
+    /// even when entries are hidden, edit-buffer capacity, and any heap index. Shared input is
+    /// charged for the addressable text, independently of other views into its allocation.
+    pub fn retained_storage_bytes(&self) -> usize {
+        let index_bytes = match &self.index {
+            Index::Inline { .. } => 0,
+            Index::Heap { items, .. } => items.capacity() * std::mem::size_of::<Span>(),
+        };
+        self.base
+            .as_str()
+            .len()
+            .saturating_add(self.tail.capacity())
+            .saturating_add(index_bytes)
+    }
+
     pub fn encoded_len(&self) -> usize {
         let mut size = self.tail.len();
         self.for_base_chunks(|text| size += text.len());

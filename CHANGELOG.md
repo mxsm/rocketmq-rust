@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(store):** Keep ordinary messages and inner batches readable on batch consume queues. Store the assigned batch base in new CommitLog frames and recover it from the header of older Rust frames ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
 - **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
 - **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
 - **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **refactor(broker)!:** Remove the writable `MessageExtBrokerInner::properties_string` and its refresh method. Broker-generated messages and CommitLog frames now encode the message's properties directly, including CRC-enabled batches ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
 - **refactor(model)!:** Property accessors such as `property_ref` now borrow `&str`. Use key updates in place of mutable map access. The protocol batch encoders `encode_message`, `encode_messages`, and `encode_message_into` now return `Result` for invalid properties or frames that exceed the wire size limits ([#13461](https://github.com/mxsm/rocketmq-rust/issues/13461)).
 - **refactor(sre)!:** Rename `DriverDispatchOutcome` to `DriverActionReport` for the sanitized report shared by action dispatch and compensation ([#13437](https://github.com/mxsm/rocketmq-rust/issues/13437)).
 - **refactor(client):** Use the same checked Java `long` conversions for Admin timestamps and Broker response fields throughout the Rust client ([#13321](https://github.com/mxsm/rocketmq-rust/issues/13321)).

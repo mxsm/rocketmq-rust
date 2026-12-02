@@ -23,7 +23,6 @@ use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::message::HostAddr;
 use rocketmq_model::message::SysFlag;
 use rocketmq_model::utils::crc32_utils::crc32;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
 use tracing::warn;
 
@@ -64,27 +63,12 @@ impl MessageExtEncoder {
     pub fn encode(&mut self, msg_inner: &MessageExtBrokerInner) -> Option<PutMessageResult> {
         self.byte_buf.clear();
 
-        let properties = msg_inner.message_ext_inner.message.properties();
-        let Ok(wire) = properties.as_wire() else {
+        let Ok(properties) = msg_inner.message_ext_inner.message.properties().as_wire() else {
             return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
         };
-
-        // Older builders may supply only properties_string. A decoder snapshot additionally
-        // exposes synthetic metadata in its compatibility map; that field must never be persisted.
-        let without_metadata;
-        let properties_data = if properties.has_decoded_raw_text() {
-            without_metadata = wire.to_wire_string();
-            without_metadata.as_bytes()
-        } else {
-            msg_inner.properties_string().as_bytes()
-        };
-        let need_append_last_property_separator = self.crc32_reserved_length > 0
-            && !properties_data.is_empty()
-            && properties_data[properties_data.len() - 1..][0] != PROPERTY_SEPARATOR as u8;
-
-        let properties_length = properties_data.len()
-            + if need_append_last_property_separator { 1 } else { 0 }
-            + self.crc32_reserved_length as usize;
+        let crc_bytes = self.crc32_reserved_length as usize;
+        let separator = crc_bytes != 0 && properties.needs_trailing_separator();
+        let properties_length = properties.encoded_len() + usize::from(separator) + crc_bytes;
 
         if properties_length > i16::MAX as usize {
             warn!(
@@ -150,14 +134,12 @@ impl MessageExtEncoder {
 
         // 17 PROPERTIES
         self.byte_buf.put_u16(properties_length as u16);
-        if properties_length > self.crc32_reserved_length as usize {
-            self.byte_buf.put(properties_data);
+        properties.encode_into(&mut self.byte_buf);
+        if separator {
+            self.byte_buf.put_u8(PROPERTY_SEPARATOR as u8);
         }
-        if need_append_last_property_separator {
-            self.byte_buf.put_u8(MessageDecoder::PROPERTY_SEPARATOR as u8);
-        }
-        // 18 CRC32
-        self.byte_buf.advance(self.crc32_reserved_length as usize);
+        // The append sequencer replaces these bytes with the CRC of the patched frame.
+        self.byte_buf.put_bytes(0, crc_bytes);
         None
     }
 
@@ -179,52 +161,56 @@ impl MessageExtEncoder {
             return None;
         }
 
-        let batch_prop_str = message_ext_batch
+        let batch_properties = message_ext_batch
             .message_ext_broker_inner
             .message_ext_inner
             .message
             .properties()
             .as_wire()
-            .ok()?
-            .to_wire_string();
-        let batch_prop_data = batch_prop_str.as_bytes();
-        let batch_prop_data_len = batch_prop_data.len();
-        if batch_prop_data_len > i16::MAX as usize {
-            warn!(
-                "Properties size of messageExtBatch exceeded, properties size: {}, maxSize: {}",
-                batch_prop_data_len,
-                i16::MAX
-            );
-            return None;
-        }
-        let batch_prop_len = batch_prop_data_len as i16;
+            .ok()?;
+        let batch_len = batch_properties.encoded_len();
+        let crc_bytes = self.crc32_reserved_length as usize;
+        let batch_crc_separator = crc_bytes != 0 && batch_properties.needs_trailing_separator();
 
         // Queue and physical offsets are patched at append time. Batch records cannot be transactional.
         let mut header = FrameHeader::new(&message_ext_batch.message_ext_broker_inner, 0, 0);
         let mut batch_size = 0;
         while messages_byte_buff.has_remaining() {
             batch_size += 1;
-            let total_size = messages_byte_buff.get_i32();
-            let magic_code = messages_byte_buff.get_i32();
-            // Batch clients write 0 into BODYCRC and leave it to the broker, so the stored CRC is
-            // computed from the body below instead of copied from the client record.
-            messages_byte_buff.advance(4);
-            let flag = messages_byte_buff.get_i32();
-            let body_len = messages_byte_buff.get_i32();
-            let body = messages_byte_buff.copy_to_bytes(body_len as usize);
-            let body_crc = crc32(body.as_ref());
-            let properties_len = messages_byte_buff.get_i16();
-            let properties_body = messages_byte_buff.copy_to_bytes(properties_len as usize);
-            let current = total_length - messages_byte_buff.remaining();
-            let need_append_last_property_separator = properties_len > 0
-                && batch_prop_len > 0
-                && properties_body.as_ref()[(properties_len - 1) as usize..][0] != PROPERTY_SEPARATOR as u8;
+            // A producer batch entry has five i32 fields through body length and an i16 property length.
+            if messages_byte_buff.remaining() < 22 {
+                return None;
+            }
+            let declared = usize::try_from(messages_byte_buff.get_i32()).ok()?;
+            if declared < 22 || declared - 4 > messages_byte_buff.remaining() {
+                return None;
+            }
+            let mut entry = messages_byte_buff.split_to(declared - 4);
+            entry.advance(8); // Batch magic and the CRC placeholder supplied by producers.
+            let flag = entry.get_i32();
+            let body_len = entry.get_i32();
+            let body_size = usize::try_from(body_len).ok()?;
+            if body_size > entry.remaining() - 2 {
+                return None;
+            }
+            let body = entry.split_to(body_size);
+            let body_crc = crc32(&body);
+            let properties_len = usize::try_from(entry.get_i16()).ok()?;
+            if properties_len != entry.remaining() {
+                return None;
+            }
+            let properties_body = entry;
+            let child_separator = (batch_len != 0 || crc_bytes != 0)
+                && properties_body
+                    .last()
+                    .is_some_and(|last| *last != PROPERTY_SEPARATOR as u8);
             let topic_data = message_ext_batch.message_ext_broker_inner.topic().as_bytes();
             let topic_length = topic_data.len() as i32;
             let properties_size = properties_body.len()
-                + batch_prop_data_len
-                + usize::from(need_append_last_property_separator)
-                + self.crc32_reserved_length as usize;
+                + usize::from(child_separator)
+                + batch_len
+                + usize::from(batch_crc_separator)
+                + crc_bytes;
             let total_prop_len = i16::try_from(properties_size).ok()?;
             let msg_len = i32::try_from(header.overhead + body.len() + properties_size).ok()?;
             header.write(&mut self.byte_buf, msg_len, body_crc, flag, body_len);
@@ -241,17 +227,15 @@ impl MessageExtEncoder {
 
             // 17 PROPERTIES
             self.byte_buf.put_i16(total_prop_len);
-            if properties_len > 0 {
-                self.byte_buf.put(properties_body);
+            self.byte_buf.put(properties_body);
+            if child_separator {
+                self.byte_buf.put_u8(PROPERTY_SEPARATOR as u8);
             }
-            if batch_prop_len > 0 {
-                if need_append_last_property_separator {
-                    self.byte_buf.put_u8(MessageDecoder::PROPERTY_SEPARATOR as u8);
-                }
-                self.byte_buf.put_slice(batch_prop_data);
+            batch_properties.encode_into(&mut self.byte_buf);
+            if batch_crc_separator {
+                self.byte_buf.put_u8(PROPERTY_SEPARATOR as u8);
             }
-            // 18 CRC32
-            self.byte_buf.advance(self.crc32_reserved_length as usize);
+            self.byte_buf.put_bytes(0, crc_bytes);
         }
         put_message_context.set_batch_size(batch_size);
         put_message_context.set_phy_pos(vec![0; batch_size as usize]);
@@ -262,6 +246,11 @@ impl MessageExtEncoder {
     pub fn get_encoder_buffer(&mut self) -> bytes::Bytes {
         let len = self.byte_buf.len();
         self.byte_buf.copy_to_bytes(len)
+    }
+
+    pub(crate) fn matches_config(&self, config: &MessageStoreConfig) -> bool {
+        self.max_message_body_size == config.max_message_size
+            && (self.crc32_reserved_length != 0) == config.enabled_append_prop_crc
     }
 
     pub fn get_max_message_body_size(&self) -> i32 {
@@ -327,6 +316,7 @@ impl FrameHeader {
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use std::net::SocketAddr;
     use std::sync::Arc;
 
@@ -435,7 +425,6 @@ mod tests {
             Bytes::from_static(text.as_bytes()),
         );
         properties.set_decoded_raw_text(text.into());
-        message.refresh_properties_string();
         let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
         assert!(encoder.encode(&message).is_none());
         let record = encoder.get_encoder_buffer();

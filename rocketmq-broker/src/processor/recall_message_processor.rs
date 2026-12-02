@@ -30,7 +30,6 @@ use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::producer::recall_message_handle::RecallMessageHandle;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::recall_message_request_header::RecallMessageRequestHeader;
 use rocketmq_protocol::protocol::header::recall_message_response_header::RecallMessageResponseHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
@@ -494,26 +493,26 @@ where
         let tags_code =
             rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(RECALL_MESSAGE_TAG) as i64;
 
-        let mut properties = std::collections::HashMap::new();
-        properties.insert(
+        let mut message = Message::default();
+        message.set_topic(CheetahString::from_slice(handle_topic));
+        message.set_tags(CheetahString::from_static_str(RECALL_MESSAGE_TAG));
+        message.set_body(Some(body));
+
+        message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
             timer_del_uniqkey,
         );
-        properties.insert(
+        message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_slice(handle_message_id),
         );
-        properties.insert(
+        message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
             CheetahString::from_slice(handle_timestamp_str),
         );
-        properties.insert(
+        message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_BORN_TIMESTAMP),
             CheetahString::from_string(current_millis().to_string()),
-        );
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_CONTEXT),
-            CheetahString::new(),
         );
         for (key, value) in [
             (
@@ -534,29 +533,17 @@ where
                 format!("F:1:recall:{handle_message_id}:0"),
             ),
         ] {
-            properties.insert(CheetahString::from_static_str(key), CheetahString::from_string(value));
+            message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
         }
 
         if let Some(producer_group) = request_header.producer_group() {
-            properties.insert(
+            message.put_property(
                 CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
                 producer_group.clone(),
             );
         }
 
-        let properties_string = MessageDecoder::message_properties_to_string(&properties);
-
         let store_host = self.context.policy.store_host;
-
-        let mut message = Message::builder()
-            .topic(handle_topic)
-            .tags(RECALL_MESSAGE_TAG)
-            .body(body)
-            .build_unchecked();
-
-        for (key, value) in properties {
-            message.put_property(key, value);
-        }
 
         let message_ext = MessageExt {
             message,
@@ -578,7 +565,7 @@ where
 
         MessageExtBrokerInner {
             message_ext_inner: message_ext,
-            properties_string,
+            append_wait: Default::default(),
             tags_code,
             encoded_buff: None,
             encode_completed: false,
@@ -809,9 +796,45 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_recall_message_tag_constant() {
-        assert_eq!(RECALL_MESSAGE_TAG, "_RECALL_TAG_");
+    #[tokio::test]
+    async fn recall_tombstone_keeps_java_marker_and_optional_producer_group_on_disk() {
+        use crate::broker_runtime::BrokerRuntime;
+        use rocketmq_store::BrokerReadStore;
+
+        let runtime = BrokerRuntime::new_timer_commit_log_readback_test("recall-marker-properties").await;
+        let admin = runtime.admin_runtime_for_test();
+        let processor = test_processor();
+        let timestamp = (current_millis() + 60_000).to_string();
+        for (id, group) in [("recall-a", Some("recall-producer")), ("recall-b", None)] {
+            let header = RecallMessageRequestHeader::new("RecallOrders", "unused", group);
+            let delete_key = format!("RecallOrders+{id}");
+            let marker = processor.build_message(
+                "127.0.0.1:18080".parse().unwrap(),
+                &header,
+                "RecallOrders",
+                &timestamp,
+                id,
+                delete_key.as_str().into(),
+            );
+            let append = admin.put_message(marker).await.unwrap();
+            assert!(append.is_ok(), "{}", append.put_message_status());
+            let offset = append.append_message_result().unwrap().wrote_offset;
+            let stored = admin.message_store().unwrap().look_message_by_offset(offset).unwrap();
+            for (key, expected) in [
+                (MessageConst::PROPERTY_TAGS, Some("_RECALL_TAG_")),
+                (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, Some(id)),
+                (MessageConst::PROPERTY_TIMER_DEL_UNIQKEY, Some(delete_key.as_str())),
+                (MessageConst::PROPERTY_TIMER_DELIVER_MS, Some(timestamp.as_str())),
+                (MessageConst::PROPERTY_REAL_TOPIC, Some("RecallOrders")),
+                (MessageConst::PROPERTY_PRODUCER_GROUP, group),
+                (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, None),
+                (MessageConst::PROPERTY_TRACE_CONTEXT, None),
+            ] {
+                assert_eq!(stored.property(&key.into()).as_deref(), expected, "{key}");
+            }
+        }
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
     }
 
     #[test]

@@ -1014,7 +1014,6 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             PopMessageProcessor::<MS>::gen_batch_ack_unique_id(&batch_ack_msg),
         );
-        msg.refresh_properties_string();
 
         let Ok(put_message_result) = self.context.store.put_specific(msg).await else {
             return false;
@@ -1054,7 +1053,6 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg),
         );
-        msg.refresh_properties_string();
 
         let Ok(put_message_result) = self.context.store.put_specific(msg).await else {
             return false;

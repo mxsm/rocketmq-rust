@@ -32,7 +32,6 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::TimerEngineId;
 use rocketmq_store_api::TimerRecallRegistration;
@@ -150,7 +149,6 @@ fn delivered_by_master(unique_key: &str) -> MessageExtBrokerInner {
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 

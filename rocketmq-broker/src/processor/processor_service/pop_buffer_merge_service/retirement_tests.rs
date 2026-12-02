@@ -161,7 +161,6 @@ impl Fixture {
         );
         message.clear_property(MessageConst::PROPERTY_TIMER_DELAY_MS);
         message.set_deliver_time_ms((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64);
-        message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
         let result = self.merge.context.store.put_specific(message).await.unwrap();
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         wrapper.set_revive_queue_offset(result.append_message_result().unwrap().logics_offset);
@@ -189,7 +188,6 @@ impl Fixture {
         message.message_ext_inner.born_host = host;
         message.message_ext_inner.store_host = host;
         message.set_deliver_time_ms(point.get_revive_time() as u64);
-        message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
         let result = self.merge.context.store.put_specific(message).await.unwrap();
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         PopBufferMergeService::<BrokerMessageStore>::mark_bit_cas(wrapper.get_to_store_bits(), index as usize);

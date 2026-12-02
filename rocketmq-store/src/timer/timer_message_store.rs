@@ -3061,7 +3061,6 @@ impl TimerMessageStore {
                 CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
                 stable_delivery_token(source_offset, generation),
             );
-            message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
         }
     }
 
@@ -3341,10 +3340,6 @@ impl TimerMessageStore {
     }
 
     /// Builds a timer write for `target`.
-    ///
-    /// Properties are edited in the map and encoded once at the end. The property setters of
-    /// `MessageExtBrokerInner` re-encode the whole properties string on every call, which made
-    /// this conversion the largest per-message cost of a slot drain.
     fn timer_write(message: MessageExt, target: TimerWriteTarget) -> MessageExtBrokerInner {
         let need_roll = matches!(target, TimerWriteTarget::NextRound);
         let mut inner = MessageExtBrokerInner::default();
@@ -3396,7 +3391,6 @@ impl TimerMessageStore {
         inner.message_ext_inner.born_host = born_host;
         inner.message_ext_inner.store_host = store_host;
         inner.message_ext_inner.reconsume_times = reconsume_times;
-        // Encoded once with the other property changes below.
         inner.message_ext_inner.set_wait_store_msg_ok(false);
 
         match target {
@@ -3432,7 +3426,6 @@ impl TimerMessageStore {
                 }
             }
         }
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
         inner
     }
 
@@ -3794,7 +3787,6 @@ mod tests {
     use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
     use rocketmq_model::common::message::MessageConst;
     use rocketmq_model::common::message::MessageTrait;
-    use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
     use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
     use tempfile::tempdir;
 
@@ -4063,7 +4055,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
             CheetahString::from_string(deliver_ms.to_string()),
         );
-        msg.properties_string = message_properties_to_string(msg.get_properties());
         msg
     }
 
@@ -4082,7 +4073,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_string(unique_key.to_owned()),
         );
-        msg.properties_string = message_properties_to_string(msg.get_properties());
         msg
     }
 
@@ -4096,7 +4086,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
             CheetahString::from_slice(unique_key),
         );
-        message.properties_string = message_properties_to_string(message.get_properties());
         message
     }
 
@@ -4675,7 +4664,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str(unique_key),
         );
-        timer_message.properties_string = message_properties_to_string(timer_message.get_properties());
         assert!(store.put_message(timer_message).await.is_ok());
         assert!(store
             .put_message(build_delete_timer_message(&real_topic, unique_key, deliver_ms))
@@ -4708,7 +4696,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str("deleted-key"),
         );
-        deleted_message.properties_string = message_properties_to_string(deleted_message.get_properties());
         assert!(store.put_message(deleted_message).await.is_ok());
 
         let mut survivor_message = build_timer_message(&real_topic, deliver_ms);
@@ -4716,7 +4703,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str("survivor-key"),
         );
-        survivor_message.properties_string = message_properties_to_string(survivor_message.get_properties());
         assert!(store.put_message(survivor_message).await.is_ok());
 
         assert!(store
@@ -4796,7 +4782,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str(unique_key),
         );
-        target.properties_string = message_properties_to_string(target.get_properties());
         assert!(store.put_message(target).await.is_ok());
         store.reput_once().await;
         assert_eq!(timer_message_store.process_enqueue_stage(16), 1);
@@ -4837,7 +4822,6 @@ mod tests {
                 CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
                 CheetahString::from_static_str("cross-batch-target"),
             );
-            target.properties_string = message_properties_to_string(target.get_properties());
             assert!(store.put_message(target).await.is_ok());
 
             for filler_index in 1..tombstone_position - 1 {
@@ -4846,7 +4830,6 @@ mod tests {
                     CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
                     CheetahString::from_string(format!("filler-{filler_index}")),
                 );
-                filler.properties_string = message_properties_to_string(filler.get_properties());
                 assert!(store.put_message(filler).await.is_ok());
             }
             assert!(store
@@ -4893,7 +4876,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str("restart-recall-target"),
         );
-        target.properties_string = message_properties_to_string(target.get_properties());
         assert!(store.put_message(target).await.is_ok());
         store.reput_once().await;
 
@@ -4947,7 +4929,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str("late-recall-target"),
         );
-        target.properties_string = message_properties_to_string(target.get_properties());
         assert!(store.put_message(target).await.is_ok());
         store.reput_once().await;
         assert_eq!(timer_store.process_once().await, 2);
@@ -5075,7 +5056,6 @@ mod tests {
                 CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
                 CheetahString::from_string(unique_key),
             );
-            message.properties_string = message_properties_to_string(message.get_properties());
             assert!(store.put_message(message).await.is_ok());
         }
         for index in 0..MESSAGE_COUNT / 2 {
@@ -5593,7 +5573,6 @@ mod tests {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             CheetahString::from_static_str(unique_key),
         );
-        timer_message.properties_string = message_properties_to_string(timer_message.get_properties());
         assert!(store.put_message(timer_message).await.is_ok());
         assert!(store
             .put_message(build_delete_timer_message(&real_topic, unique_key, deliver_ms))
@@ -5824,9 +5803,11 @@ mod tests {
         message
     }
 
-    fn assert_properties_string_matches(message: &MessageExtBrokerInner) {
+    fn assert_encoded_properties_match(message: &MessageExtBrokerInner) {
         assert_eq!(
-            &super::MessageDecoder::string_to_message_properties(Some(&message.properties_string)),
+            &super::MessageDecoder::string_to_message_properties(Some(
+                &message.message_properties().as_wire().unwrap().to_wire_string()
+            )),
             message.get_properties()
         );
     }
@@ -5862,7 +5843,7 @@ mod tests {
                 &CheetahString::from_static_str("tag-a"),
             )
         );
-        assert_properties_string_matches(&message);
+        assert_encoded_properties_match(&message);
     }
 
     #[test]
@@ -5886,7 +5867,7 @@ mod tests {
             message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC)),
             Some(CheetahString::from_static_str("real_topic"))
         );
-        assert_properties_string_matches(&message);
+        assert_encoded_properties_match(&message);
     }
 
     #[test]

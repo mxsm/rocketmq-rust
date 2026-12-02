@@ -67,7 +67,7 @@ pub(super) fn should_create_uniq_key(properties: &MessageProperties) -> bool {
 }
 
 /// Adds the Broker's region and trace switch to the message that will be persisted.
-pub(super) fn enrich_send_message_properties(
+pub(crate) fn enrich_send_message_properties(
     properties: &mut MessageProperties,
     region_id: CheetahString,
     trace_on: bool,
@@ -80,12 +80,6 @@ pub(super) fn enrich_send_message_properties(
         CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
         CheetahString::from_static_str(if trace_on { "true" } else { "false" }),
     )
-}
-
-/// Supplies the legacy single-record encoder with the completed property text.
-pub(super) fn prepare_store_properties(inner: &mut MessageExtBrokerInner) -> Result<(), PropertyError> {
-    inner.properties_string = inner.message_ext_inner.message.properties().as_wire()?.to_wire_string();
-    Ok(())
 }
 
 /// Whether a client-supplied property is one only the Broker may set.
@@ -248,19 +242,5 @@ mod tests {
             )
             .unwrap();
         assert!(!should_create_uniq_key(&request.properties));
-        let mut inner = MessageExtBrokerInner::default();
-        *inner.message_ext_inner.message.properties_mut() = request.properties;
-        prepare_store_properties(&mut inner).unwrap();
-        let stored = rocketmq_protocol::common::message::message_decoder::string_to_message_properties(Some(
-            &inner.properties_string,
-        ));
-        assert_eq!(stored.get(MessageConst::PROPERTY_MSG_REGION).unwrap(), "region-a");
-        assert_eq!(
-            stored
-                .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
-                .unwrap(),
-            "java-uniq-id"
-        );
-        assert!(restricted.iter().all(|key| !stored.contains_key(*key)));
     }
 }
