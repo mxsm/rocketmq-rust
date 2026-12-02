@@ -132,7 +132,7 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
         click_debug(cx, selector);
         draw(&root, cx);
     }
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: TopicMutationReport {
             topic: topic(),
             kind: TopicMutationKind::Edit,
@@ -190,7 +190,7 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
     draw(&root, cx);
     click_debug(cx, "topic-edit-keep-submitted");
     draw(&root, cx);
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));
@@ -256,7 +256,7 @@ fn environment_clear_keeps_accepted_field_edit_owned_and_rejects_its_late_refres
     fake.queue_inventory(Ok(inventory(12, 8)));
     assert!(
         completion
-            .send(Ok(TopicConfigEditOutcome {
+            .send(Ok(TopicConfigEditReport {
                 outcome: outcome(TopicMutationKind::Edit, false),
                 conflicts: Vec::new()
             }))

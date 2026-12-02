@@ -906,7 +906,7 @@ mod tests {
     #[gpui::test]
     fn edit_conflict_keeps_field_intent_across_divergent_authoritative_targets(cx: &mut gpui::TestAppContext) {
         use rocketmq_dashboard_common::{
-            TopicConfigEditOutcome, TopicConfigTargetView, TopicConfigValues, TopicMutationGuarantee, TopicMutationKind,
+            TopicConfigEditReport, TopicConfigTargetView, TopicConfigValues, TopicMutationGuarantee, TopicMutationKind,
         };
         cx.update(gpui_component::init);
         let initial = TopicConfigTargetView {
@@ -978,7 +978,7 @@ mod tests {
                 form.state.submission = TopicSubmissionState::FieldsCompleted {
                     submitted_patch: command.patch,
                     result: TopicFieldsPatchResult {
-                        edit: TopicConfigEditOutcome {
+                        edit: TopicConfigEditReport {
                             outcome: TopicMutationReport {
                                 topic: command.topic,
                                 kind: TopicMutationKind::Edit,

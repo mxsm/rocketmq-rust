@@ -18,7 +18,7 @@ use rocketmq_admin_core::core::{
     supervised_mutation::{MutationFailureCode, TopicMessageType as AdminMessageType},
     topic::{TopicConfigFieldsPatch as AdminPatch, TopicConfigFieldsPatchRequest, TopicConfigFieldsTarget},
 };
-use rocketmq_dashboard_common::{TopicConfigEditOutcome, TopicConfigFieldsPatch};
+use rocketmq_dashboard_common::{TopicConfigEditReport, TopicConfigFieldsPatch};
 
 use super::*;
 
@@ -33,7 +33,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         request: SafeTopicFieldsPatchRequest,
-    ) -> Result<TopicConfigEditOutcome, ProviderFailure> {
+    ) -> Result<TopicConfigEditReport, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-topic-fields-edit", move |cancellation| async move {
             let catalog = {
@@ -125,7 +125,7 @@ impl GpuiAdminProvider {
                     retryable: false,
                 });
             }
-            Ok(TopicConfigEditOutcome {
+            Ok(TopicConfigEditReport {
                 outcome: TopicMutationReport {
                     topic: request.topic,
                     kind: TopicMutationKind::Edit,
