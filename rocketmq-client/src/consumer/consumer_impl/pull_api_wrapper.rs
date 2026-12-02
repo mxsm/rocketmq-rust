@@ -719,17 +719,17 @@ mod tests {
 
     #[test]
     fn process_pull_result_unwraps_inner_batch_before_tag_filtering() {
-        let inner = vec![
-            inner_message("Skip", b"skip".to_vec()),
-            inner_message("Keep", b"keep".to_vec()),
-        ];
+        let mut keep = inner_message("Keep", b"keep".to_vec());
+        keep.set_flag(23);
+        let inner = vec![inner_message("Skip", b"skip".to_vec()), keep];
         let mut pull_result = pull_result_ext(encoded_payload(&[inner_batch_message(7, &inner)]));
 
         wrapper().process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]));
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].queue_offset, 7);
+        assert_eq!(messages[0].queue_offset, 8);
+        assert_eq!(messages[0].flag(), 23);
         assert_eq!(messages[0].tags().as_deref(), Some("Keep"));
     }
 
