@@ -138,10 +138,10 @@ struct ProducerStartControl {
 struct ScriptedClientIo {
     events: EventLog,
     routes: Mutex<VecDeque<Result<Option<TopicRouteData>, CanonicalError>>>,
-    pulls: Mutex<VecDeque<Result<PullResponse<MessageExt>, CanonicalError>>>,
+    pulls: Mutex<VecDeque<Result<PullResponse<StoredMessage>, CanonicalError>>>,
     pull_requests: Mutex<Vec<(PullMessageRequestHeader, u64)>>,
     send_backs: Mutex<VecDeque<Result<(), CanonicalError>>>,
-    send_back_messages: Mutex<Vec<(MessageExt, u64)>>,
+    send_back_messages: Mutex<Vec<(StoredMessage, u64)>>,
     pops: Mutex<VecDeque<Result<PopResult, CanonicalError>>>,
     acks: Mutex<VecDeque<Result<AckResult, CanonicalError>>>,
     broker_lookup_misses: AtomicUsize,
@@ -231,7 +231,7 @@ impl ScriptedClientIo {
             .push_back(Ok(Some(route)));
     }
 
-    fn push_pull(&self, response: PullResponse<MessageExt>) {
+    fn push_pull(&self, response: PullResponse<StoredMessage>) {
         self.pulls
             .lock()
             .expect("pull script lock poisoned")
@@ -441,7 +441,7 @@ impl ClusterClientIo for ScriptedClientIo {
         _broker_addr: &str,
         request: PullMessageRequestHeader,
         timeout_millis: u64,
-    ) -> Result<PullResponse<MessageExt>, CanonicalError> {
+    ) -> Result<PullResponse<StoredMessage>, CanonicalError> {
         // Subscribe before publishing readiness so a broadcast cannot be lost
         // between the call count becoming visible and the wait being polled.
         let released = self.pull_block.as_ref().map(|block| block.notified());
@@ -472,7 +472,7 @@ impl ClusterClientIo for ScriptedClientIo {
         &self,
         _broker_addr: &str,
         _broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         _consumer_group: &str,
         _delay_level: i32,
         timeout_millis: u64,
@@ -822,14 +822,28 @@ where
     result
 }
 
-fn found_message(message_id: &str, body: &'static [u8]) -> MessageExt {
-    let mut message = MessageExt::default();
-    message.set_topic(CheetahString::from("TopicA"));
-    message.set_body(bytes::Bytes::from_static(body));
-    message.set_msg_id(CheetahString::from(message_id));
-    message.set_broker_name(CheetahString::from("broker-a"));
-    message.set_queue_id(0);
-    message
+fn found_message(offset: i64, body: &'static [u8]) -> StoredMessage {
+    let host = rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911);
+    StoredMessage {
+        topic: "TopicA".into(),
+        body: Some(bytes::Bytes::from_static(body)),
+        properties: Default::default(),
+        meta: rocketmq_model::message::StoreMeta {
+            queue_id: 0,
+            queue_offset: 0,
+            commit_log_offset: offset,
+            born_host: host,
+            store_host: host,
+            flag: 0,
+            store_size: 0,
+            body_crc: 0,
+            sys_flag: Default::default(),
+            born_timestamp: 0,
+            store_timestamp: 0,
+            reconsume_times: 0,
+            prepared_transaction_offset: 0,
+        },
+    }
 }
 
 fn filter_expression() -> ConsumerFilterExpression {
@@ -1003,7 +1017,7 @@ async fn unrelated_route_progresses_while_pull_is_blocked() {
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_route(TopicRouteData::default());
     let client = Arc::new(client);
@@ -1065,14 +1079,14 @@ async fn same_consumer_key_is_fifo_without_serializing_distinct_keys() {
         11,
         1,
         21,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         22,
         1,
         32,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     let client = Arc::new(client);
     let factory = Arc::new(ScriptedProducerFactory {
@@ -1119,14 +1133,14 @@ async fn distinct_consumer_keys_reach_remote_io_concurrently() {
         11,
         1,
         21,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         22,
         1,
         32,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     let client = Arc::new(client);
     let factory = Arc::new(ScriptedProducerFactory {
@@ -1172,14 +1186,14 @@ async fn long_poll_saturation_preserves_short_data_and_control_capacity() {
         11,
         1,
         21,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         22,
         1,
         32,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_route(TopicRouteData::default());
     client.push_ack(AckResult::default());
@@ -1313,7 +1327,7 @@ async fn active_long_poll_uses_only_the_long_poll_budget() {
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_route(TopicRouteData::default());
     let client = Arc::new(client);
@@ -1386,7 +1400,7 @@ async fn request_timeout_cancels_remote_io_and_releases_all_permits() {
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     let client = Arc::new(client);
     let factory = Arc::new(ScriptedProducerFactory {
@@ -1488,7 +1502,7 @@ async fn worker_maps_route_pull_pop_and_ack_with_retry() {
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_pop(PopResult {
         pop_status: PopStatus::NoNewMsg,
@@ -1596,10 +1610,10 @@ async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
         8,
         1,
         12,
-        vec![found_message("pull-message", b"pull-body")],
+        vec![found_message(1, b"pull-body")],
     ));
     client.push_pop(PopResult {
-        msg_found_list: Some(vec![found_message("pop-message", b"pop-body")]),
+        msg_found_list: Some(vec![found_message(2, b"pop-body")]),
         pop_status: PopStatus::Found,
         pop_time: 10,
         invisible_time: 30_000,
@@ -1630,7 +1644,7 @@ async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
         assert_eq!(pull.messages.len(), 1);
         assert_eq!(pull.messages[0].topic(), "TopicA");
         assert_eq!(pull.messages[0].body(), Some(b"pull-body".as_slice()));
-        assert_eq!(pull.messages[0].msg_id, "pull-message");
+        assert_eq!(pull.messages[0].msg_id, "7F00000100002A9F0000000000000001");
 
         let receive = executor
             .receive_message(
@@ -1658,7 +1672,7 @@ async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
         assert_eq!(receive.messages.len(), 1);
         assert_eq!(receive.messages[0].message.topic(), "TopicA");
         assert_eq!(receive.messages[0].message.body(), Some(b"pop-body".as_slice()));
-        assert_eq!(receive.messages[0].message.msg_id, "pop-message");
+        assert_eq!(receive.messages[0].message.msg_id, "7F00000100002A9F0000000000000002");
         cancellation.cancel();
     })
     .await;

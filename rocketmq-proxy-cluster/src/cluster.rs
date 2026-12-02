@@ -44,7 +44,6 @@ use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
 use rocketmq_model::common::lite::LiteSubscriptionDTO;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_id::MessageId;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
@@ -55,6 +54,7 @@ use rocketmq_model::common::mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX;
 use rocketmq_model::common::mix_all::MASTER_ID;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::result::PullStatus;
 use rocketmq_model::result::SendResult;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -129,8 +129,8 @@ use rocketmq_security_api::OutboundSigner;
 
 use crate::config::ClusterConfig;
 use crate::config::ClusterExecutionDiagnostics;
-use crate::message::message_ext_to_core;
 use crate::message::message_from_core;
+use rocketmq_proxy_core::ProxyMessageExt;
 
 #[path = "cluster_admission.rs"]
 mod cluster_admission;
@@ -353,14 +353,14 @@ trait ClusterClientIo: Send + Sync {
         broker_addr: &str,
         request: PullMessageRequestHeader,
         timeout_millis: u64,
-    ) -> Result<rocketmq_model::result::PullResponse<MessageExt>, CanonicalError>;
+    ) -> Result<rocketmq_model::result::PullResponse<StoredMessage>, CanonicalError>;
 
     #[allow(clippy::too_many_arguments, reason = "mirrors the RocketMQ send-back wire contract")]
     async fn consumer_send_message_back(
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -643,7 +643,7 @@ impl ClusterClientIo for ClientInstanceHandle {
         broker_addr: &str,
         request: PullMessageRequestHeader,
         timeout_millis: u64,
-    ) -> Result<rocketmq_model::result::PullResponse<MessageExt>, CanonicalError> {
+    ) -> Result<rocketmq_model::result::PullResponse<StoredMessage>, CanonicalError> {
         self.pull_response_from_broker(broker_addr, request, timeout_millis)
             .await
             .map_err(ClientError::into_error)
@@ -653,7 +653,7 @@ impl ClusterClientIo for ClientInstanceHandle {
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -2154,7 +2154,12 @@ async fn receive_message_inner(
         )
         .await?;
 
-    Ok(build_receive_plan(pop_result))
+    let queue = MessageQueue::from_parts(
+        request.target.topic.to_cheetah_string(),
+        broker_target.broker_name,
+        request.target.queue_id,
+    );
+    Ok(build_receive_plan(pop_result, &queue))
 }
 
 async fn pull_message_inner(
@@ -2184,7 +2189,10 @@ async fn pull_message_inner(
     let pull_result = client
         .pull_response_from_broker(broker_target.broker_addr.as_str(), request_header, timeout_ms)
         .await?;
-    Ok(build_pull_plan(pull_result))
+    Ok(build_pull_plan(
+        pull_result,
+        &build_message_queue(&request.target, &broker_target.broker_name),
+    ))
 }
 
 async fn ack_message_inner(
@@ -2873,7 +2881,7 @@ fn build_message_queue(target: &MessageQueueTarget, broker_name: &CheetahString)
     MessageQueue::from_parts(target.topic.to_cheetah_string(), broker_name.clone(), target.queue_id)
 }
 
-fn build_receive_plan(pop_result: PopResult) -> ReceiveMessagePlan {
+fn build_receive_plan(pop_result: PopResult, queue: &MessageQueue) -> ReceiveMessagePlan {
     let delivery_timestamp_ms = (pop_result.pop_time > 0).then_some(pop_result.pop_time as i64);
     let invisible_duration = Duration::from_millis(pop_result.invisible_time.max(1));
     match pop_result.pop_status {
@@ -2883,7 +2891,7 @@ fn build_receive_plan(pop_result: PopResult) -> ReceiveMessagePlan {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|message| ReceivedMessage {
-                    message: message_ext_to_core(&message),
+                    message: ProxyMessageExt::from_stored(message, queue),
                     invisible_duration,
                 })
                 .collect::<Vec<_>>();
@@ -2911,7 +2919,10 @@ fn build_receive_plan(pop_result: PopResult) -> ReceiveMessagePlan {
     }
 }
 
-fn build_pull_plan(pull_result: rocketmq_model::result::PullResponse<MessageExt>) -> PullMessagePlan {
+fn build_pull_plan(
+    pull_result: rocketmq_model::result::PullResponse<StoredMessage>,
+    queue: &MessageQueue,
+) -> PullMessagePlan {
     let next_offset = pull_result.next_begin_offset() as i64;
     let min_offset = pull_result.min_offset() as i64;
     let max_offset = pull_result.max_offset() as i64;
@@ -2925,7 +2936,7 @@ fn build_pull_plan(pull_result: rocketmq_model::result::PullResponse<MessageExt>
                 .into_messages()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|message| message_ext_to_core(&message))
+                .map(|message| ProxyMessageExt::from_stored(message, queue))
                 .collect(),
         },
         PullStatus::NoNewMsg | PullStatus::NoMatchedMsg => PullMessagePlan {
@@ -3160,11 +3171,6 @@ fn decode_end_transaction_message_id(message_id: &str) -> ProxyResult<MessageId>
     })
 }
 
-fn decode_broker_message_id(message_id: &str) -> ProxyResult<MessageId> {
-    MessageDecoder::decode_message_id(&CheetahString::from(message_id))
-        .map_err(|error| ProxyError::from(canonical::message_id_invalid_with_source(MessageIdDecodeError(error))))
-}
-
 #[derive(Debug)]
 struct MessageIdDecodeError(String);
 
@@ -3278,7 +3284,6 @@ mod tests {
     use super::compatible_batch_entries;
     use super::convert_subscription_group;
     use super::convert_topic_message_type;
-    use super::decode_broker_message_id;
     use super::decode_end_transaction_message_id;
     use super::master_broker_addrs;
     use super::run_cluster_lane;
@@ -3313,25 +3318,12 @@ mod tests {
     }
 
     #[test]
-    fn message_id_decode_failures_keep_typed_sources() {
-        let cases = [
-            (
-                decode_broker_message_id("not-a-message-id"),
-                &rocketmq_error::PROXY_MESSAGE_ID_INVALID,
-            ),
-            (
-                decode_end_transaction_message_id("not-a-message-id"),
-                &rocketmq_error::PROXY_TRANSACTION_ID_INVALID,
-            ),
-        ];
-
-        for (result, descriptor) in cases {
-            let error = result.expect_err("invalid message id must fail");
-            assert_eq!(error.descriptor(), descriptor);
-            let canonical = std::error::Error::source(&error).expect("Proxy error keeps canonical source");
-            let decoder = canonical.source().expect("canonical error keeps decoder source");
-            assert!(decoder.downcast_ref::<MessageIdDecodeError>().is_some());
-        }
+    fn transaction_message_id_decode_failure_keeps_its_typed_source() {
+        let error = decode_end_transaction_message_id("not-a-message-id").expect_err("invalid message id must fail");
+        assert_eq!(error.descriptor(), &rocketmq_error::PROXY_TRANSACTION_ID_INVALID);
+        let canonical = std::error::Error::source(&error).expect("Proxy error keeps canonical source");
+        let decoder = canonical.source().expect("canonical error keeps decoder source");
+        assert!(decoder.downcast_ref::<MessageIdDecodeError>().is_some());
     }
 
     #[test]

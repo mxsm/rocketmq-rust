@@ -16,40 +16,10 @@ use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
 use rocketmq_error::Error as CanonicalError;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_proxy_core::error::canonical;
 use rocketmq_proxy_core::ProxyMessage;
-use rocketmq_proxy_core::ProxyMessageExt;
-
-pub(crate) fn message_ext_to_core(message: &MessageExt) -> ProxyMessageExt {
-    let inner = message.message_inner();
-    let mut core = ProxyMessage::default();
-    core.set_topic(inner.topic().clone());
-    core.set_body_bytes(inner.body());
-    core.set_flag(inner.flag());
-    core.set_properties(inner.properties().as_map().clone());
-    core.set_transaction_id(inner.transaction_id());
-
-    ProxyMessageExt {
-        message: core,
-        broker_name: message.broker_name().to_owned(),
-        queue_id: message.queue_id(),
-        store_size: message.store_size(),
-        queue_offset: message.queue_offset(),
-        sys_flag: message.sys_flag(),
-        born_timestamp: message.born_timestamp(),
-        born_host: message.born_host(),
-        store_timestamp: message.store_timestamp(),
-        store_host: message.store_host(),
-        msg_id: message.msg_id().to_string(),
-        commit_log_offset: message.commit_log_offset(),
-        body_crc: message.body_crc(),
-        reconsume_times: message.reconsume_times(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
-    }
-}
 
 pub(crate) fn message_properties_from_core(message: &ProxyMessage) -> HashMap<CheetahString, CheetahString> {
     message.properties().clone()

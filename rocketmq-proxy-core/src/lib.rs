@@ -28,6 +28,7 @@ pub mod message;
 pub mod processor;
 pub mod proto;
 pub mod receipt_renewal;
+pub mod receipt_source;
 pub mod retained_message;
 pub mod session;
 pub mod settings;

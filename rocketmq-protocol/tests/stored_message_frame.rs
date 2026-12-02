@@ -24,7 +24,7 @@ use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_protocol::common::message::message_decoder;
 use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
 use rocketmq_protocol::message::frame::{
-    decode_batch, decode_batch_filtered, decode_batch_with_policy, FrameView, ReadPolicy,
+    decode_batch, decode_batch_filtered, decode_batch_with_policy, encode_frame, FrameView, ReadPolicy,
 };
 use rocketmq_protocol::protocol::body::message_codec::{MESSAGE_MAGIC_CODE, MESSAGE_MAGIC_CODE_V2};
 
@@ -321,4 +321,84 @@ fn retaining_an_empty_child_releases_its_siblings_wire_storage() {
         empty.properties.get("TAGS"),
         Some("a-tag-long-enough-to-exceed-inline-storage")
     );
+}
+
+#[test]
+fn writer_rebuilds_actual_length_crc_and_host_layout_for_both_topic_versions() {
+    for topic_len in [127, 128, 255, 256] {
+        for flags in [
+            0,
+            MessageSysFlag::BORNHOST_V6_FLAG,
+            MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
+            MessageSysFlag::BORNHOST_V6_FLAG | MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
+        ] {
+            // Even lengths 128..255 arrive here as historical V1 records.
+            let bytes = frame(&vec![b't'; topic_len], b"old", flags, 42);
+            let mut message = decode_batch(&bytes).unwrap().remove(0);
+            message.body = Some(Bytes::from_static(b"longer current body"));
+            message.properties.set("afterRead", "new").unwrap();
+            message.meta.sys_flag = Default::default();
+            let mut output = BytesMut::new();
+            encode_frame(&message, &mut output).unwrap();
+            let input = output.freeze();
+            let view = FrameView::parse(&input).unwrap();
+            assert_eq!(
+                view.layout().version.get_magic_code(),
+                if topic_len > 127 {
+                    MESSAGE_MAGIC_CODE_V2
+                } else {
+                    MESSAGE_MAGIC_CODE
+                }
+            );
+            assert_eq!(view.meta().sys_flag.bits(), flags);
+            let decoded = view
+                .materialize(ReadPolicy {
+                    check_crc: true,
+                    ..ReadPolicy::default()
+                })
+                .unwrap();
+            assert_eq!(decoded.meta.store_size as usize, input.len());
+            assert_ne!(decoded.meta.store_size, message.meta.store_size);
+            assert_eq!(decoded.meta.born_host, message.meta.born_host);
+            assert_eq!(decoded.meta.store_host, message.meta.store_host);
+            assert_eq!(decoded.offset_msg_id(), message.offset_msg_id());
+            assert_eq!(decoded.body, message.body);
+            assert_eq!(decoded.properties.get("afterRead"), Some("new"));
+        }
+    }
+}
+
+#[test]
+fn writer_preserves_wire_compression_and_rejects_unencodable_records_before_appending() {
+    let compressed = CompressionType::Zlib.try_compression(b"real payload").unwrap();
+    let input = frame(
+        b"T",
+        &compressed,
+        MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE,
+        0,
+    );
+    let mut message = decode_batch(&input).unwrap().remove(0);
+    let mut output = BytesMut::new();
+    encode_frame(&message, &mut output).unwrap();
+    assert_eq!(output.as_ref(), input.as_ref());
+    let verified = FrameView::parse(&output.freeze())
+        .unwrap()
+        .materialize(ReadPolicy {
+            read_body: true,
+            decompress_body: true,
+            check_crc: true,
+        })
+        .unwrap();
+    assert_eq!(verified.body.as_deref(), Some(b"real payload".as_slice()));
+
+    let mut output = BytesMut::from(b"unchanged".as_slice());
+    message.body = None;
+    assert!(encode_frame(&message, &mut output).is_err());
+    message.body = Some(Bytes::new());
+    message.topic = "x".repeat(i16::MAX as usize + 1).into();
+    assert!(encode_frame(&message, &mut output).is_err());
+    message.topic = "T".into();
+    message.properties.set("large", &"x".repeat(i16::MAX as usize)).unwrap();
+    assert!(encode_frame(&message, &mut output).is_err());
+    assert_eq!(output.as_ref(), b"unchanged");
 }
