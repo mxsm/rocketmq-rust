@@ -37,8 +37,8 @@ const CREDENTIAL_ENV: &str = "ROCKETMQ_SRE_MODEL_SMOKE_CREDENTIAL";
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     match run().await {
-        Ok(SmokeOutcome::Skipped(reason)) => println!("provider HTTP smoke skipped: {reason}"),
-        Ok(SmokeOutcome::Invoked {
+        Ok(ProviderSmokeReport::Skipped(reason)) => println!("provider HTTP smoke skipped: {reason}"),
+        Ok(ProviderSmokeReport::Invoked {
             profile,
             model,
             finish_reason,
@@ -55,7 +55,7 @@ async fn main() {
     }
 }
 
-enum SmokeOutcome {
+enum ProviderSmokeReport {
     Skipped(&'static str),
     Invoked {
         profile: String,
@@ -66,14 +66,14 @@ enum SmokeOutcome {
     },
 }
 
-async fn run() -> Result<SmokeOutcome, ProviderOperationFailure> {
+async fn run() -> Result<ProviderSmokeReport, ProviderOperationFailure> {
     let Some(raw_credential) = non_empty_env(CREDENTIAL_ENV) else {
-        return Ok(SmokeOutcome::Skipped(
+        return Ok(ProviderSmokeReport::Skipped(
             "ROCKETMQ_SRE_MODEL_SMOKE_CREDENTIAL is not set; no network request was made",
         ));
     };
     let Some(model) = non_empty_env(MODEL_ENV) else {
-        return Ok(SmokeOutcome::Skipped(
+        return Ok(ProviderSmokeReport::Skipped(
             "ROCKETMQ_SRE_MODEL_SMOKE_MODEL is not set; no network request was made",
         ));
     };
@@ -83,7 +83,7 @@ async fn run() -> Result<SmokeOutcome, ProviderOperationFailure> {
         .find(|candidate| candidate.id == profile_id)
         .ok_or_else(|| ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid))?;
     if profile.credential_ref.is_none() {
-        return Ok(SmokeOutcome::Skipped(
+        return Ok(ProviderSmokeReport::Skipped(
             "the selected profile is unauthenticated; this smoke only invokes explicitly credentialed providers",
         ));
     }
@@ -119,7 +119,7 @@ async fn run() -> Result<SmokeOutcome, ProviderOperationFailure> {
             Some(SecretMaterial::new(raw_credential, "manual-smoke", None)),
         )
         .await?;
-    Ok(SmokeOutcome::Invoked {
+    Ok(ProviderSmokeReport::Invoked {
         profile: client.profile_id().to_owned(),
         model: response.model,
         finish_reason: response.finish_reason,
