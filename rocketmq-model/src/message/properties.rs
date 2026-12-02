@@ -195,9 +195,10 @@ impl Properties {
             ..Self::default()
         };
         let text = result.base.as_str();
+        let mut repeated = 0;
         scan(text, |key, sep, end| {
             let bit = signature(&text.as_bytes()[key..sep]);
-            result.base_may_repeat |= result.key_bloom & bit != 0;
+            repeated |= result.key_bloom & bit;
             result.key_bloom |= bit;
             result.index.push(
                 Span {
@@ -208,6 +209,10 @@ impl Properties {
                 text.len() - end,
             );
         });
+        result.base_may_repeat = repeated != 0;
+        if let Index::Heap { repeated: mask, .. } = &mut result.index {
+            *mask = repeated;
+        }
         result
     }
 
@@ -226,26 +231,28 @@ impl Properties {
 
     pub fn get(&self, key: impl AsRef<str>) -> Option<&str> {
         let key = key.as_ref().as_bytes();
-        if key.is_empty() || self.key_bloom & signature(key) == 0 {
+        if key.is_empty() {
+            return None;
+        }
+        let bit = signature(key);
+        if self.key_bloom & bit == 0 {
             return None;
         }
         let base = self.base.as_str();
-        for span in self.index.as_slice().iter().rev() {
-            if span.key_len() != key.len() {
-                continue;
-            }
-            let (text, offset) = if span.end <= self.base_len {
-                (base, 0)
-            } else {
-                (self.tail.as_str(), self.base_len)
-            };
-            let start = usize::from(span.key - offset);
-            let sep = usize::from(span.sep - offset);
-            if &text.as_bytes()[start..sep] == key {
-                return Some(&text[sep + 1..usize::from(span.end - offset)]);
-            }
+        let same_len = |span: &&Span| span.key_len() == key.len();
+        match &self.index {
+            Index::Heap { items, repeated } if self.tail.is_empty() && repeated & bit == 0 => items
+                .iter()
+                .filter(same_len)
+                .find_map(|span| span.value_if_key_matches(key, base, 0)),
+            index => index.as_slice().iter().rev().filter(same_len).find_map(|span| {
+                if span.end <= self.base_len {
+                    span.value_if_key_matches(key, base, 0)
+                } else {
+                    span.value_if_key_matches(key, &self.tail, self.base_len)
+                }
+            }),
         }
-        None
     }
 
     /// Checks user property values before a producer transfers the message.

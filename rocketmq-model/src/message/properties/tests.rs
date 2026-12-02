@@ -108,6 +108,12 @@ fn index_spill_and_duplicate_masks_keep_last_occurrences_in_order() {
         assert_eq!(props.iter().count(), count);
         assert_eq!(props.iter().last(), Some(("key0", "last")));
         assert_eq!(props.get("key0"), Some("last"));
+        props.set("new", "tail").unwrap();
+        assert_eq!(props.get("key0"), Some("last"));
+        assert_eq!(props.get("new"), Some("tail"));
+        props.freeze();
+        assert_eq!(props.get("key0"), Some("last"));
+        assert!(props.remove("new"));
         assert!(props.remove("key0"));
         assert!(props.get("key0").is_none());
         assert_eq!(props.iter().count(), count - 1);
