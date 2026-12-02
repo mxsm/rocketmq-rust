@@ -880,7 +880,8 @@ impl Drop for ResourcePermit {
 /// One budget level.
 ///
 /// Count and byte capacity is reserved with atomic read-modify-writes on packed
-/// [`PackedUsage`] words: one for all reservations and one for the data class.
+/// [`PackedUsage`] words: one for all reservations and, when control capacity is reserved,
+/// another for the data class. Without a count or byte reserve, the total already bounds data.
 /// A request that fails at the data word, or at a later node of its chain,
 /// rolls back what it reserved, so no counter ever exceeds its limit. A
 /// concurrent request that observes capacity during such a rollback can be
@@ -896,7 +897,7 @@ struct BudgetNode {
     clock: Arc<dyn MonotonicClock>,
     counted: bool,
     total: PackedUsage,
-    data: PackedUsage,
+    data: Option<PackedUsage>,
     total_limit: PackedLimit,
     data_limit: PackedLimit,
     counters: BudgetCounters,
@@ -1010,6 +1011,13 @@ impl PackedUsage {
 }
 
 impl BudgetNode {
+    fn data_usage(&self, class: BudgetClass) -> Option<&PackedUsage> {
+        match class {
+            BudgetClass::Data => self.data.as_ref(),
+            BudgetClass::Control => None,
+        }
+    }
+
     fn try_reserve_bytes(&self, bytes: usize, class: BudgetClass) -> bool {
         if !self.counted {
             return true;
@@ -1017,7 +1025,10 @@ impl BudgetNode {
         if self.total.try_reserve(0, bytes, self.total_limit).is_err() {
             return false;
         }
-        if class == BudgetClass::Data && self.data.try_reserve(0, bytes, self.data_limit).is_err() {
+        if self
+            .data_usage(class)
+            .is_some_and(|data| data.try_reserve(0, bytes, self.data_limit).is_err())
+        {
             self.total.release(0, bytes);
             return false;
         }
@@ -1028,8 +1039,8 @@ impl BudgetNode {
         if !self.counted {
             return;
         }
-        if class == BudgetClass::Data {
-            self.data.release(0, bytes);
+        if let Some(data) = self.data_usage(class) {
+            data.release(0, bytes);
         }
         self.total.release(0, bytes);
     }
@@ -1054,7 +1065,7 @@ impl BudgetNode {
             clock,
             counted,
             total: PackedUsage::default(),
-            data: PackedUsage::default(),
+            data: (counted && (reserve.count != 0 || reserve.bytes != 0)).then(PackedUsage::default),
             total_limit: PackedLimit::new(capacity.count, capacity.bytes),
             data_limit: PackedLimit::new(
                 capacity.count.saturating_sub(reserve.count),
@@ -1078,8 +1089,8 @@ impl BudgetNode {
             return Ok(());
         }
         self.total.try_reserve(1, bytes, self.total_limit)?;
-        if class == BudgetClass::Data {
-            if let Err(dimension) = self.data.try_reserve(1, bytes, self.data_limit) {
+        if let Some(data) = self.data_usage(class) {
+            if let Err(dimension) = data.try_reserve(1, bytes, self.data_limit) {
                 self.total.release(1, bytes);
                 return Err(dimension);
             }
@@ -1108,16 +1119,16 @@ impl BudgetNode {
         if !self.counted {
             return;
         }
-        if class == BudgetClass::Data {
-            self.data.release(1, bytes);
+        if let Some(data) = self.data_usage(class) {
+            data.release(1, bytes);
         }
         self.total.release(1, bytes);
     }
 
     /// Moves a held data reservation to the control class: count and bytes stay held in total.
     fn release_data_class(&self, bytes: usize) {
-        if self.counted {
-            self.data.release(1, bytes);
+        if let Some(data) = &self.data {
+            data.release(1, bytes);
         }
     }
 

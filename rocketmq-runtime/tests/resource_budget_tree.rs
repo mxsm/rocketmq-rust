@@ -351,7 +351,7 @@ fn rate_limit_uses_injected_monotonic_time_and_preserves_control_tokens() {
     let clock = Arc::new(ManualClock::default());
     let limit = limit(8, 800, FullPolicy::Reject)
         .with_rate(RateLimit::new(4, 4))
-        .with_control_reserve(BudgetCapacity::new(1, 100).with_rate(RateLimit::new(1, 1)));
+        .with_control_reserve(BudgetCapacity::new(0, 0).with_rate(RateLimit::new(1, 1)));
     let tree = ResourceBudgetTree::with_clock("process", limit, clock.clone()).expect("root budget");
     let root = tree.root();
 
