@@ -391,9 +391,9 @@ pub enum RequiredSignalRejection {
     DuplicateRequirement,
 }
 
-/// Deterministic result of parsing a required-signal manifest.
+/// Validation result for a required-signal manifest.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RequiredSignalParseOutcome {
+pub enum RequiredSignalManifestValidation {
     Accepted(RequiredSignalManifest),
     Rejected(RequiredSignalRejection),
 }
@@ -403,8 +403,8 @@ pub enum RequiredSignalParseOutcome {
 /// # Errors
 ///
 /// Returns an error only when the manifest cannot be read. Invalid manifest
-/// content is returned as a closed [`RequiredSignalParseOutcome`].
-pub fn load_required_signals(path: &Path) -> Result<RequiredSignalParseOutcome, EvalError> {
+/// content is returned as a closed [`RequiredSignalManifestValidation`].
+pub fn load_required_signals(path: &Path) -> Result<RequiredSignalManifestValidation, EvalError> {
     let yaml = fs::read_to_string(path).map_err(|source| EvalError::Io(path.display().to_string(), source))?;
     Ok(parse_required_signals(&yaml))
 }
@@ -414,20 +414,20 @@ pub fn load_required_signals(path: &Path) -> Result<RequiredSignalParseOutcome, 
 /// Invalid YAML, unsupported schema versions, and duplicate identifiers are
 /// deterministic input rejections, not operational failures.
 #[must_use]
-pub fn parse_required_signals(yaml: &str) -> RequiredSignalParseOutcome {
+pub fn parse_required_signals(yaml: &str) -> RequiredSignalManifestValidation {
     let Ok(manifest) = serde_yaml::from_str::<RequiredSignalManifest>(yaml) else {
-        return RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::InvalidYaml);
+        return RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::InvalidYaml);
     };
     if manifest.schema_version != REQUIRED_SIGNALS_SCHEMA_VERSION {
-        return RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::UnsupportedSchema);
+        return RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::UnsupportedSchema);
     }
     let mut seen = BTreeSet::new();
     for signal in &manifest.signals {
         if !seen.insert(&signal.requirement_id) {
-            return RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::DuplicateRequirement);
+            return RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::DuplicateRequirement);
         }
     }
-    RequiredSignalParseOutcome::Accepted(manifest)
+    RequiredSignalManifestValidation::Accepted(manifest)
 }
 
 /// Writes stable, pretty JSON schemas for Phase 00 public contracts.
@@ -1182,7 +1182,7 @@ signals:
 
         assert_eq!(
             parse_required_signals(yaml),
-            RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::DuplicateRequirement)
+            RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::DuplicateRequirement)
         );
     }
 
@@ -1207,7 +1207,7 @@ signals:
     evidence_field: routing.freshness
 "#;
 
-        let RequiredSignalParseOutcome::Accepted(manifest) = parse_required_signals(yaml) else {
+        let RequiredSignalManifestValidation::Accepted(manifest) = parse_required_signals(yaml) else {
             panic!("fixture should parse")
         };
         assert_eq!(
@@ -1239,7 +1239,7 @@ signals:
 
         assert_eq!(
             parse_required_signals(yaml),
-            RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::UnsupportedSchema)
+            RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::UnsupportedSchema)
         );
     }
 
