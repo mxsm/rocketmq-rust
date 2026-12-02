@@ -109,7 +109,15 @@ pub fn str_to_message_properties_with_additional(
     properties: Option<&str>,
     additional: usize,
 ) -> HashMap<CheetahString, CheetahString> {
-    Properties::decode_map(properties.unwrap_or_default(), additional)
+    let text = properties.unwrap_or_default();
+    let bytes = text.as_bytes();
+    let pairs = memchr::memchr_iter(NAME_VALUE_SEPARATOR as u8, bytes).count();
+    Properties::decode_map_entries(
+        text,
+        pairs.saturating_add(additional),
+        memchr::memchr_iter(PROPERTY_SEPARATOR as u8, bytes),
+        |pair| memchr::memchr(NAME_VALUE_SEPARATOR as u8, pair),
+    )
 }
 
 /// Encodes message properties with RocketMQ's name/value and property
