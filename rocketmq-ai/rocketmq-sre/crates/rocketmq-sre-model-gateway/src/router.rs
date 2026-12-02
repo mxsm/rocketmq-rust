@@ -164,7 +164,7 @@ pub struct RulesOnlyResult {
     pub reason: String,
 }
 
-/// Result of routing one request: a completed model call, or rules only when no provider ran.
+/// A completed model call or a rules-only fallback after routing a request.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ModelRoutingResult {
