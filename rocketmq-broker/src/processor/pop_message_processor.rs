@@ -1090,7 +1090,6 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             PopMessageProcessor::<MS>::gen_ck_unique_id(ck),
         );
-        msg.refresh_properties_string();
         msg
     }
 }
@@ -1517,10 +1516,6 @@ mod tests {
             CheetahString::from_static_str("rmq_sys_REVIVE_LOG_test"),
         );
 
-        assert_eq!(
-            message.properties_string(),
-            MessageDecoder::message_properties_to_string(message.get_properties()).as_str()
-        );
         let property = |name: &str| message.property(name).map(|value| value.to_string());
         assert_eq!(
             property(MessageConst::PROPERTY_TAGS).as_deref(),

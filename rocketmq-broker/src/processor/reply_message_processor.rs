@@ -16,17 +16,18 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::processor::send_message_processor::enrich_send_message_properties;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Properties;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
@@ -393,28 +394,28 @@ where
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let policy = self.inner.context.policy.snapshot();
-        let mut request_header = parse_request_header(request)?;
-        if request_header
-            .properties
-            .as_ref()
-            .is_some_and(|text| text.len() > u16::MAX as usize)
-        {
-            let response = self
-                .inner
-                .context
-                .command_factory
-                .create_response_command_with_code_remark(
-                    ResponseCode::MessageIllegal,
-                    "Message property text exceeds 65535 bytes",
-                )
-                .set_opaque(original_opaque);
-            return BrokerResponseParts::from_command(response)?.into_response_action();
-        }
-        let request_properties = MessageDecoder::string_to_message_properties(request_header.properties.as_ref());
-        let mut send_message_context = self
-            .inner
-            .build_msg_context_at(&policy, inbound_peer, &mut request_header, request, request_properties)
-            .0;
+        let request_header = parse_request_header(request)?;
+        let request_properties =
+            Properties::from_text(request_header.properties.clone().unwrap_or_default()).and_then(|wire| {
+                let mut properties = MessageProperties::from(wire);
+                enrich_send_message_properties(&mut properties, policy.region_id.clone(), policy.trace_on)?;
+                Ok(properties)
+            });
+        let request_properties = match request_properties {
+            Ok(properties) => properties,
+            Err(error) => {
+                let response = self
+                    .inner
+                    .context
+                    .command_factory
+                    .create_response_command_with_code_remark(ResponseCode::MessageIllegal, error.to_string())
+                    .set_opaque(original_opaque);
+                return BrokerResponseParts::from_command(response)?.into_response_action();
+            }
+        };
+        let mut send_message_context =
+            self.inner
+                .build_msg_context_at(&policy, inbound_peer, &request_header, request, &request_properties);
         self.inner.execute_send_message_hook_before(&send_message_context);
 
         let mut response = self
@@ -453,7 +454,14 @@ where
         if queue_id < 0 {
             queue_id = self.inner.random_queue_id(topic_config.write_queue_nums) as i32;
         }
-        let mut message = self.build_msg_inner(&policy, inbound_peer, request, &request_header, queue_id);
+        let mut message = self.build_msg_inner(
+            &policy,
+            inbound_peer,
+            request,
+            &request_header,
+            request_properties,
+            queue_id,
+        );
         let store_host = policy.store_host;
         if !self.inner.check_broker_permission(&policy, &mut response) {
             return self.finish_reply(response, send_message_context);
@@ -475,17 +483,6 @@ where
                     )
                 }
             };
-        message.properties_string = match message.message_properties().as_wire() {
-            Ok(properties) => properties.to_wire_string(),
-            Err(error) => {
-                return self.finish_reply(
-                    response
-                        .set_code(ResponseCode::MessageIllegal)
-                        .set_remark(error.to_string()),
-                    send_message_context,
-                )
-            }
-        };
         let mut response_header = SendMessageResponseHeader::default();
         Self::handle_push_reply_result(&mut push_result, &mut response, &mut response_header, queue_id);
 
@@ -555,6 +552,7 @@ where
         inbound_peer: SocketAddr,
         request: &RemotingCommand,
         request_header: &SendMessageRequestHeader,
+        properties: MessageProperties,
         queue_id_int: i32,
     ) -> MessageExtBrokerInner {
         let mut msg_inner = MessageExtBrokerInner::default();
@@ -564,11 +562,7 @@ where
             msg_inner.set_body(body.clone());
         }
         msg_inner.set_flag(request_header.flag);
-        MessageAccessor::set_properties(
-            &mut msg_inner,
-            MessageDecoder::string_to_message_properties(request_header.properties.as_ref()),
-        );
-        msg_inner.properties_string = request_header.properties.clone().unwrap_or_default();
+        *msg_inner.message_ext_inner.message.properties_mut() = properties;
         msg_inner.message_ext_inner.born_timestamp = request_header.born_timestamp;
         msg_inner.message_ext_inner.born_host = inbound_peer;
         msg_inner.message_ext_inner.store_host = policy.store_host;

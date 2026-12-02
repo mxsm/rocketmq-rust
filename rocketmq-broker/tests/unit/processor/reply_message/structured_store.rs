@@ -460,6 +460,58 @@ async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session()
 }
 
 #[tokio::test]
+async fn successful_reply_push_and_commit_log_store_the_same_final_properties() {
+    use crate::broker_runtime::BrokerRuntime;
+    use rocketmq_protocol::common::message::message_decoder;
+    use rocketmq_store::BrokerReadStore;
+
+    let runtime = BrokerRuntime::new_commit_log_readback_test("successful-reply-properties").await;
+    let admin = runtime.admin_runtime_for_test();
+    let mut port = ProbePushPort::new(PushBehavior::Success, State::new());
+    let header = push_header();
+    let mut message = push_message();
+    message.set_topic(header.topic.clone());
+    message.message_ext_inner.set_queue_id(header.queue_id);
+    for (key, value) in [
+        ("OrderId", "A-17"),
+        (MessageConst::PROPERTY_MSG_REGION, "reply-region"),
+        (MessageConst::PROPERTY_TRACE_SWITCH, "true"),
+    ] {
+        message.put_property(key.into(), value.into());
+    }
+    let push = push_reply_message(
+        &mut port,
+        "127.0.0.1:18080".parse().unwrap(),
+        "127.0.0.1:10911".parse().unwrap(),
+        &header,
+        &mut message,
+    )
+    .await
+    .unwrap();
+    assert!(push.success);
+    let encoded = CheetahString::from_slice(port.calls.lock()[0].properties.as_deref().unwrap());
+    let sent = message_decoder::string_to_message_properties(Some(&encoded));
+    assert_eq!(sent.get("OrderId").unwrap(), "A-17");
+    assert_eq!(sent.get(MessageConst::PROPERTY_MSG_REGION).unwrap(), "reply-region");
+    assert_eq!(sent.get(MessageConst::PROPERTY_TRACE_SWITCH).unwrap(), "true");
+    assert!(
+        sent.get(MessageConst::PROPERTY_PUSH_REPLY_TIME)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+
+    let append = admin.put_message(message).await.unwrap();
+    let offset = append.append_message_result().unwrap().wrote_offset;
+    let stored = admin.message_store().unwrap().look_message_by_offset(offset).unwrap();
+    assert_eq!(stored.get_properties(), &sent);
+    assert_eq!(stored.get_body().unwrap().as_ref(), b"reply-body");
+    drop(admin);
+    runtime.finish_commit_log_readback_test().await;
+}
+
+#[tokio::test]
 async fn reply_push_capability_covers_success_missing_channel_non_success_and_call_error() {
     let cases = [
         (PushBehavior::Success, true, ""),

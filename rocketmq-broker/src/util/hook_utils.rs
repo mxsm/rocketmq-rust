@@ -31,7 +31,6 @@ use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessagePreflight;
@@ -347,7 +346,6 @@ impl HookUtils {
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
             cheetah_from_integer(msg.message_ext_inner.queue_id),
         );
-        msg.properties_string = message_properties_to_string(msg.message_ext_inner.message.properties().as_map());
         msg.message_ext_inner
             .message
             .set_topic(CheetahString::from_static_str(TIMER_TOPIC));
@@ -382,7 +380,6 @@ impl HookUtils {
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
             cheetah_from_integer(msg.message_ext_inner.queue_id),
         );
-        msg.properties_string = message_properties_to_string(msg.message_ext_inner.message.properties().as_map());
 
         msg.message_ext_inner
             .message

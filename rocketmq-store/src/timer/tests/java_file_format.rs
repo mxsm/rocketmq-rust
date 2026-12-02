@@ -28,7 +28,6 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::TimerFileFormat;
 use rocketmq_store_local::timer::java_format::java_timer_wheel_len;
@@ -141,7 +140,6 @@ fn timer_message(deliver_ms: u64, unique_key: &str) -> MessageExtBrokerInner {
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 
@@ -153,7 +151,6 @@ fn tombstone(deliver_ms: u64, unique_key: &str) -> MessageExtBrokerInner {
         CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
         build_delete_key(REAL_TOPIC, unique_key),
     );
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 

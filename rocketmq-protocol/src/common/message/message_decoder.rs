@@ -58,30 +58,6 @@ pub const QUEUE_OFFSET_POSITION: usize = 4 + 4 + 4 + 4 + 4;
 pub const SYSFLAG_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8;
 pub const BORN_TIMESTAMP_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 8;
 
-fn get_i16_checked(buffer: &mut Bytes) -> Option<i16> {
-    if buffer.remaining() < 2 {
-        None
-    } else {
-        Some(buffer.get_i16())
-    }
-}
-
-fn get_i32_checked(buffer: &mut Bytes) -> Option<i32> {
-    if buffer.remaining() < 4 {
-        None
-    } else {
-        Some(buffer.get_i32())
-    }
-}
-
-fn split_to_checked(buffer: &mut Bytes, len: usize) -> Option<Bytes> {
-    if buffer.remaining() < len {
-        None
-    } else {
-        Some(buffer.split_to(len))
-    }
-}
-
 pub fn string_to_message_properties(properties: Option<&CheetahString>) -> HashMap<CheetahString, CheetahString> {
     string_to_message_properties_with_additional(properties, 0)
 }
@@ -264,22 +240,64 @@ fn decode_with_previous_topic(
     })
 }
 
+/// Counts complete length-prefixed records, ignoring an incomplete suffix.
+/// Use [`validated_inner_batch_count`] before accepting producer data.
 pub fn count_inner_msg_num(bytes: Option<Bytes>) -> u32 {
-    match bytes {
-        None => 0,
-        Some(mut bytes) => {
-            let mut count = 0;
-            while bytes.has_remaining() {
-                let size = bytes.slice(0..4).get_i32();
-                if size as usize > bytes.len() {
-                    break;
-                }
-                let _ = bytes.split_to(size as usize);
-                count += 1;
-            }
-            count
+    let mut remaining = bytes.as_deref().unwrap_or_default();
+    let mut count = 0u32;
+    while let Some(header) = remaining.first_chunk::<4>() {
+        let size = i32::from_be_bytes(*header);
+        if size < 4 || size as usize > remaining.len() {
+            break;
         }
+        remaining = &remaining[size as usize..];
+        count = count.saturating_add(1);
     }
+    count
+}
+
+const BATCH_MEMBER_HEADER: usize = 5 * std::mem::size_of::<i32>();
+
+struct BatchMember<'a> {
+    size: usize,
+    flag: i32,
+    body_end: usize,
+    properties: &'a str,
+}
+
+impl<'a> BatchMember<'a> {
+    fn parse(input: &'a [u8]) -> Option<Self> {
+        let header = input.get(..BATCH_MEMBER_HEADER)?;
+        let size = usize::try_from(BigEndian::read_i32(header)).ok()?;
+        let record = input.get(..size)?;
+        let flag = BigEndian::read_i32(&header[12..16]);
+        let body_len = usize::try_from(BigEndian::read_i32(&header[16..])).ok()?;
+        let body_end = BATCH_MEMBER_HEADER.checked_add(body_len)?;
+        let (length, text) = record.get(body_end..)?.split_first_chunk::<2>()?;
+        let property_len = usize::try_from(i16::from_be_bytes(*length)).ok()?;
+        if text.len() != property_len {
+            return None;
+        }
+        Some(Self {
+            size,
+            flag,
+            body_end,
+            properties: str::from_utf8(text).ok()?,
+        })
+    }
+}
+
+/// Counts a complete, uncompressed producer batch for the signed Store batch-size field.
+/// Returns `None` for an empty batch, inconsistent frame lengths, invalid property UTF-8,
+/// or a count above 32,767. Borrows the child frames without decoding their messages.
+pub fn validated_inner_batch_count(mut body: &[u8]) -> Option<i16> {
+    let mut count = 0i16;
+    while !body.is_empty() {
+        let member = BatchMember::parse(body)?;
+        body = &body[member.size..];
+        count = count.checked_add(1)?;
+    }
+    (count > 0).then_some(count)
 }
 
 /// Encodes producer batch members in their original order.
@@ -521,42 +539,12 @@ pub fn decode_message(buffer: &mut Bytes) -> Message {
 }
 
 fn try_decode_message(buffer: &mut Bytes) -> Option<Message> {
-    // 1 TOTALSIZE
-    let store_size = get_i32_checked(buffer)?;
-    if store_size <= 0 {
-        return None;
-    }
-
-    // 2 MAGICCODE
-    let _ = get_i32_checked(buffer)?;
-
-    // 3 BODYCRC
-    let _ = get_i32_checked(buffer)?;
-
-    // 4 FLAG
-    let flag = get_i32_checked(buffer)?;
-
-    // 5 BODY
-    let body_len = get_i32_checked(buffer)?;
-    if body_len < 0 {
-        return None;
-    }
-    let body = split_to_checked(buffer, body_len as usize)?;
-
-    // 6 properties
-    let properties_length = get_i16_checked(buffer)?;
-    if properties_length < 0 {
-        return None;
-    }
-    let properties = split_to_checked(buffer, properties_length as usize)?;
-    //string_to_message_properties(Some(&String::from_utf8_lossy(properties.as_ref()).
-    // to_string()));
-    let message_properties = str_to_message_properties(Some(str::from_utf8(&properties).ok()?));
-
+    let member = BatchMember::parse(buffer)?;
     let mut message = Message::default();
-    message.set_body(Some(body));
-    message.set_properties(message_properties);
-    message.set_flag(flag);
+    message.set_body(Some(buffer.slice(BATCH_MEMBER_HEADER..member.body_end)));
+    message.set_properties(str_to_message_properties(Some(member.properties)));
+    message.set_flag(member.flag);
+    buffer.advance(member.size);
     Some(message)
 }
 
@@ -952,6 +940,32 @@ mod tests {
         message_ext.set_queue_offset(queue_offset);
         message_ext.set_commit_log_offset(queue_offset * 1024);
         message_ext
+    }
+
+    #[test]
+    fn validated_inner_batch_count_requires_complete_child_records() {
+        let child = Message::builder()
+            .topic("orders")
+            .tags("paid")
+            .body_slice(b"order")
+            .build_unchecked();
+        let encoded = encode_message(&child).unwrap();
+        let batch = encoded.repeat(3);
+        assert_eq!(validated_inner_batch_count(&batch), Some(3));
+        assert_eq!(validated_inner_batch_count(&batch[..encoded.len()]), Some(1));
+        assert_eq!(validated_inner_batch_count(&[]), None);
+        for trailing_bytes in 1..encoded.len() {
+            assert_eq!(
+                validated_inner_batch_count(&batch[..encoded.len() + trailing_bytes]),
+                None
+            );
+        }
+        let empty_child = encode_message(&Message::default()).unwrap();
+        let limit = empty_child.repeat(i16::MAX as usize);
+        assert_eq!(validated_inner_batch_count(&limit), Some(i16::MAX));
+        let mut over_limit = limit;
+        over_limit.extend_from_slice(&empty_child);
+        assert_eq!(validated_inner_batch_count(&over_limit), None);
     }
 
     #[test]

@@ -58,7 +58,6 @@ use rocketmq_protocol::code::response_code::RemotingSysResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode::SystemError;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::consumer_send_msg_back_request_header::ConsumerSendMsgBackRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
@@ -112,9 +111,8 @@ pub(super) mod structured_store;
 
 use capability::SendMessagePolicy;
 use capability::SendMessageProcessorContext;
-use message_builder::enrich_send_message_properties;
+pub(super) use message_builder::enrich_send_message_properties;
 use message_builder::is_broker_reserved_property;
-use message_builder::prepare_store_properties;
 use message_builder::recall_handle_topic_and_timestamp;
 use message_builder::should_create_uniq_key;
 use structured_store::append_message_with_control_reply;
@@ -440,11 +438,9 @@ where
             return BrokerResponseParts::from_command(response)?.into_response_action();
         }
         let send_message_context = if self.has_send_message_hook() {
-            let context = self
-                .inner
-                .build_send_hook_context(&policy, inbound_peer, &request_header, request, |key| {
-                    request_properties.get_str(key)
-                });
+            let context =
+                self.inner
+                    .build_msg_context_at(&policy, inbound_peer, &request_header, request, &request_properties);
             self.inner.execute_send_message_hook_before(&context);
             context
         } else {
@@ -650,15 +646,6 @@ where
             policy.broker_cluster_name.clone(),
         );
 
-        if let Err(error) = prepare_store_properties(&mut message_ext) {
-            return BrokerResponseParts::from_command(
-                response
-                    .set_code(ResponseCode::MessageIllegal)
-                    .set_remark(error.to_string()),
-            )?
-            .into_response_action();
-        }
-
         let transactional = if tra_flag
             && !(message_ext.reconsume_times() > 0 && message_ext.message_ext_inner.message.delay_time_level() > 0)
         {
@@ -848,17 +835,28 @@ where
             MessageClientIDSetter::get_uniq_id(&batch_message.message_ext_broker_inner.message_ext_inner.message);
         if batch_uniq_id.is_some() && QueueTypeUtils::is_batch_cq_arc_mut(Some(&topic_config)) {
             let sys_flag = batch_message.message_ext_broker_inner.message_ext_inner.sys_flag;
+            let inner_num = if MessageSysFlag::check(sys_flag, MessageSysFlag::COMPRESSED_FLAG) {
+                None
+            } else {
+                MessageDecoder::validated_inner_batch_count(
+                    batch_message
+                        .message_ext_broker_inner
+                        .message_ext_inner
+                        .message
+                        .body_slice(),
+                )
+            };
+            let Some(inner_num) = inner_num else {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark("invalid inner batch body"),
+                )?
+                .into_response_action();
+            };
             batch_message.message_ext_broker_inner.message_ext_inner.sys_flag =
                 sys_flag | MessageSysFlag::NEED_UNWRAP_FLAG | MessageSysFlag::INNER_BATCH_FLAG;
             batch_message.is_inner_batch = true;
-            let inner_num = MessageDecoder::count_inner_msg_num(
-                batch_message
-                    .message_ext_broker_inner
-                    .message_ext_inner
-                    .message
-                    .get_body()
-                    .cloned(),
-            );
             batch_message
                 .message_ext_broker_inner
                 .message_ext_inner
@@ -867,14 +865,6 @@ where
                     CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
                     cheetah_from_integer(inner_num),
                 );
-            if let Err(error) = prepare_store_properties(&mut batch_message.message_ext_broker_inner) {
-                return BrokerResponseParts::from_command(
-                    response
-                        .set_code(ResponseCode::MessageIllegal)
-                        .set_remark(error.to_string()),
-                )?
-                .into_response_action();
-            }
             response_header.set_batch_uniq_id(batch_uniq_id);
             is_inner_batch = true;
         }
@@ -1888,7 +1878,7 @@ where
         {
             rocketmq_observability::trace::record_current_message_properties_with_handle(
                 &self.context.telemetry,
-                msg_ext.get_properties(),
+                msg_ext.message_properties(),
                 msg_ext.get_body().map(|body| body.len()),
             );
         }
@@ -1950,8 +1940,7 @@ where
             msg_inner.set_body(body.clone());
         }
         msg_inner.set_flag(msg_ext.get_flag());
-        MessageAccessor::set_properties(&mut msg_inner, msg_ext.get_properties().clone());
-        msg_inner.properties_string = message_properties_to_string(msg_ext.get_properties());
+        *msg_inner.message_ext_inner.message.properties_mut() = msg_ext.message.properties().clone();
         msg_inner.tags_code =
             MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
         msg_inner.message_ext_inner.queue_id = queue_id_int;
@@ -1967,7 +1956,6 @@ where
             msg_ext.msg_id.clone()
         };
         MessageAccessor::set_origin_message_id(&mut msg_inner, origin_msg_id);
-        msg_inner.properties_string = message_properties_to_string(msg_inner.get_properties());
 
         let inner_topic = msg_inner.get_topic().clone();
         let mut response = self.context.command_factory.create_success_response_command();
@@ -2064,30 +2052,9 @@ where
         &self,
         policy: &SendMessagePolicy,
         inbound_peer: SocketAddr,
-        request_header: &mut SendMessageRequestHeader,
-        request: &RemotingCommand,
-        mut properties: HashMap<CheetahString, CheetahString>,
-    ) -> (SendMessageContext, HashMap<CheetahString, CheetahString>) {
-        let context = self.build_send_hook_context(policy, inbound_peer, request_header, request, |key| {
-            properties.get(key).map(CheetahString::as_str)
-        });
-        // The reply processor still builds its message from the enriched request header.
-        properties.insert(MessageConst::PROPERTY_MSG_REGION.into(), policy.region_id.clone());
-        properties.insert(
-            MessageConst::PROPERTY_TRACE_SWITCH.into(),
-            CheetahString::from_static_str(if policy.trace_on { "true" } else { "false" }),
-        );
-        request_header.properties = Some(message_properties_to_string(&properties));
-        (context, properties)
-    }
-
-    fn build_send_hook_context<'a>(
-        &self,
-        policy: &SendMessagePolicy,
-        inbound_peer: SocketAddr,
         request_header: &SendMessageRequestHeader,
         request: &RemotingCommand,
-        property: impl Fn(&str) -> Option<&'a str>,
+        properties: &MessageProperties,
     ) -> SendMessageContext {
         let namespace = NamespaceUtil::get_namespace_from_resource(request_header.topic.as_str());
 
@@ -2109,13 +2076,13 @@ where
         if let Some(value) = request.ext_field(BrokerStatsManager::COMMERCIAL_OWNER) {
             send_message_context.commercial_owner(CheetahString::from(value));
         }
-        if let Some(unique_key) = property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
+        if let Some(unique_key) = properties.get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
             send_message_context.msg_unique_key = CheetahString::from_slice(unique_key);
         } else {
             send_message_context.msg_unique_key = CheetahString::empty();
         }
 
-        if property(MessageConst::PROPERTY_SHARDING_KEY).is_some() {
+        if properties.contains_key(MessageConst::PROPERTY_SHARDING_KEY) {
             send_message_context.msg_type = MessageType::OrderMsg;
         } else {
             send_message_context.msg_type = MessageType::NormalMsg;

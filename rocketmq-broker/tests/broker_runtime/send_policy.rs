@@ -83,11 +83,12 @@ fn request(code: RequestCode, topic: &str, transactional: bool) -> RemotingComma
         sys_flag: 0,
         born_timestamp: current_millis() as i64,
         flag: 0,
-        properties: transactional.then(|| {
-            MessageDecoder::message_properties_to_string(&HashMap::from([(
-                MessageConst::PROPERTY_TRANSACTION_PREPARED.into(),
-                "true".into(),
-            )]))
+        properties: Some(if transactional {
+            "OrderId\x01A-17\x02TRAN_MSG\x01true\x02PGROUP\x01policy-producer\x02".into()
+        } else if code == RequestCode::SendMessage {
+            "OrderId\x01old\x02OrderId\x01A-17\x02POP_CK\x01untrusted\x02TIMER_ORIGINAL_DELIVER_MS\x01123\x02".into()
+        } else {
+            "OrderId\x01old\x02OrderId\x01A-17\x02".into()
         }),
         reconsume_times: None,
         unit_mode: Some(false),
@@ -194,6 +195,17 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
             .look_message_by_offset(id.offset)
             .unwrap();
         assert_eq!(stored.store_host, old_host);
+        assert_eq!(stored.property(&"OrderId".into()).as_deref(), Some("A-17"));
+        if code == RequestCode::SendReplyMessage {
+            assert_eq!(stored.property(&MessageConst::PROPERTY_PUSH_REPLY_TIME.into()), None);
+        }
+        if code == RequestCode::SendMessage && !transactional {
+            assert_eq!(stored.property(&MessageConst::PROPERTY_POP_CK.into()), None);
+            assert_eq!(
+                stored.property(&MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS.into()),
+                None
+            );
+        }
         assert_eq!(
             stored.property(&MessageConst::PROPERTY_MSG_REGION.into()).as_deref(),
             Some("before-region")
@@ -255,6 +267,102 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
         drop(runtime);
         std::fs::remove_dir_all(store_root.as_str()).expect("remove send-policy test store");
     }
+}
+
+#[tokio::test]
+async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
+    use crate::transaction::queue::transactional_message_util::TransactionalMessageUtil;
+    use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+    use rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader;
+
+    let mut runtime = new_phase3_test_runtime("transaction-properties").await;
+    let (processor, _) = runtime.init_processor_checked().unwrap();
+    let mut half_offsets = Vec::new();
+    let mut committed_half = None;
+    for action in [
+        MessageSysFlag::TRANSACTION_COMMIT_TYPE,
+        MessageSysFlag::TRANSACTION_ROLLBACK_TYPE,
+    ] {
+        let response =
+            process_broker_request(&processor, &mut request(RequestCode::SendMessage, "TxTopic", true)).await;
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        let header = response
+            .decode_command_custom_header::<SendMessageResponseHeader>()
+            .unwrap();
+        let offset = MessageDecoder::decode_message_id(header.msg_id().as_str())
+            .unwrap()
+            .offset;
+        let half = runtime
+            .composition
+            .state
+            .message_store()
+            .unwrap()
+            .look_message_by_offset(offset)
+            .unwrap();
+        assert_eq!(half.topic().as_str(), TransactionalMessageUtil::build_half_topic());
+        for (name, value) in [
+            ("OrderId", "A-17"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "TxTopic"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "0"),
+        ] {
+            assert_eq!(half.property(&name.into()).as_deref(), Some(value));
+        }
+        half_offsets.push(half.queue_offset());
+        if action == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
+            committed_half = Some(offset);
+        }
+        let mut end = RemotingCommand::create_request_command(
+            RequestCode::EndTransaction,
+            EndTransactionRequestHeader {
+                topic: "TxTopic".into(),
+                producer_group: "policy-producer".into(),
+                msg_id: header.msg_id().clone(),
+                tran_state_table_offset: half.queue_offset(),
+                commit_log_offset: offset,
+                commit_or_rollback: action,
+                ..Default::default()
+            },
+        );
+        end.make_custom_header_to_net();
+        let response = process_broker_request(&processor, &mut end).await;
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+    }
+    runtime
+        .composition
+        .state
+        .transactional_message_service()
+        .unwrap()
+        .drain_operation_queues()
+        .await;
+    let mut offset = 0;
+    let mut published = Vec::new();
+    let mut removed = Vec::new();
+    {
+        let store = runtime.composition.state.message_store().unwrap();
+        while offset < store.get_max_phy_offset() {
+            let msg = store.look_message_by_offset(offset).unwrap();
+            offset += i64::from(msg.store_size());
+            if msg.topic().as_str() == "TxTopic" {
+                assert_eq!(msg.property(&"OrderId".into()).as_deref(), Some("A-17"));
+                for cleared in [
+                    MessageConst::PROPERTY_REAL_TOPIC,
+                    MessageConst::PROPERTY_REAL_QUEUE_ID,
+                    MessageConst::PROPERTY_TRANSACTION_PREPARED,
+                ] {
+                    assert_eq!(msg.property(&cleared.into()), None);
+                }
+                published.push(msg.prepared_transaction_offset());
+            } else if msg.topic().as_str() == TransactionalMessageUtil::build_op_topic() {
+                assert_eq!(msg.tags().as_deref(), Some(TransactionalMessageUtil::REMOVE_TAG));
+                let body = std::str::from_utf8(msg.get_body().unwrap()).unwrap();
+                removed.extend(body.split_terminator(',').map(|value| value.parse::<i64>().unwrap()));
+            }
+        }
+    }
+    assert_eq!(published, [committed_half.unwrap()]);
+    assert_eq!(removed, half_offsets);
+    drop(processor);
+    runtime.finish_commit_log_readback_test().await;
 }
 
 #[derive(Clone)]

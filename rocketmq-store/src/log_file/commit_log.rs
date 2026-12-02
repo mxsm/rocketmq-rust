@@ -1152,7 +1152,7 @@ impl CommitLog {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg_batch.message_ext_broker_inner.get_properties(),
+            msg_batch.message_ext_broker_inner.message_properties(),
             msg_batch.message_ext_broker_inner.get_body().map(|body| body.len()),
         );
         let tran_type = MessageSysFlag::get_transaction_value(msg_batch.message_ext_broker_inner.sys_flag());
@@ -1218,7 +1218,7 @@ impl CommitLog {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg.get_properties(),
+            msg.message_properties(),
             msg.get_body().map(|body| body.len()),
         );
         // Set the message body CRC (consider the most appropriate setting on the client)
@@ -1248,14 +1248,10 @@ impl CommitLog {
         let need_assign_offset = !(self.message_store_config.duplication_enable
             && self.store_runtime_state.broker_role() != BrokerRole::Slave);
 
-        let prepared = match message_encoder_pool::prepare_message_with_pool(&msg, &self.message_store_config) {
-            Ok(prepared) => prepared,
-            Err(status) => return PutMessageResult::rejected_before_append(status),
-        };
         let sequenced = self
             .append_runtime
             .port()
-            .append_message(msg, prepared, need_assign_offset)
+            .append_message(msg, need_assign_offset)
             .instrument(append_span)
             .await;
         if sequenced.result.put_message_status() != PutMessageStatus::PutOk {
@@ -2937,6 +2933,7 @@ pub(crate) fn check_message_and_return_size_in_segment(
         tags_code,
         store_timestamp: record.store_timestamp,
         consume_queue_offset: record.queue_offset,
+        msg_base_offset: record.queue_offset,
         keys,
         uniq_key,
         sys_flag: record.sys_flag,
@@ -2956,24 +2953,32 @@ pub(crate) fn check_message_and_return_size_in_segment(
 }
 
 fn set_batch_size_if_needed(properties: &MessageProperties, dispatch_request: &mut DispatchRequest) -> bool {
-    let (Some(inner_base), Some(inner_num)) = (
-        properties.get_str(MessageConst::PROPERTY_INNER_BASE),
-        properties.get_str(MessageConst::PROPERTY_INNER_NUM),
-    ) else {
+    let is_inner = MessageSysFlag::check(dispatch_request.sys_flag, MessageSysFlag::INNER_BATCH_FLAG);
+    let inner_base = properties.get_str(MessageConst::PROPERTY_INNER_BASE);
+    let inner_num = properties.get_str(MessageConst::PROPERTY_INNER_NUM);
+    if !is_inner && (inner_base.is_none() || inner_num.is_none()) {
         return true;
-    };
-
-    let msg_base_offset = match inner_base.parse::<i64>() {
-        Ok(value) => value,
-        Err(error) => {
-            warn!(
-                "malformed inner batch base offset. {}={}, error={}",
-                MessageConst::PROPERTY_INNER_BASE,
-                inner_base,
-                error
-            );
+    }
+    // Java ignores an unpaired base and defaults a stored single child to the header offset.
+    // The default count of one must still fit within a nonnegative logical offset range.
+    let Some(inner_num) = inner_num else {
+        if dispatch_request.consume_queue_offset < 0 || dispatch_request.consume_queue_offset == i64::MAX {
+            warn!("invalid single-child inner batch logical offset");
             return false;
         }
+        return true;
+    };
+    // Older Rust brokers finalized the authoritative logical offset in the header but omitted
+    // INNER_BASE from the properties of flagged inner batches.
+    let msg_base_offset = match inner_base {
+        None => dispatch_request.consume_queue_offset,
+        Some(text) => match text.parse::<i64>() {
+            Ok(value) => value,
+            Err(error) => {
+                warn!(%error, "malformed INNER_BASE");
+                return false;
+            }
+        },
     };
 
     let batch_size = match inner_num.parse::<i16>() {
@@ -2997,6 +3002,13 @@ fn set_batch_size_if_needed(properties: &MessageProperties, dispatch_request: &m
         }
     };
 
+    if msg_base_offset < 0
+        || msg_base_offset.checked_add(i64::from(batch_size)).is_none()
+        || (is_inner && msg_base_offset != dispatch_request.consume_queue_offset)
+    {
+        warn!("invalid inner batch logical offset range");
+        return false;
+    }
     dispatch_request.msg_base_offset = msg_base_offset;
     dispatch_request.batch_size = batch_size;
     true

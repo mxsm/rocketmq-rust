@@ -37,7 +37,6 @@ fn message_text_and_json_formats_never_expose_sensitive_values_or_reversible_enc
 
     let broker_inner = MessageExtBrokerInner {
         message_ext_inner: message_ext.clone(),
-        properties_string: CheetahString::from(PROPERTY_SECRET),
         encoded_buff: Some(BytesMut::from(BODY_SECRET.as_bytes())),
         encode_completed: true,
         ..MessageExtBrokerInner::default()

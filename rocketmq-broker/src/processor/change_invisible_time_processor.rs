@@ -508,7 +508,6 @@ where
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg),
         );
-        inner.refresh_properties_string();
         let result = match self.context.message_store.put_message(inner).await {
             Ok(result) => result,
             Err(MessageStoreUnavailable) => return Ok(()),
@@ -558,7 +557,7 @@ where
         inner.message_ext_inner.queue_id = revive_qid;
         inner
             .message_ext_inner
-            .set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
+            .set_tags(CheetahString::from_static_str(PopAckConstants::CK_TAG));
         inner.message_ext_inner.born_timestamp = current_millis() as i64;
         inner.message_ext_inner.born_host = self.context.policy.store_host;
         inner.message_ext_inner.store_host = self.context.policy.store_host;
@@ -569,7 +568,6 @@ where
             CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             PopMessageProcessor::<MS>::gen_ck_unique_id(&ck),
         );
-        inner.refresh_properties_string();
         let Ok(put_message_result) = self.context.message_store.put_message(inner).await else {
             return Ok(None);
         };

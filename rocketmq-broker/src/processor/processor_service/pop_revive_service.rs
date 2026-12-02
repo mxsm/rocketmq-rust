@@ -133,11 +133,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         msg_inner.message_ext_inner.born_host = message_ext.born_host;
         msg_inner.message_ext_inner.store_host = message_ext.store_host;
         msg_inner.message_ext_inner.reconsume_times = message_ext.reconsume_times + 1;
-        // The copied properties already carry the original tags. They are set on the inner
-        // message and encoded once.
-        msg_inner
-            .message_ext_inner
-            .set_properties(message_ext.properties().clone());
+        *msg_inner.message_ext_inner.message.properties_mut() = message_ext.message.properties().clone();
         if message_ext.reconsume_times() == 0
             || msg_inner
                 .property(&CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME))
@@ -148,7 +144,6 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                 cheetah_from_integer(pop_check_point.pop_time),
             );
         }
-        msg_inner.refresh_properties_string();
         let retry_topic = msg_inner.get_topic().clone();
         self.add_retry_topic_if_not_exist(&retry_topic, &pop_check_point.cid)
             .await;
@@ -1095,6 +1090,47 @@ mod tests {
     use rocketmq_store::PopCheckPoint;
 
     use super::*;
+
+    #[tokio::test]
+    async fn revive_persists_first_pop_time_and_preserves_existing_user_properties() {
+        use crate::broker_runtime::BrokerRuntime;
+        use rocketmq_store::BrokerReadStore;
+
+        let mut runtime = BrokerRuntime::new_commit_log_readback_test("pop-revive-property-readback").await;
+        runtime.start_message_store_for_test().await.unwrap();
+        let service = PopReviveService::new("revive".into(), 0, runtime.pop_revive_context_for_test());
+        let admin = runtime.admin_runtime_for_test();
+        let point = PopCheckPoint {
+            topic: "ReviveTopic".into(),
+            cid: "revive-group".into(),
+            pop_time: 1500,
+            ..Default::default()
+        };
+        let mut original = MessageExt::default();
+        original.set_topic(point.topic.clone());
+        original.set_body(bytes::Bytes::from_static(b"retry"));
+        original.put_property("OrderId".into(), "A-17".into());
+        for (attempt, first_time) in [(0, "1500"), (1, "900")] {
+            if attempt == 1 {
+                original.put_property(MessageConst::PROPERTY_FIRST_POP_TIME.into(), "900".into());
+            }
+            original.set_reconsume_times(attempt);
+            let offset = admin.message_store().unwrap().get_max_phy_offset();
+            assert!(service.revive_retry(&point, &original).await);
+            let stored = admin.message_store().unwrap().look_message_by_offset(offset).unwrap();
+            assert_eq!(stored.reconsume_times(), attempt + 1);
+            assert_eq!(
+                stored
+                    .property(&MessageConst::PROPERTY_FIRST_POP_TIME.into())
+                    .as_deref(),
+                Some(first_time)
+            );
+            assert_eq!(stored.property(&"OrderId".into()).as_deref(), Some("A-17"));
+        }
+        drop(service);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
 
     #[test]
     fn new_initializes_correctly() {

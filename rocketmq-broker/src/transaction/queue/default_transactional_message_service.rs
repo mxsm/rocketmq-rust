@@ -1363,7 +1363,7 @@ fn to_message_ext_broker_inner(topic_config: &TopicConfig, msg_ext: &MessageExt)
         inner.set_body(body.clone());
     }
     inner.set_flag(msg_ext.get_flag());
-    inner.message_ext_inner.set_properties(msg_ext.get_properties().clone());
+    *inner.message_ext_inner.message.properties_mut() = msg_ext.message.properties().clone();
     inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
     inner.message_ext_inner.queue_id = 0;
     inner.message_ext_inner.sys_flag = msg_ext.sys_flag();
@@ -1374,7 +1374,6 @@ fn to_message_ext_broker_inner(topic_config: &TopicConfig, msg_ext: &MessageExt)
     inner.message_ext_inner.msg_id = msg_ext.msg_id().clone();
     inner.message_ext_inner.reconsume_times = msg_ext.reconsume_times();
     inner.message_ext_inner.set_wait_store_msg_ok(false);
-    inner.refresh_properties_string();
     inner
 }
 
@@ -1387,7 +1386,6 @@ fn operation_queue_limit(queue_count: usize, queue_bytes: usize) -> BudgetLimit 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_store::BrokerReadStore;
 
     #[test]
@@ -1760,10 +1758,7 @@ mod tests {
         assert_eq!(result.get_topic(), "test_topic");
         assert_eq!(result.get_body(), msg_ext.get_body());
         assert_eq!(result.get_flag(), msg_ext.get_flag());
-        assert_eq!(
-            result.properties_string,
-            MessageDecoder::message_properties_to_string(result.get_properties())
-        );
+
         assert_eq!(result.message_ext_inner.sys_flag, msg_ext.sys_flag());
         assert_eq!(result.message_ext_inner.born_timestamp, msg_ext.born_timestamp);
         assert_eq!(result.message_ext_inner.born_host, msg_ext.born_host);
