@@ -330,7 +330,7 @@ pub(crate) struct OnboardOutcome {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct HandshakeOutcome {
+pub(crate) struct ConnectorHandshakeResponse {
     pub cluster: Cluster,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapabilitySnapshot>,
