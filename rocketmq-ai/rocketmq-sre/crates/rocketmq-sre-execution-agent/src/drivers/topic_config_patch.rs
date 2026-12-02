@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::AgentActionHandler;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 use super::TopicConfigPatch;
 use super::TopicConfigPatchApplyOutcome;
@@ -126,7 +126,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -193,7 +193,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -216,9 +216,9 @@ fn dispatch_outcome(
     operation_id: &str,
     outcome: TopicConfigPatchApplyOutcome,
     compensation: bool,
-) -> DriverDispatchOutcome {
+) -> DriverActionReport {
     match outcome {
-        TopicConfigPatchApplyOutcome::Applied { .. } => DriverDispatchOutcome {
+        TopicConfigPatchApplyOutcome::Applied { .. } => DriverActionReport {
             operation_id: operation_id.to_owned(),
             outcome_code: if compensation {
                 "topic_config_inverse_patch_applied"
@@ -233,7 +233,7 @@ fn dispatch_outcome(
             }
             .to_owned(),
         },
-        TopicConfigPatchApplyOutcome::VersionConflict { .. } => DriverDispatchOutcome {
+        TopicConfigPatchApplyOutcome::VersionConflict { .. } => DriverActionReport {
             operation_id: operation_id.to_owned(),
             outcome_code: if compensation {
                 "topic_config_rollback_version_conflict"

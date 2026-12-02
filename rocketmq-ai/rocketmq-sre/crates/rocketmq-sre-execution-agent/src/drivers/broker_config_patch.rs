@@ -33,7 +33,7 @@ use super::BrokerConfigPatchClient;
 use super::BrokerConfigPatchRestore;
 use super::BrokerConfigPatchState;
 use super::BrokerConfigPatchWrite;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 
 /// Exact parameters accepted by `broker.config.patch_allowlisted.v1`.
@@ -130,7 +130,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -195,7 +195,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -218,9 +218,9 @@ fn dispatch_outcome(
     operation_id: &str,
     outcome: BrokerConfigPatchApplyOutcome,
     compensation: bool,
-) -> DriverDispatchOutcome {
+) -> DriverActionReport {
     match outcome {
-        BrokerConfigPatchApplyOutcome::Applied { .. } => DriverDispatchOutcome {
+        BrokerConfigPatchApplyOutcome::Applied { .. } => DriverActionReport {
             operation_id: operation_id.to_owned(),
             outcome_code: if compensation {
                 "broker_config_inverse_patch_applied"
@@ -235,7 +235,7 @@ fn dispatch_outcome(
             }
             .to_owned(),
         },
-        BrokerConfigPatchApplyOutcome::GenerationConflict { .. } => DriverDispatchOutcome {
+        BrokerConfigPatchApplyOutcome::GenerationConflict { .. } => DriverActionReport {
             operation_id: operation_id.to_owned(),
             outcome_code: if compensation {
                 "broker_config_rollback_generation_conflict"

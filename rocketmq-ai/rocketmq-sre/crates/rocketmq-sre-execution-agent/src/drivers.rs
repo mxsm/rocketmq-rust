@@ -115,9 +115,12 @@ use rocketmq_sre_contracts::AgentReadRequest;
 use rocketmq_sre_contracts::AgentReadResult;
 use rocketmq_sre_contracts::ReconcileEffectResponse;
 
-/// Sanitized successful driver result.
+/// Sanitized report returned after a driver action or compensation.
+///
+/// The report identifies the operation and describes its outcome
+/// for validation by the execution agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DriverDispatchOutcome {
+pub struct DriverActionReport {
     pub operation_id: String,
     pub outcome_code: String,
     pub sanitized_summary: String,
@@ -131,7 +134,7 @@ pub trait AgentActionHandler: Send + Sync {
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome>;
+    ) -> DriverFuture<'a, DriverActionReport>;
 
     fn reconcile<'a>(
         &'a self,
@@ -143,7 +146,7 @@ pub trait AgentActionHandler: Send + Sync {
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome>;
+    ) -> DriverFuture<'a, DriverActionReport>;
 }
 
 pub type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ExecutionAgentRequestFailure>> + Send + 'a>>;

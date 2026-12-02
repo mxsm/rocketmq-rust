@@ -45,7 +45,7 @@ use rocketmq_sre_execution_agent::AgentEffectStore;
 use rocketmq_sre_execution_agent::AgentEffectStoreOperations;
 use rocketmq_sre_execution_agent::AuthorityFuture;
 use rocketmq_sre_execution_agent::DispatchBarrier;
-use rocketmq_sre_execution_agent::DriverDispatchOutcome;
+use rocketmq_sre_execution_agent::DriverActionReport;
 use rocketmq_sre_execution_agent::DriverFuture;
 use rocketmq_sre_execution_agent::ExecutionAgent;
 use rocketmq_sre_execution_agent::ExecutionAgentError;
@@ -135,7 +135,7 @@ impl AgentActionHandler for BlockingKubernetesDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         let started = Arc::clone(&self.started);
         let release = Arc::clone(&self.release);
         let writes = Arc::clone(&self.writes);
@@ -144,7 +144,7 @@ impl AgentActionHandler for BlockingKubernetesDriver {
             started.notify_one();
             release.notified().await;
             writes.fetch_add(1, Ordering::SeqCst);
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id,
                 outcome_code: "applied".to_owned(),
                 sanitized_summary: "one bounded proxy replica was added".to_owned(),
@@ -172,10 +172,10 @@ impl AgentActionHandler for BlockingKubernetesDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         let operation_id = operation_id.to_owned();
         Box::pin(async move {
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id,
                 outcome_code: "compensated".to_owned(),
                 sanitized_summary: "bounded proxy replica compensation completed".to_owned(),
