@@ -679,49 +679,26 @@ impl OffsetStoreTrait for LocalFileOffsetStore {
 
     async fn read_offset(&self, mq: &MessageQueue, type_: ReadOffsetType) -> i64 {
         match type_ {
-            ReadOffsetType::ReadFromMemory => self
-                .offset_table
-                .get(mq)
-                .map(|entry| entry.value().get_offset())
-                .unwrap_or(-1),
-            ReadOffsetType::MemoryFirstThenStore => {
-                if let Some(offset) = self.offset_table.get(mq).map(|entry| entry.value().get_offset()) {
-                    return offset;
+            ReadOffsetType::ReadFromMemory | ReadOffsetType::MemoryFirstThenStore => {
+                if let Some(offset) = self.offset_table.get(mq) {
+                    return offset.get_offset();
                 }
-                match self.read_local_offset().await {
-                    Ok(offset_serialize_wrapper) => {
-                        if let Some(offset_serialize_wrapper) = offset_serialize_wrapper {
-                            if let Some(offset) = offset_serialize_wrapper.offset_table.get(mq) {
-                                let offset = offset.load(Ordering::Relaxed);
-                                self.update_offset(mq, offset, false).await;
-                                offset
-                            } else {
-                                -1
-                            }
-                        } else {
-                            -1
-                        }
-                    }
-                    Err(_) => -1,
+                if type_ == ReadOffsetType::ReadFromMemory {
+                    return -1;
                 }
             }
-            ReadOffsetType::ReadFromStore => match self.read_local_offset().await {
-                Ok(offset_serialize_wrapper) => {
-                    if let Some(offset_serialize_wrapper) = offset_serialize_wrapper {
-                        if let Some(offset) = offset_serialize_wrapper.offset_table.get(mq) {
-                            let offset = offset.load(Ordering::Relaxed);
-                            self.update_offset(mq, offset, false).await;
-                            offset
-                        } else {
-                            -1
-                        }
-                    } else {
-                        -1
-                    }
-                }
-                Err(_) => -1,
-            },
+            ReadOffsetType::ReadFromStore => {}
         }
+
+        let Ok(Some(stored)) = self.read_local_offset().await else {
+            return -1;
+        };
+        let Some(offset) = stored.offset_table.get(mq) else {
+            return -1;
+        };
+        let offset = offset.load(Ordering::Relaxed);
+        self.update_offset(mq, offset, false).await;
+        offset
     }
 
     async fn persist_all(&self, mqs: &HashSet<MessageQueue>) {

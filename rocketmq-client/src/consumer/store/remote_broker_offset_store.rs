@@ -135,54 +135,32 @@ impl OffsetStoreTrait for RemoteBrokerOffsetStore {
 
     async fn read_offset(&self, mq: &MessageQueue, type_: ReadOffsetType) -> i64 {
         match type_ {
-            ReadOffsetType::ReadFromMemory => {
-                let offset_table = self.offset_table.lock().await;
-                if let Some(offset) = offset_table.get(mq) {
+            ReadOffsetType::ReadFromMemory | ReadOffsetType::MemoryFirstThenStore => {
+                if let Some(offset) = self.offset_table.lock().await.get(mq) {
                     return offset.get_offset();
                 }
+                if type_ == ReadOffsetType::ReadFromMemory {
+                    return -1;
+                }
+            }
+            ReadOffsetType::ReadFromStore => {}
+        }
+
+        match self.fetch_consume_offset_from_broker(mq).await {
+            Ok(value) => {
+                self.update_offset(mq, value, false).await;
+                value
+            }
+            Err(error)
+                if error.broker_response_code()
+                    == Some(rocketmq_protocol::code::response_code::ResponseCode::QueryNotFound as i32) =>
+            {
                 -1
             }
-            ReadOffsetType::MemoryFirstThenStore => {
-                let memory_offset = {
-                    let offset_table = self.offset_table.lock().await;
-                    offset_table.get(mq).map(ControllableOffset::get_offset)
-                };
-                if let Some(offset) = memory_offset {
-                    return offset;
-                }
-                match self.fetch_consume_offset_from_broker(mq).await {
-                    Ok(value) => {
-                        self.update_offset(mq, value, false).await;
-                        value
-                    }
-                    Err(error)
-                        if error.broker_response_code()
-                            == Some(rocketmq_protocol::code::response_code::ResponseCode::QueryNotFound as i32) =>
-                    {
-                        -1
-                    }
-                    Err(_) => {
-                        warn!("fetchConsumeOffsetFromBroker exception: {:?}", mq);
-                        -2
-                    }
-                }
+            Err(_) => {
+                warn!("fetchConsumeOffsetFromBroker exception: {:?}", mq);
+                -2
             }
-            ReadOffsetType::ReadFromStore => match self.fetch_consume_offset_from_broker(mq).await {
-                Ok(value) => {
-                    self.update_offset(mq, value, false).await;
-                    value
-                }
-                Err(error)
-                    if error.broker_response_code()
-                        == Some(rocketmq_protocol::code::response_code::ResponseCode::QueryNotFound as i32) =>
-                {
-                    -1
-                }
-                Err(_) => {
-                    warn!("fetchConsumeOffsetFromBroker exception: {:?}", mq);
-                    -2
-                }
-            },
         }
     }
 
