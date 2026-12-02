@@ -24,7 +24,6 @@ use rocketmq_model::codec::PROPERTY_SEPARATOR;
 fn properties_round_trip_without_relying_on_serialization_order() {
     let properties = HashMap::from([
         (CheetahString::from("topic"), CheetahString::from("orders")),
-        (CheetahString::from("empty"), CheetahString::from("")),
         (
             CheetahString::from("description"),
             CheetahString::from("hello world 世界"),
@@ -55,14 +54,11 @@ fn malformed_entries_are_skipped_while_valid_entries_survive() {
 }
 
 #[test]
-fn empty_values_final_entries_and_empty_entries_are_preserved_as_defined() {
+fn empty_values_are_dropped_and_unterminated_final_entries_survive() {
     let input = CheetahString::from(format!(
         "empty{NAME_VALUE_SEPARATOR}{PROPERTY_SEPARATOR}{PROPERTY_SEPARATOR}final{NAME_VALUE_SEPARATOR}value"
     ));
-    let expected = HashMap::from([
-        (CheetahString::from("empty"), CheetahString::from("")),
-        (CheetahString::from("final"), CheetahString::from("value")),
-    ]);
+    let expected = HashMap::from([(CheetahString::from("final"), CheetahString::from("value"))]);
 
     assert_eq!(string_to_message_properties(Some(&input)), expected);
 }

@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod properties;
+pub use properties::{Properties, PropertyError, SystemKey, UserKey};
+
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
@@ -20,6 +23,18 @@ use std::hash::Hasher;
 use cheetah_string::CheetahString;
 use serde::Deserialize;
 use serde::Serialize;
+
+mod host;
+pub mod id;
+pub mod stored;
+mod sys_flag;
+
+pub use host::HostAddr;
+pub use id::{ClientMsgId, MessageIdText};
+pub use stored::{StoreMeta, StoredBatchMember, StoredMessage};
+pub use sys_flag::CompressionType;
+pub use sys_flag::SysFlag;
+pub use sys_flag::TransactionType;
 
 /// Identifies a queue within a broker for a topic.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -29,7 +29,6 @@ use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 
 use crate::base::message_store_engine::MessageStoreEngine;
 use crate::base::message_store_reader::MessageStoreReader;
@@ -118,7 +117,6 @@ pub(super) fn timer_message(deliver_ms: i64, unique_key: &str) -> MessageExtBrok
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 
@@ -132,7 +130,6 @@ pub(super) fn with_property(
         CheetahString::from_static_str(key),
         CheetahString::from_string(value.into()),
     );
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 

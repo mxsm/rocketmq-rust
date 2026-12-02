@@ -51,17 +51,10 @@ impl StringUtils {
 
         let mut delay_level_table = BTreeMap::new();
 
-        let level_array: Vec<&str> = level_string.split(' ').collect();
         let mut max_delay_level = 0;
 
-        for (i, value) in level_array.iter().enumerate() {
-            // let ch = value.chars().last().unwrap().to_string();
-            let ch = match value.chars().last() {
-                None => {
-                    return Err("Empty time unit".to_string());
-                }
-                Some(value) => value,
-            };
+        for (i, value) in level_string.split_whitespace().enumerate() {
+            let ch = value.chars().next_back().ok_or_else(|| "Empty time unit".to_string())?;
             let tu: i64 = *time_unit_table.get(&ch).ok_or(format!("Unknown time unit: {ch}"))?;
 
             let level = i as i32 + 1;
@@ -77,6 +70,9 @@ impl StringUtils {
             delay_level_table.insert(level, delay_time_millis);
         }
 
+        if delay_level_table.is_empty() {
+            return Err("Empty time unit".to_string());
+        }
         Ok((delay_level_table, max_delay_level))
     }
 }
@@ -150,9 +146,21 @@ mod tests {
     }
 
     #[test]
+    fn parse_delay_level_ignores_separator_whitespace() {
+        let (levels, max_level) = StringUtils::parse_delay_level("  1s   5s\t2m  ").unwrap();
+
+        assert_eq!(max_level, 3);
+        assert_eq!(
+            levels.into_iter().collect::<Vec<_>>(),
+            [(1, 1_000), (2, 5_000), (3, 120_000)]
+        );
+    }
+
+    #[test]
     fn parse_delay_level_with_empty_string() {
-        let result = StringUtils::parse_delay_level("");
-        assert!(result.is_err());
+        for input in ["", " \t  "] {
+            assert_eq!(StringUtils::parse_delay_level(input).unwrap_err(), "Empty time unit");
+        }
     }
 
     #[test]

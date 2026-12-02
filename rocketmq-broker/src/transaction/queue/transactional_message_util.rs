@@ -72,17 +72,15 @@ impl TransactionalMessageUtil {
             msg_inner.set_transaction_id(transaction_id);
         }
 
-        // The half message's properties replace the map, as in Java, so no wait flag is set
-        // earlier. The edits go to the map and the string is encoded once.
+        // Preserve the half message's original WAIT property.
         let ext = &mut msg_inner.message_ext_inner;
-        ext.set_properties(msg_ext.get_properties().clone());
+        *ext.message.properties_mut() = msg_ext.message.properties().clone();
         ext.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED),
             CheetahString::from_static_str("true"),
         );
         ext.clear_property(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET);
         ext.clear_property(MessageConst::PROPERTY_REAL_QUEUE_ID);
-        msg_inner.refresh_properties_string();
 
         let mut sys_flag = msg_ext.sys_flag();
         sys_flag |= MessageSysFlag::TRANSACTION_PREPARED_TYPE;
@@ -174,7 +172,13 @@ mod tests {
         let msg_inner = TransactionalMessageUtil::build_transactional_message_from_half_message(&msg_ext);
 
         let stored = rocketmq_protocol::common::message::message_decoder::string_to_message_properties(Some(
-            &msg_inner.properties_string,
+            &msg_inner
+                .message_ext_inner
+                .message
+                .properties()
+                .as_wire()
+                .unwrap()
+                .to_wire_string(),
         ));
         assert_eq!(&stored, msg_inner.get_properties());
         assert_eq!(stored[MessageConst::PROPERTY_TRANSACTION_PREPARED], "true");

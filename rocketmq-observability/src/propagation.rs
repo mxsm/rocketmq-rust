@@ -22,6 +22,8 @@ const MAX_TRACESTATE_BYTES: usize = 512;
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
+#[cfg(feature = "otel-traces")]
+use rocketmq_model::common::message::MessageTrait;
 
 #[cfg(feature = "otel-traces")]
 pub(crate) fn install_trace_context_propagators() {
@@ -50,23 +52,21 @@ impl MessagePropertiesLike for HashMap<CheetahString, CheetahString> {
     }
 }
 
-#[cfg(feature = "otel-traces")]
-struct MessagePropertyInjector<'a, T> {
-    inner: &'a mut T,
-}
+impl MessagePropertiesLike for rocketmq_model::common::message::message_property::MessageProperties {
+    fn get_property(&self, key: &str) -> Option<&str> {
+        self.get_str(key)
+    }
 
-#[cfg(feature = "otel-traces")]
-impl<'a, T> MessagePropertyInjector<'a, T> {
-    pub fn new(inner: &'a mut T) -> Self {
-        Self { inner }
+    fn put_property(&mut self, key: &str, value: String) {
+        self.put(CheetahString::from_slice(key), CheetahString::from_string(value));
     }
 }
 
 #[cfg(feature = "otel-traces")]
-impl<T> opentelemetry::propagation::Injector for MessagePropertyInjector<'_, T>
-where
-    T: MessagePropertiesLike,
-{
+struct MessagePropertyInjector<F>(F);
+
+#[cfg(feature = "otel-traces")]
+impl<F: FnMut(&str, String)> opentelemetry::propagation::Injector for MessagePropertyInjector<F> {
     fn set(&mut self, key: &str, value: String) {
         let admitted = match key {
             TRACEPARENT => value.len() <= MAX_TRACEPARENT_BYTES,
@@ -74,7 +74,7 @@ where
             _ => false,
         };
         if admitted {
-            self.inner.put_property(key, value);
+            (self.0)(key, value);
         }
     }
 }
@@ -119,28 +119,59 @@ where
 /// Injects the current trace context when the explicit handle permits propagation.
 pub fn inject_current_context_with_handle<T>(handle: &crate::TelemetryHandle, properties: &mut T)
 where
-    T: MessagePropertiesLike,
+    T: MessagePropertiesLike + ?Sized,
 {
-    let policy = handle.trace_policy();
-    if !policy.enabled || !policy.propagate_context {
-        return;
-    }
-    inject_current_context(properties);
+    inject_current_context(handle, |key, value| properties.put_property(key, value));
 }
 
 #[cfg(feature = "otel-traces")]
-/// Injects the current trace context using the installed process-level propagation codec.
+/// Injects only the propagated fields, preserving untouched wire text and decoder metadata.
 ///
-/// Prefer [`inject_current_context_with_handle`] in business components. This lower-level helper
-/// is retained for composition code that has already performed an explicit policy check.
-fn inject_current_context<T>(properties: &mut T)
-where
-    T: MessagePropertiesLike,
-{
-    let context = opentelemetry::Context::current();
-    opentelemetry::global::get_text_map_propagator(|propagator| {
-        propagator.inject_context(&context, &mut MessagePropertyInjector::new(properties));
+/// # Errors
+///
+/// Returns the message's property error if the propagated fields would exceed the wire limit.
+/// In that case both fields keep their original values.
+pub fn inject_current_context_into_message(
+    handle: &crate::TelemetryHandle,
+    message: &mut impl MessageTrait,
+) -> Result<(), rocketmq_model::message::PropertyError> {
+    let mut fields = [(TRACEPARENT, None), (TRACESTATE, None)];
+    inject_current_context(handle, |key, value| {
+        if message.message_properties().get_str(key).unwrap_or_default() != value {
+            if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| *name == key) {
+                *slot = Some(value);
+            }
+        }
     });
+    if let [(_, Some(parent)), (_, Some(state))] = &fields {
+        let original = message.message_properties().as_wire()?;
+        // Both writes are atomic individually. If their combined growth (including a missing
+        // trailing separator) can cross the wire limit, validate the pair before the first write.
+        let growth = TRACEPARENT.len() + parent.len() + TRACESTATE.len() + state.len() + 5;
+        if original.encoded_len() + growth > usize::from(u16::MAX) {
+            let mut preview = original.clone();
+            preview.set(TRACEPARENT, parent)?;
+            preview.set(TRACESTATE, state)?;
+        }
+    }
+    for (key, value) in fields {
+        if let Some(value) = value {
+            message.try_put_property(key.into(), value.into())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "otel-traces")]
+fn inject_current_context(handle: &crate::TelemetryHandle, set: impl FnMut(&str, String)) {
+    let policy = handle.trace_policy();
+    if policy.enabled && policy.propagate_context {
+        let context = opentelemetry::Context::current();
+        let mut injector = MessagePropertyInjector(set);
+        opentelemetry::global::get_text_map_propagator(|propagator| {
+            propagator.inject_context(&context, &mut injector);
+        });
+    }
 }
 
 #[cfg(feature = "otel-traces")]
@@ -305,37 +336,89 @@ mod tests {
         use opentelemetry::trace::TraceContextExt;
 
         install_trace_context_propagators();
-        let mut properties = HashMap::new();
-        properties.put_property(
-            TRACEPARENT,
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_owned(),
-        );
+        let wire = rocketmq_model::message::Properties::from_text(
+            "traceparent\u{1}00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\u{2}".into(),
+        )
+        .unwrap();
+        let mut properties = rocketmq_model::common::message::message_property::MessageProperties::from(wire);
+        properties.put_property(TRACESTATE, "vendor=one".to_owned());
 
-        let mut enabled_config = crate::ObservabilityConfig {
-            enabled: true,
-            ..crate::ObservabilityConfig::default()
-        };
-        enabled_config.traces.enabled = true;
-        enabled_config.traces.propagate_context = true;
-        let mut disabled_config = enabled_config.clone();
-        disabled_config.traces.propagate_context = false;
-
-        #[cfg(feature = "otel-metrics")]
-        let enabled_handle = crate::TelemetryHandle::active(&enabled_config, None);
-        #[cfg(not(feature = "otel-metrics"))]
-        let enabled_handle = crate::TelemetryHandle::active(&enabled_config);
-        #[cfg(feature = "otel-metrics")]
-        let disabled_handle = crate::TelemetryHandle::active(&disabled_config, None);
-        #[cfg(not(feature = "otel-metrics"))]
-        let disabled_handle = crate::TelemetryHandle::active(&disabled_config);
-
+        let enabled_handle = trace_handle(true);
+        let disabled_handle = trace_handle(false);
         let enabled_context = extract_context_with_handle(&enabled_handle, &properties);
         let disabled_context = extract_context_with_handle(&disabled_handle, &properties);
 
+        assert_eq!(
+            enabled_context.span().span_context().trace_state().header(),
+            "vendor=one"
+        );
         assert!(enabled_context.span().span_context().is_valid());
         assert!(!disabled_context.span().span_context().is_valid());
         assert!(enabled_handle.trace_policy().propagate_context);
         assert!(!disabled_handle.trace_policy().propagate_context);
+    }
+
+    #[cfg(feature = "otel-traces")]
+    fn trace_handle(propagate_context: bool) -> crate::TelemetryHandle {
+        let mut config = crate::ObservabilityConfig {
+            enabled: true,
+            ..crate::ObservabilityConfig::default()
+        };
+        config.traces.enabled = true;
+        config.traces.propagate_context = propagate_context;
+
+        #[cfg(feature = "otel-metrics")]
+        {
+            crate::TelemetryHandle::active(&config, None)
+        }
+        #[cfg(not(feature = "otel-metrics"))]
+        {
+            crate::TelemetryHandle::active(&config)
+        }
+    }
+
+    #[cfg(feature = "otel-traces")]
+    #[test]
+    fn producer_propagation_preserves_wire_text_and_decoder_metadata() {
+        use rocketmq_model::common::message::message_single::Message;
+        use rocketmq_model::message::Properties;
+
+        const WIRE: &str = "k\u{1}one\u{2}bare\u{2}propertiesString\u{1}real\u{2}k\u{1}two";
+        const PARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        install_trace_context_propagators();
+        let enabled = trace_handle(true);
+        let context_properties =
+            HashMap::from([(TRACEPARENT.into(), PARENT.into()), (TRACESTATE.into(), "app=a".into())]);
+        let _attached = extract_context_with_handle(&enabled, &context_properties).attach();
+        let mut message = Message::default();
+        *message.properties_mut() = Properties::from_text(WIRE.into()).unwrap().into();
+        message.properties_mut().set_decoded_raw_text(WIRE.into());
+        for disabled in [crate::TelemetryHandle::noop(), trace_handle(false)] {
+            inject_current_context_into_message(&disabled, &mut message).unwrap();
+            assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), WIRE);
+        }
+        inject_current_context_into_message(&enabled, &mut message).unwrap();
+        let wire = message.properties().as_wire().unwrap();
+        assert!(wire.to_wire_string().starts_with(&format!("{WIRE}\u{2}")));
+        assert_eq!(wire.get("propertiesString"), Some("real"));
+        assert_eq!(wire.get(TRACEPARENT), Some(PARENT));
+        assert_eq!(wire.get(TRACESTATE), Some("app=a"));
+        assert_eq!(message.properties().get_str("propertiesString"), Some(WIRE));
+        let before_retry = wire.to_wire_string();
+        inject_current_context_into_message(&enabled, &mut message).unwrap();
+        assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), before_retry);
+
+        // The first length leaves exactly enough space for traceparent; the second leaves none.
+        let parent_bytes = TRACEPARENT.len() + PARENT.len() + 2;
+        for remaining in [parent_bytes, 0] {
+            let full = format!("k\u{1}{}\u{2}", "v".repeat(65_532 - remaining));
+            *message.properties_mut() = Properties::from_text(full.clone().into()).unwrap().into();
+            assert_eq!(
+                inject_current_context_into_message(&enabled, &mut message),
+                Err(rocketmq_model::message::PropertyError::TooLong)
+            );
+            assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), full.as_str());
+        }
     }
 
     #[cfg(feature = "otel-traces")]
@@ -351,7 +434,7 @@ mod tests {
         let _attached = context.attach();
         let mut properties = HashMap::new();
 
-        inject_current_context(&mut properties);
+        inject_current_context_with_handle(&trace_handle(true), &mut properties);
 
         assert_eq!(properties.get_property("baggage"), None);
         assert!(!properties.values().any(|value| value.contains("secret-token")));

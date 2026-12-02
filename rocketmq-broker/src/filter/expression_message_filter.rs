@@ -195,7 +195,6 @@ mod tests {
     use rocketmq_model::common::config::TopicConfig;
     use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
     use rocketmq_model::common::message::MessageTrait;
-    use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
     use rocketmq_protocol::protocol::filter::filter_api::FilterAPI;
     use rocketmq_store::BrokerReadStore;
     use rocketmq_store::BrokerReplicationStore;
@@ -260,7 +259,6 @@ mod tests {
         msg.set_body(Bytes::from_static(body));
         msg.set_wait_store_msg_ok(false);
         msg.set_tags(CheetahString::from_string(tag.to_string()));
-        msg.properties_string = message_properties_to_string(msg.get_properties());
         msg
     }
 

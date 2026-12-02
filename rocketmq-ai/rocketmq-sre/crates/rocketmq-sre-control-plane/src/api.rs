@@ -66,8 +66,8 @@ use crate::fleet::FleetService;
 use crate::forecast::ForecastService;
 use crate::inspection::InspectionService;
 use crate::knowledge::KnowledgeService;
+use crate::model::ClusterOnboardingResponse;
 use crate::model::ConnectorHandshakeResponse;
-use crate::model::OnboardOutcome;
 use crate::models::ModelGatewayService;
 use crate::observability::ConnectorHealthSample;
 use crate::observability::DatabaseHealthSample;
@@ -1302,7 +1302,7 @@ async fn onboard(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<OnboardClusterRequest>,
-) -> Result<(StatusCode, Json<OnboardOutcome>), ControlPlaneRequestFailure> {
+) -> Result<(StatusCode, Json<ClusterOnboardingResponse>), ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, None).await?;
     if !auth.roles.iter().any(|role| {
         matches!(

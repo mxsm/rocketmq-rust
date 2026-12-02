@@ -46,7 +46,6 @@ use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSe
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::request_code::RequestCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -96,7 +95,7 @@ fn build_send_header(message: &Message) -> SendMessageRequestHeader {
         sys_flag: 0,
         born_timestamp: current_millis() as i64,
         flag: message.get_flag(),
-        properties: Some(MessageDecoder::message_properties_to_string(message.get_properties())),
+        properties: Some(message.properties().as_wire().unwrap().to_wire_string()),
         reconsume_times: Some(0),
         unit_mode: Some(false),
         batch: Some(false),

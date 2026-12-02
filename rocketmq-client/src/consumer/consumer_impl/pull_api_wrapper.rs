@@ -70,7 +70,7 @@ fn should_filter_by_tag(subscription_data: &SubscriptionData) -> bool {
 fn matches_subscription_tag(message: &MessageExt, subscription_data: &SubscriptionData) -> bool {
     message
         .tags_ref()
-        .is_some_and(|tag| subscription_data.tags_set.contains(tag.as_str()))
+        .is_some_and(|tag| subscription_data.tags_set.contains(tag))
 }
 
 fn should_decode_pull_message_body(metadata: &MessageExt, subscription_data: &SubscriptionData) -> bool {
@@ -635,7 +635,7 @@ mod tests {
     }
 
     fn inner_batch_message(queue_offset: i64, inner: &[Message]) -> MessageExt {
-        let mut message_ext = message(queue_offset, None, MessageDecoder::encode_messages(inner));
+        let mut message_ext = message(queue_offset, None, MessageDecoder::encode_messages(inner).unwrap());
         message_ext.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
         message_ext
     }
@@ -719,17 +719,17 @@ mod tests {
 
     #[test]
     fn process_pull_result_unwraps_inner_batch_before_tag_filtering() {
-        let inner = vec![
-            inner_message("Skip", b"skip".to_vec()),
-            inner_message("Keep", b"keep".to_vec()),
-        ];
+        let mut keep = inner_message("Keep", b"keep".to_vec());
+        keep.set_flag(23);
+        let inner = vec![inner_message("Skip", b"skip".to_vec()), keep];
         let mut pull_result = pull_result_ext(encoded_payload(&[inner_batch_message(7, &inner)]));
 
         wrapper().process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]));
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].queue_offset, 7);
+        assert_eq!(messages[0].queue_offset, 8);
+        assert_eq!(messages[0].flag(), 23);
         assert_eq!(messages[0].tags().as_deref(), Some("Keep"));
     }
 

@@ -26,7 +26,6 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
@@ -145,7 +144,6 @@ fn timer_message(deliver_at_ms: i64) -> MessageExtBrokerInner {
         CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_GENERATION),
         CheetahString::from_static_str("7"),
     );
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 
@@ -158,7 +156,6 @@ fn invalid_timer_message(deliver_at_ms: i64) -> MessageExtBrokerInner {
         CheetahString::from_static_str(TIMER_OUT_MS),
         CheetahString::from_string(deliver_at_ms.to_string()),
     );
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 

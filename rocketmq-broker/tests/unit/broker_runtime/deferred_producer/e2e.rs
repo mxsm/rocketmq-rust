@@ -26,7 +26,6 @@ use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::notification_request_header::NotificationRequestHeader;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
@@ -160,7 +159,6 @@ fn tagged_message(topic: &str, tag: &str) -> MessageExtBrokerInner {
     message.set_wait_store_msg_ok(false);
     message.set_tags(CheetahString::from_slice(tag));
     message.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(tag);
-    message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
     message
 }
 

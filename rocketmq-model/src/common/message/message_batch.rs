@@ -36,15 +36,26 @@ pub struct MessageBatch {
     pub messages: Vec<Message>,
 }
 
-impl MessageBatch {
-    #[inline]
-    fn has_delay_property(message: &Message) -> bool {
-        message.delay_time_level() > 0
-            || message.properties().delay_time_ms().unwrap_or(0) > 0
-            || message.properties().delay_time_sec().unwrap_or(0) > 0
-            || message.properties().deliver_time_ms().unwrap_or(0) > 0
+pub(super) fn validate_batch_message(message: &Message) -> rocketmq_error::Result<()> {
+    let properties = message.properties();
+    if message.delay_time_level() > 0
+        || properties.delay_time_ms().unwrap_or(0) > 0
+        || properties.delay_time_sec().unwrap_or(0) > 0
+        || properties.deliver_time_ms().unwrap_or(0) > 0
+    {
+        return Err(crate::error::invalid_argument(
+            "Delayed messages are not supported for batching",
+        ));
     }
+    if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
+        return Err(crate::error::invalid_argument(
+            "Retry group topic is not supported for batching",
+        ));
+    }
+    Ok(())
+}
 
+impl MessageBatch {
     /// Get an iterator over the messages in the batch.
     #[inline]
     pub fn iter(&self) -> std::slice::Iter<'_, Message> {
@@ -91,16 +102,7 @@ impl MessageBatch {
 
         let mut first: Option<&Message> = None;
         for message in &messages {
-            if Self::has_delay_property(message) {
-                return Err(crate::error::invalid_argument(
-                    "Delayed messages are not supported for batching",
-                ));
-            }
-            if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-                return Err(crate::error::invalid_argument(
-                    "Retry group topic is not supported for batching",
-                ));
-            }
+            validate_batch_message(message)?;
 
             if let Some(first_message) = first {
                 if first_message.topic() != message.topic() {
@@ -170,22 +172,34 @@ impl fmt::Display for MessageBatch {
 #[allow(unused_variables)]
 impl MessageTrait for MessageBatch {
     #[inline]
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.final_message.message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.final_message.try_put_property(key, value)
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.final_message.properties_mut().as_map_mut().insert(key, value);
+        self.final_message.properties_mut().put(key, value);
     }
 
     #[inline]
     fn clear_property(&mut self, name: &str) {
-        self.final_message.properties_mut().as_map_mut().remove(name);
+        self.final_message.properties_mut().remove(name);
     }
 
     #[inline]
     fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.final_message.properties().as_map().get(name).cloned()
+        self.final_message.properties().get_owned(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.final_message.properties().as_map().get(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     #[inline]

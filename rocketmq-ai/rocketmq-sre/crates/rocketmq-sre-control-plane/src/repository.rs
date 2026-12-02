@@ -36,13 +36,16 @@ use crate::HandshakeRequest;
 use crate::OffboardRequest;
 use crate::OnboardClusterRequest;
 use crate::OnboardingState;
+use crate::model::ClusterOnboardingResponse;
 use crate::model::ConnectorHandshakeResponse;
 use crate::model::HandshakeDecision;
-use crate::model::OnboardOutcome;
 
 pub(crate) trait ClusterRepository: Clone + Send + Sync + 'static {
     async fn ping(&self) -> Result<(), ControlPlaneRequestFailure>;
-    async fn onboard(&self, request: &OnboardClusterRequest) -> Result<OnboardOutcome, ControlPlaneRequestFailure>;
+    async fn onboard(
+        &self,
+        request: &OnboardClusterRequest,
+    ) -> Result<ClusterOnboardingResponse, ControlPlaneRequestFailure>;
     async fn list(&self) -> Result<Vec<Cluster>, ControlPlaneRequestFailure>;
     async fn get(&self, id: ClusterId) -> Result<Cluster, ControlPlaneRequestFailure>;
     async fn handshake(
@@ -129,7 +132,10 @@ impl ClusterRepository for PostgresRepository {
         Ok(())
     }
 
-    async fn onboard(&self, request: &OnboardClusterRequest) -> Result<OnboardOutcome, ControlPlaneRequestFailure> {
+    async fn onboard(
+        &self,
+        request: &OnboardClusterRequest,
+    ) -> Result<ClusterOnboardingResponse, ControlPlaneRequestFailure> {
         let mut transaction = self.pool.begin().await?;
         if let Some(row) = sqlx::query(CLUSTER_BY_EXTERNAL_KEY_FOR_UPDATE)
             .bind(&request.tenant_id)
@@ -139,7 +145,7 @@ impl ClusterRepository for PostgresRepository {
         {
             let cluster = cluster_from_row(&row)?;
             transaction.commit().await?;
-            return Ok(OnboardOutcome {
+            return Ok(ClusterOnboardingResponse {
                 cluster,
                 created: false,
             });
@@ -179,7 +185,7 @@ impl ClusterRepository for PostgresRepository {
         .await?;
         let cluster = get_cluster_in_transaction(&mut transaction, cluster_id).await?;
         transaction.commit().await?;
-        Ok(OnboardOutcome { cluster, created: true })
+        Ok(ClusterOnboardingResponse { cluster, created: true })
     }
 
     async fn list(&self) -> Result<Vec<Cluster>, ControlPlaneRequestFailure> {
@@ -646,11 +652,14 @@ pub(crate) mod memory {
             Ok(())
         }
 
-        async fn onboard(&self, request: &OnboardClusterRequest) -> Result<OnboardOutcome, ControlPlaneRequestFailure> {
+        async fn onboard(
+            &self,
+            request: &OnboardClusterRequest,
+        ) -> Result<ClusterOnboardingResponse, ControlPlaneRequestFailure> {
             let mut state = self.state.write().await;
             let key = (request.tenant_id.clone(), request.external_cluster_key.clone());
             if let Some(id) = state.external_keys.get(&key) {
-                return Ok(OnboardOutcome {
+                return Ok(ClusterOnboardingResponse {
                     cluster: state
                         .clusters
                         .get(id)
@@ -678,7 +687,7 @@ pub(crate) mod memory {
             state.external_keys.insert(key, cluster.id);
             state.clusters.insert(cluster.id, cluster.clone());
             state.events.push((cluster.id, "cluster_onboarded".to_owned()));
-            Ok(OnboardOutcome { cluster, created: true })
+            Ok(ClusterOnboardingResponse { cluster, created: true })
         }
 
         async fn list(&self) -> Result<Vec<Cluster>, ControlPlaneRequestFailure> {

@@ -20,17 +20,15 @@ use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::str;
 
-use byteorder::BigEndian;
-use byteorder::ByteOrder;
 use bytes::Buf;
 use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
-use cheetah_string::CheetahBuilder;
 use cheetah_string::CheetahString;
-use memchr::memchr;
 
 use crate::common::compression::compressor_factory::CompressorFactory;
+use crate::message::batch_codec::{BatchMember, BATCH_MEMBER_HEADER};
+use crate::message::frame::{RawFrame, ReadPolicy};
 use rocketmq_model::codec::string_to_bytes;
 use rocketmq_model::common::message::message_client_ext::MessageClientExt;
 use rocketmq_model::common::message::message_ext::MessageExt;
@@ -39,9 +37,8 @@ use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
-use rocketmq_model::utils::crc32_utils::crc32;
+use rocketmq_model::message::Properties;
 use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 
 pub const CHARSET_UTF8: &str = "UTF-8";
@@ -58,53 +55,6 @@ pub const PHY_POS_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8;
 pub const QUEUE_OFFSET_POSITION: usize = 4 + 4 + 4 + 4 + 4;
 pub const SYSFLAG_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8;
 pub const BORN_TIMESTAMP_POSITION: usize = 4 + 4 + 4 + 4 + 4 + 8 + 8 + 4 + 8;
-
-macro_rules! decode_message_properties_into {
-    ($map:ident, $properties:expr) => {{
-        let properties = $properties;
-        let bytes = properties.as_bytes();
-        let mut index = 0;
-        let len = bytes.len();
-        while index < len {
-            let new_index = memchr(PROPERTY_SEPARATOR as u8, &bytes[index..]).map_or(len, |i| index + i);
-            if new_index - index >= 3 {
-                if let Some(kv_sep_index) = memchr(NAME_VALUE_SEPARATOR as u8, &bytes[index..new_index]) {
-                    let kv_sep_index = index + kv_sep_index;
-                    if kv_sep_index > index && kv_sep_index < new_index - 1 {
-                        let k = &properties[index..kv_sep_index];
-                        let v = &properties[kv_sep_index + 1..new_index];
-                        $map.insert(CheetahString::from_slice(k), CheetahString::from_slice(v));
-                    }
-                }
-            }
-            index = new_index + 1;
-        }
-    }};
-}
-
-fn get_i16_checked(buffer: &mut Bytes) -> Option<i16> {
-    if buffer.remaining() < 2 {
-        None
-    } else {
-        Some(buffer.get_i16())
-    }
-}
-
-fn get_i32_checked(buffer: &mut Bytes) -> Option<i32> {
-    if buffer.remaining() < 4 {
-        None
-    } else {
-        Some(buffer.get_i32())
-    }
-}
-
-fn split_to_checked(buffer: &mut Bytes, len: usize) -> Option<Bytes> {
-    if buffer.remaining() < len {
-        None
-    } else {
-        Some(buffer.split_to(len))
-    }
-}
 
 pub fn string_to_message_properties(properties: Option<&CheetahString>) -> HashMap<CheetahString, CheetahString> {
     string_to_message_properties_with_additional(properties, 0)
@@ -133,43 +83,22 @@ pub fn str_to_message_properties_with_additional(
     properties: Option<&str>,
     additional: usize,
 ) -> HashMap<CheetahString, CheetahString> {
-    let Some(properties) = properties else {
-        return HashMap::with_capacity(additional);
-    };
-    // One name/value separator per encoded pair; malformed pairs only leave spare capacity.
-    let pairs = properties
-        .bytes()
-        .filter(|&byte| byte == NAME_VALUE_SEPARATOR as u8)
-        .count();
-    let mut map = HashMap::with_capacity(pairs + additional);
-    decode_message_properties_into!(map, properties);
-    map
+    let text = properties.unwrap_or_default();
+    let bytes = text.as_bytes();
+    let pairs = memchr::memchr_iter(NAME_VALUE_SEPARATOR as u8, bytes).count();
+    Properties::decode_map_entries(
+        text,
+        pairs.saturating_add(additional),
+        memchr::memchr_iter(PROPERTY_SEPARATOR as u8, bytes),
+        |pair| memchr::memchr(NAME_VALUE_SEPARATOR as u8, pair),
+    )
 }
 
 /// Encodes message properties with RocketMQ's name/value and property
 /// separators.
 #[inline]
 pub fn message_properties_to_string(properties: &HashMap<CheetahString, CheetahString>) -> CheetahString {
-    if properties.is_empty() {
-        return CheetahString::empty();
-    }
-
-    // The exact length: the builder's string is frozen into shared storage, which shrinks a
-    // string with spare capacity by reallocating it first.
-    let capacity = properties
-        .iter()
-        .map(|(name, value)| name.len() + value.len() + 2)
-        .sum();
-
-    let mut builder = CheetahBuilder::with_capacity(capacity);
-    for (name, value) in properties.iter() {
-        builder.push_str(name.as_str());
-        builder.push(NAME_VALUE_SEPARATOR);
-
-        builder.push_str(value.as_str());
-        builder.push(PROPERTY_SEPARATOR);
-    }
-    builder.finish()
+    Properties::encode_map(properties)
 }
 
 /// Converts UTF-8 message protocol bytes into a [`CheetahString`], preserving
@@ -204,7 +133,8 @@ pub fn decode_client(
 /// Decodes one stored message frame from the front of `byte_buffer` and advances past it.
 ///
 /// - `read_body` keeps the body, as a slice of `byte_buffer` unless it is decompressed.
-/// - `de_compress_body` decompresses a body whose system flag marks it compressed.
+/// - `de_compress_body` decompresses a body whose system flag marks it compressed and clears
+///   the compressed bit on success, preserving the compression type.
 /// - `is_client` lets the properties share the frame with a retained wire body instead of copying
 ///   them. Use it only where the message owns the reply frame, as client Pull and POP decoding do.
 ///   The frame then stays alive as long as the message or any clone of its properties; call
@@ -242,143 +172,130 @@ fn decode_with_previous_topic(
     check_crc: bool,
     previous_topic: Option<&CheetahString>,
 ) -> Option<MessageExt> {
-    use crate::protocol::body::message_codec::PropertiesString;
-
-    let properties_string = if is_set_properties_string {
-        PropertiesString::Keep
-    } else {
-        PropertiesString::Skip
-    };
-    let (frame, encoded_properties) =
-        crate::protocol::body::message_codec::decode_message_frame_with_encoded_properties(
-            byte_buffer,
-            properties_string,
-            previous_topic,
-        )
-        .ok()?;
-
-    if read_body && !frame.body.is_empty() && check_crc && crc32(&frame.body) != frame.body_crc {
-        return None;
-    }
-
-    let mut msg_ext = MessageExt::default();
-    msg_ext.set_store_size(frame.store_size);
-    msg_ext.set_body_crc(frame.body_crc);
-    msg_ext.set_queue_id(frame.queue_id);
-    msg_ext.message.set_flag(frame.flag);
-    msg_ext.set_queue_offset(frame.queue_offset);
-    msg_ext.set_commit_log_offset(frame.commit_log_offset);
-    msg_ext.set_sys_flag(frame.sys_flag);
-    msg_ext.set_born_timestamp(frame.born_timestamp);
-    msg_ext.set_born_host(frame.born_host);
-    msg_ext.set_store_timestamp(frame.store_timestamp);
-    msg_ext.set_store_host(frame.store_host);
-    msg_ext.set_reconsume_times(frame.reconsume_times);
-    msg_ext.set_prepared_transaction_offset(frame.prepared_transaction_offset);
-    msg_ext.message.set_topic(frame.topic);
-
-    let decompress = de_compress_body && frame.sys_flag & MessageSysFlag::COMPRESSED_FLAG != 0;
-    let retain_frame = is_client && read_body && !frame.body.is_empty() && !decompress;
-    if read_body && !frame.body.is_empty() {
-        let mut body = frame.body;
-        if decompress {
-            let compression_type = MessageSysFlag::try_get_compression_type(frame.sys_flag).ok()?;
-            body = compression_type.try_decompression(&body).ok()?;
-        }
-        msg_ext.message.set_body(Some(body));
-    }
-
-    // Parsed on first whole-map access: a consumer that reads its tags and sets a few properties
-    // never builds the map.
+    let frame = RawFrame::at(byte_buffer, 0).ok()?;
+    let meta = frame.meta;
+    let topic = frame.owned_topic(previous_topic).ok()?;
+    let encoded = frame.properties_bytes();
+    let raw_text = (is_set_properties_string && !encoded.is_empty()).then(|| cheetah_from_utf8_lossy(&encoded));
+    let has_wire_body = !frame.layout.body.is_empty();
+    let decoded_body = frame.read_body(ReadPolicy {
+        read_body,
+        decompress_body: de_compress_body,
+        check_crc,
+    });
+    // A complete legacy frame is consumed even if its CRC or compression is invalid.
+    byte_buffer.advance(meta.store_size as usize);
+    let (body, sys_flag) = decoded_body.ok()?;
+    let body = body.filter(|_| has_wire_body);
+    let retain_frame = is_client && body.is_some() && sys_flag == meta.sys_flag;
     let mut properties = if retain_frame {
-        MessageProperties::from_frame_bytes(encoded_properties)
+        MessageProperties::from_frame_bytes(encoded)
     } else {
-        MessageProperties::from_encoded(encoded_properties)
+        MessageProperties::from_encoded(encoded)
     };
-    if is_set_properties_string && !frame.properties_string.is_empty() {
-        properties.put(
-            CheetahString::from_static_str("propertiesString"),
-            frame.properties_string,
-        );
+    if let Some(raw_text) = raw_text {
+        properties.set_decoded_raw_text(raw_text);
     }
-    *msg_ext.message.properties_mut() = properties;
-    msg_ext.set_msg_id(build_message_id_cheetah(frame.store_host, frame.commit_log_offset));
-
-    Some(msg_ext)
+    let mut message = Message::default();
+    message.set_flag(meta.flag);
+    message.set_topic(topic);
+    message.set_body(body);
+    *message.properties_mut() = properties;
+    let store_host = meta.store_host.into();
+    Some(MessageExt {
+        message,
+        broker_name: CheetahString::default(),
+        queue_id: meta.queue_id,
+        store_size: meta.store_size,
+        queue_offset: meta.queue_offset,
+        sys_flag: sys_flag.bits(),
+        born_timestamp: meta.born_timestamp,
+        born_host: meta.born_host.into(),
+        store_timestamp: meta.store_timestamp,
+        store_host,
+        msg_id: build_message_id_cheetah(store_host, meta.commit_log_offset),
+        commit_log_offset: meta.commit_log_offset,
+        body_crc: meta.body_crc,
+        reconsume_times: meta.reconsume_times,
+        prepared_transaction_offset: meta.prepared_transaction_offset,
+    })
 }
 
+/// Counts complete length-prefixed records, ignoring an incomplete suffix.
+/// Use [`validated_inner_batch_count`] before accepting producer data.
 pub fn count_inner_msg_num(bytes: Option<Bytes>) -> u32 {
-    match bytes {
-        None => 0,
-        Some(mut bytes) => {
-            let mut count = 0;
-            while bytes.has_remaining() {
-                let size = bytes.slice(0..4).get_i32();
-                if size as usize > bytes.len() {
-                    break;
-                }
-                let _ = bytes.split_to(size as usize);
-                count += 1;
-            }
-            count
+    let mut remaining = bytes.as_deref().unwrap_or_default();
+    let mut count = 0u32;
+    while let Some(header) = remaining.first_chunk::<4>() {
+        let size = i32::from_be_bytes(*header);
+        if size < 4 || size as usize > remaining.len() {
+            break;
         }
+        remaining = &remaining[size as usize..];
+        count = count.saturating_add(1);
     }
+    count
 }
 
-pub fn encode_messages(messages: &[Message]) -> Bytes {
+/// Counts a complete, uncompressed producer batch for the signed Store batch-size field.
+/// Returns `None` for an empty batch, inconsistent frame lengths, invalid property UTF-8,
+/// or a count above 32,767. Borrows the child frames without decoding their messages.
+pub fn validated_inner_batch_count(mut body: &[u8]) -> Option<i16> {
+    let mut count = 0i16;
+    while !body.is_empty() {
+        let member = BatchMember::parse(body)?;
+        str::from_utf8(member.properties).ok()?;
+        body = &body[member.size..];
+        count = count.checked_add(1)?;
+    }
+    (count > 0).then_some(count)
+}
+
+/// Encodes producer batch members in their original order.
+pub fn encode_messages(messages: &[Message]) -> rocketmq_error::Result<Bytes> {
     let mut bytes = BytesMut::new();
     for message in messages {
-        encode_message_into(message, &mut bytes);
+        encode_message_into(message, &mut bytes)?;
     }
-    bytes.freeze()
+    Ok(bytes.freeze())
 }
 
-pub fn encode_message(message: &Message) -> Bytes {
-    let mut bytes = BytesMut::new();
-    encode_message_into(message, &mut bytes);
-    bytes.freeze()
+pub fn encode_message(message: &Message) -> rocketmq_error::Result<Bytes> {
+    encode_messages(std::slice::from_ref(message))
 }
 
-/// Encodes one producer message directly into an existing aggregate buffer.
+fn frame_properties(message: &Message) -> rocketmq_error::Result<(&Properties, i16)> {
+    let props = message
+        .properties()
+        .as_wire()
+        .map_err(|e| crate::error::invalid_argument(e.to_string()))?;
+    let len = i16::try_from(props.encoded_len())
+        .map_err(|_| crate::error::invalid_argument("message properties exceed the signed frame length"))?;
+    Ok((props, len))
+}
+
+/// Appends one producer message to an aggregate buffer using the Java batch format.
 ///
-/// This uses the same Java-compatible batch wire layout as [`encode_message`] while avoiding a
-/// temporary allocation for every message in a batch.
-pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) {
-    let empty_body = Bytes::new();
-    let body = message.get_body().unwrap_or(&empty_body);
-    let body_len = body.len();
-    let properties = message_properties_to_string(message.properties().as_map());
-    let properties_bytes = properties.as_bytes();
-    let properties_length = properties_bytes.len();
-
-    let store_size = 4 // 1 TOTALSIZE
-             + 4 // 2 MAGICCOD
-             + 4 // 3 BODYCRC
-             + 4 // 4 FLAG
-             + 4 + body_len // 4 BODY
-             + 2 + properties_length;
-
-    bytes.reserve(store_size);
-
-    // 1 TOTALSIZE
-    bytes.put_i32(store_size as i32);
-
-    // 2 MAGICCODE
+/// # Errors
+///
+/// Returns an error before modifying the buffer if the message properties are invalid,
+/// their length exceeds 32,767 bytes, or the record size does not fit the wire header.
+pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) -> rocketmq_error::Result<()> {
+    let (properties, property_len) = frame_properties(message)?;
+    let body = message.get_body().map_or(&[][..], Bytes::as_ref);
+    // Five i32 header fields followed by the body and an i16-prefixed property block.
+    let store_size = i32::try_from(22u64 + body.len() as u64 + property_len as u64)
+        .map_err(|_| crate::error::invalid_argument("producer batch record exceeds the signed frame length"))?;
+    bytes.reserve(store_size as usize);
+    bytes.put_i32(store_size);
     bytes.put_i32(0);
-
-    // 3 BODYCRC
     bytes.put_u32(0);
-
-    // 4 FLAG
     bytes.put_i32(message.flag());
-
-    // 5 BODY
-    bytes.put_i32(body_len as i32);
+    bytes.put_i32(body.len() as i32);
     bytes.put_slice(body);
-
-    // 6 PROPERTIES
-    bytes.put_i16(properties_length as i16);
-    bytes.put_slice(properties_bytes);
+    bytes.put_i16(property_len);
+    properties.encode_into(bytes);
+    Ok(())
 }
 
 pub fn decodes_batch(byte_buffer: &mut Bytes, read_body: bool, decompress_body: bool) -> Vec<MessageExt> {
@@ -521,6 +438,7 @@ fn decompress_message_body(msg_ext: &mut MessageExt) -> bool {
     match compression_type.try_decompression(body) {
         Ok(decompressed) => {
             msg_ext.message.set_body(Some(decompressed));
+            msg_ext.set_sys_flag(MessageSysFlag::clear_compressed_flag(sys_flag));
             true
         }
         Err(_) => false,
@@ -536,18 +454,15 @@ pub fn decode_messages_from(mut message_ext: MessageExt, vec_: &mut Vec<MessageE
         return;
     };
     let messages = decode_messages(body);
-    for message in messages {
+    for (index, message) in messages.into_iter().enumerate() {
         let mut message_ext_inner = MessageExt {
             message,
             ..MessageExt::default()
         };
         message_ext_inner.set_topic(message_ext.topic().to_owned());
-        message_ext_inner.queue_offset = message_ext.queue_offset;
+        // Java computes the child offset using signed long addition.
+        message_ext_inner.queue_offset = message_ext.queue_offset.wrapping_add(index as i64);
         message_ext_inner.queue_id = message_ext.queue_id;
-        message_ext_inner.set_flag(message_ext.get_flag());
-        //MessageAccessor::set_properties(&mut
-        // message_client_ext,message.get_properties().clone()); messageClientExt.
-        // setBody(message.getBody())
         message_ext_inner.store_host = message_ext.store_host;
         message_ext_inner.born_host = message_ext.born_host;
         message_ext_inner.store_timestamp = message_ext.store_timestamp;
@@ -575,42 +490,12 @@ pub fn decode_message(buffer: &mut Bytes) -> Message {
 }
 
 fn try_decode_message(buffer: &mut Bytes) -> Option<Message> {
-    // 1 TOTALSIZE
-    let store_size = get_i32_checked(buffer)?;
-    if store_size <= 0 {
-        return None;
-    }
-
-    // 2 MAGICCODE
-    let _ = get_i32_checked(buffer)?;
-
-    // 3 BODYCRC
-    let _ = get_i32_checked(buffer)?;
-
-    // 4 FLAG
-    let flag = get_i32_checked(buffer)?;
-
-    // 5 BODY
-    let body_len = get_i32_checked(buffer)?;
-    if body_len < 0 {
-        return None;
-    }
-    let body = split_to_checked(buffer, body_len as usize)?;
-
-    // 6 properties
-    let properties_length = get_i16_checked(buffer)?;
-    if properties_length < 0 {
-        return None;
-    }
-    let properties = split_to_checked(buffer, properties_length as usize)?;
-    //string_to_message_properties(Some(&String::from_utf8_lossy(properties.as_ref()).
-    // to_string()));
-    let message_properties = str_to_message_properties(Some(str::from_utf8(&properties).ok()?));
-
+    let member = BatchMember::parse(buffer)?;
     let mut message = Message::default();
-    message.set_body(Some(body));
-    message.set_properties(message_properties);
-    message.set_flag(flag);
+    message.set_body(Some(buffer.slice(BATCH_MEMBER_HEADER..member.body_end)));
+    message.set_properties(str_to_message_properties(Some(str::from_utf8(member.properties).ok()?)));
+    message.set_flag(member.flag);
+    buffer.advance(member.size);
     Some(message)
 }
 
@@ -675,9 +560,8 @@ pub fn encode(message_ext: &MessageExt, need_compress: bool) -> rocketmq_error::
         .ok_or_else(|| crate::error::invalid_argument("message body is required"))?;
     let topic = message_ext.topic().as_bytes();
     let topic_len = topic.len();
-    let properties = message_properties_to_string(message_ext.get_properties());
-    let properties_bytes = properties.as_bytes();
-    let properties_length = properties_bytes.len();
+    let (properties, property_len) = frame_properties(&message_ext.message)?;
+    let properties_length = property_len as usize;
     let sys_flag = message_ext.sys_flag;
     let born_host_length = if (sys_flag & MessageSysFlag::BORNHOST_V6_FLAG) == 0 {
         8
@@ -789,8 +673,8 @@ pub fn encode(message_ext: &MessageExt, need_compress: bool) -> rocketmq_error::
     byte_buffer.put_slice(topic);
 
     // 17 properties
-    byte_buffer.put_i16(properties_length as i16);
-    byte_buffer.put_slice(properties_bytes);
+    byte_buffer.put_i16(property_len);
+    properties.encode_into(&mut byte_buffer);
 
     Ok(byte_buffer.freeze())
 }
@@ -801,9 +685,8 @@ pub fn encode_uniquely(message_ext: &MessageExt, need_compress: bool) -> rocketm
         .ok_or_else(|| crate::error::invalid_argument("message body is required"))?;
     let topics = message_ext.topic().as_bytes();
     let topic_len = topics.len();
-    let properties = message_properties_to_string(message_ext.get_properties());
-    let properties_bytes = properties.as_bytes();
-    let properties_length = properties_bytes.len();
+    let (properties, property_len) = frame_properties(&message_ext.message)?;
+    let properties_length = property_len as usize;
     let sys_flag = message_ext.sys_flag;
     let born_host_length = if (sys_flag & MessageSysFlag::BORNHOST_V6_FLAG) == 0 {
         8
@@ -899,8 +782,8 @@ pub fn encode_uniquely(message_ext: &MessageExt, need_compress: bool) -> rocketm
     byte_buffer.put_slice(topics);
 
     // 15 properties
-    byte_buffer.put_i16(properties_length as i16);
-    byte_buffer.put_slice(properties_bytes);
+    byte_buffer.put_i16(property_len);
+    properties.encode_into(&mut byte_buffer);
 
     Ok(byte_buffer.freeze())
 }
@@ -923,68 +806,18 @@ pub fn create_crc32(mut input: &mut [u8], crc32: u32) {
 /// Reads the properties of the first CommitLog record. On success the input cursor points to
 /// that record's topic, even if additional records follow.
 pub fn decode_properties(bytes: &mut Bytes) -> Option<HashMap<CheetahString, CheetahString>> {
-    let frame_size = usize::try_from(i32::from_be_bytes(*bytes.first_chunk()?)).ok()?;
-    if frame_size < SYSFLAG_POSITION + 4 || frame_size > bytes.len() {
-        return None;
-    }
-
-    // Read sysFlag and magicCode using fixed positions.
-    let sys_flag = BigEndian::read_i32(&bytes[SYSFLAG_POSITION..SYSFLAG_POSITION + 4]);
-    let magic_code = BigEndian::read_i32(&bytes[MESSAGE_MAGIC_CODE_POSITION..MESSAGE_MAGIC_CODE_POSITION + 4]);
-    let version = match MessageVersion::value_of_magic_code(magic_code) {
-        Ok(value) => value,
-        Err(_) => return None,
-    };
-
-    // Determine address lengths.
-    let bornhost_length = if (sys_flag & MessageSysFlag::BORNHOST_V6_FLAG) == 0 {
-        8
+    let frame = RawFrame::at(bytes, 0).ok()?;
+    let topic_start = frame.layout.topic.start;
+    let properties = &bytes[frame.layout.properties];
+    let decoded = if properties.is_empty() {
+        None
     } else {
-        20
+        str::from_utf8(properties)
+            .ok()
+            .map(|text| str_to_message_properties(Some(text)))
     };
-    let storehost_address_length = if (sys_flag & MessageSysFlag::STOREHOSTADDRESS_V6_FLAG) == 0 {
-        8
-    } else {
-        20
-    };
-
-    // Calculate the bodySizePosition as in Java.
-    let body_size_position = 4   // TOTALSIZE
-        + 4   // MAGICCODE
-        + 4   // BODYCRC
-        + 4   // QUEUEID
-        + 4   // FLAG
-        + 8   // QUEUEOFFSET
-        + 8   // PHYSICALOFFSET
-        + 4   // SYSFLAG
-        + 8   // BORNTIMESTAMP
-        + bornhost_length // BORNHOST
-        + 8   // STORETIMESTAMP
-        + storehost_address_length // STOREHOSTADDRESS
-        + 4   // RECONSUMETIMES
-        + 8; // Prepared Transaction Offset
-
-    if frame_size < body_size_position + 4 {
-        return None;
-    }
-
-    // Read the body size stored as an int.
-    let body_size = usize::try_from(BigEndian::read_i32(&bytes[body_size_position..body_size_position + 4])).ok()?;
-    let topic_length_position = body_size_position + 4 + body_size;
-    let topic_and_properties_size = frame_size.checked_sub(topic_length_position + version.get_topic_length_size())?;
-    bytes.advance(topic_length_position);
-    let topic_length = version.get_topic_length(bytes);
-
-    // The cursor now points to the topic, followed by the properties length and payload.
-    let (length, properties) = bytes
-        .get(topic_length..topic_and_properties_size)?
-        .split_first_chunk::<2>()?;
-    let length = usize::try_from(i16::from_be_bytes(*length)).ok()?;
-    if length == 0 {
-        return None;
-    }
-    let text = str::from_utf8(properties.get(..length)?).ok()?;
-    Some(str_to_message_properties(Some(text)))
+    bytes.advance(topic_start);
+    decoded
 }
 
 #[cfg(test)]
@@ -1011,6 +844,32 @@ mod tests {
     }
 
     #[test]
+    fn validated_inner_batch_count_requires_complete_child_records() {
+        let child = Message::builder()
+            .topic("orders")
+            .tags("paid")
+            .body_slice(b"order")
+            .build_unchecked();
+        let encoded = encode_message(&child).unwrap();
+        let batch = encoded.repeat(3);
+        assert_eq!(validated_inner_batch_count(&batch), Some(3));
+        assert_eq!(validated_inner_batch_count(&batch[..encoded.len()]), Some(1));
+        assert_eq!(validated_inner_batch_count(&[]), None);
+        for trailing_bytes in 1..encoded.len() {
+            assert_eq!(
+                validated_inner_batch_count(&batch[..encoded.len() + trailing_bytes]),
+                None
+            );
+        }
+        let empty_child = encode_message(&Message::default()).unwrap();
+        let limit = empty_child.repeat(i16::MAX as usize);
+        assert_eq!(validated_inner_batch_count(&limit), Some(i16::MAX));
+        let mut over_limit = limit;
+        over_limit.extend_from_slice(&empty_child);
+        assert_eq!(validated_inner_batch_count(&over_limit), None);
+    }
+
+    #[test]
     fn encode_messages_matches_concatenated_single_message_wire_bytes() {
         let messages = vec![
             Message::builder()
@@ -1026,10 +885,57 @@ mod tests {
         ];
         let mut expected = BytesMut::new();
         for message in &messages {
-            expected.put_slice(&encode_message(message));
+            expected.put_slice(&encode_message(message).unwrap());
         }
 
-        assert_eq!(encode_messages(&messages), expected.freeze());
+        assert_eq!(encode_messages(&messages).unwrap(), expected.freeze());
+    }
+
+    #[test]
+    fn batch_member_rejects_oversized_properties_before_writing_to_the_output() {
+        let mut message = Message::default();
+        let key = CheetahString::from_static_str("k");
+        // One name byte and two wire separators.
+        message.put_property(
+            key.clone(),
+            CheetahString::from_string("v".repeat(i16::MAX as usize - 3)),
+        );
+        let mut out = BytesMut::new();
+        encode_message_into(&message, &mut out).unwrap();
+        let before = out.clone();
+        message.put_property(key, CheetahString::from_string("v".repeat(i16::MAX as usize - 2)));
+        assert!(encode_message_into(&message, &mut out).is_err());
+        assert_eq!(out, before);
+        assert!(encode_messages(&[Message::default(), message]).is_err());
+    }
+
+    #[test]
+    fn unpacked_children_keep_their_flags_and_advance_the_parent_queue_offset() {
+        let flags = [0x32, -1, 0];
+        let children = flags.map(|flag| {
+            let mut child = Message::default();
+            child.set_flag(flag);
+            child
+        });
+        for (base, offsets) in [(41, [41, 42, 43]), (i64::MAX - 1, [i64::MAX - 1, i64::MAX, i64::MIN])] {
+            let mut parent = MessageExt::default();
+            parent.set_topic(CheetahString::from_static_str("BatchTopic"));
+            parent.set_flag(0x7f);
+            parent.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
+            parent.set_queue_offset(base);
+            parent.set_body(encode_messages(&children).unwrap());
+
+            let mut frame = encode(&parent, false).unwrap();
+            let mut unpacked = Vec::new();
+            for message in decode_client_batch(&mut frame, true, true) {
+                decode_messages_from(message, &mut unpacked);
+            }
+            assert_eq!(
+                unpacked.iter().map(MessageExt::queue_offset).collect::<Vec<_>>(),
+                offsets
+            );
+            assert_eq!(unpacked.iter().map(MessageTrait::get_flag).collect::<Vec<_>>(), flags);
+        }
     }
 
     #[test]
@@ -1143,6 +1049,10 @@ mod tests {
         let mut accepted_wire = accepted_wire.freeze();
 
         let filtered = decodes_batch_with_metadata_filter(&mut payload, true, true, |metadata| {
+            assert_eq!(
+                metadata.sys_flag(),
+                MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZSTD_TYPE
+            );
             metadata.tags().as_deref() == Some("Keep")
         });
         let expected = decodes_batch(&mut accepted_wire, true, true);
@@ -1160,6 +1070,7 @@ mod tests {
             assert_eq!(decoded.msg_id(), reference.msg_id());
             assert_eq!(decoded.get_properties(), reference.get_properties());
             assert_eq!(decoded.sys_flag(), reference.sys_flag());
+            assert_eq!(decoded.sys_flag(), MessageSysFlag::COMPRESSION_ZSTD_TYPE);
         }
     }
 
@@ -1407,14 +1318,26 @@ mod tests {
         ] {
             let mut message_ext = MessageExt::default();
             message_ext.set_body(body.clone());
-            message_ext.set_sys_flag(MessageSysFlag::COMPRESSED_FLAG | compression_flag);
+            let metadata = compression_flag | MessageSysFlag::TRANSACTION_COMMIT_TYPE;
+            message_ext.set_sys_flag(MessageSysFlag::COMPRESSED_FLAG | metadata);
             let mut encoded = encode(&message_ext, true).expect("compressed message should encode");
+            let wire_body = decode(&mut encoded.clone(), true, false, true, false, false).unwrap();
+            assert_eq!(wire_body.sys_flag(), message_ext.sys_flag());
 
             let decoded =
                 decode(&mut encoded, true, true, false, false, false).expect("compressed message should decode");
 
             assert_eq!(decoded.get_body(), Some(&body));
+            assert_eq!(decoded.sys_flag(), metadata);
         }
+
+        let mut plain = MessageExt::default();
+        plain.set_body(body.clone());
+        plain.set_sys_flag(MessageSysFlag::TRANSACTION_COMMIT_TYPE);
+        let mut encoded = encode(&plain, false).unwrap();
+        let decoded = decode(&mut encoded, true, true, true, false, false).unwrap();
+        assert_eq!(decoded.get_body(), Some(&body));
+        assert_eq!(decoded.sys_flag(), plain.sys_flag());
     }
 
     #[test]

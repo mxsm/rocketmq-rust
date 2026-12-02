@@ -15,9 +15,14 @@
 //! Checked-in compatibility fixtures for persisted Local Store layouts.
 
 use bytes::Bytes;
+use rocketmq_store_local::commit_log::header::store_timestamp_from_frame;
 use rocketmq_store_local::commit_log::record::is_blank_message;
 use rocketmq_store_local::commit_log::record::BLANK_MAGIC_CODE;
 use rocketmq_store_local::commit_log::record::MESSAGE_MAGIC_CODE;
+use rocketmq_store_local::commit_log::record_parser::inspect_commit_log_record;
+use rocketmq_store_local::commit_log::record_parser::CommitLogRecordBodyMode;
+use rocketmq_store_local::commit_log::record_parser::CommitLogRecordChecksum;
+use rocketmq_store_local::commit_log::record_parser::CommitLogRecordDecodeResult;
 use rocketmq_store_local::consume_queue::record::ConsumeQueueRecord;
 use rocketmq_store_local::index::codec::IndexEntry;
 use rocketmq_store_local::index::codec::IndexHeaderRecord;
@@ -57,6 +62,46 @@ fn commit_log_markers_match_java_big_endian_layout() {
     assert_eq!(&blank[4..], &BLANK_MAGIC_CODE.to_be_bytes());
     assert!(is_blank_message(&Bytes::from(blank)));
     assert!(!is_blank_message(&Bytes::from(message)));
+}
+
+#[test]
+fn commit_log_frames_preserve_hosts_and_timestamp_positions_for_all_address_families() {
+    struct LayoutOnly;
+    impl CommitLogRecordChecksum for LayoutOnly {
+        fn checksum(&self, _: &[u8]) -> u32 {
+            panic!("layout decoding must skip checksum verification");
+        }
+    }
+
+    let born_v4 = "0a01020300008000";
+    let born_v6 = "20010db800000000000000000000000100008000";
+    let store_v4 = "c00002090000ffff";
+    let store_v6 = "20010db80000000000000000000000090000ffff";
+    let families = [
+        (0x00, born_v4, store_v4),
+        (0x20, born_v4, store_v6),
+        (0x10, born_v6, store_v4),
+        (0x30, born_v6, store_v6),
+    ];
+    let mut frames = include_str!("fixtures/commit_log_host_families_v1.hex").lines();
+    for (host_bits, born, store) in families {
+        let frame = Bytes::from(decode_hex_fixture(frames.next().unwrap()));
+        let CommitLogRecordDecodeResult::Message(record) =
+            inspect_commit_log_record(&frame, CommitLogRecordBodyMode::Read, &LayoutOnly)
+        else {
+            panic!("invalid CommitLog fixture for host bits {host_bits:#x}");
+        };
+        assert!(record.has_exact_declared_size());
+        assert_eq!(record.declared_size as usize, frame.len());
+        assert_eq!(record.sys_flag, 0x4000_0002 | host_bits);
+        assert_eq!(record.born_host.as_ref(), decode_hex_fixture(born));
+        assert_eq!(record.store_host.as_ref(), decode_hex_fixture(store));
+        assert_eq!(record.store_timestamp, 0x1112_1314_1516_1718);
+        assert_eq!(store_timestamp_from_frame(&frame), record.store_timestamp);
+        assert_eq!(record.body.as_deref(), Some(b"abc".as_slice()));
+        assert_eq!(record.topic.as_ref(), b"T");
+    }
+    assert!(frames.next().is_none());
 }
 
 #[test]

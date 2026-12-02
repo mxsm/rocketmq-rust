@@ -1197,7 +1197,7 @@ export interface OnboardClusterRequest {
   actor_subject: string;
 }
 
-export interface OnboardOutcome {
+export interface ClusterOnboardingResponse {
   cluster: ClusterSummary;
   created: boolean;
 }

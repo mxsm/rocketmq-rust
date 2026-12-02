@@ -28,12 +28,20 @@ use crate::common::message::message_ext::MessageExt;
 use crate::common::message::MessageTrait;
 use crate::common::message::MessageVersion;
 use crate::common::TopicFilterType;
-use crate::MessageUtils;
+
+/// Whether this append waits for flush and replication acknowledgements.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AppendWait {
+    #[default]
+    MessageProperty,
+    /// Renew a half message without changing its persisted WAIT property.
+    Skip,
+}
 
 #[derive(Default)]
 pub struct MessageExtBrokerInner {
     pub message_ext_inner: MessageExt,
-    pub properties_string: CheetahString,
+    pub append_wait: AppendWait,
     pub tags_code: i64,
     pub encoded_buff: Option<bytes::BytesMut>,
     pub encode_completed: bool,
@@ -45,8 +53,6 @@ impl MessageExtBrokerInner {
     pub fn delete_property(&mut self, name: impl Into<CheetahString>) {
         let name = name.into();
         self.message_ext_inner.message.clear_property(name.as_str());
-        self.properties_string =
-            MessageUtils::delete_property_to_cheetah_string(&self.properties_string, name.as_str());
     }
 
     #[inline]
@@ -146,22 +152,7 @@ impl MessageExtBrokerInner {
 
     #[inline]
     pub fn property(&self, name: &str) -> Option<CheetahString> {
-        self.message_ext_inner.properties().get(name).cloned()
-    }
-
-    #[inline]
-    pub fn properties_string(&self) -> &str {
-        self.properties_string.as_str()
-    }
-
-    /// Re-encodes `properties_string` from the current properties.
-    ///
-    /// `put_property` and the `MessageTrait` setters built on it re-encode the whole string on
-    /// every call. A builder that sets several properties can set them on `message_ext_inner`,
-    /// which only updates the properties, and call this once before the message is stored.
-    #[inline]
-    pub fn refresh_properties_string(&mut self) {
-        self.properties_string = message_properties_to_string(self.message_ext_inner.get_properties());
+        self.message_ext_inner.message.properties().get_owned(name)
     }
 
     #[inline]
@@ -197,7 +188,7 @@ impl MessageExtBrokerInner {
 
     #[inline]
     pub fn is_wait_store_msg_ok(&self) -> bool {
-        self.message_ext_inner.message.is_wait_store_msg_ok()
+        self.append_wait == AppendWait::MessageProperty && self.message_ext_inner.message.is_wait_store_msg_ok()
     }
 
     #[inline]
@@ -244,10 +235,25 @@ impl Debug for MessageExtBrokerInner {
 }
 
 impl MessageTrait for MessageExtBrokerInner {
+    fn is_wait_store_msg_ok(&self) -> bool {
+        MessageExtBrokerInner::is_wait_store_msg_ok(self)
+    }
+
     #[inline]
+    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
+        self.message_ext_inner.message_properties()
+    }
+
+    fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> std::result::Result<(), crate::message::PropertyError> {
+        self.message_ext_inner.try_put_property(key, value)
+    }
+
     fn put_property(&mut self, key: CheetahString, value: CheetahString) {
         self.message_ext_inner.put_property(key, value);
-        self.properties_string = message_properties_to_string(self.message_ext_inner.get_properties());
     }
 
     #[inline]
@@ -260,8 +266,8 @@ impl MessageTrait for MessageExtBrokerInner {
         self.message_ext_inner.property(name)
     }
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.message_ext_inner.property_ref(name)
+    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
+        self.message_properties().get_str(name)
     }
 
     #[inline]
@@ -301,8 +307,7 @@ impl MessageTrait for MessageExtBrokerInner {
 
     #[inline]
     fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        self.message_ext_inner.set_properties(properties.clone());
-        self.properties_string = message_properties_to_string(&properties);
+        self.message_ext_inner.set_properties(properties);
     }
 
     #[inline]
@@ -352,9 +357,13 @@ impl From<MessageExtBrokerInner> for crate::common::message::broker_message::Bro
         use crate::common::message::broker_message::BrokerMessage;
         use crate::common::message::message_envelope::MessageEnvelope;
 
+        let properties_text = inner.message_properties().as_wire().map_or_else(
+            |_| message_properties_to_string(inner.get_properties()),
+            |properties| properties.to_wire_string(),
+        );
         let envelope = MessageEnvelope::from(inner.message_ext_inner);
 
-        BrokerMessage::new(envelope, inner.tags_code, inner.properties_string, inner.version)
+        BrokerMessage::new(envelope, inner.tags_code, properties_text, inner.version)
     }
 }
 
@@ -367,7 +376,7 @@ impl From<crate::common::message::broker_message::BrokerMessage> for MessageExtB
 
         Self {
             message_ext_inner,
-            properties_string: CheetahString::from_slice(broker_msg.properties_string()),
+            append_wait: AppendWait::default(),
             tags_code: broker_msg.tags_code(),
             encoded_buff: broker_msg.encoded_buff().cloned(),
             encode_completed: broker_msg.is_encode_completed(),
@@ -394,23 +403,25 @@ mod tests {
     }
 
     #[test]
-    fn message_ext_broker_inner_put_property_updates_properties_string() {
+    fn message_ext_broker_inner_put_property_updates_stored_properties() {
         let mut message = MessageExtBrokerInner::default();
 
         message.put_property(CheetahString::from("k"), CheetahString::from("v"));
 
-        let decoded = string_to_message_properties(Some(&CheetahString::from(message.properties_string())));
+        let decoded =
+            string_to_message_properties(Some(&message.message_properties().as_wire().unwrap().to_wire_string()));
         assert_eq!(decoded.get("k").map(CheetahString::as_str), Some("v"));
     }
 
     #[test]
-    fn message_ext_broker_inner_set_properties_updates_properties_string() {
+    fn message_ext_broker_inner_set_properties_updates_stored_properties() {
         let mut message = MessageExtBrokerInner::default();
         let properties = HashMap::from([(CheetahString::from("k"), CheetahString::from("v"))]);
 
         message.set_properties(properties);
 
-        let decoded = string_to_message_properties(Some(&CheetahString::from(message.properties_string())));
+        let decoded =
+            string_to_message_properties(Some(&message.message_properties().as_wire().unwrap().to_wire_string()));
         assert_eq!(decoded.get("k").map(CheetahString::as_str), Some("v"));
     }
 

@@ -33,6 +33,7 @@ use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -81,6 +82,24 @@ const SLEEP_WHILE_NO_OP: i32 = 1000;
 const MAX_CONCURRENT_OP_WRITES: usize = 32;
 
 type TransactionMessageReadResult = DecodedReadResult<MessageExt>;
+
+/// Records the next Broker check on the half message unless it has already reached the limit.
+fn transaction_check_limit_reached(message: &mut MessageExt, limit: i32) -> Result<bool> {
+    let key = MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES;
+    let next = match message
+        .message_properties()
+        .get_str(key)
+        .and_then(|value| value.parse::<i32>().ok())
+    {
+        Some(count) if count >= limit => return Ok(true),
+        Some(count) => count + 1,
+        None => 1,
+    };
+    message
+        .try_put_property(CheetahString::from_static_str(key), cheetah_from_integer(next))
+        .map_err(crate::broker_error::invalid_argument_source)?;
+    Ok(false)
+}
 
 fn is_no_new_message(status: GetStatus) -> bool {
     matches!(
@@ -711,7 +730,7 @@ where
                 }
 
                 // Check if message should be discarded or skipped
-                if self.need_discard(&mut msg_ext, transaction_check_max) || self.need_skip(&msg_ext) {
+                if transaction_check_limit_reached(&mut msg_ext, transaction_check_max)? || self.need_skip(&msg_ext) {
                     self.resolve_discard_msg(msg_ext).await;
                     new_offset = consume_half_offset + 1;
                     consume_half_offset += 1;
@@ -1040,33 +1059,6 @@ where
         false
     }
 
-    /// Check if message needs to be discarded
-    fn need_discard(&self, msg_ext: &mut MessageExt, transaction_check_max: i32) -> bool {
-        let check_times_str = msg_ext.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES,
-        ));
-        let mut check_time = 1;
-
-        if let Some(times) = check_times_str {
-            if let Ok(parsed_times) = times.parse::<i32>() {
-                check_time = parsed_times;
-                if check_time >= transaction_check_max {
-                    return true;
-                } else {
-                    check_time += 1;
-                }
-            }
-        }
-
-        msg_ext
-            .put_user_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES),
-                check_time.to_string().into(),
-            )
-            .ok();
-        false
-    }
-
     async fn should_escape_message(&self) -> bool {
         self.broker_config.enable_slave_acting_master && self.transactional_message_bridge.is_message_store_slave()
     }
@@ -1363,7 +1355,7 @@ fn to_message_ext_broker_inner(topic_config: &TopicConfig, msg_ext: &MessageExt)
         inner.set_body(body.clone());
     }
     inner.set_flag(msg_ext.get_flag());
-    inner.message_ext_inner.set_properties(msg_ext.get_properties().clone());
+    *inner.message_ext_inner.message.properties_mut() = msg_ext.message.properties().clone();
     inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
     inner.message_ext_inner.queue_id = 0;
     inner.message_ext_inner.sys_flag = msg_ext.sys_flag();
@@ -1374,7 +1366,6 @@ fn to_message_ext_broker_inner(topic_config: &TopicConfig, msg_ext: &MessageExt)
     inner.message_ext_inner.msg_id = msg_ext.msg_id().clone();
     inner.message_ext_inner.reconsume_times = msg_ext.reconsume_times();
     inner.message_ext_inner.set_wait_store_msg_ok(false);
-    inner.refresh_properties_string();
     inner
 }
 
@@ -1387,8 +1378,28 @@ fn operation_queue_limit(queue_count: usize, queue_bytes: usize) -> BudgetLimit 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_store::BrokerReadStore;
+
+    #[test]
+    fn half_message_check_count_survives_wire_round_trip_and_reaches_discard_limit() {
+        use rocketmq_protocol::common::message::message_decoder;
+
+        let mut half = MessageExt {
+            message: Message::builder()
+                .topic(TransactionalMessageUtil::build_half_topic())
+                .body_slice(b"prepared")
+                .build_unchecked(),
+            ..MessageExt::default()
+        };
+        assert!(!transaction_check_limit_reached(&mut half, 2).unwrap());
+        let mut bytes = message_decoder::encode(&half, false).unwrap();
+        let mut restored = message_decoder::decode(&mut bytes, true, false, false, false, false).unwrap();
+        let key = MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES;
+        assert_eq!(restored.message_properties().get_str(key), Some("1"));
+        assert!(!transaction_check_limit_reached(&mut restored, 2).unwrap());
+        assert_eq!(restored.message_properties().get_str(key), Some("2"));
+        assert!(transaction_check_limit_reached(&mut restored, 2).unwrap());
+    }
 
     #[test]
     fn operation_queue_admission_is_not_rate_limited() {
@@ -1760,10 +1771,7 @@ mod tests {
         assert_eq!(result.get_topic(), "test_topic");
         assert_eq!(result.get_body(), msg_ext.get_body());
         assert_eq!(result.get_flag(), msg_ext.get_flag());
-        assert_eq!(
-            result.properties_string,
-            MessageDecoder::message_properties_to_string(result.get_properties())
-        );
+
         assert_eq!(result.message_ext_inner.sys_flag, msg_ext.sys_flag());
         assert_eq!(result.message_ext_inner.born_timestamp, msg_ext.born_timestamp);
         assert_eq!(result.message_ext_inner.born_host, msg_ext.born_host);

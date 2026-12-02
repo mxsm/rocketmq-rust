@@ -165,6 +165,10 @@ name    = "send_message_properties_benchmark"
 harness = false
 
 [[bench]]
+name    = "broker_receive_properties"
+harness = false
+
+[[bench]]
 name    = "topic_config_lookup_benchmark"
 harness = false
 

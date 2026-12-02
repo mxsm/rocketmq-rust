@@ -690,15 +690,12 @@ fn end_message_transaction(msg_ext: &mut MessageExt) -> MessageExtBrokerInner {
         0
     };
     msg_inner.tags_code = tags_code_value;
-    // The half message's properties replace the map, as in Java, so no wait flag is set
-    // earlier. The routing and prepared markers are dropped from the map and the string is
-    // encoded once, instead of being encoded and then edited three times.
+    // The committed message inherits WAIT from the half message and drops the internal routing markers.
     let ext = &mut msg_inner.message_ext_inner;
-    ext.set_properties(msg_ext.get_properties().clone());
+    *ext.message.properties_mut() = msg_ext.message.properties().clone();
     ext.clear_property(MessageConst::PROPERTY_REAL_TOPIC);
     ext.clear_property(MessageConst::PROPERTY_REAL_QUEUE_ID);
     ext.clear_property(MessageConst::PROPERTY_TRANSACTION_PREPARED);
-    msg_inner.refresh_properties_string();
     msg_inner
 }
 
@@ -921,10 +918,6 @@ mod tests {
         );
         assert_eq!(msg_inner.message_ext_inner.sys_flag, msg_ext.sys_flag);
         assert_eq!(msg_inner.get_properties(), msg_ext.get_properties());
-        assert_eq!(
-            msg_inner.properties_string,
-            MessageDecoder::message_properties_to_string(msg_ext.get_properties())
-        );
     }
 
     #[test]
@@ -944,7 +937,9 @@ mod tests {
 
         let msg_inner = end_message_transaction(&mut msg_ext);
 
-        let stored = MessageDecoder::string_to_message_properties(Some(&msg_inner.properties_string));
+        let stored = MessageDecoder::string_to_message_properties(Some(
+            &msg_inner.message_properties().as_wire().unwrap().to_wire_string(),
+        ));
         assert_eq!(&stored, msg_inner.get_properties());
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[MessageConst::PROPERTY_TAGS], "TagA");

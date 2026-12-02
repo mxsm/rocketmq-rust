@@ -58,19 +58,7 @@ impl DefaultMQProducerImpl {
             .ok_or_else(|| mq_client_err!("send result is none"))?;
 
         if send_result.send_status == SendStatus::SendOk {
-            if let Some(ref transaction_id) = send_result.transaction_id {
-                msg.put_user_property(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_ID),
-                    CheetahString::from_string(transaction_id.to_owned()),
-                )
-                .map_err(ClientError::from)?;
-            }
-            let transaction_id = msg.property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-            ));
-            if let Some(transaction_id) = transaction_id {
-                msg.set_transaction_id(transaction_id);
-            }
+            Self::apply_transaction_response_ids(&mut msg, send_result.transaction_id.as_deref())?;
         }
 
         let msg = Arc::new(msg);
@@ -106,6 +94,28 @@ impl DefaultMQProducerImpl {
             send_result: Some(send_result),
         };
         Ok(transaction_send_result)
+    }
+
+    pub(super) fn apply_transaction_response_ids(
+        msg: &mut impl MessageTrait,
+        broker_id: Option<&str>,
+    ) -> crate::ClientResult<()> {
+        if let Some(id) = broker_id {
+            if id.is_empty() {
+                return Err(ClientError::invalid_property("Broker returned an empty transaction ID"));
+            }
+            msg.try_put_property(
+                CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_ID),
+                CheetahString::from_slice(id),
+            )
+            .map_err(|error| ClientError::invalid_property(error.to_string()))?;
+        }
+        if let Some(client_id) = msg.property(&CheetahString::from_static_str(
+            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+        )) {
+            msg.set_transaction_id(client_id);
+        }
+        Ok(())
     }
 
     pub(super) async fn execute_local_transaction_listener<M>(
