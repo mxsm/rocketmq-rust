@@ -152,7 +152,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delay time level of the message, or 0 if not set.
     fn delay_time_level(&self) -> i32 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
@@ -169,10 +169,10 @@ pub trait MessageTrait: Any + Display + Debug {
     ///
     /// Defaults to `true` if not set.
     fn is_wait_store_msg_ok(&self) -> bool {
-        self.property(&CheetahString::from_static_str(
+        self.property_ref(&CheetahString::from_static_str(
             MessageConst::PROPERTY_WAIT_STORE_MSG_OK,
         ))
-        .map(|v| v.as_str().eq_ignore_ascii_case("true"))
+        .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(true)
     }
 
@@ -212,7 +212,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the message priority, or `-1` if not set or not parseable.
     fn priority(&self) -> i32 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY))
             .and_then(|v| v.parse().ok())
             .unwrap_or(-1)
     }
@@ -269,7 +269,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delay time for the message in seconds, or 0 if not set.
     fn get_delay_time_sec(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
@@ -284,7 +284,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delay time for the message in milliseconds, or 0 if not set.
     fn get_delay_time_ms(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }
@@ -299,7 +299,7 @@ pub trait MessageTrait: Any + Display + Debug {
 
     /// Returns the delivery time for the message in milliseconds, or 0 if not set.
     fn get_deliver_time_ms(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
+        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
             .and_then(|v| v.parse().ok())
             .unwrap_or(0)
     }

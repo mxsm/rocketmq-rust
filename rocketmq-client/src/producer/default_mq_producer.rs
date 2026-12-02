@@ -1570,11 +1570,12 @@ impl DefaultMQProducer {
         M: MessageTrait + Send + std::marker::Sync + 'static,
     {
         let producer_config = self.producer_config_snapshot();
+        // Validate the final child, including its generated ID, before reserving batch capacity.
+        MessageClientIDSetter::set_uniq_id(&mut msg);
         Validators::check_message(Some(&msg), &producer_config)?;
         if !self.can_batch(&msg) {
             self.send_direct(msg, mq, send_callback).await
         } else {
-            MessageClientIDSetter::set_uniq_id(&mut msg);
             if send_callback.is_none() {
                 let mq_producer = self.clone();
                 self.get_accumulator()?.send(msg, mq, mq_producer).await
@@ -1604,8 +1605,19 @@ impl DefaultMQProducer {
         if msg.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
             return false;
         }
+        // A valid single-message request can exceed the signed length of a batch member.
+        if !msg
+            .message_properties()
+            .as_wire()
+            .is_ok_and(|properties| i16::try_from(properties.encoded_len()).is_ok())
+        {
+            return false;
+        }
         // message which have been assigned to producer group do not support batch processing
-        if msg.get_properties().contains_key(MessageConst::PROPERTY_PRODUCER_GROUP) {
+        if msg
+            .message_properties()
+            .contains_key(MessageConst::PROPERTY_PRODUCER_GROUP)
+        {
             return false;
         }
         // produceAccumulator is full
@@ -3113,6 +3125,46 @@ mod tests {
 
         assert_eq!(producer.compress_type(), CompressionType::Zstd);
         assert_producer_compressor_matches_type(&producer, CompressionType::Zstd);
+    }
+
+    #[test]
+    fn auto_batch_checks_the_producer_group_without_building_a_property_map() {
+        let mut producer = DefaultMQProducer::unbound();
+        producer.set_produce_accumulator(ProduceAccumulator::new(
+            crate::runtime::test_service_context("producer-accumulator-test"),
+            "producer-accumulator",
+        ));
+        for (text, eligible) in [("k\u{1}v\u{2}", true), ("PGROUP\u{1}g\u{2}", false)] {
+            let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
+            *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
+                .unwrap()
+                .into();
+            assert_eq!(producer.can_batch(&message), eligible);
+            assert_eq!(message.properties().approximate_byte_len(), text.len());
+        }
+        for (length, eligible) in [(32_767, true), (32_768, false)] {
+            let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
+            let text = format!("k\u{1}{}\u{2}", "v".repeat(length - 3));
+            *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
+                .unwrap()
+                .into();
+            assert_eq!(producer.can_batch(&message), eligible);
+        }
+    }
+
+    #[tokio::test]
+    async fn auto_batch_rejects_uniq_id_overflow_before_reserving_capacity() {
+        let producer = DefaultMQProducer::unbound();
+        let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
+        let text = format!("k\u{1}{}\u{2}", "v".repeat(65_530));
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
+            .unwrap()
+            .into();
+        let error = producer.send_by_accumulator(message, None, None).await.unwrap_err();
+        assert_eq!(
+            client_exception(&error).response_code(),
+            rocketmq_protocol::code::response_code::ResponseCode::MessageIllegal as i32
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::broker_message::BrokerMessage;
+use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_envelope::MessageEnvelope;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
@@ -99,5 +100,17 @@ fn broker_message_property_lookup_allocation_baseline_is_bounded() {
             assert!(!single.properties().contains_key("missing"));
         }),
         0
+    );
+
+    let id = "0123456789abcdef0123456789abcdef0123456789abcdef01234567";
+    single.put_property("UNIQ_KEY".into(), id.into());
+    single.put_property("DELAY".into(), id.into());
+    assert_eq!(
+        allocations_for(|| {
+            MessageClientIDSetter::set_uniq_id(&mut single);
+            assert_eq!(MessageTrait::delay_time_level(&single), 0);
+        }),
+        0,
+        "checking an existing ID and parsing a typed field should only borrow their values"
     );
 }

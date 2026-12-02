@@ -904,7 +904,7 @@ fn release_resource_permits(permit_owner: &StdMutex<Option<Vec<ResourcePermit>>>
 }
 
 fn estimated_message_retained_bytes(message: &impl MessageTrait) -> usize {
-    let property_bytes = message.get_properties().iter().fold(0usize, |total, (key, value)| {
+    let property_bytes = message.message_properties().iter().fold(0usize, |total, (key, value)| {
         total
             .saturating_add(std::mem::size_of::<(CheetahString, CheetahString)>())
             .saturating_add(key.len())
@@ -1063,6 +1063,21 @@ mod tests {
                 drop(budget.try_acquire_data(1).expect("admitted while the budget has room"));
             }
         }
+    }
+
+    #[test]
+    fn auto_batch_budget_counts_visible_properties_without_building_a_map() {
+        let mut message = Message::default();
+        let empty_size = estimated_message_retained_bytes(&message);
+        let text = "k\u{1}old\u{2}k\u{1}new\u{2}bare\u{2}";
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
+            .unwrap()
+            .into();
+        assert_eq!(
+            estimated_message_retained_bytes(&message),
+            empty_size + std::mem::size_of::<(CheetahString, CheetahString)>() + "k".len() + "new".len()
+        );
+        assert_eq!(message.properties().approximate_byte_len(), text.len());
     }
 
     #[test]
