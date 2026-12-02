@@ -37,9 +37,9 @@ use rocketmq_client_rust::SendResult;
 use rocketmq_client_rust::SendStatus;
 use rocketmq_client_rust::SessionCredentials;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
@@ -605,11 +605,8 @@ fn first_queue(queues: Vec<MessageQueue>) -> ClientResult<MessageQueue> {
         .ok_or_else(|| ClientError::illegal_argument("LitePull benchmark found no message queues for topic"))
 }
 
-fn message_matches_tag(message_ext: &MessageExt, expected_tag: &str) -> bool {
-    message_ext
-        .get_tags()
-        .map(|tag| tag.as_str() == expected_tag)
-        .unwrap_or(false)
+fn message_matches_tag(message_ext: &StoredMessage, expected_tag: &str) -> bool {
+    message_ext.tags() == Some(expected_tag)
 }
 
 fn record_success(stats: &mut Stats, elapsed: Duration) {

@@ -15,9 +15,8 @@
 //! Exact-Broker, read-only, body-free message index capability.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::header::query_message_request_header::QueryMessageRequestHeader;
 use rocketmq_protocol::trace::TraceRecord;
 use rocketmq_protocol::trace::TraceType;
@@ -131,8 +130,7 @@ impl MQAdminMessageIndexReadExt for DefaultMQAdminExt {
             .iter()
             .filter(|message| {
                 let keys = message.properties().get(MessageConst::PROPERTY_KEYS);
-                message.topic().as_str() == topic.as_str()
-                    && carries_key(keys.map_or("", |keys| keys.as_str()), key.as_str())
+                message.topic().as_str() == topic.as_str() && carries_key(keys.unwrap_or_default(), key.as_str())
             })
             .map(metadata)
             .collect())
@@ -164,7 +162,7 @@ impl MQAdminMessageIndexReadExt for DefaultMQAdminExt {
     }
 }
 
-fn bounded_trace_records(messages: &[MessageExt], topic: &str, message_limit: usize) -> MessageTraceRecordsRead {
+fn bounded_trace_records(messages: &[StoredMessage], topic: &str, message_limit: usize) -> MessageTraceRecordsRead {
     const MAX_BYTES: usize = 1024 * 1024;
     const MAX_RECORDS: usize = 512;
     let mut page = MessageTraceRecordsRead {
@@ -198,7 +196,7 @@ async fn indexed_messages(
     admin: &DefaultMQAdminExt,
     broker_addr: &CheetahString,
     query: MessageIndexQuery,
-) -> crate::ClientResult<Vec<MessageExt>> {
+) -> crate::ClientResult<Vec<StoredMessage>> {
     let header = QueryMessageRequestHeader {
         topic: query.topic,
         key: query.key,
@@ -213,7 +211,7 @@ async fn indexed_messages(
     let timeout = admin.inner().remoting_timeout_millis()?;
     let found = MQClientAPIImpl::query_message(&api, broker_addr, header, false, timeout).await?;
     Ok(match found {
-        Some((_, Some(mut body))) => MessageDecoder::decodes_batch(&mut body, true, true),
+        Some((_, Some(body))) => crate::implementation::decode_stored_batch(&body, true, true)?,
         _ => Vec::new(),
     })
 }
@@ -223,10 +221,10 @@ fn carries_key(keys: &str, key: &str) -> bool {
     !key.is_empty() && keys.split(MessageConst::KEY_SEPARATOR).any(|own| own == key)
 }
 
-fn metadata(message: &MessageExt) -> MessageMetadataRead {
+fn metadata(message: &StoredMessage) -> MessageMetadataRead {
     MessageMetadataRead {
         topic: message.topic().to_string(),
-        message_id: message.msg_id().to_string(),
+        message_id: message.offset_msg_id().to_string(),
         unique_message_id: message
             .properties()
             .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
@@ -238,22 +236,22 @@ fn metadata(message: &MessageExt) -> MessageMetadataRead {
         queue_offset: message.queue_offset(),
         store_size: message.store_size(),
         reconsume_times: message.reconsume_times(),
-        sys_flag: message.sys_flag(),
+        sys_flag: message.meta.sys_flag.bits(),
         flag: message.flag(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
+        prepared_transaction_offset: message.meta.prepared_transaction_offset,
     }
 }
 
 /// Decodes the records one trace message carries about `message_id`.
-fn trace_records(trace_message: &MessageExt, message_id: &str) -> Vec<MessageTraceRead> {
+fn trace_records(trace_message: &StoredMessage, message_id: &str) -> Vec<MessageTraceRead> {
     let Some(body) = trace_message.body() else {
         return Vec::new();
     };
     decode_trace_records(
-        &String::from_utf8_lossy(&body),
+        &String::from_utf8_lossy(body),
         message_id,
-        &trace_message.born_host().to_string(),
-        &trace_message.store_host().to_string(),
+        &std::net::SocketAddr::from(trace_message.meta.born_host).to_string(),
+        &std::net::SocketAddr::from(trace_message.meta.store_host).to_string(),
     )
 }
 
@@ -319,9 +317,9 @@ mod tests {
     #[test]
     fn trace_wire_preview_preserves_missing_fields_and_reports_real_preview_limits() {
         let wire = "SubAfter\u{1}request\u{1}UNIQ-A\u{1}5\u{1}false\u{1}key\u{2}";
-        let mut message = MessageExt::default();
-        message.set_topic("trace".into());
-        message.set_body(Some(bytes::Bytes::copy_from_slice(wire.as_bytes())));
+        let mut message = StoredMessage::default();
+        message.topic = "trace".into();
+        message.body = Some(bytes::Bytes::copy_from_slice(wire.as_bytes()));
         let page = bounded_trace_records(&[message.clone()], "trace", 64);
         assert_eq!(page.records.len(), 1);
         assert_eq!(
@@ -334,7 +332,7 @@ mod tests {
         assert!(bounded_trace_records(&[message.clone()], "other", 64)
             .records
             .is_empty());
-        message.set_body(Some(bytes::Bytes::from(vec![b'x'; 1024 * 1024 + 1])));
+        message.replace_body(Some(bytes::Bytes::from(vec![b'x'; 1024 * 1024 + 1])));
         let page = bounded_trace_records(&[message], "trace", 64);
         assert!(page.limit_reached);
         assert!(page.records.is_empty());

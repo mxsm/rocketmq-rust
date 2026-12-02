@@ -15,8 +15,8 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 use crate::producer::local_transaction_state::LocalTransactionState;
 
@@ -35,7 +35,7 @@ use crate::producer::local_transaction_state::LocalTransactionState;
 /// use rocketmq_client_rust::TransactionListener;
 /// use rocketmq_client_rust::LocalTransactionState;
 /// use rocketmq_model::common::message::MessageTrait;
-/// use rocketmq_model::common::message::message_ext::MessageExt;
+/// use rocketmq_model::message::StoredMessage;
 /// use std::any::Any;
 ///
 /// struct OrderTransactionListener;
@@ -54,7 +54,7 @@ use crate::producer::local_transaction_state::LocalTransactionState;
 ///         }
 ///     }
 ///
-///     fn check_local_transaction(&self, msg: &MessageExt) -> LocalTransactionState {
+///     fn check_local_transaction(&self, msg: &StoredMessage) -> LocalTransactionState {
 ///         // Check transaction status from database
 ///         if order_exists_in_db(msg) {
 ///             LocalTransactionState::CommitMessage
@@ -93,6 +93,8 @@ pub trait TransactionListener: Send + Sync + 'static {
     /// This method is invoked by the broker when it needs to verify the state of a
     /// transaction whose initial state was `Unknown` or when the transaction check
     /// timeout is reached.
+    /// During a broker check, the producer transaction ID is the nonempty `UNIQ_KEY` property,
+    /// including on historical messages that omit the prepared marker.
     ///
     /// The implementation should query the local transaction state (e.g., from a database)
     /// and return the current status.
@@ -107,7 +109,7 @@ pub trait TransactionListener: Send + Sync + 'static {
     /// - `CommitMessage` - The local transaction was committed successfully
     /// - `RollbackMessage` - The local transaction failed or was rolled back
     /// - `Unknown` - Transaction state cannot be determined at this time
-    fn check_local_transaction(&self, msg: &MessageExt) -> LocalTransactionState;
+    fn check_local_transaction(&self, msg: &StoredMessage) -> LocalTransactionState;
 }
 
 /// Thread-safe shared reference to a [`TransactionListener`].

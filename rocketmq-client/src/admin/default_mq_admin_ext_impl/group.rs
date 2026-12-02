@@ -230,7 +230,7 @@ impl DefaultMQAdminExtImpl {
 
     pub(super) async fn message_consumed_by_group(
         &self,
-        msg: &MessageExt,
+        msg: &StoredMessage,
         group: &CheetahString,
     ) -> crate::ClientResult<bool> {
         let consume_stats = self
@@ -252,12 +252,12 @@ pub(super) fn build_message_track(consumer_group: &str) -> MessageTrack {
 }
 
 #[allow(deprecated)]
-pub(super) fn resolve_consumed_track_type(msg: &MessageExt, consumer_connection: &ConsumerConnection) -> TrackType {
+pub(super) fn resolve_consumed_track_type(msg: &StoredMessage, consumer_connection: &ConsumerConnection) -> TrackType {
     let Some(subscription_data) = consumer_connection.get_subscription_table().get(msg.topic()) else {
         return TrackType::Consumed;
     };
 
-    let Some(message_tag) = msg.get_tags() else {
+    let Some(message_tag) = msg.tags() else {
         return TrackType::Consumed;
     };
 
@@ -265,7 +265,7 @@ pub(super) fn resolve_consumed_track_type(msg: &MessageExt, consumer_connection:
         || subscription_data
             .tags_set
             .contains(&CheetahString::from_static_str(SubscriptionData::SUB_ALL))
-        || subscription_data.tags_set.contains(&message_tag)
+        || subscription_data.tags_set.contains(message_tag)
     {
         TrackType::Consumed
     } else {
@@ -273,13 +273,17 @@ pub(super) fn resolve_consumed_track_type(msg: &MessageExt, consumer_connection:
     }
 }
 
-pub(super) fn is_message_consumed(msg: &MessageExt, consume_stats: &ConsumeStats, cluster_info: &ClusterInfo) -> bool {
+pub(super) fn is_message_consumed(
+    msg: &StoredMessage,
+    consume_stats: &ConsumeStats,
+    cluster_info: &ClusterInfo,
+) -> bool {
     consume_stats.get_offset_table().iter().any(|(queue, offset_wrapper)| {
         queue.topic() == msg.topic()
             && queue.queue_id() == msg.queue_id()
             && resolve_master_broker_addr(cluster_info, queue)
                 .map(|broker_addr| {
-                    broker_addr_matches_store_host(broker_addr, msg.store_host())
+                    broker_addr_matches_store_host(broker_addr, std::net::SocketAddr::from(msg.meta.store_host))
                         && offset_wrapper.get_consumer_offset() > msg.queue_offset()
                 })
                 .unwrap_or(false)

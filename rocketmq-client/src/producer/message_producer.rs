@@ -17,9 +17,9 @@ use std::collections::HashMap;
 
 use crate::ClientError;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 use crate::base::query_result::QueryResult;
 use crate::producer::send_callback::ArcSendCallback;
@@ -118,7 +118,7 @@ pub(crate) trait MessageProducer {
     }
 
     /// Views a message by message id.
-    async fn view_message(&mut self, _topic: &str, _msg_id: &str) -> crate::ClientResult<MessageExt> {
+    async fn view_message(&mut self, _topic: &str, _msg_id: &str) -> crate::ClientResult<StoredMessage> {
         Err(unsupported_mq_admin_operation("viewMessage"))
     }
 
@@ -644,9 +644,9 @@ pub(crate) trait MessageProducer {
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<Box<dyn MessageTrait + Send>>` - A result containing the
+    /// * `crate::ClientResult<Box<StoredMessage>>` - A result containing the
     ///   response message or an error.
-    async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync;
 
@@ -668,7 +668,7 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
     async fn request_with_callback<F, M>(&self, msg: M, request_callback: F, timeout: u64) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync;
 
     /// Sends a request message with a selector function to choose the message queue.
@@ -688,7 +688,7 @@ pub(crate) trait MessageProducer {
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<Box<dyn MessageTrait + Send>>` - A result containing the
+    /// * `crate::ClientResult<Box<StoredMessage>>` - A result containing the
     ///   response message or an error.
     async fn request_with_selector<M, S, T>(
         &self,
@@ -696,7 +696,7 @@ pub(crate) trait MessageProducer {
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
@@ -732,7 +732,7 @@ pub(crate) trait MessageProducer {
     ) -> crate::ClientResult<()>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         T: Send + Sync + 'static,
         M: MessageTrait + Send + Sync;
 
@@ -750,14 +750,14 @@ pub(crate) trait MessageProducer {
     ///
     /// # Returns
     ///
-    /// * `crate::ClientResult<Box<dyn MessageTrait + Send>>` - A result containing the
+    /// * `crate::ClientResult<Box<StoredMessage>>` - A result containing the
     ///   response message or an error.
     async fn request_to_queue<M>(
         &self,
         msg: M,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync;
 
@@ -786,7 +786,7 @@ pub(crate) trait MessageProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync;
 
     /// Returns a reference to the object as a trait object of type `Any`.

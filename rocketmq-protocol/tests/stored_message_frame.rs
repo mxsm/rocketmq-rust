@@ -23,7 +23,9 @@ use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_protocol::common::message::message_decoder;
 use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
-use rocketmq_protocol::message::frame::{decode_batch, decode_batch_with_policy, FrameView, ReadPolicy};
+use rocketmq_protocol::message::frame::{
+    decode_batch, decode_batch_filtered, decode_batch_with_policy, FrameView, ReadPolicy,
+};
 use rocketmq_protocol::protocol::body::message_codec::{MESSAGE_MAGIC_CODE, MESSAGE_MAGIC_CODE_V2};
 
 const PROPERTIES: &[u8] = b"TAGS\x01stored-tag\x02UNIQ_KEY\x01client-chosen-id\x02";
@@ -178,6 +180,29 @@ fn a_bad_second_record_rejects_the_whole_batch() {
 }
 
 #[test]
+fn filtering_skips_rejected_wire_bodies_but_validates_all_record_text() {
+    let corrupt_body = frame(b"topic", b"invalid compressed body", MessageSysFlag::COMPRESSED_FLAG, 1);
+    let selected = frame(b"topic", b"message", 0, 2);
+    let joined = Bytes::from([corrupt_body.as_ref(), selected.as_ref()].concat());
+    let policy = ReadPolicy {
+        decompress_body: true,
+        ..ReadPolicy::default()
+    };
+    let messages = decode_batch_filtered(&joined, |meta, properties| {
+        assert_eq!(properties.get("TAGS"), Some("stored-tag"));
+        (meta.queue_offset == 2).then_some(policy)
+    })
+    .unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].body.as_deref(), Some(b"message".as_slice()));
+    assert!(decode_batch_filtered(&joined, |_, _| Some(policy)).is_err());
+
+    let mut malformed = joined.to_vec();
+    *malformed.last_mut().unwrap() = 0xff;
+    assert!(decode_batch_filtered(&Bytes::from(malformed), |_, _| None).is_err());
+}
+
+#[test]
 fn crc_uses_the_stored_bytes_before_optional_decompression() {
     let plain = b"body that is compressed on disk";
     let flags = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
@@ -257,6 +282,19 @@ fn properties_release_the_reply_when_the_message_does_not_keep_its_wire_body() {
         assert_eq!(messages[0].properties.get("TAGS"), Some("stored-tag"));
         assert_eq!(messages[0].body.is_some(), read_body);
     }
+}
+
+#[test]
+fn replacing_a_delivered_body_releases_the_reply_after_the_last_body_owner_drops() {
+    let owner: Arc<[u8]> = Arc::from(frame(b"topic", b"original body", 0, 0).as_ref());
+    let weak = Arc::downgrade(&owner);
+    let mut message = decode_batch(&Bytes::from_owner(owner)).unwrap().remove(0);
+    let old_body = message.replace_body(Some(Bytes::from_static(b"replacement")));
+    assert!(weak.upgrade().is_some());
+    drop(old_body);
+    assert!(weak.upgrade().is_none());
+    assert_eq!(message.tags(), Some("stored-tag"));
+    assert_eq!(message.body().unwrap().as_ref(), b"replacement");
 }
 
 #[test]

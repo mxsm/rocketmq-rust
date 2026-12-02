@@ -869,7 +869,7 @@ impl MQClientAPIImpl {
         &self,
         addr: &str,
         broker_name: Option<&str>,
-        msg: &MessageExt,
+        msg: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -923,17 +923,17 @@ impl MQClientAPIImpl {
     }
 
     pub(super) fn consumer_send_message_back_request_header(
-        msg: &MessageExt,
+        msg: &StoredMessage,
         broker_name: Option<&str>,
         consumer_group: &str,
         delay_level: i32,
         max_consume_retry_times: i32,
     ) -> ConsumerSendMsgBackRequestHeader {
         ConsumerSendMsgBackRequestHeader {
-            offset: msg.commit_log_offset,
+            offset: msg.meta.commit_log_offset,
             group: CheetahString::from_slice(consumer_group),
             delay_level,
-            origin_msg_id: Some(msg.msg_id.clone()),
+            origin_msg_id: Some(CheetahString::from_slice(msg.client_msg_id().as_str())),
             origin_topic: Some(msg.topic().clone()),
             unit_mode: false,
             max_reconsume_times: Some(max_consume_retry_times),

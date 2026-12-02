@@ -25,8 +25,8 @@ use std::net::SocketAddr;
 use cheetah_string::CheetahString;
 use rand::seq::IndexedRandom;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::mix_all;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
@@ -681,7 +681,7 @@ impl MQAdminMessageReadExt for DefaultMQAdminExt {
             .await?;
         Ok(MessageMetadataRead {
             topic: topic.to_string(),
-            message_id: message.msg_id().to_string(),
+            message_id: message.offset_msg_id().to_string(),
             unique_message_id: message
                 .properties()
                 .get(rocketmq_model::common::message::MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
@@ -693,9 +693,9 @@ impl MQAdminMessageReadExt for DefaultMQAdminExt {
             queue_offset: message.queue_offset(),
             store_size: message.store_size(),
             reconsume_times: message.reconsume_times(),
-            sys_flag: message.sys_flag(),
+            sys_flag: message.meta.sys_flag.bits(),
             flag: message.flag(),
-            prepared_transaction_offset: message.prepared_transaction_offset(),
+            prepared_transaction_offset: message.meta.prepared_transaction_offset,
         })
     }
 
@@ -730,10 +730,10 @@ fn message_lookup_target(
     ))
 }
 
-fn project_message_metadata(message: MessageExt, topic: String) -> MessageMetadataRead {
+fn project_message_metadata(message: StoredMessage, topic: String) -> MessageMetadataRead {
     MessageMetadataRead {
         topic,
-        message_id: message.msg_id().to_string(),
+        message_id: message.offset_msg_id().to_string(),
         unique_message_id: None,
         born_timestamp: message.born_timestamp(),
         store_timestamp: message.store_timestamp(),
@@ -741,9 +741,9 @@ fn project_message_metadata(message: MessageExt, topic: String) -> MessageMetada
         queue_offset: message.queue_offset(),
         store_size: message.store_size(),
         reconsume_times: message.reconsume_times(),
-        sys_flag: message.sys_flag(),
+        sys_flag: message.meta.sys_flag.bits(),
         flag: message.flag(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
+        prepared_transaction_offset: message.meta.prepared_transaction_offset,
     }
 }
 
@@ -900,10 +900,9 @@ mod tests {
 
     use bytes::Bytes;
     use cheetah_string::CheetahString;
-    use rocketmq_model::common::message::message_ext::MessageExt;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_model::common::mix_all;
+    use rocketmq_model::message::StoredMessage;
     use rocketmq_protocol::protocol::body::topic::topic_list::TopicList;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
 
@@ -940,21 +939,20 @@ mod tests {
 
     #[test]
     fn topic_free_metadata_projection_ignores_body_properties_and_hosts() {
-        let mut message = MessageExt::default();
-        message.set_topic("actual-topic".into());
-        message.set_msg_id("raw-offset-id".into());
-        message.set_body(Bytes::from_static(b"must-not-be-read"));
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            "must-not-be-read".into(),
-        );
-        message.set_born_host("192.0.2.10:1234".parse().unwrap());
-        message.set_store_host("192.0.2.11:10911".parse().unwrap());
+        let mut message = StoredMessage::default();
+        message.topic = "actual-topic".into();
+        message.body = Some(Bytes::from_static(b"must-not-be-read"));
+        message
+            .properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "must-not-be-read")
+            .unwrap();
+        message.meta.born_host = rocketmq_model::message::HostAddr::V4([192, 0, 2, 10], 1234);
+        message.meta.store_host = rocketmq_model::message::HostAddr::V4([192, 0, 2, 11], 10911);
 
         let metadata = project_message_metadata(message, "actual-topic".to_owned());
 
         assert_eq!(metadata.topic, "actual-topic");
-        assert_eq!(metadata.message_id, "raw-offset-id");
+        assert_eq!(metadata.message_id, "C000020B00002A9F0000000000000000");
         assert_eq!(metadata.unique_message_id, None);
     }
 

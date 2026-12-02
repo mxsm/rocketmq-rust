@@ -610,7 +610,7 @@ impl MQProducerInner for DefaultMQProducerImpl {
     fn check_transaction_state(
         &self,
         broker_addr: &CheetahString,
-        msg: MessageExt,
+        msg: StoredMessage,
         check_request_header: CheckTransactionStateRequestHeader,
     ) {
         let transaction_runtime = self.transaction_runtime.read().clone();
@@ -653,11 +653,7 @@ impl MQProducerInner for DefaultMQProducerImpl {
             // Route synchronous listener work through the client runtime's blocking lane.
             let check_group = group.clone();
             let check_task = move || {
-                let unique_key = msg
-                    .property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                    ))
-                    .unwrap_or_else(|| msg.msg_id.clone());
+                let unique_key = CheetahString::from_slice(msg.client_msg_id().as_str());
 
                 // Check local transaction state with exception handling (synchronous execution)
                 let transaction_state = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -696,7 +692,7 @@ impl MQProducerInner for DefaultMQProducerImpl {
             );
             // Execute end transaction hook
             producer_impl_inner.do_execute_end_transaction_hook(
-                &msg.message,
+                crate::hook::end_transaction_context::EndTransactionMessage::Stored(&msg),
                 &unique_key,
                 &broker_addr,
                 transaction_state,

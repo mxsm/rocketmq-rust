@@ -445,7 +445,7 @@ impl TransactionListener for PanicTransactionListener {
         std::panic::panic_any(String::from("local transaction boom"));
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 }
@@ -461,7 +461,7 @@ impl TransactionListener for NoopTransactionListener {
         LocalTransactionState::Unknown
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 }
@@ -480,7 +480,7 @@ impl TransactionListener for ThreadRecordingTransactionListener {
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 }
@@ -1839,4 +1839,50 @@ fn transaction_check_end_header_maps_local_transaction_state() {
 
         assert_eq!(end_header.commit_or_rollback, expected_flag);
     }
+}
+
+#[test]
+fn broker_check_hook_uses_the_producer_transaction_id_without_a_prepared_marker() {
+    use crate::hook::end_transaction_context::EndTransactionMessage;
+    use rocketmq_model::message::StoredMessage;
+
+    struct Capture(Arc<std::sync::Mutex<Vec<CheetahString>>>);
+    impl EndTransactionHook for Capture {
+        fn hook_name(&self) -> &'static str {
+            "capture-transaction-id"
+        }
+
+        fn end_transaction(&self, ctx: &EndTransactionContext) {
+            assert!(ctx.from_transaction_check);
+            self.0.lock().unwrap().push(ctx.transaction_id.clone());
+        }
+    }
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let producer = DefaultMQProducerImpl::new(test_runtime(), ClientConfig::default(), ProducerConfig::default(), None);
+    producer.register_end_transaction_hook(Arc::new(Capture(seen.clone())));
+    producer.freeze_hook_lists();
+    let mut stored = StoredMessage::default();
+    stored
+        .properties
+        .set(MessageConst::PROPERTY_TRANSACTION_ID, "broker-tx")
+        .unwrap();
+    let run = |stored: &StoredMessage| {
+        producer.do_execute_end_transaction_hook(
+            EndTransactionMessage::Stored(stored),
+            &"physical-id".into(),
+            &"broker".into(),
+            LocalTransactionState::Unknown,
+            true,
+        )
+    };
+    run(&stored);
+    stored
+        .properties
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "producer-id")
+        .unwrap();
+    run(&stored);
+    let ids = seen.lock().unwrap();
+    assert!(ids[0].is_empty());
+    assert_eq!(ids[1], "producer-id");
 }

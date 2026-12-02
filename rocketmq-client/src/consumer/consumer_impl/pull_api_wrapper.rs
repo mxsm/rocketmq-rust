@@ -22,17 +22,17 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rand::RngExt;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mq_version::RocketMqVersion;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
+use rocketmq_model::message::StoreMeta;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
+use rocketmq_protocol::message::frame::{decode_batch_filtered, decode_batch_with_policy, ReadPolicy};
 use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::TopicRequestHeader;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
@@ -56,9 +56,10 @@ fn pop_request_timeout_millis(poll_timeout_millis: u64) -> u64 {
     poll_timeout_millis.saturating_add(POP_REQUEST_TIMEOUT_MARGIN_MILLIS)
 }
 
-fn is_inner_batch_message(message: &MessageExt) -> bool {
-    MessageSysFlag::check(message.sys_flag, MessageSysFlag::INNER_BATCH_FLAG)
-        && MessageSysFlag::check(message.sys_flag, MessageSysFlag::NEED_UNWRAP_FLAG)
+fn is_inner_batch(meta: &StoreMeta) -> bool {
+    let flags = meta.sys_flag.bits();
+    MessageSysFlag::check(flags, MessageSysFlag::INNER_BATCH_FLAG)
+        && MessageSysFlag::check(flags, MessageSysFlag::NEED_UNWRAP_FLAG)
 }
 
 fn should_filter_by_tag(subscription_data: &SubscriptionData) -> bool {
@@ -67,31 +68,54 @@ fn should_filter_by_tag(subscription_data: &SubscriptionData) -> bool {
         && ExpressionType::is_tag_type(Some(subscription_data.expression_type.as_str()))
 }
 
-fn matches_subscription_tag(message: &MessageExt, subscription_data: &SubscriptionData) -> bool {
-    message
-        .tags_ref()
-        .is_some_and(|tag| subscription_data.tags_set.contains(tag))
-}
-
-fn should_decode_pull_message_body(metadata: &MessageExt, subscription_data: &SubscriptionData) -> bool {
-    !should_filter_by_tag(subscription_data)
-        || is_inner_batch_message(metadata)
-        || matches_subscription_tag(metadata, subscription_data)
-}
-
 fn decode_pull_messages(
-    message_binary: &mut bytes::Bytes,
-    read_body: bool,
-    decompress_body: bool,
-    subscription_data: &SubscriptionData,
-) -> Vec<MessageExt> {
-    if should_filter_by_tag(subscription_data) {
-        MessageDecoder::decodes_batch_with_metadata_filter(message_binary, read_body, decompress_body, |metadata| {
-            should_decode_pull_message_body(metadata, subscription_data)
-        })
+    bytes: &bytes::Bytes,
+    policy: ReadPolicy,
+    subscription: &SubscriptionData,
+) -> Result<Vec<StoredMessage>, rocketmq_protocol::message::frame::FrameError> {
+    let filter_tags = should_filter_by_tag(subscription);
+    let matches_tag = |properties: &rocketmq_model::message::Properties| {
+        properties.tags().is_some_and(|tag| subscription.tags_set.contains(tag))
+    };
+    let messages = if filter_tags || !policy.read_body {
+        decode_batch_filtered(bytes, |meta, properties| {
+            if is_inner_batch(meta) {
+                // A metadata-only pull still needs each logical member's header and properties.
+                Some(if policy.read_body {
+                    policy
+                } else {
+                    ReadPolicy {
+                        read_body: true,
+                        decompress_body: true,
+                        ..policy
+                    }
+                })
+            } else {
+                (!filter_tags || matches_tag(properties)).then_some(policy)
+            }
+        })?
     } else {
-        MessageDecoder::decode_client_batch(message_binary, read_body, decompress_body)
+        decode_batch_with_policy(bytes, policy)?
+    };
+    if !messages.iter().any(|msg| is_inner_batch(&msg.meta)) {
+        return Ok(messages);
     }
+    let mut expanded = Vec::with_capacity(messages.len());
+    for msg in messages {
+        if is_inner_batch(&msg.meta) {
+            for mut child in unpack_inner_batch(&msg)? {
+                if !filter_tags || matches_tag(&child.properties) {
+                    if !policy.read_body {
+                        child.replace_body(None);
+                    }
+                    expanded.push(child);
+                }
+            }
+        } else {
+            expanded.push(msg);
+        }
+    }
+    Ok(expanded)
 }
 
 pub struct PullAPIWrapper {
@@ -149,55 +173,40 @@ impl PullAPIWrapper {
         self.unit_mode.store(unit_mode, Ordering::Release);
     }
 
+    /// Decodes and annotates a pull result before any queue or offset update.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed client error for incomplete frames, invalid decoded bodies,
+    /// or properties that cannot hold the broker's offset annotations.
     pub fn process_pull_result(
         &self,
         message_queue: &MessageQueue,
         pull_result_ext: &mut PullResultExt,
         subscription_data: &SubscriptionData,
-    ) {
+    ) -> crate::ClientResult<()> {
         self.update_pull_from_which_node(message_queue, pull_result_ext.suggest_which_broker_id);
         if PullStatus::Found == pull_result_ext.pull_result.pull_status {
-            let mut message_binary = pull_result_ext.message_binary.take().unwrap_or_default();
-            let mut msg_vec = decode_pull_messages(
-                &mut message_binary,
-                self.client_instance.client_config.decode_read_body,
-                self.client_instance.client_config.decode_decompress_body,
-                subscription_data,
-            );
-
-            let mut need_decode_inner_message = false;
-            for msg in &msg_vec {
-                if is_inner_batch_message(msg) {
-                    need_decode_inner_message = true;
-                    break;
-                }
+            let message_binary = pull_result_ext.message_binary.as_ref().ok_or_else(|| {
+                crate::ClientError::decode_stored_message(rocketmq_protocol::message::frame::FrameError::InvalidSize)
+            })?;
+            if message_binary.is_empty() {
+                return Err(crate::ClientError::decode_stored_message(
+                    rocketmq_protocol::message::frame::FrameError::InvalidSize,
+                ));
             }
-            if need_decode_inner_message {
-                let mut inner_msg_vec = Vec::with_capacity(msg_vec.len());
-                for msg in msg_vec {
-                    if is_inner_batch_message(&msg) {
-                        MessageDecoder::decode_messages_from(msg, &mut inner_msg_vec);
-                    } else {
-                        inner_msg_vec.push(msg);
-                    }
-                }
-                msg_vec = inner_msg_vec;
-            }
-            // Retain only messages whose tag appears in the subscription tag set.
-            let mut msg_list_filter_again = if should_filter_by_tag(subscription_data) {
-                let mut msg_vec_again = Vec::with_capacity(msg_vec.len());
-                for msg in msg_vec {
-                    if matches_subscription_tag(&msg, subscription_data) {
-                        msg_vec_again.push(msg);
-                    }
-                }
-                msg_vec_again
-            } else {
-                msg_vec
+            let policy = ReadPolicy {
+                read_body: self.client_instance.client_config.decode_read_body,
+                decompress_body: self.client_instance.client_config.decode_decompress_body,
+                check_crc: false,
             };
+            let mut msg_list_filter_again = decode_pull_messages(message_binary, policy, subscription_data)
+                .map_err(crate::ClientError::decode_stored_message)?;
             let filter_message_hooks = self.filter_message_hook_list.load_full();
             if !filter_message_hooks.is_empty() {
                 let context = FilterMessageContext {
+                    consumer_group: Some(self.consumer_group.to_string()),
+                    mq: Some(message_queue),
                     unit_mode: self.unit_mode(),
                     msg_list: &msg_list_filter_again,
                     ..Default::default()
@@ -208,43 +217,25 @@ impl PullAPIWrapper {
             }
 
             // Resolve batch-level constants once before iterating to avoid repeated allocations.
-            let broker_name = message_queue.broker_name().clone();
-            let queue_id = message_queue.queue_id();
-            let min_offset_str = cheetah_from_integer(pull_result_ext.pull_result.min_offset);
-            let max_offset_str = cheetah_from_integer(pull_result_ext.pull_result.max_offset);
+            let min_offset = cheetah_from_integer(pull_result_ext.pull_result.min_offset);
+            let max_offset = cheetah_from_integer(pull_result_ext.pull_result.max_offset);
             for msg in &mut msg_list_filter_again {
-                let tra_flag = msg
-                    .property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_TRANSACTION_PREPARED,
-                    ))
-                    .is_some_and(|v| v.parse().unwrap_or(false));
-                if tra_flag {
-                    if let Some(transaction_id) = msg.property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                    )) {
-                        msg.set_transaction_id(transaction_id);
-                    }
-                }
-                MessageAccessor::put_property(
-                    msg,
-                    CheetahString::from_static_str(MessageConst::PROPERTY_MIN_OFFSET),
-                    min_offset_str.clone(),
-                );
-                MessageAccessor::put_property(
-                    msg,
-                    CheetahString::from_static_str(MessageConst::PROPERTY_MAX_OFFSET),
-                    max_offset_str.clone(),
-                );
-                msg.broker_name = broker_name.clone();
-                msg.queue_id = queue_id;
-                if let Some(offset_delta) = pull_result_ext.offset_delta {
-                    msg.queue_offset += offset_delta;
+                msg.properties
+                    .set(MessageConst::PROPERTY_MIN_OFFSET, &min_offset)
+                    .map_err(crate::base::validators::Validators::invalid_properties)?;
+                msg.properties
+                    .set(MessageConst::PROPERTY_MAX_OFFSET, &max_offset)
+                    .map_err(crate::base::validators::Validators::invalid_properties)?;
+                msg.meta.queue_id = message_queue.queue_id();
+                if let Some(delta) = pull_result_ext.offset_delta {
+                    msg.meta.queue_offset = msg.meta.queue_offset.wrapping_add(delta);
                 }
             }
             pull_result_ext.pull_result.msg_found_list = Some(msg_list_filter_again);
         }
         // Release the raw binary buffer unconditionally once processing is complete.
         pull_result_ext.message_binary = None;
+        Ok(())
     }
 
     pub fn execute_hook(&self, context: &FilterMessageContext) {
@@ -578,6 +569,8 @@ mod tests {
         }
 
         fn filter_message(&self, context: &FilterMessageContext<'_>) {
+            assert_eq!(context.mq().unwrap().broker_name(), "BrokerA");
+            assert_eq!(context.consumer_group().map(String::as_str), Some("test-group"));
             self.seen.store(context.msg_list().len(), Ordering::Release);
         }
     }
@@ -657,7 +650,7 @@ mod tests {
         }
     }
 
-    fn found_messages(pull_result_ext: &PullResultExt) -> &[MessageExt] {
+    fn found_messages(pull_result_ext: &PullResultExt) -> &[StoredMessage] {
         pull_result_ext
             .pull_result
             .msg_found_list
@@ -677,14 +670,70 @@ mod tests {
             message(1, Some("Keep"), b"keep".to_vec()),
         ]));
 
-        wrapper.process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]));
+        wrapper
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]))
+            .unwrap();
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].queue_offset, 1);
-        assert_eq!(messages[0].tags().as_deref(), Some("Keep"));
+        assert_eq!(messages[0].meta.queue_offset, 1);
+        assert_eq!(messages[0].tags(), Some("Keep"));
         assert_eq!(hook_seen.load(Ordering::Acquire), 1);
         assert!(pull_result.message_binary.is_none());
+    }
+
+    #[test]
+    fn pull_filters_an_invalid_compressed_body_before_attempting_to_inflate_it() {
+        let mut bad = message(0, Some("Skip"), b"invalid compressed body".to_vec());
+        bad.sys_flag |= MessageSysFlag::COMPRESSED_FLAG;
+        let bytes = encoded_payload(&[bad, message(1, Some("Keep"), b"ok".to_vec())]);
+        let policy = ReadPolicy {
+            read_body: true,
+            decompress_body: true,
+            check_crc: false,
+        };
+        let kept = decode_pull_messages(&bytes, policy, &subscription(&["Keep"])).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].body.as_deref(), Some(b"ok".as_slice()));
+        assert!(decode_pull_messages(&bytes, policy, &subscription(&["Skip"])).is_err());
+    }
+
+    #[test]
+    fn metadata_only_pull_returns_matching_logical_children_without_pinning_the_reply() {
+        let mut keep = inner_message("Keep", b"payload".to_vec());
+        keep.set_flag(23);
+        let parent = inner_batch_message(7, &[inner_message("Skip", b"skip".to_vec()), keep]);
+        let bytes = encoded_payload(&[parent]);
+        let policy = ReadPolicy {
+            read_body: false,
+            decompress_body: false,
+            check_crc: false,
+        };
+        let children = decode_pull_messages(&bytes, policy, &subscription(&["Keep"])).unwrap();
+        assert_eq!(children.len(), 1);
+        assert!(children[0].body.is_none());
+        assert_eq!(children[0].meta.queue_offset, 8);
+        assert_eq!(children[0].meta.flag, 23);
+        assert_eq!(children[0].tags(), Some("Keep"));
+        assert!(bytes.is_unique());
+    }
+
+    #[test]
+    fn malformed_batch_never_exposes_a_valid_prefix_or_invokes_the_filter_hook() {
+        let wrapper = wrapper();
+        let seen = Arc::new(AtomicUsize::new(usize::MAX));
+        wrapper.register_filter_message_hook(vec![Arc::new(RecordingHook { seen: seen.clone() })]);
+        let first = message(0, Some("Keep"), b"ok".to_vec());
+        let second = message(1, Some("Skip"), b"truncated".to_vec());
+        let bytes = encoded_payload(&[first, second]);
+        let mut result = pull_result_ext(bytes.slice(..bytes.len() - 1));
+        let error = wrapper
+            .process_pull_result(&message_queue(), &mut result, &subscription(&["Keep"]))
+            .unwrap_err();
+        assert!(error.is(&rocketmq_error::PROTOCOL_BODY_INVALID));
+        assert!(result.pull_result.msg_found_list.is_none());
+        assert!(result.message_binary.is_some());
+        assert_eq!(seen.load(Ordering::Acquire), usize::MAX);
     }
 
     #[test]
@@ -696,12 +745,14 @@ mod tests {
             message(1, Some("Keep"), b"keep".to_vec()),
         ]));
 
-        wrapper().process_pull_result(&message_queue(), &mut pull_result, &subscription);
+        wrapper()
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription)
+            .unwrap();
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].tags().as_deref(), Some("Skip"));
-        assert_eq!(messages[1].tags().as_deref(), Some("Keep"));
+        assert_eq!(messages[0].tags(), Some("Skip"));
+        assert_eq!(messages[1].tags(), Some("Keep"));
     }
 
     #[test]
@@ -710,11 +761,13 @@ mod tests {
         subscription.class_filter_mode = true;
         let mut pull_result = pull_result_ext(encoded_payload(&[message(0, Some("Skip"), b"skip".to_vec())]));
 
-        wrapper().process_pull_result(&message_queue(), &mut pull_result, &subscription);
+        wrapper()
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription)
+            .unwrap();
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].tags().as_deref(), Some("Skip"));
+        assert_eq!(messages[0].tags(), Some("Skip"));
     }
 
     #[test]
@@ -724,13 +777,15 @@ mod tests {
         let inner = vec![inner_message("Skip", b"skip".to_vec()), keep];
         let mut pull_result = pull_result_ext(encoded_payload(&[inner_batch_message(7, &inner)]));
 
-        wrapper().process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]));
+        wrapper()
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]))
+            .unwrap();
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].queue_offset, 8);
+        assert_eq!(messages[0].meta.queue_offset, 8);
         assert_eq!(messages[0].flag(), 23);
-        assert_eq!(messages[0].tags().as_deref(), Some("Keep"));
+        assert_eq!(messages[0].tags(), Some("Keep"));
     }
 
     #[test]
@@ -742,7 +797,9 @@ mod tests {
         })]);
         let mut pull_result = pull_result_ext(encoded_payload(&[message(0, Some("Skip"), b"skip".to_vec())]));
 
-        wrapper.process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]));
+        wrapper
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]))
+            .unwrap();
 
         assert!(found_messages(&pull_result).is_empty());
         assert_eq!(hook_seen.load(Ordering::Acquire), 0);
@@ -759,25 +816,21 @@ mod tests {
         let mut pull_result = pull_result_ext(encoded_payload(&[message]));
         pull_result.offset_delta = Some(3);
 
-        wrapper().process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]));
+        wrapper()
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]))
+            .unwrap();
 
         let messages = found_messages(&pull_result);
         assert_eq!(messages.len(), 1);
         let message = &messages[0];
-        assert_eq!(message.queue_offset, 7);
-        assert_eq!(message.broker_name(), "BrokerA");
+        assert_eq!(message.meta.queue_offset, 7);
+
         assert_eq!(message.queue_id(), 2);
+        assert_eq!(message.properties.get(MessageConst::PROPERTY_MIN_OFFSET), Some("10"));
+        assert_eq!(message.properties.get(MessageConst::PROPERTY_MAX_OFFSET), Some("20"));
         assert_eq!(
-            message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_MIN_OFFSET)),
-            Some(CheetahString::from_static_str("10"))
-        );
-        assert_eq!(
-            message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_MAX_OFFSET)),
-            Some(CheetahString::from_static_str("20"))
-        );
-        assert_eq!(
-            message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC)),
-            Some(CheetahString::from_static_str("RetryTopic"))
+            message.properties.get(MessageConst::PROPERTY_RETRY_TOPIC),
+            Some("RetryTopic")
         );
     }
 
@@ -813,7 +866,12 @@ mod tests {
         wrapper.register_filter_message_hook(vec![Arc::new(RecordingHook {
             seen: second_seen.clone(),
         })]);
-        wrapper.execute_hook(&FilterMessageContext::default());
+        let queue = message_queue();
+        wrapper.execute_hook(&FilterMessageContext {
+            consumer_group: Some("test-group".into()),
+            mq: Some(&queue),
+            ..Default::default()
+        });
 
         assert_eq!(first_generation.len(), 1);
         assert_eq!(first_seen.load(Ordering::Acquire), usize::MAX);

@@ -77,7 +77,7 @@ async fn pop_found_without_start_offsets_builds_receipts_per_topic_queue() {
     ];
     let mut body = bytes::BytesMut::new();
     for (topic, queue_id, queue_offset) in queues {
-        let mut message = MessageExt::default();
+        let mut message = rocketmq_model::common::message::message_ext::MessageExt::default();
         message.set_topic(CheetahString::from_static_str(topic));
         message.set_queue_id(queue_id);
         message.set_queue_offset(queue_offset);
@@ -114,20 +114,15 @@ async fn pop_found_without_start_offsets_builds_receipts_per_topic_queue() {
     ];
     assert_eq!(messages.len(), expected.len());
     for (message, expected) in messages.iter().zip(expected) {
+        assert_eq!(message.property(MessageConst::PROPERTY_POP_CK), Some(expected.as_str()));
         assert_eq!(
-            message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                .as_deref(),
-            Some(expected.as_str())
-        );
-        assert_eq!(
-            message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME))
-                .as_deref(),
+            message.property(MessageConst::PROPERTY_FIRST_POP_TIME),
             Some("1700000000123")
         );
         assert_eq!(message.topic().as_str(), "TopicA");
-        assert_eq!(message.broker_name.as_str(), "broker-a");
+        let receipt =
+            ExtraInfoUtil::parse_ack_extra_info(message.property(MessageConst::PROPERTY_POP_CK).unwrap()).unwrap();
+        assert_eq!(receipt.broker_name, "broker-a");
     }
 }
 
@@ -151,7 +146,7 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
         ("%RETRY%group_%LMQ%orders", 0, 7, 1, "98"),
         ("%RETRY%group+%LMQ%orders", 0, 8, 2, "99"),
     ] {
-        let mut message = MessageExt::default();
+        let mut message = rocketmq_model::common::message::message_ext::MessageExt::default();
         message.set_topic(topic.into());
         message.set_queue_id(queue_id);
         message.set_queue_offset(queue_offset);
@@ -185,10 +180,8 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
     let expected = [("0", 99, 100), ("1", 6, 7), ("2", 7, 8)];
     assert_eq!(messages.len(), expected.len());
     for (message, receipt_fields) in messages.iter().zip(expected) {
-        let ck = message
-            .property(&MessageConst::PROPERTY_POP_CK.into())
-            .expect("POP receipt");
-        let receipt = ExtraInfoUtil::parse_ack_extra_info(&ck).unwrap();
+        let ck = message.property(MessageConst::PROPERTY_POP_CK).expect("POP receipt");
+        let receipt = ExtraInfoUtil::parse_ack_extra_info(ck).unwrap();
         assert_eq!(
             (receipt.retry, receipt.ck_queue_offset, receipt.queue_offset),
             receipt_fields

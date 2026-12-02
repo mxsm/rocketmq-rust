@@ -20,7 +20,7 @@ use crate::producer::producer_impl::default_mq_producer_impl::DefaultMQProducerI
 use crate::producer::producer_impl::topic_publish_info::TopicPublishInfo;
 use crate::producer::transaction_listener::ArcTransactionListener;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::header::check_transaction_state_request_header::CheckTransactionStateRequestHeader;
 
 pub trait MQProducerInner: Send + Sync + 'static {
@@ -33,7 +33,7 @@ pub trait MQProducerInner: Send + Sync + 'static {
     fn check_transaction_state(
         &self,
         broker_addr: &CheetahString,
-        msg: MessageExt,
+        msg: StoredMessage,
         check_request_header: CheckTransactionStateRequestHeader,
     );
 
@@ -89,7 +89,7 @@ impl MQProducerInnerImpl {
     pub fn check_transaction_state(
         &self,
         addr: &CheetahString,
-        msg: MessageExt,
+        msg: StoredMessage,
         check_request_header: CheckTransactionStateRequestHeader,
     ) {
         if let Some(producer) = self.producer() {

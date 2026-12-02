@@ -33,6 +33,23 @@ pub(crate) fn install_trace_context_propagators() {
     opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
 }
 
+/// Borrowed property lookup for consumer tracing and remote-parent extraction.
+pub trait TracePropertyReader {
+    fn trace_property(&self, key: &str) -> Option<&str>;
+}
+
+impl<T: MessagePropertiesLike + ?Sized> TracePropertyReader for T {
+    fn trace_property(&self, key: &str) -> Option<&str> {
+        self.get_property(key)
+    }
+}
+
+impl TracePropertyReader for rocketmq_model::message::Properties {
+    fn trace_property(&self, key: &str) -> Option<&str> {
+        self.get(key)
+    }
+}
+
 pub trait MessagePropertiesLike {
     fn get_property(&self, key: &str) -> Option<&str>;
 
@@ -94,17 +111,17 @@ impl<'a, T: ?Sized> MessagePropertyExtractor<'a, T> {
 #[cfg(feature = "otel-traces")]
 impl<T: ?Sized> opentelemetry::propagation::Extractor for MessagePropertyExtractor<'_, T>
 where
-    T: MessagePropertiesLike,
+    T: TracePropertyReader,
 {
     fn get(&self, key: &str) -> Option<&str> {
         match key {
             TRACEPARENT => self
                 .inner
-                .get_property(key)
+                .trace_property(key)
                 .filter(|value| value.len() <= MAX_TRACEPARENT_BYTES),
             TRACESTATE => self
                 .inner
-                .get_property(key)
+                .trace_property(key)
                 .filter(|value| value.len() <= MAX_TRACESTATE_BYTES),
             _ => None,
         }
@@ -178,7 +195,7 @@ fn inject_current_context(handle: &crate::TelemetryHandle, set: impl FnMut(&str,
 /// Extracts trace context when the explicit handle permits propagation.
 pub(crate) fn extract_context_with_handle<T>(handle: &crate::TelemetryHandle, properties: &T) -> opentelemetry::Context
 where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     let policy = handle.trace_policy();
     if !policy.enabled || !policy.propagate_context {
@@ -192,7 +209,7 @@ where
 /// Runs [`extract_context_with_handle`] for benchmarks without exposing the context type.
 pub fn bench_extract_trace_context<T>(handle: &crate::TelemetryHandle, properties: &T) -> impl Sized
 where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     extract_context_with_handle(handle, properties)
 }
@@ -218,7 +235,7 @@ impl std::error::Error for SpanParentError {}
 /// Prefer [`extract_context_with_handle`] unless policy was checked by the caller.
 fn extract_context<T>(properties: &T) -> opentelemetry::Context
 where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     opentelemetry::global::get_text_map_propagator(|propagator| {
         propagator.extract(&MessagePropertyExtractor::new(properties))
@@ -233,7 +250,7 @@ pub fn set_span_parent_from_properties_with_handle<T>(
     properties: &T,
 ) -> Result<(), SpanParentError>
 where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     let policy = handle.trace_policy();
     if !policy.enabled || !policy.propagate_context {
@@ -336,12 +353,11 @@ mod tests {
         use opentelemetry::trace::TraceContextExt;
 
         install_trace_context_propagators();
-        let wire = rocketmq_model::message::Properties::from_text(
+        let mut properties = rocketmq_model::message::Properties::from_text(
             "traceparent\u{1}00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\u{2}".into(),
         )
         .unwrap();
-        let mut properties = rocketmq_model::common::message::message_property::MessageProperties::from(wire);
-        properties.put_property(TRACESTATE, "vendor=one".to_owned());
+        properties.set(TRACESTATE, "vendor=one").unwrap();
 
         let enabled_handle = trace_handle(true);
         let disabled_handle = trace_handle(false);

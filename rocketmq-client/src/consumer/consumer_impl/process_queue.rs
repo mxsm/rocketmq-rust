@@ -21,11 +21,9 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
+
 use rocketmq_protocol::protocol::body::process_queue_info::ProcessQueueInfo;
 use rocketmq_runtime::common::time_utils::current_millis;
 use serde::Serialize;
@@ -51,7 +49,7 @@ pub static REBALANCE_LOCK_INTERVAL: LazyLock<u64> = LazyLock::new(|| {
 
 struct ProcessQueueStore {
     messages: ProcessQueueMessageStore,
-    consuming_msg_orderly_tree_map: BTreeMap<i64, Arc<MessageExt>>,
+    consuming_msg_orderly_tree_map: BTreeMap<i64, Arc<StoredMessage>>,
     consume_start_timestamps: BTreeMap<i64, u64>,
     queue_offset_max: i64,
 }
@@ -105,7 +103,7 @@ pub struct ProcessQueueOperationProbe {
 #[doc(hidden)]
 pub struct ProcessQueueOperationFixture {
     process_queue: ProcessQueue,
-    messages: Vec<Arc<MessageExt>>,
+    messages: Vec<Arc<StoredMessage>>,
     message_count: usize,
     body_size: usize,
     dispatch_to_consume: bool,
@@ -189,7 +187,11 @@ impl ProcessQueue {
         self.try_unlock_times.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(crate) async fn clean_expired_msg(&self, push_consumer: Option<Arc<DefaultMQPushConsumerImpl>>) {
+    pub(crate) async fn clean_expired_msg(
+        &self,
+        push_consumer: Option<Arc<DefaultMQPushConsumerImpl>>,
+        queue: &rocketmq_model::common::message::message_queue::MessageQueue,
+    ) {
         let push_consumer = match push_consumer {
             Some(pc) => pc,
             None => return,
@@ -206,7 +208,9 @@ impl ProcessQueue {
                 let store = self.store.read();
                 if let Some((offset, value)) = store.messages.first() {
                     let consume_start_timestamp = store.consume_start_timestamps.get(&offset).copied().or_else(|| {
-                        MessageAccessor::get_consume_start_time_stamp(value.as_ref())
+                        value
+                            .properties
+                            .get(rocketmq_model::message::SystemKey::ConsumeStartTimestamp)
                             .and_then(|timestamp| timestamp.parse::<u64>().ok())
                     });
                     if consume_start_timestamp.is_some_and(|timestamp| {
@@ -229,14 +233,15 @@ impl ProcessQueue {
             let msg_inner = Arc::make_mut(&mut msg);
             let topic = push_consumer.with_namespace(msg_inner.topic());
             let queue_id = msg_inner.queue_id();
-            let msg_id = msg_inner.msg_id().to_string();
-            let store_host = format!("{:?}", msg_inner.store_host());
-            let queue_offset = msg_inner.queue_offset;
-            msg_inner.set_topic(topic);
+            let msg_id = msg_inner.offset_msg_id().to_string();
+            let store_host = format!("{:?}", std::net::SocketAddr::from(msg_inner.meta.store_host));
+            let queue_offset = msg_inner.meta.queue_offset;
+            msg_inner.topic = topic;
             let topic_name = msg_inner.topic().to_string();
-            let _ = push_consumer
-                .send_message_back_with_broker_name(msg_inner, 3, None, None)
-                .await;
+            if let Err(error) = push_consumer.send_message_back(msg_inner, 3, queue).await {
+                tracing::warn!(%error, %queue_offset, "expired message send-back failed");
+                break;
+            }
             info!(
                 "send expire msg back. topic={}, msgId={}, storeHost={}, queueId={}, queueOffset={}",
                 topic_name, msg_id, store_host, queue_id, queue_offset
@@ -255,12 +260,13 @@ impl ProcessQueue {
         }
     }
 
-    pub(crate) async fn put_message(&self, messages: &[Arc<MessageExt>]) -> bool {
+    pub(crate) async fn put_message(&self, messages: &[Arc<StoredMessage>]) -> bool {
         let acc_total = if let Some(last_msg) = messages.last() {
-            if let Some(property) =
-                last_msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_MAX_OFFSET))
-            {
-                property.parse::<i64>().unwrap_or(0) - last_msg.queue_offset
+            if let Some(property) = last_msg.property(MessageConst::PROPERTY_MAX_OFFSET) {
+                property
+                    .parse::<i64>()
+                    .unwrap_or(0)
+                    .saturating_sub(last_msg.meta.queue_offset)
             } else {
                 0
             }
@@ -278,7 +284,7 @@ impl ProcessQueue {
             let mut store = self.store.write();
             store.messages.reserve(messages.len());
             for message in messages {
-                let queue_offset = message.queue_offset;
+                let queue_offset = message.meta.queue_offset;
                 store.consume_start_timestamps.remove(&queue_offset);
                 let body_size = message.body().map_or(0, |body| body.len()) as u64;
                 match store.messages.insert(queue_offset, message.clone()) {
@@ -332,16 +338,18 @@ impl ProcessQueue {
         }
     }
 
-    pub(crate) async fn mark_messages_consuming(&self, messages: &[Arc<MessageExt>], timestamp: u64) {
+    pub(crate) async fn mark_messages_consuming(&self, messages: &[Arc<StoredMessage>], timestamp: u64) {
         let mut store = self.store.write();
         for message in messages {
-            if store.messages.contains_key(&message.queue_offset) {
-                store.consume_start_timestamps.insert(message.queue_offset, timestamp);
+            if store.messages.contains_key(&message.meta.queue_offset) {
+                store
+                    .consume_start_timestamps
+                    .insert(message.meta.queue_offset, timestamp);
             }
         }
     }
 
-    pub(crate) async fn remove_message(&self, messages: &[Arc<MessageExt>]) -> i64 {
+    pub(crate) async fn remove_message(&self, messages: &[Arc<StoredMessage>]) -> i64 {
         let now = current_millis();
         let mut store = self.store.write();
 
@@ -351,7 +359,7 @@ impl ProcessQueue {
             return -1;
         }
 
-        let mut result = store.queue_offset_max + 1;
+        let mut result = store.queue_offset_max.wrapping_add(1);
         let mut removed_cnt = 0i64;
         let mut removed_body_size = 0u64;
         let current_min_offset = self.min_offset_snapshot.load(Ordering::Acquire);
@@ -359,7 +367,7 @@ impl ProcessQueue {
         let mut snapshot_touched = false;
 
         for message in messages {
-            let queue_offset = message.queue_offset;
+            let queue_offset = message.meta.queue_offset;
             if let Some(removed) = store.messages.remove(&queue_offset) {
                 store.consume_start_timestamps.remove(&queue_offset);
                 removed_cnt += 1;
@@ -404,7 +412,7 @@ impl ProcessQueue {
         let offset = store
             .consuming_msg_orderly_tree_map
             .last_key_value()
-            .map_or(-1, |(k, _)| *k + 1);
+            .map_or(-1, |(k, _)| k.wrapping_add(1));
 
         let consumed_count = store.consuming_msg_orderly_tree_map.len() as i64;
         let prev_count = self.msg_count.fetch_sub(consumed_count, Ordering::AcqRel);
@@ -423,16 +431,16 @@ impl ProcessQueue {
         offset
     }
 
-    pub(crate) async fn make_message_to_consume_again(&self, messages: &[Arc<MessageExt>]) {
+    pub(crate) async fn make_message_to_consume_again(&self, messages: &[Arc<StoredMessage>]) {
         let mut store = self.store.write();
         for message in messages {
-            store.consuming_msg_orderly_tree_map.remove(&message.queue_offset);
-            store.messages.insert(message.queue_offset, message.clone());
+            store.consuming_msg_orderly_tree_map.remove(&message.meta.queue_offset);
+            store.messages.insert(message.meta.queue_offset, message.clone());
         }
         self.refresh_offset_snapshot(&store);
     }
 
-    pub(crate) async fn take_messages(&self, batch_size: u32) -> Vec<Arc<MessageExt>> {
+    pub(crate) async fn take_messages(&self, batch_size: u32) -> Vec<Arc<StoredMessage>> {
         let mut messages = Vec::with_capacity(batch_size as usize);
         let now = current_millis();
         let mut store = self.store.write();
@@ -462,8 +470,8 @@ impl ProcessQueue {
         messages
     }
 
-    pub(crate) async fn contains_message(&self, message_ext: &MessageExt) -> bool {
-        self.store.read().messages.contains_key(&message_ext.queue_offset)
+    pub(crate) async fn contains_message(&self, message_ext: &StoredMessage) -> bool {
+        self.store.read().messages.contains_key(&message_ext.meta.queue_offset)
     }
 
     pub(crate) async fn clear(&self) {
@@ -600,20 +608,23 @@ impl ProcessQueue {
     }
 }
 
-fn benchmark_messages(message_count: usize, body_size: usize) -> Vec<Arc<MessageExt>> {
+pub(crate) fn fixture_message(queue_offset: i64) -> StoredMessage {
+    StoredMessage {
+        meta: rocketmq_model::message::StoreMeta {
+            queue_offset,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn benchmark_messages(message_count: usize, body_size: usize) -> Vec<Arc<StoredMessage>> {
     (0..message_count)
         .map(|index| {
-            let message = Message::builder()
-                .topic("BenchmarkTopic")
-                .body(vec![b'x'; body_size])
-                .build()
-                .expect("benchmark message should be valid");
-            let mut message_ext = MessageExt::default();
-            message_ext.set_message_inner(message);
-            message_ext.set_broker_name(CheetahString::from_static_str("benchmark-broker"));
-            message_ext.set_queue_id(0);
-            message_ext.set_queue_offset(index as i64);
-            Arc::new(message_ext)
+            let mut msg = fixture_message(index as i64);
+            msg.topic = CheetahString::from_static_str("BenchmarkTopic");
+            msg.body = Some(bytes::Bytes::from(vec![b'x'; body_size]));
+            Arc::new(msg)
         })
         .collect()
 }
@@ -725,44 +736,34 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use cheetah_string::CheetahString;
-    use rocketmq_model::common::message::MessageTrait;
 
-    fn create_test_messages(count: usize) -> Vec<Arc<MessageExt>> {
+    fn create_test_messages(count: usize) -> Vec<Arc<StoredMessage>> {
         let mut messages = Vec::with_capacity(count);
         for i in 0..count {
-            let mut msg = MessageExt {
-                queue_offset: i as i64,
-                ..Default::default()
-            };
-            msg.set_body(Bytes::from(vec![0u8; 100]));
-            msg.set_topic(CheetahString::from_static_str("test_topic"));
+            let mut msg = fixture_message(i as i64);
+            msg.body = Some(Bytes::from(vec![0u8; 100]));
+            msg.topic = CheetahString::from_static_str("test_topic");
             messages.push(Arc::new(msg));
         }
         messages
     }
 
-    fn create_test_messages_with_offsets(offsets: &[i64]) -> Vec<Arc<MessageExt>> {
+    fn create_test_messages_with_offsets(offsets: &[i64]) -> Vec<Arc<StoredMessage>> {
         offsets
             .iter()
             .map(|offset| {
-                let mut msg = MessageExt {
-                    queue_offset: *offset,
-                    ..Default::default()
-                };
-                msg.set_body(Bytes::from(vec![0u8; 100]));
-                msg.set_topic(CheetahString::from_static_str("test_topic"));
+                let mut msg = fixture_message(*offset);
+                msg.body = Some(Bytes::from(vec![0u8; 100]));
+                msg.topic = CheetahString::from_static_str("test_topic");
                 Arc::new(msg)
             })
             .collect()
     }
 
-    fn create_test_message_with_body_size(offset: i64, body_size: usize) -> Arc<MessageExt> {
-        let mut msg = MessageExt {
-            queue_offset: offset,
-            ..Default::default()
-        };
-        msg.set_body(Bytes::from(vec![0u8; body_size]));
-        msg.set_topic(CheetahString::from_static_str("test_topic"));
+    fn create_test_message_with_body_size(offset: i64, body_size: usize) -> Arc<StoredMessage> {
+        let mut msg = fixture_message(offset);
+        msg.body = Some(Bytes::from(vec![0u8; body_size]));
+        msg.topic = CheetahString::from_static_str("test_topic");
         Arc::new(msg)
     }
 
@@ -821,7 +822,10 @@ mod tests {
 
         pq.mark_messages_consuming(&messages, 42).await;
 
-        assert!(MessageAccessor::get_consume_start_time_stamp(shared_message.as_ref()).is_none());
+        assert!(shared_message
+            .properties
+            .get(MessageConst::PROPERTY_CONSUME_START_TIMESTAMP)
+            .is_none());
         assert_eq!(pq.store.read().consume_start_timestamps.get(&0), Some(&42));
 
         pq.remove_message(&messages).await;
@@ -874,7 +878,9 @@ mod tests {
         assert_eq!(store.consuming_msg_orderly_tree_map.len(), 5);
 
         for msg in &taken {
-            assert!(store.consuming_msg_orderly_tree_map.contains_key(&msg.queue_offset));
+            assert!(store
+                .consuming_msg_orderly_tree_map
+                .contains_key(&msg.meta.queue_offset));
         }
     }
 
@@ -1069,16 +1075,12 @@ mod tests {
 
         let mut msgs = Vec::new();
         for i in 0..5 {
-            let mut msg = MessageExt {
-                queue_offset: i as i64,
-                ..Default::default()
-            };
-            msg.set_body(Bytes::from(vec![0u8; 100]));
-            msg.set_topic(CheetahString::from_static_str("test_topic"));
-            msg.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_MAX_OFFSET),
-                CheetahString::from(format!("{}", i + 100)),
-            );
+            let mut msg = fixture_message(i as i64);
+            msg.body = Some(Bytes::from(vec![0u8; 100]));
+            msg.topic = CheetahString::from_static_str("test_topic");
+            msg.properties
+                .set(MessageConst::PROPERTY_MAX_OFFSET, &(i + 100).to_string())
+                .unwrap();
             msgs.push(Arc::new(msg));
         }
 
@@ -1255,12 +1257,9 @@ mod tests {
 
         let mut msgs = Vec::new();
         for offset in [5, 2, 8, 1, 9, 3].iter() {
-            let mut msg = MessageExt {
-                queue_offset: *offset,
-                ..Default::default()
-            };
-            msg.set_body(Bytes::from(vec![0u8; 100]));
-            msg.set_topic(CheetahString::from_static_str("test_topic"));
+            let mut msg = fixture_message(*offset);
+            msg.body = Some(Bytes::from(vec![0u8; 100]));
+            msg.topic = CheetahString::from_static_str("test_topic");
             msgs.push(Arc::new(msg));
         }
 

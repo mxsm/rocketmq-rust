@@ -19,3 +19,32 @@ pub(crate) mod mq_admin_impl;
 pub(crate) mod mq_client_api_factory;
 pub(crate) mod mq_client_api_impl;
 pub mod mq_client_manager;
+
+pub(crate) fn decode_stored_batch(
+    input: &bytes::Bytes,
+    read_body: bool,
+    decompress_body: bool,
+) -> crate::ClientResult<Vec<rocketmq_model::message::StoredMessage>> {
+    use rocketmq_protocol::message::frame::{decode_batch_with_policy, ReadPolicy};
+    decode_batch_with_policy(
+        input,
+        ReadPolicy {
+            read_body,
+            decompress_body,
+            check_crc: false,
+        },
+    )
+    .map_err(crate::ClientError::decode_stored_message)
+}
+
+pub(crate) fn decode_stored(input: &bytes::Bytes) -> crate::ClientResult<rocketmq_model::message::StoredMessage> {
+    use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
+    FrameView::parse(input)
+        .and_then(|view| {
+            view.materialize(ReadPolicy {
+                decompress_body: true,
+                ..ReadPolicy::default()
+            })
+        })
+        .map_err(crate::ClientError::decode_stored_message)
+}

@@ -4146,14 +4146,11 @@ impl MQClientAPIImpl {
         &self,
         client_addr: &CheetahString,
         request_header: ConsumeMessageDirectlyResultRequestHeader,
-        message: &MessageExt,
         timeout_millis: u64,
     ) -> ClientResult<rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult>
     {
-        let body = MessageDecoder::encode(message, false)?;
-        let request = self
-            .create_request_command(RequestCode::ConsumeMessageDirectly, request_header)
-            .set_body(body.to_vec());
+        // The addressed Broker selects the original CommitLog frame by the physical ID.
+        let request = self.create_request_command(RequestCode::ConsumeMessageDirectly, request_header);
         let outcome = self
             .remoting_client
             .invoke_request(Some(client_addr), request, timeout_millis)
@@ -4200,7 +4197,7 @@ impl MQClientAPIImpl {
         addr: &CheetahString,
         request_header: ViewMessageRequestHeader,
         timeout_millis: u64,
-    ) -> ClientResult<MessageExt> {
+    ) -> ClientResult<StoredMessage> {
         let request = self.create_request_command(RequestCode::ViewMessageById, request_header);
         let outcome = self
             .remoting_client
@@ -4220,15 +4217,7 @@ impl MQClientAPIImpl {
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.get_body() {
-                    let mut bytes = body.clone();
-                    let body_len = bytes.len();
-                    MessageDecoder::decode(&mut bytes, true, true, false, false, false).ok_or_else(|| {
-                        mq_client_err!(format!(
-                            "Failed to decode message from view_message response body: body_len={}, possible causes: \
-                             CRC check failed or malformed message data",
-                            body_len
-                        ))
-                    })
+                    crate::implementation::decode_stored(body)
                 } else {
                     Err(mq_client_err!("view_message response body is empty".to_string()))
                 }
@@ -4331,25 +4320,21 @@ impl MQClientAPIImpl {
 
     pub(super) fn build_queue_offset_sorted_map(
         topic: &str,
-        msg_found_list: &[MessageExt],
+        msg_found_list: &[StoredMessage],
     ) -> ClientResult<HashMap<String, Vec<i64>>> {
         let mut sort_map: HashMap<String, Vec<i64>> = HashMap::with_capacity(16);
         for message_ext in msg_found_list {
             let key: String;
             let dispatch = message_ext
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-                ))
+                .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                 .unwrap_or_default();
             if mix_all::is_lmq(Some(topic)) && message_ext.reconsume_times() == 0 && !dispatch.is_empty() {
                 // process LMQ
-                let queues: Vec<&str> = dispatch.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+                let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                 let data = message_ext
-                    .property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET,
-                    ))
+                    .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
                     .unwrap_or_default();
-                let queue_offsets: Vec<&str> = data.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+                let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                 // LMQ topic has only 1 queue, which queue id is 0
                 key = ExtraInfoUtil::get_start_offset_info_map_key(topic, mix_all::LMQ_QUEUE_ID as i64);
                 let Some(position) = queues.iter().position(|&q| q == topic) else {
@@ -4383,11 +4368,7 @@ impl MQClientAPIImpl {
             // cause topic could be rewritten by broker.
             key = ExtraInfoUtil::get_start_offset_info_map_key_with_pop_ck(
                 message_ext.topic(),
-                message_ext
-                    .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                    .clone()
-                    .as_ref()
-                    .map(|item| item.as_str()),
+                message_ext.property(MessageConst::PROPERTY_POP_CK),
                 message_ext.queue_id() as i64,
             )?;
             sort_map
@@ -4645,7 +4626,7 @@ pub(super) fn decode_cluster_acl_version_info_response_body(
 pub(in crate::implementation) fn admin_message_matches_query(
     topic: &CheetahString,
     key: &CheetahString,
-    msg: &MessageExt,
+    msg: &StoredMessage,
     unique_key_flag: bool,
 ) -> bool {
     if msg.topic().as_str() != topic.as_str() {
@@ -4653,19 +4634,19 @@ pub(in crate::implementation) fn admin_message_matches_query(
     }
 
     if unique_key_flag {
-        if let Some(uniq_id) = MessageClientIDSetter::get_uniq_id(msg) {
-            if uniq_id.as_str() == key.as_str() {
+        if let Some(uniq_id) = msg.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
+            if uniq_id == key.as_str() {
                 return true;
             }
         }
-        return msg.msg_id.as_str() == key.as_str();
+        return msg.offset_msg_id().as_str() == key.as_str();
     }
 
-    let Some(keys) = MessageTrait::get_keys(msg) else {
+    let Some(keys) = msg.keys() else {
         return false;
     };
 
-    keys.split_str(MessageConst::KEY_SEPARATOR)
+    keys.split(MessageConst::KEY_SEPARATOR)
         .any(|candidate| candidate == key.as_str())
 }
 

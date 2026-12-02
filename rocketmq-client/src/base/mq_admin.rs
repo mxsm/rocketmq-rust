@@ -14,8 +14,8 @@
 
 use std::collections::HashMap;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 
 use crate::base::query_result::QueryResult;
 
@@ -124,6 +124,6 @@ pub trait MQAdmin {
     /// * `msg_id` - The ID of the message to view.
     ///
     /// # Returns
-    /// A `Result` containing the `MessageExt` if found, or an error.
-    fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt>;
+    /// A `Result` containing the `StoredMessage` if found, or an error.
+    fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage>;
 }

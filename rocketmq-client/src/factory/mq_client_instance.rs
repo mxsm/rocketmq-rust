@@ -37,7 +37,6 @@ use rocketmq_model::common::config::TopicConfig;
 #[cfg(test)]
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::message_single::Message;
@@ -45,9 +44,9 @@ use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mq_version::CURRENT_VERSION;
 #[cfg(test)]
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::acl_info::AclInfo;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
@@ -1778,8 +1777,8 @@ impl MQClientInstance {
         .ok_or_else(|| sync_pull_result_missing("MQClientInstance::pull_message"))?;
 
         if result.pull_result.pull_status == PullStatus::Found {
-            if let Some(mut message_binary) = result.message_binary.take() {
-                let messages = MessageDecoder::decodes_batch(&mut message_binary, true, true);
+            if let Some(message_binary) = result.message_binary.take() {
+                let messages = crate::implementation::decode_stored_batch(&message_binary, true, true)?;
                 result.pull_result.set_msg_found_list(Some(messages));
             }
         }
@@ -1823,7 +1822,7 @@ impl MQClientInstance {
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -2891,7 +2890,7 @@ impl MQClientInstance {
 
     pub async fn consume_message_directly(
         &self,
-        message: MessageExt,
+        message: StoredMessage,
         consumer_group: &CheetahString,
         broker_name: Option<CheetahString>,
     ) -> Option<ConsumeMessageDirectlyResult> {

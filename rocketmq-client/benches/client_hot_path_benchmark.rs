@@ -47,9 +47,9 @@ use rocketmq_client_rust::SelectMessageQueueByRandom;
 use rocketmq_client_rust::SessionCredentials;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::message::message_batch::MessageBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::route::route_data_view::QueueData;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
@@ -287,26 +287,23 @@ fn bench_producer_batch_encode(c: &mut Criterion) {
     group.finish();
 }
 
-fn build_message_ext_batch(batch_size: usize, body_size: usize) -> Vec<MessageExt> {
+fn build_stored_batch(batch_size: usize, body_size: usize) -> Vec<StoredMessage> {
     (0..batch_size)
-        .map(|index| {
-            let message = Message::builder()
-                .topic("BenchTopic")
-                .body(vec![b'x'; body_size])
-                .build()
-                .unwrap();
-            let mut message_ext = MessageExt::default();
-            message_ext.set_message_inner(message);
-            message_ext.set_broker_name(CheetahString::from_static_str("broker-a"));
-            message_ext.set_queue_id((index % 16) as i32);
-            message_ext.set_queue_offset(index as i64);
-            message_ext
+        .map(|index| StoredMessage {
+            topic: CheetahString::from_static_str("BenchTopic"),
+            body: Some(bytes::Bytes::from(vec![b'x'; body_size])),
+            meta: rocketmq_model::message::StoreMeta {
+                queue_id: (index % 16) as i32,
+                queue_offset: index as i64,
+                ..Default::default()
+            },
+            ..Default::default()
         })
         .collect()
 }
 
 fn bench_lite_pull_batch_clone(c: &mut Criterion) {
-    let owned_messages = build_message_ext_batch(256, 1024);
+    let owned_messages = build_stored_batch(256, 1024);
     let shared_messages = owned_messages.iter().cloned().map(Arc::new).collect::<Vec<_>>();
 
     let mut group = c.benchmark_group("lite_pull_batch_clone");

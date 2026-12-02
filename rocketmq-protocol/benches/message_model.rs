@@ -149,39 +149,23 @@ fn consumer(c: &mut Criterion) {
     };
     assert_eq!(decode_batch_with_policy(&frames, policy).unwrap().len(), decoded.len());
     for (offset_id, name) in [(false, "tags_client_id"), (true, "with_offset_id")] {
-        group.bench_function(BenchmarkId::new("consumer_decode_32", name), |b| {
-            b.iter(|| {
-                let messages = message_decoder::decode_client_batch(&mut frames.clone(), true, true);
-                let mut length = 0;
-                for message in &messages {
-                    let properties = message.message.properties();
-                    length += properties.tags().map_or(0, str::len);
-                    length += properties
-                        .unique_client_msg_id()
-                        .unwrap_or(message.msg_id().as_str())
-                        .len();
-                    if offset_id {
-                        length += message.msg_id().len();
+        for group_id in ["consumer_decode_32", "consumer_decode_32_v2"] {
+            group.bench_function(BenchmarkId::new(group_id, name), |b| {
+                b.iter(|| {
+                    let messages = decode_batch_with_policy(&frames, policy).unwrap();
+                    let mut length = 0;
+                    for message in &messages {
+                        length += message.properties.get(MessageConst::PROPERTY_TAGS).map_or(0, str::len);
+                        length += message.client_msg_id().as_str().len();
+                        if offset_id {
+                            // Keep the requested hexadecimal text observable even when the ID width is known.
+                            length += black_box(message.offset_msg_id().as_str()).len();
+                        }
                     }
-                }
-                black_box((length, messages));
+                    black_box((length, messages));
+                });
             });
-        });
-        group.bench_function(BenchmarkId::new("consumer_decode_32_v2", name), |b| {
-            b.iter(|| {
-                let messages = decode_batch_with_policy(&frames, policy).unwrap();
-                let mut length = 0;
-                for message in &messages {
-                    length += message.properties.get(MessageConst::PROPERTY_TAGS).map_or(0, str::len);
-                    length += message.client_msg_id().as_str().len();
-                    if offset_id {
-                        // Keep the requested hexadecimal text observable even when the ID width is known.
-                        length += black_box(message.offset_msg_id().as_str()).len();
-                    }
-                }
-                black_box((length, messages));
-            });
-        });
+        }
     }
 }
 

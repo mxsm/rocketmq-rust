@@ -17,16 +17,16 @@ use std::collections::HashSet;
 
 use cheetah_string::CheetahString;
 use rocketmq_client_rust::BrokerConfigPatchResult;
+use rocketmq_client_rust::ClientResult;
 use rocketmq_client_rust::MQAdminMutationExt;
 use rocketmq_client_rust::SubscriptionGroupConfigPatch;
 use rocketmq_client_rust::SubscriptionGroupConfigPatchResult;
 use rocketmq_client_rust::TopicConfigPatch;
 use rocketmq_client_rust::TopicConfigPatchResult;
-use rocketmq_client_rust::ClientResult;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
@@ -236,7 +236,7 @@ impl MQAdminMutationExt for LegacyAdmin {
         &self,
         _topic: CheetahString,
         _message_id: CheetahString,
-    ) -> ClientResult<MessageExt> {
+    ) -> ClientResult<StoredMessage> {
         unsupported()
     }
 }

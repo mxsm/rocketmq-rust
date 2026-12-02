@@ -353,8 +353,7 @@ pub async fn run_request_future_holder_scan_probe(
     for index in 0..pending_requests {
         let callback_count = Arc::clone(&callbacks);
         let callback = Arc::new(
-            move |_response: Option<&dyn rocketmq_model::common::message::MessageTrait>,
-                  _error: Option<&crate::ClientError>| {
+            move |_response: Option<&rocketmq_model::message::StoredMessage>, _error: Option<&crate::ClientError>| {
                 callback_count.fetch_add(1, Ordering::Relaxed);
             },
         );
@@ -388,12 +387,11 @@ pub async fn run_request_future_holder_scan_probe(
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_model::message::StoredMessage;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::time::Instant;
-
-    use rocketmq_model::common::message::MessageTrait;
 
     use super::*;
 
@@ -467,7 +465,7 @@ mod tests {
         let callback_called = Arc::new(AtomicBool::new(false));
         let callback_called_inner = Arc::clone(&callback_called);
         let callback = Arc::new(
-            move |response: Option<&dyn MessageTrait>, error: Option<&crate::ClientError>| {
+            move |response: Option<&StoredMessage>, error: Option<&crate::ClientError>| {
                 assert!(response.is_none());
                 let error = error.expect("timeout scan should pass timeout cause");
                 assert!(error.is(&rocketmq_error::CORE_OPERATION_TIMED_OUT));
@@ -490,7 +488,7 @@ mod tests {
         let callback_count = Arc::new(AtomicUsize::new(0));
         let callback_count_inner = Arc::clone(&callback_count);
         let callback = Arc::new(
-            move |_response: Option<&dyn MessageTrait>, _error: Option<&crate::ClientError>| {
+            move |_response: Option<&StoredMessage>, _error: Option<&crate::ClientError>| {
                 callback_count_inner.fetch_add(1, Ordering::SeqCst);
             },
         );
@@ -511,7 +509,7 @@ mod tests {
         let callback_count = Arc::new(AtomicUsize::new(0));
         let callback_count_inner = Arc::clone(&callback_count);
         let old_callback = Arc::new(
-            move |_response: Option<&dyn MessageTrait>, _error: Option<&crate::ClientError>| {
+            move |_response: Option<&StoredMessage>, _error: Option<&crate::ClientError>| {
                 callback_count_inner.fetch_add(1, Ordering::SeqCst);
             },
         );
@@ -543,7 +541,7 @@ mod tests {
         let callback_count = Arc::new(AtomicUsize::new(0));
         let callback_count_inner = Arc::clone(&callback_count);
         let callback = Arc::new(
-            move |_response: Option<&dyn MessageTrait>, _error: Option<&crate::ClientError>| {
+            move |_response: Option<&StoredMessage>, _error: Option<&crate::ClientError>| {
                 callback_count_inner.fetch_add(1, Ordering::SeqCst);
             },
         );
