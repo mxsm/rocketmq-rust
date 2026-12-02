@@ -282,6 +282,35 @@ fn assert_single_field_reads_match_the_map(command: &RemotingCommand, keys: &[&s
 }
 
 #[test]
+fn extension_field_lengths_match_the_visited_fields_before_and_after_materialization() {
+    for fields in [
+        r#"{}"#,
+        r#"{"":"","topic":"短","topic":"longer"}"#,
+        r#"{"a":"\u0001","a":"\ud83d\ude80","b":""}"#,
+        r#"{ "hello" : "world", "hello" : "" }"#,
+        r#"{"a":3,"a":null,"a":"last","b":false}"#,
+    ] {
+        let mut header = json_header_with_ext_fields(fields);
+        let len = header.len();
+        let command = RemotingCommand::header_decode(&mut header, len, SerializeType::JSON)
+            .unwrap()
+            .unwrap();
+        let check = || {
+            let mut expected = (0, 0);
+            command.for_each_ext_field(|k, v| {
+                expected.0 += 1;
+                expected.1 += k.len() + v.len();
+            });
+            assert_eq!(command.ext_field_lengths(), expected, "{fields}");
+        };
+        check();
+        assert!(!command.ext_fields.has_materialized_map());
+        command.ext_fields().unwrap();
+        check();
+    }
+}
+
+#[test]
 fn single_field_reads_leave_json_fields_unmaterialized() {
     let mut header = json_header_with_ext_fields(r#"{"topic":"orders","queueId":"3","escaped":"a\"b"}"#);
     let header_length = header.len();

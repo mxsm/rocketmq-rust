@@ -211,6 +211,14 @@ impl RemotingCommand {
         self.ext_fields.for_each(&mut visitor);
     }
 
+    /// Returns the number of extension-field pairs and their total key and value length in bytes.
+    ///
+    /// Counts the entries visible to [`Self::for_each_ext_field`], including repeated keys in a
+    /// raw header. Reading the lengths does not materialize the compatibility map.
+    pub fn ext_field_lengths(&self) -> (usize, usize) {
+        self.ext_fields.lengths()
+    }
+
     #[inline]
     pub fn body(&self) -> Option<&Bytes> {
         self.body.as_ref()

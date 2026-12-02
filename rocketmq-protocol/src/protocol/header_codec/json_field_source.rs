@@ -82,6 +82,19 @@ impl JsonHeaderFields {
         }
     }
 
+    /// Total decoded key and value bytes when the framing has a fixed size per pair.
+    pub(crate) fn text_len_from_framing(&self) -> Option<usize> {
+        let framing = match self.encoding {
+            JsonFieldEncoding::LengthPrefixed => self.entry_count.checked_mul(2 * FIELD_LENGTH_BYTES)?,
+            JsonFieldEncoding::CanonicalUnescapedObject => {
+                // Four quotes and a colon per pair, with a comma between adjacent pairs.
+                self.entry_count.checked_mul(6)?.saturating_sub(1)
+            }
+            JsonFieldEncoding::UnescapedObject => return None,
+        };
+        self.payload.len().checked_sub(framing)
+    }
+
     pub(crate) fn materialize(&self) -> HeaderMap {
         let mut map = HeaderMap::with_capacity(self.entry_count.min(MAX_INITIAL_MAP_CAPACITY));
         for (key, value) in self.iter() {
