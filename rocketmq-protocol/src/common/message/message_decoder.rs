@@ -258,37 +258,26 @@ fn decode_with_previous_topic(
         )
         .ok()?;
 
-    if read_body && !frame.body.is_empty() && check_crc && crc32(&frame.body) != frame.body_crc {
+    let has_body = read_body && !frame.body.is_empty();
+    if has_body && check_crc && crc32(&frame.body) != frame.body_crc {
         return None;
     }
 
-    let mut msg_ext = MessageExt::default();
-    msg_ext.set_store_size(frame.store_size);
-    msg_ext.set_body_crc(frame.body_crc);
-    msg_ext.set_queue_id(frame.queue_id);
-    msg_ext.message.set_flag(frame.flag);
-    msg_ext.set_queue_offset(frame.queue_offset);
-    msg_ext.set_commit_log_offset(frame.commit_log_offset);
-    msg_ext.set_sys_flag(frame.sys_flag);
-    msg_ext.set_born_timestamp(frame.born_timestamp);
-    msg_ext.set_born_host(frame.born_host);
-    msg_ext.set_store_timestamp(frame.store_timestamp);
-    msg_ext.set_store_host(frame.store_host);
-    msg_ext.set_reconsume_times(frame.reconsume_times);
-    msg_ext.set_prepared_transaction_offset(frame.prepared_transaction_offset);
-    msg_ext.message.set_topic(frame.topic);
-
-    let decompress = de_compress_body && frame.sys_flag & MessageSysFlag::COMPRESSED_FLAG != 0;
-    let retain_frame = is_client && read_body && !frame.body.is_empty() && !decompress;
-    if read_body && !frame.body.is_empty() {
-        let mut body = frame.body;
-        if decompress {
-            let compression_type = MessageSysFlag::try_get_compression_type(frame.sys_flag).ok()?;
-            body = compression_type.try_decompression(&body).ok()?;
-            msg_ext.set_sys_flag(MessageSysFlag::clear_compressed_flag(frame.sys_flag));
+    let decompress = has_body && de_compress_body && frame.sys_flag & MessageSysFlag::COMPRESSED_FLAG != 0;
+    let retain_frame = is_client && has_body && !decompress;
+    let mut message = Message::default();
+    message.set_flag(frame.flag);
+    message.set_topic(frame.topic);
+    let sys_flag = if decompress {
+        let codec = MessageSysFlag::try_get_compression_type(frame.sys_flag).ok()?;
+        message.set_body(Some(codec.try_decompression(&frame.body).ok()?));
+        MessageSysFlag::clear_compressed_flag(frame.sys_flag)
+    } else {
+        if has_body {
+            message.set_body(Some(frame.body));
         }
-        msg_ext.message.set_body(Some(body));
-    }
+        frame.sys_flag
+    };
 
     // Parsed on first whole-map access: a consumer that reads its tags and sets a few properties
     // never builds the map.
@@ -303,10 +292,24 @@ fn decode_with_previous_topic(
             frame.properties_string,
         );
     }
-    *msg_ext.message.properties_mut() = properties;
-    msg_ext.set_msg_id(build_message_id_cheetah(frame.store_host, frame.commit_log_offset));
-
-    Some(msg_ext)
+    *message.properties_mut() = properties;
+    Some(MessageExt {
+        message,
+        broker_name: CheetahString::default(),
+        queue_id: frame.queue_id,
+        store_size: frame.store_size,
+        queue_offset: frame.queue_offset,
+        sys_flag,
+        born_timestamp: frame.born_timestamp,
+        born_host: frame.born_host,
+        store_timestamp: frame.store_timestamp,
+        store_host: frame.store_host,
+        msg_id: build_message_id_cheetah(frame.store_host, frame.commit_log_offset),
+        commit_log_offset: frame.commit_log_offset,
+        body_crc: frame.body_crc,
+        reconsume_times: frame.reconsume_times,
+        prepared_transaction_offset: frame.prepared_transaction_offset,
+    })
 }
 
 pub fn count_inner_msg_num(bytes: Option<Bytes>) -> u32 {
