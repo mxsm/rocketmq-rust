@@ -23,7 +23,7 @@ use rocketmq_sre_contracts::{
 };
 use rocketmq_sre_core::diagnostics::{DiagnosticPackRegistry, full_registry};
 
-use super::investigation_run_repository::RunCommandOutcome;
+use super::investigation_run_repository::RunCommandResolution;
 use crate::{ControlPlaneRequestFailure, PostgresRepository, auth::AuthContext};
 
 mod api;
@@ -113,7 +113,7 @@ impl InvestigationRunService {
         auth: &AuthContext,
         id: InvestigationRunId,
         request: &InvestigationCommandRequest,
-    ) -> Result<RunCommandOutcome, ControlPlaneRequestFailure> {
+    ) -> Result<RunCommandResolution, ControlPlaneRequestFailure> {
         authorize_control(auth)?;
         if id != request.run_id {
             return Err(invalid_identity());
