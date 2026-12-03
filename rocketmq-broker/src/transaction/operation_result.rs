@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 
 #[derive(Debug, Clone)]
 pub(crate) struct OperationResult {
-    pub(crate) prepare_message: Option<MessageExt>,
+    pub(crate) prepare_message: Option<StoredMessage>,
     pub(crate) response_remark: Option<String>,
     pub(crate) response_code: ResponseCode,
 }
@@ -34,7 +34,7 @@ impl Default for OperationResult {
 
 #[cfg(test)]
 mod tests {
-    use rocketmq_model::common::message::message_ext::MessageExt;
+    use rocketmq_model::message::StoredMessage;
     use rocketmq_protocol::code::response_code::ResponseCode;
 
     use super::*;
@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn operation_result_with_some_fields() {
-        let message = MessageExt::default();
+        let message = StoredMessage::default();
         let remark = Some(String::from("Test remark"));
         let response_code = ResponseCode::SystemError;
 

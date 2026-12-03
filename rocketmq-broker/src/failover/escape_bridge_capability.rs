@@ -23,10 +23,9 @@ use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use parking_lot::RwLock;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::mix_all::MASTER_ID;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_store::append::{AppendBatch, AppendMessage};
 use rocketmq_store::store_append_receipt;
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BrokerAdminStore;
@@ -222,12 +221,9 @@ impl SharedStoreAppendPort {
         self.store.upgrade().ok_or(MessageStoreUnavailable)
     }
 
-    async fn put_message(
-        &self,
-        message: MessageExtBrokerInner,
-    ) -> Result<SharedStoreAppendReport, MessageStoreUnavailable> {
+    async fn put_message(&self, message: AppendMessage) -> Result<SharedStoreAppendReport, MessageStoreUnavailable> {
         let store = self.store()?;
-        let result = store.put_message_shared(message).await;
+        let result = store.append_message_shared(message).await;
         Ok(SharedStoreAppendReport {
             result,
             appended_watermark: store.get_max_phy_offset(),
@@ -235,9 +231,9 @@ impl SharedStoreAppendPort {
         })
     }
 
-    async fn put_messages(&self, batch: MessageExtBatch) -> Result<SharedStoreAppendReport, MessageStoreUnavailable> {
+    async fn put_messages(&self, batch: AppendBatch) -> Result<SharedStoreAppendReport, MessageStoreUnavailable> {
         let store = self.store()?;
-        let result = store.put_messages_shared(batch).await;
+        let result = store.append_messages_shared(batch).await;
         Ok(SharedStoreAppendReport {
             result,
             appended_watermark: store.get_max_phy_offset(),
@@ -321,7 +317,7 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         self.with_store(|store| MessageStoreHealthCapability::new(store).health_snapshot())
     }
 
-    pub(crate) async fn append_message(&self, message: MessageExtBrokerInner) -> Result<StoreAppendReceipt, StoreError>
+    pub(crate) async fn append_message(&self, message: AppendMessage) -> Result<StoreAppendReceipt, StoreError>
     where
         MS: BrokerWriteStore,
     {
@@ -339,7 +335,7 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         ))
     }
 
-    pub(crate) async fn append_batch(&self, batch: MessageExtBatch) -> Result<StoreAppendReceipt, StoreError>
+    pub(crate) async fn append_batch(&self, batch: AppendBatch) -> Result<StoreAppendReceipt, StoreError>
     where
         MS: BrokerWriteStore,
     {
@@ -581,10 +577,7 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         self.with_store(|store| store.select_one_message_by_offset(offset))
     }
 
-    pub(crate) async fn put_message(
-        &self,
-        message: MessageExtBrokerInner,
-    ) -> Result<PutMessageResult, MessageStoreUnavailable>
+    pub(crate) async fn put_message(&self, message: AppendMessage) -> Result<PutMessageResult, MessageStoreUnavailable>
     where
         MS: BrokerWriteStore,
     {
@@ -676,8 +669,11 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
             .await)
     }
 
-    pub(crate) fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.with_store(|store| store.look_message_by_offset(offset))
+    pub(crate) fn look_stored_message_by_offset(
+        &self,
+        offset: i64,
+    ) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.with_store(|store| store.look_stored_message_by_offset(offset))
     }
 
     pub(crate) fn state_machine_version(&self) -> Result<i64, MessageStoreUnavailable> {

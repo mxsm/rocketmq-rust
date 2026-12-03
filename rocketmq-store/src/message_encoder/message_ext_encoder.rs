@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::append::AppendBatch;
@@ -20,7 +21,7 @@ use bytes::Buf;
 use bytes::BufMut;
 use bytes::BytesMut;
 use rocketmq_model::common::message::MessageVersion;
-use rocketmq_model::message::StoreMeta;
+use rocketmq_model::message::{Properties, StoreMeta, SystemKey};
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
 use rocketmq_protocol::message::frame::{FrameError, FrameHeader};
@@ -154,7 +155,8 @@ impl MessageExtEncoder {
             return None;
         }
 
-        let batch_properties = message_ext_batch.message().message().properties().as_wire().ok()?;
+        let batch_properties =
+            shared_member_properties(message_ext_batch.message().message().properties().as_wire().ok()?);
         let batch_len = batch_properties.encoded_len();
         let crc_bytes = self.crc32_reserved_length as usize;
         let batch_crc_separator = crc_bytes != 0 && batch_properties.needs_trailing_separator();
@@ -246,6 +248,22 @@ impl MessageExtEncoder {
     }
 }
 
+// The envelope has its own ID and can carry the union of member keys for BatchCQ.
+// Ordinary queues store each member separately. Preserve that member's own identity,
+// indexes and tag, including when the producer left one of them absent.
+fn shared_member_properties(properties: &Properties) -> Cow<'_, Properties> {
+    let member_fields = [SystemKey::UniqueClientMsgId, SystemKey::Keys, SystemKey::Tags];
+    if member_fields.iter().any(|key| properties.get(key).is_some()) {
+        let mut shared = properties.clone();
+        for key in member_fields {
+            shared.remove(key);
+        }
+        Cow::Owned(shared)
+    } else {
+        Cow::Borrowed(properties)
+    }
+}
+
 fn frame_header(
     message: &AppendMessage,
     auto_version: bool,
@@ -290,6 +308,52 @@ mod tests {
     use cheetah_string::CheetahString;
 
     use super::*;
+
+    #[test]
+    fn ordinary_batch_keeps_each_members_own_id_keys_and_tag() {
+        use rocketmq_model::common::message::message_single::Message;
+        use rocketmq_protocol::message::frame::decode_batch;
+
+        let mut first = Message::default();
+        first.set_body(Some(Bytes::from_static(b"first")));
+        first.set_keys("one".into());
+        first.set_tags("first-tag".into());
+        first
+            .properties_mut()
+            .put(SystemKey::UniqueClientMsgId.as_ref().into(), "first-id".into());
+        let mut second = Message::default();
+        second.set_body(Some(Bytes::from_static(b"second")));
+        second
+            .properties_mut()
+            .put(SystemKey::UniqueClientMsgId.as_ref().into(), "second-id".into());
+
+        let mut append = message_with_body_size(1);
+        let envelope = append.message_mut();
+        envelope.set_body(Some(MessageDecoder::encode_messages(&[first, second]).unwrap()));
+        envelope.set_keys("one two".into());
+        envelope.set_tags("aggregate-tag".into());
+        envelope
+            .properties_mut()
+            .put(SystemKey::UniqueClientMsgId.as_ref().into(), "batch-id".into());
+        envelope.properties_mut().put("CLUSTER".into(), "test-cluster".into());
+        let batch = AppendBatch::new(append);
+        let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
+        let frames = encoder
+            .encode_batch(&batch, &mut PutMessageContext::default())
+            .unwrap()
+            .freeze();
+        let records = decode_batch(&frames).unwrap();
+        assert_eq!(records.len(), 2);
+        for (record, (id, keys, tag)) in records
+            .iter()
+            .zip([("first-id", Some("one"), Some("first-tag")), ("second-id", None, None)])
+        {
+            assert_eq!(record.properties.get(SystemKey::UniqueClientMsgId), Some(id));
+            assert_eq!(record.properties.get(SystemKey::Keys), keys);
+            assert_eq!(record.properties.get(SystemKey::Tags), tag);
+            assert_eq!(record.properties.get("CLUSTER"), Some("test-cluster"));
+        }
+    }
 
     #[test]
     fn hosts_are_written_as_the_message_codec_encodes_them() {

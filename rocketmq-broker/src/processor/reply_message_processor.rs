@@ -16,12 +16,12 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::processor::send_message_processor::append_from_send_request;
 use crate::processor::send_message_processor::enrich_send_message_properties;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
@@ -454,14 +454,24 @@ where
         if queue_id < 0 {
             queue_id = self.inner.random_queue_id(topic_config.write_queue_nums) as i32;
         }
-        let mut message = self.build_msg_inner(
+        let mut message = match append_from_send_request(
             &policy,
             inbound_peer,
             request,
             &request_header,
             request_properties,
             queue_id,
-        );
+        ) {
+            Ok(message) => message,
+            Err(error) => {
+                return self.finish_reply(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                    send_message_context,
+                )
+            }
+        };
         let store_host = policy.store_host;
         if !self.inner.check_broker_permission(&policy, &mut response) {
             return self.finish_reply(response, send_message_context);
@@ -471,18 +481,25 @@ where
         let mut push_port = BrokerReplyPushPort {
             sessions: self.inner.context.producer_reply_sessions.clone(),
         };
-        let mut push_result =
-            match push_reply_message(&mut push_port, inbound_peer, store_host, &request_header, &mut message).await {
-                Ok(result) => result,
-                Err(error) => {
-                    return self.finish_reply(
-                        response
-                            .set_code(ResponseCode::MessageIllegal)
-                            .set_remark(error.to_string()),
-                        send_message_context,
-                    )
-                }
-            };
+        let mut push_result = match push_reply_message(
+            &mut push_port,
+            inbound_peer,
+            store_host,
+            &request_header,
+            message.message_mut(),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                return self.finish_reply(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                    send_message_context,
+                )
+            }
+        };
         let mut response_header = SendMessageResponseHeader::default();
         Self::handle_push_reply_result(&mut push_result, &mut response, &mut response_header, queue_id);
 
@@ -543,31 +560,6 @@ where
         self.inner
             .execute_send_message_hook_after(Some(&mut response), &mut send_message_context);
         BrokerResponseParts::from_command(response)?.into_response_action()
-    }
-
-    // Build MessageExtBrokerInner to improve readability
-    fn build_msg_inner(
-        &self,
-        policy: &SendMessagePolicy,
-        inbound_peer: SocketAddr,
-        request: &RemotingCommand,
-        request_header: &SendMessageRequestHeader,
-        properties: MessageProperties,
-        queue_id_int: i32,
-    ) -> MessageExtBrokerInner {
-        let mut msg_inner = MessageExtBrokerInner::default();
-        msg_inner.set_topic(request_header.topic().to_owned());
-        msg_inner.message_ext_inner.queue_id = queue_id_int;
-        if let Some(body) = request.body() {
-            msg_inner.set_body(body.clone());
-        }
-        msg_inner.set_flag(request_header.flag);
-        *msg_inner.message_ext_inner.message.properties_mut() = properties;
-        msg_inner.message_ext_inner.born_timestamp = request_header.born_timestamp;
-        msg_inner.message_ext_inner.born_host = inbound_peer;
-        msg_inner.message_ext_inner.store_host = policy.store_host;
-        msg_inner.message_ext_inner.reconsume_times = request_header.reconsume_times.unwrap_or(0);
-        msg_inner
     }
 
     fn handle_put_message_result(

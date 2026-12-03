@@ -30,10 +30,10 @@ use rocketmq_error::SharedError;
 use rocketmq_model::common::broker::broker_identity::BrokerIdentity;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::result::PullResponse;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::utils::crc32_utils;
@@ -94,6 +94,7 @@ use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::TimerCheckpointSnapshot;
 use rocketmq_store::TimerMetricsSerializeWrapper;
 use rocketmq_transport::api::ClientMetadata;
@@ -775,14 +776,14 @@ impl BrokerOuterAPI {
         &self,
         broker_addr: &CheetahString,
         broker_name: &CheetahString,
-        msg: MessageExt,
+        msg: AppendMessage,
         group: CheetahString,
         timeout_millis: u64,
     ) -> crate::broker_error::BrokerResult<SendResult> {
-        let uniq_msg_id = MessageClientIDSetter::get_uniq_id(&msg);
-        let queue_id = msg.queue_id;
+        let uniq_msg_id = MessageClientIDSetter::get_uniq_id(msg.message());
+        let queue_id = msg.queue_id();
         let topic = msg.topic().clone();
-        let request = build_send_message_request(&self.command_factory, msg, group);
+        let request = build_send_message_request(&self.command_factory, msg, group)?;
         let response = self
             .remoting_client
             .invoke_request(Some(broker_addr), request, timeout_millis)
@@ -812,7 +813,8 @@ impl BrokerOuterAPI {
         offset: i64,
         max_nums: i32,
         timeout_millis: u64,
-    ) -> crate::broker_error::BrokerResult<(Option<PullResponse<MessageExt>>, String, bool)> {
+        decompress_body: bool,
+    ) -> crate::broker_error::BrokerResult<(Option<PullResponse<StoredMessage>>, String, bool)> {
         let request_command = build_pull_message_request(
             &self.command_factory,
             broker_name,
@@ -833,7 +835,7 @@ impl BrokerOuterAPI {
                     Ok(value) => value,
                     Err(_) => return Ok((None, format!("Response Code:{code}"), true)),
                 };
-                let response = decode_pull_response(pull_response, broker_name, queue_id);
+                let response = decode_pull_response(pull_response, queue_id, decompress_body)?;
                 let name = response.pull_status().to_string();
                 Ok((Some(response), name, false))
             }

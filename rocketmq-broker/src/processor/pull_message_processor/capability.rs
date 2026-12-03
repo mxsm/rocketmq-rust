@@ -24,10 +24,10 @@ use crate::config::broker_config::BrokerConfig;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-#[cfg(test)]
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
+#[cfg(test)]
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerStatsManager;
@@ -304,7 +304,7 @@ impl PullMessageStoreCapability {
     #[cfg(test)]
     pub(crate) async fn put_message_for_test(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         let provider = self.provider()?;
         let bridge = provider

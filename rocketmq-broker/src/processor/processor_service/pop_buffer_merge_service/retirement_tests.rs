@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::common::message::{MessageConst, MessageTrait};
+use rocketmq_model::message::StoredMessage;
+use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_store::BrokerAdminStore;
@@ -158,9 +159,14 @@ impl Fixture {
             wrapper.get_ck(),
             wrapper.revive_queue_id,
             self.merge.revive_topic.clone(),
-        );
-        message.clear_property(MessageConst::PROPERTY_TIMER_DELAY_MS);
-        message.set_deliver_time_ms((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64);
+        )
+        .unwrap();
+        message
+            .message_mut()
+            .clear_property(MessageConst::PROPERTY_TIMER_DELAY_MS);
+        message
+            .message_mut()
+            .set_deliver_time_ms((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64);
         let result = self.merge.context.store.put_specific(message).await.unwrap();
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         wrapper.set_revive_queue_offset(result.append_message_result().unwrap().logics_offset);
@@ -178,16 +184,16 @@ impl Fixture {
             pop_time: point.pop_time,
             broker_name: point.broker_name.clone().unwrap_or_default(),
         };
-        let mut message = MessageExtBrokerInner::default();
-        message.set_topic(self.merge.revive_topic.clone());
-        message.set_body(Bytes::from(ack.serialize_json().unwrap()));
-        message.set_tags(PopAckConstants::ACK_TAG.into());
-        message.message_ext_inner.queue_id = wrapper.revive_queue_id;
-        message.message_ext_inner.born_timestamp = current_millis() as i64;
-        let host = self.merge.context.policy.snapshot().store_host;
-        message.message_ext_inner.born_host = host;
-        message.message_ext_inner.store_host = host;
-        message.set_deliver_time_ms(point.get_revive_time() as u64);
+        let message = crate::processor::pop_message_processor::revive_append(
+            self.merge.revive_topic.clone(),
+            wrapper.revive_queue_id,
+            self.merge.context.policy.snapshot().store_host,
+            Bytes::from(ack.serialize_json().unwrap()),
+            PopAckConstants::ACK_TAG,
+            point.get_revive_time() as u64,
+            PopMessageProcessor::<BrokerMessageStore>::gen_ack_unique_id(&ack),
+        )
+        .unwrap();
         let result = self.merge.context.store.put_specific(message).await.unwrap();
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         PopBufferMergeService::<BrokerMessageStore>::mark_bit_cas(wrapper.get_to_store_bits(), index as usize);
@@ -203,7 +209,7 @@ impl Fixture {
         assert!(store.flush() >= appended);
     }
 
-    fn appended_messages(&mut self, begin: i64) -> Vec<MessageExt> {
+    fn appended_messages(&mut self, begin: i64) -> Vec<StoredMessage> {
         let store = self.broker.runtime_state_mut().message_store().unwrap();
         let end = store.get_max_phy_offset();
         let mut cursor = begin;
@@ -212,8 +218,16 @@ impl Fixture {
             assert!(messages.len() < 16, "bounded isolated CK/ACK append interval");
             let selected = store.select_one_message_by_offset(cursor).unwrap();
             cursor += i64::from(selected.size());
-            let mut bytes = Bytes::copy_from_slice(selected.get_buffer());
-            messages.push(MessageDecoder::decode(&mut bytes, true, true, false, false, true).unwrap());
+            let bytes = selected.try_into_owner_bytes().unwrap();
+            messages.push(
+                FrameView::parse(&bytes)
+                    .unwrap()
+                    .materialize(ReadPolicy {
+                        decompress_body: true,
+                        ..Default::default()
+                    })
+                    .unwrap(),
+            );
         }
         messages
     }
@@ -246,11 +260,11 @@ impl PutMessageHook for TimerFieldsRecorder {
     }
 }
 
-fn assert_recoverable_ack_subset(messages: &[MessageExt], expected: &PopCheckPointWrapper, acknowledged_bits: i32) {
+fn assert_recoverable_ack_subset(messages: &[StoredMessage], expected: &PopCheckPointWrapper, acknowledged_bits: i32) {
     let mut checkpoints = std::collections::BTreeMap::new();
     for message in messages {
-        if message.tags().unwrap().as_str() == PopAckConstants::CK_TAG {
-            let checkpoint: PopCheckPoint = serde_json::from_slice(message.get_body().unwrap()).unwrap();
+        if message.properties.get(MessageConst::PROPERTY_TAGS).unwrap() == PopAckConstants::CK_TAG {
+            let checkpoint: PopCheckPoint = serde_json::from_slice(message.body.as_ref().unwrap()).unwrap();
             let key = PopCheckPointWrapper::build_keys(&checkpoint).1;
             assert_eq!(&key, expected.get_merge_key());
             checkpoints.insert(key, checkpoint);
@@ -259,14 +273,14 @@ fn assert_recoverable_ack_subset(messages: &[MessageExt], expected: &PopCheckPoi
     assert_eq!(checkpoints.len(), 1);
     let mut ack_count = 0;
     for message in messages {
-        let (ack, offsets) = match message.tags().unwrap().as_str() {
+        let (ack, offsets) = match message.properties.get(MessageConst::PROPERTY_TAGS).unwrap() {
             PopAckConstants::ACK_TAG => {
-                let ack: AckMsg = serde_json::from_slice(message.get_body().unwrap()).unwrap();
+                let ack: AckMsg = serde_json::from_slice(message.body.as_ref().unwrap()).unwrap();
                 let offsets = vec![ack.ack_offset];
                 (ack, offsets)
             }
             PopAckConstants::BATCH_ACK_TAG => {
-                let batch: BatchAckMsg = serde_json::from_slice(message.get_body().unwrap()).unwrap();
+                let batch: BatchAckMsg = serde_json::from_slice(message.body.as_ref().unwrap()).unwrap();
                 (batch.ack_msg, batch.ack_offset_list)
             }
             PopAckConstants::CK_TAG => continue,
@@ -487,13 +501,20 @@ async fn kv_mirror_retirement_preserves_the_durable_revive_checkpoint_and_ack_re
     while cursor < end {
         let selected = store.select_one_message_by_offset(cursor).unwrap();
         let size = selected.size();
-        let message = MessageDecoder::decode(&mut selected.into_owner_bytes(), true, true, false, false, true).unwrap();
-        match message.tags().unwrap().as_str() {
+        let bytes = selected.try_into_owner_bytes().unwrap();
+        let message = FrameView::parse(&bytes)
+            .unwrap()
+            .materialize(ReadPolicy {
+                decompress_body: true,
+                ..Default::default()
+            })
+            .unwrap();
+        match message.properties.get(MessageConst::PROPERTY_TAGS).unwrap() {
             PopAckConstants::CK_TAG => {
-                checkpoint_bodies.push(serde_json::from_slice::<PopCheckPoint>(message.get_body().unwrap()).unwrap())
+                checkpoint_bodies.push(serde_json::from_slice::<PopCheckPoint>(message.body.as_ref().unwrap()).unwrap())
             }
             PopAckConstants::ACK_TAG => {
-                ack_bodies.push(serde_json::from_slice::<AckMsg>(message.get_body().unwrap()).unwrap())
+                ack_bodies.push(serde_json::from_slice::<AckMsg>(message.body.as_ref().unwrap()).unwrap())
             }
             _ => panic!("unexpected message in the isolated checkpoint/ACK append interval"),
         }
@@ -704,10 +725,11 @@ async fn production_checkpoint_builder_appends_with_the_absolute_revive_deadline
         point,
         wrapper.revive_queue_id,
         fixture.merge.revive_topic.clone(),
-    );
+    )
+    .unwrap();
     let expected_deadline = (point.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64;
-    let actual_deadline = message.get_deliver_time_ms();
-    let relative_delay = message.get_delay_time_ms();
+    let actual_deadline = message.message().get_deliver_time_ms();
+    let relative_delay = message.message().get_delay_time_ms();
     let result = fixture.merge.context.store.put_specific(message).await.unwrap();
     let status = result.put_message_status();
     fixture.close().await;

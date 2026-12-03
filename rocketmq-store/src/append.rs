@@ -15,8 +15,6 @@
 //! Inputs to CommitLog append operations. The append result owns the physical location.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::message::{HostAddr, PropertyError, StoredMessage, SysFlag};
@@ -240,45 +238,6 @@ impl AppendBatch {
 
     pub fn into_message(self) -> AppendMessage {
         self.message
-    }
-}
-
-// The Broker still submits these types until its append entry points migrate.
-impl TryFrom<MessageExtBrokerInner> for AppendMessage {
-    type Error = AppendError;
-
-    fn try_from(old: MessageExtBrokerInner) -> Result<Self, Self::Error> {
-        let inner = old.message_ext_inner;
-        let mut request = Self::from_request(
-            inner.message,
-            AppendMetadata {
-                queue_id: inner.queue_id,
-                sys_flag: SysFlag::from_bits(inner.sys_flag),
-                born_timestamp: inner.born_timestamp,
-                born_host: inner.born_host.into(),
-                store_host: inner.store_host.into(),
-                reconsume_times: inner.reconsume_times,
-                prepared_transaction_offset: inner.prepared_transaction_offset,
-            },
-        )?;
-        use rocketmq_model::common::message::message_ext_broker_inner::AppendWait as LegacyWait;
-        request.wait = match old.append_wait {
-            LegacyWait::MessageProperty => AppendWait::MessageProperty,
-            LegacyWait::Skip => AppendWait::Skip,
-        };
-        request.version = old.version;
-        request.queue_offset = inner.queue_offset;
-        request.store_timestamp = inner.store_timestamp;
-        request.body_crc = inner.body_crc;
-        Ok(request)
-    }
-}
-
-impl TryFrom<MessageExtBatch> for AppendBatch {
-    type Error = AppendError;
-
-    fn try_from(old: MessageExtBatch) -> Result<Self, Self::Error> {
-        AppendMessage::try_from(old.message_ext_broker_inner).map(Self::new)
     }
 }
 

@@ -35,21 +35,22 @@ use parking_lot::Mutex;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::key_builder::KeyBuilder;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::pop_retry_policy::PopRetryPolicy;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::{encode_frame, FrameView, ReadPolicy};
 use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::TaskGroup;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::AckMessage;
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BatchAckMsg;
@@ -100,38 +101,65 @@ pub struct PopMessageProcessor<MS: BrokerReadWriteStore> {
     lifecycle: AsyncMutex<()>,
 }
 
+pub(crate) fn revive_append(
+    topic: CheetahString,
+    queue_id: i32,
+    store_host: SocketAddr,
+    body: Bytes,
+    tag: &'static str,
+    deliver_time_ms: u64,
+    unique_id: CheetahString,
+) -> crate::broker_error::BrokerResult<AppendMessage> {
+    let mut message = Message::default();
+    message.set_topic(topic);
+    message.set_body(Some(body));
+    message.set_tags(CheetahString::from_static_str(tag));
+    message.set_deliver_time_ms(deliver_time_ms);
+    message.put_property(
+        CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        unique_id,
+    );
+    AppendMessage::from_request(
+        message,
+        AppendMetadata {
+            queue_id,
+            born_timestamp: current_millis() as i64,
+            born_host: store_host.into(),
+            store_host: store_host.into(),
+            ..Default::default()
+        },
+    )
+    .map_err(crate::broker_error::invalid_argument_source)
+}
+
 fn rewrite_retry_buffers(
     selected: &[SelectMappedBufferResult],
     topic: &CheetahString,
-    checkpoint: impl Fn(&MessageExt) -> String,
+    checkpoint: impl Fn(&StoredMessage) -> String,
 ) -> Option<Vec<SelectMappedBufferResult>> {
     let mut output = Vec::with_capacity(selected.len());
     for buffer in selected {
+        buffer.try_get_buffer().ok()?;
         let mut bytes = buffer.get_bytes()?;
         if bytes.is_empty() {
             return None;
         }
         while !bytes.is_empty() {
-            let remaining = bytes.len();
-            let mut message = MessageDecoder::decode(&mut bytes, true, false, false, false, false)?;
-            if usize::try_from(message.store_size()).ok()? != remaining - bytes.len() {
-                return None;
-            }
-            if !message.message.properties().contains_key(MessageConst::PROPERTY_POP_CK) {
+            let view = FrameView::parse(&bytes).ok()?;
+            let frame_len = usize::try_from(view.meta().store_size).ok()?;
+            let mut message = view.materialize(ReadPolicy::default()).ok()?;
+            bytes = bytes.slice(frame_len..);
+            if message.properties.get(MessageConst::PROPERTY_POP_CK).is_none() {
                 let value = checkpoint(&message);
-                message
-                    .message
-                    .properties_mut()
-                    .try_put(
-                        CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-                        value.into(),
-                    )
-                    .ok()?;
+                message.properties.set(MessageConst::PROPERTY_POP_CK, &value).ok()?;
             }
-            message.set_topic(topic.clone());
-            message.set_store_size(0);
-            let encoded = MessageDecoder::encode(&message, false).ok()?;
-            output.push(SelectMappedBufferResult::from_bytes(buffer.start_offset(), encoded)?);
+            message.topic = topic.clone();
+            let mut encoded = bytes::BytesMut::new();
+            encode_frame(&message, &mut encoded).ok()?;
+            output.push(SelectMappedBufferResult::from_bytes(
+                buffer.start_offset(),
+                encoded.freeze(),
+            )?);
         }
     }
     Some(output)
@@ -599,10 +627,10 @@ where
                                 pop_time as i64,
                                 request_header.invisible_time as i64,
                                 revive_qid,
-                                message.topic(),
+                                &message.topic,
                                 policy.broker_name.as_str(),
-                                message.queue_id(),
-                                message.queue_offset(),
+                                message.meta.queue_id,
+                                message.meta.queue_offset,
                                 &retry_policy,
                             )
                         });
@@ -1071,28 +1099,27 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
         &self.pop_buffer_merge_service
     }
 
+    /// Builds the timed CommitLog append for a POP checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the checkpoint cannot be serialized or its revive topic or properties
+    /// exceed the CommitLog wire limits.
     pub fn build_ck_msg(
         store_host: SocketAddr,
         ck: &PopCheckPoint,
         revive_qid: i32,
         revive_topic: CheetahString,
-    ) -> MessageExtBrokerInner {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(revive_topic);
-        msg.set_body(Bytes::from(ck.serialize_json().unwrap()));
-        msg.message_ext_inner.queue_id = revive_qid;
-        msg.message_ext_inner.born_timestamp = current_millis() as i64;
-        msg.message_ext_inner.born_host = store_host;
-        msg.message_ext_inner.store_host = store_host;
-        // Set the properties on the inner message and encode them once.
-        let properties = &mut msg.message_ext_inner;
-        properties.set_tags(CheetahString::from_static_str(PopAckConstants::CK_TAG));
-        properties.set_deliver_time_ms((ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64);
-        properties.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            PopMessageProcessor::<MS>::gen_ck_unique_id(ck),
-        );
-        msg
+    ) -> crate::broker_error::BrokerResult<AppendMessage> {
+        revive_append(
+            revive_topic,
+            revive_qid,
+            store_host,
+            Bytes::from(ck.encode()?),
+            PopAckConstants::CK_TAG,
+            (ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64,
+            Self::gen_ck_unique_id(ck),
+        )
     }
 }
 
@@ -1326,25 +1353,29 @@ mod tests {
 
     #[test]
     fn retry_response_rewrites_every_frame_or_keeps_the_whole_selection_for_retry() {
-        let mut message = MessageExt::default();
-        message.set_topic("retry".into());
-        message.set_body(bytes::Bytes::from_static(b"body"));
-        let first = MessageDecoder::encode(&message, false).unwrap();
+        let mut message = crate::test_support::stored_message("retry".into(), Bytes::from_static(b"body"));
+        let mut first = bytes::BytesMut::new();
+        encode_frame(&message, &mut first).unwrap();
+        let first = first.freeze();
         let original = SelectMappedBufferResult::from_bytes(0, first.clone()).unwrap();
         let topic = CheetahString::from_static_str("orders");
-        let checkpoint = |_: &MessageExt| String::from("checkpoint");
+        let checkpoint = |_: &StoredMessage| String::from("checkpoint");
         let rewritten = rewrite_retry_buffers(std::slice::from_ref(&original), &topic, checkpoint).unwrap();
-        let mut bytes = rewritten[0].get_bytes().unwrap();
-        let restored = MessageDecoder::decode(&mut bytes, true, false, false, false, false).unwrap();
-        assert_eq!(restored.topic(), &topic);
+        let bytes = rewritten[0].get_bytes().unwrap();
+        let restored = FrameView::parse(&bytes)
+            .unwrap()
+            .materialize(ReadPolicy::default())
+            .unwrap();
+        assert_eq!(restored.topic, topic);
         assert_eq!(
-            restored.message.properties().get_str(MessageConst::PROPERTY_POP_CK),
+            restored.properties.get(MessageConst::PROPERTY_POP_CK),
             Some("checkpoint")
         );
 
-        message.put_property("k".into(), "v".repeat(i16::MAX as usize - 3).into());
-        let full = MessageDecoder::encode(&message, false).unwrap();
-        let second = SelectMappedBufferResult::from_bytes(first.len() as u64, full).unwrap();
+        message.properties.set("k", &"v".repeat(i16::MAX as usize - 3)).unwrap();
+        let mut full = bytes::BytesMut::new();
+        encode_frame(&message, &mut full).unwrap();
+        let second = SelectMappedBufferResult::from_bytes(first.len() as u64, full.freeze()).unwrap();
         assert!(rewrite_retry_buffers(&[original, second], &topic, checkpoint).is_none());
     }
 
@@ -1516,9 +1547,10 @@ mod tests {
             &ck,
             3,
             CheetahString::from_static_str("rmq_sys_REVIVE_LOG_test"),
-        );
+        )
+        .unwrap();
 
-        let property = |name: &str| message.property(name).map(|value| value.to_string());
+        let property = |name: &str| message.message().property(name).map(|value| value.to_string());
         assert_eq!(
             property(MessageConst::PROPERTY_TAGS).as_deref(),
             Some(PopAckConstants::CK_TAG)

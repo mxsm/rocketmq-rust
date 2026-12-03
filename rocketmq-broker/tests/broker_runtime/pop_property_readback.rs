@@ -28,9 +28,7 @@ async fn pop_ack_and_visibility_change_persist_recovery_properties() {
     runtime.seed_pop_topic_and_group_for_test(topic, group);
     runtime.start_message_store_for_test().await.unwrap();
     let admin = runtime.admin_runtime_for_test();
-    let mut source = MessageExtBrokerInner::default();
-    source.set_topic(topic.into());
-    source.set_body(Bytes::from_static(b"order"));
+    let source = crate::test_support::append_message(topic.into(), Bytes::from_static(b"order"));
     assert!(admin.put_message(source).await.unwrap().is_ok());
     runtime.reput_message_store_once_for_test().await;
     let (processor, _) = runtime.init_processor_checked().unwrap();

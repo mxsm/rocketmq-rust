@@ -26,12 +26,13 @@ use criterion::criterion_main;
 use criterion::BenchmarkId;
 use criterion::Criterion;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::Properties;
 use rocketmq_protocol::common::message::message_decoder::NAME_VALUE_SEPARATOR;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
+use rocketmq_store::append::AppendMessage;
 
 const USER_PROPERTIES: [(&str, &str); 4] = [
     ("bizType", "order"),
@@ -103,11 +104,11 @@ fn receive(header: &CheetahString, region: &CheetahString, cluster: &CheetahStri
     let transactional = properties
         .get_str(MessageConst::PROPERTY_TRANSACTION_PREPARED)
         .is_some_and(|value| value.parse().unwrap_or(false));
-    let mut inner = MessageExtBrokerInner::default();
-    *inner.message_ext_inner.message.properties_mut() = properties;
-    inner.tags_code =
-        MessageExtBrokerInner::tags_string_to_tags_code(inner.message_ext_inner.message.tags().unwrap_or_default());
-    let properties = inner.message_ext_inner.message.properties_mut();
+    let mut message = Message::default();
+    message.set_topic(CheetahString::from_static_str("receive-topic"));
+    *message.properties_mut() = properties;
+    let mut inner = AppendMessage::from_request(message, Default::default()).unwrap();
+    let properties = inner.message_mut().properties_mut();
     properties.put(
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         cluster.clone(),

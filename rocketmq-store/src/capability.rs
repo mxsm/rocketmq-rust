@@ -36,9 +36,7 @@ use bytes::BytesMut;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
 use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_store_api::AppendReceipt;
 use rocketmq_store_api::AppendStatus;
@@ -214,26 +212,8 @@ pub trait BrokerStorePort: BrokerAdminStore + BrokerReplicationStore {
 /// Broker primary append capability set.
 #[trait_variant::make(Send)]
 pub trait BrokerWriteStore: BrokerReadStore {
-    async fn put_message(&mut self, message: MessageExtBrokerInner) -> PutMessageResult {
-        async move {
-            match AppendMessage::try_from(message) {
-                Ok(request) => self.append_message(request).await,
-                Err(error) => PutMessageResult::rejected_before_append(error.put_status()),
-            }
-        }
-    }
-
     async fn append_message(&mut self, message: AppendMessage) -> PutMessageResult {
         MessageStoreEngine::put_message(self.message_store_mut(), message)
-    }
-
-    async fn put_messages(&mut self, batch: MessageExtBatch) -> PutMessageResult {
-        async move {
-            match AppendBatch::try_from(batch) {
-                Ok(request) => self.append_messages(request).await,
-                Err(error) => PutMessageResult::rejected_before_append(error.put_status()),
-            }
-        }
     }
 
     async fn append_messages(&mut self, batch: AppendBatch) -> PutMessageResult {

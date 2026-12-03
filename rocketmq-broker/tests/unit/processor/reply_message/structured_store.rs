@@ -20,7 +20,7 @@ use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::RPC_RESPONSE_FAILED;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -170,13 +170,13 @@ impl ReplyPushPort for ProbePushPort {
     }
 }
 
-fn push_message() -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn push_message() -> Message {
+    let mut message = Message::default();
     message.put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
         CheetahString::from_static_str("reply-client"),
     );
-    message.set_body(Bytes::from_static(b"reply-body"));
+    message.set_body(Some(Bytes::from_static(b"reply-body")));
     message
 }
 
@@ -471,7 +471,6 @@ async fn successful_reply_push_and_commit_log_store_the_same_final_properties() 
     let header = push_header();
     let mut message = push_message();
     message.set_topic(header.topic.clone());
-    message.message_ext_inner.set_queue_id(header.queue_id);
     for (key, value) in [
         ("OrderId", "A-17"),
         (MessageConst::PROPERTY_MSG_REGION, "reply-region"),
@@ -502,11 +501,26 @@ async fn successful_reply_push_and_commit_log_store_the_same_final_properties() 
             > 0
     );
 
-    let append = admin.put_message(message).await.unwrap();
+    let append = rocketmq_store::append::AppendMessage::from_request(
+        message,
+        rocketmq_store::append::AppendMetadata {
+            queue_id: header.queue_id,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let append = admin.put_message(append).await.unwrap();
     let offset = append.append_message_result().unwrap().wrote_offset;
-    let stored = admin.message_store().unwrap().look_message_by_offset(offset).unwrap();
-    assert_eq!(stored.get_properties(), &sent);
-    assert_eq!(stored.get_body().unwrap().as_ref(), b"reply-body");
+    let stored = admin
+        .message_store()
+        .unwrap()
+        .look_stored_message_by_offset(offset)
+        .unwrap();
+    assert_eq!(stored.properties.iter().count(), sent.len());
+    for (key, value) in &sent {
+        assert_eq!(stored.property(key), Some(value.as_str()));
+    }
+    assert_eq!(stored.body().unwrap().as_ref(), b"reply-body");
     drop(admin);
     runtime.finish_commit_log_readback_test().await;
 }
