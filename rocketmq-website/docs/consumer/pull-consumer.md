@@ -33,7 +33,7 @@ Subscription mode lets the client assign queues. Explicit assignment is a separa
 ```rust
 let messages = consumer.poll_with_timeout(1_000).await;
 for message in &messages {
-    println!("RECEIVED id={}", message.msg_id());
+    println!("RECEIVED id={}", message.client_msg_id());
 }
 if !messages.is_empty() {
     consumer.commit_all().await?;
