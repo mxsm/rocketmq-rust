@@ -250,7 +250,7 @@ impl LocalFileMessageStore {
             Some(reservation) => reservation,
             None => return PutMessageResult::rejected_before_append(PutMessageStatus::LmqConsumeQueueNumExceeded),
         };
-        let lmq_dispatch_message_num = self.get_lmq_dispatch_message_num(&message_ext_batch.message());
+        let lmq_dispatch_message_num = self.get_lmq_dispatch_message_num(message_ext_batch.message());
 
         let begin_time = Instant::now();
         let result = self.commit_log.put_messages(message_ext_batch).await;

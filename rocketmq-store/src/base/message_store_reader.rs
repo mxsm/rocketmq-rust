@@ -130,7 +130,7 @@ pub trait MessageStoreReader: Send + Sync + 'static {
             return None;
         }
         let prefix = self.select_one_message_by_offset_with_size(commit_log_offset, 4)?;
-        let size = i32::from_be_bytes(prefix.get_buffer().try_into().ok()?);
+        let size = i32::from_be_bytes(prefix.try_get_buffer().ok()?.try_into().ok()?);
         self.look_stored_message_by_offset_with_size(commit_log_offset, size)
     }
 
@@ -147,7 +147,7 @@ pub trait MessageStoreReader: Send + Sync + 'static {
         }
         commit_log_offset.checked_add(i64::from(size))?;
         let selection = self.select_one_message_by_offset_with_size(commit_log_offset, size)?;
-        let bytes = selection.into_owner_bytes();
+        let bytes = selection.try_into_owner_bytes().ok()?;
         FrameView::parse(&bytes).ok()?.materialize(ReadPolicy::default()).ok()
     }
 

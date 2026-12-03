@@ -162,7 +162,7 @@ impl TimelineAdmissionController {
             return Ok(TimelineAdmissionDecision::GlobalCapacity);
         }
 
-        let keys = usage_summary_keys(&real_topic, due_time_ms);
+        let keys = usage_summary_keys(real_topic, due_time_ms);
         let topic = self.summary(&keys.topic)?;
         let tenant = self.summary(&keys.tenant)?;
         let bucket = self.summary(&keys.bucket)?;
