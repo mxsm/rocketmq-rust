@@ -306,7 +306,7 @@ impl ReadAuditRecord {
             resource_id: descriptor.resource_id,
             correlation_id: correlation_id.as_uuid(),
             request_hash: descriptor.request_hash,
-            outcome: outcome(status),
+            outcome: read_audit_result_code_from_http_status(status),
             error_code: error_code(status),
             row_count: None,
             byte_count,
@@ -315,7 +315,7 @@ impl ReadAuditRecord {
     }
 }
 
-fn outcome(status: StatusCode) -> &'static str {
+fn read_audit_result_code_from_http_status(status: StatusCode) -> &'static str {
     if status == StatusCode::PARTIAL_CONTENT {
         "partial"
     } else if status.is_success() {
@@ -368,10 +368,16 @@ mod tests {
 
     #[test]
     fn response_outcome_is_bounded_to_the_audit_contract() {
-        assert_eq!(outcome(StatusCode::OK), "success");
-        assert_eq!(outcome(StatusCode::PARTIAL_CONTENT), "partial");
-        assert_eq!(outcome(StatusCode::FORBIDDEN), "denied");
-        assert_eq!(outcome(StatusCode::BAD_GATEWAY), "failed");
+        assert_eq!(read_audit_result_code_from_http_status(StatusCode::OK), "success");
+        assert_eq!(
+            read_audit_result_code_from_http_status(StatusCode::PARTIAL_CONTENT),
+            "partial"
+        );
+        assert_eq!(read_audit_result_code_from_http_status(StatusCode::FORBIDDEN), "denied");
+        assert_eq!(
+            read_audit_result_code_from_http_status(StatusCode::BAD_GATEWAY),
+            "failed"
+        );
     }
 
     #[tokio::test]
