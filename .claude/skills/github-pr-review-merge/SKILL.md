@@ -1,11 +1,20 @@
 ---
 name: github-pr-review-merge
-description: Review an existing RocketMQ Rust pull request against its linked issue and CI results. Use for maintainer reviews and for authorized approvals and merges that follow the project's issue-based title convention.
+description: Review RocketMQ Rust pull requests against their linked issues and CI results, approve and merge when authorized, and prepare Dependabot updates locally for maintainer-owned pull requests.
 ---
 
 # Review and merge a pull request
 
 Use the repository and PR identified by the user. For a review-only request, report findings in the conversation. A request to “approve and merge if it looks good” or to run the full workflow on a specific PR authorizes the necessary PR title edit, approval, and merge. Honor any narrower request.
+
+## Submit a Dependabot update from a maintainer branch
+
+Identify Dependabot from the PR author (GitHub REST returns `user.login` as `dependabot[bot]`). For review only, inspect the proposed update and report findings. When asked to submit or carry the update through to merge, use a maintainer-owned replacement PR as follows.
+
+1. Read the bot PR's base branch, dependency names, proposed versions, and diff. Identify the tracking issue. When none exists, create one if authorized or ask for the issue before publishing. Use the bot PR number only as a source reference.
+2. Start a maintainer branch from the current tip of that base, or reuse the branch of an existing replacement PR for the same update. Apply the requested update locally, regenerate affected lockfiles with the owning package manager when applicable, and make any necessary compatibility edits. Compare the final diff with the bot proposal and run the affected project's focused checks.
+3. Commit the validated changes with the maintainer's configured Git identity. Push the maintainer branch and open or update its PR against the same base using the [project PR submission conventions](../rocketmq-rust-pr-submitter/SKILL.md). Link the bot PR in the description (for example, `Replaces #456`) and use `Fixes #123` for the tracking issue. Close the bot PR only when the user requests it.
+4. Return the replacement PR link for a submission request. When merge is also authorized, apply the review, CI, self-approval, and title rules below to the replacement PR's head. Use the replacement PR number in the approval body and merge subject.
 
 ## Review the implementation against the issue
 
