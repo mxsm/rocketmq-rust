@@ -14,20 +14,18 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
 use cheetah_string::CheetahString;
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::result::PullStatus;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::result::SendStatus;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
+use rocketmq_store::append::{AppendBatch, AppendMessage};
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerReadStore;
@@ -193,17 +191,14 @@ impl<MS: BrokerReadStore> EscapeBridge<MS> {
             .with_store(|store| BrokerReadStore::scoped_health_snapshot(store, scope))
     }
 
-    pub(crate) async fn send_append_message(
-        &self,
-        message: MessageExtBrokerInner,
-    ) -> Result<StoreAppendReceipt, StoreError>
+    pub(crate) async fn send_append_message(&self, message: AppendMessage) -> Result<StoreAppendReceipt, StoreError>
     where
         MS: BrokerWriteStore,
     {
         self.message_store.append_message(message).await
     }
 
-    pub(crate) async fn send_append_batch(&self, batch: MessageExtBatch) -> Result<StoreAppendReceipt, StoreError>
+    pub(crate) async fn send_append_batch(&self, batch: AppendBatch) -> Result<StoreAppendReceipt, StoreError>
     where
         MS: BrokerWriteStore,
     {
@@ -268,7 +263,7 @@ impl<MS: BrokerReadStore> EscapeBridge<MS> {
 
     pub(crate) async fn put_message_to_local_store(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable>
     where
         MS: BrokerWriteStore,
@@ -410,11 +405,11 @@ impl<MS: BrokerReadStore> EscapeBridge<MS> {
         self.try_with_message_store(|store| store.is_message_in_cold_area(group, topic, queue_id, queue_offset))
     }
 
-    pub(crate) fn look_message_by_offset_from_local_store(
+    pub(crate) fn look_stored_message_by_offset_from_local_store(
         &self,
         offset: i64,
-    ) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.message_store.look_message_by_offset(offset)
+    ) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.message_store.look_stored_message_by_offset(offset)
     }
 
     pub(crate) fn local_store_state_machine_version(&self) -> Result<i64, MessageStoreUnavailable> {
@@ -461,14 +456,14 @@ impl<MS> EscapeBridge<MS>
 where
     MS: BrokerWriteStore,
 {
-    pub async fn put_message(&self, mut message_ext: MessageExtBrokerInner) -> PutMessageResult {
+    pub async fn put_message(&self, mut message: AppendMessage) -> PutMessageResult {
         let policy = self.policy_state.snapshot();
         if policy.broker_role != rocketmq_model::common::broker::broker_role::BrokerRole::Slave
             && self.message_store.is_local_writeable()
         {
             return self
                 .message_store
-                .put_message(message_ext)
+                .put_message(message)
                 .await
                 .unwrap_or_else(|_| PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable));
         }
@@ -477,9 +472,9 @@ where
             warn!("Put message failed closed: local Store is not writable and remote escape is not authorized");
             return PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable);
         };
-        message_ext.set_wait_store_msg_ok(false);
+        message.message_mut().set_wait_store_msg_ok(false);
         match self
-            .dispatch_remote_message(message_ext, EscapeTargetPreference::Any, authority)
+            .dispatch_remote_message(message, EscapeTargetPreference::Any, authority)
             .await
         {
             Ok(send_result) => transform_send_result2put_result(Some(send_result)),
@@ -490,32 +485,31 @@ where
         }
     }
 
-    fn get_producer_group(&self, message_ext: &MessageExtBrokerInner) -> CheetahString {
-        let producer_group =
-            message_ext.property(&CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP));
-        match producer_group {
-            None => self.inner_producer_group_name.clone(),
-            Some(value) => value,
-        }
+    fn get_producer_group(&self, message: &AppendMessage) -> CheetahString {
+        message
+            .message()
+            .property(MessageConst::PROPERTY_PRODUCER_GROUP)
+            .map(CheetahString::from_slice)
+            .unwrap_or_else(|| self.inner_producer_group_name.clone())
     }
 
-    pub async fn async_put_message(&self, mut message_ext: MessageExtBrokerInner) -> PutMessageResult {
+    pub async fn async_put_message(&self, mut message: AppendMessage) -> PutMessageResult {
         let policy = self.policy_state.snapshot();
         if policy.broker_role != rocketmq_model::common::broker::broker_role::BrokerRole::Slave
             && self.message_store.is_local_writeable()
         {
             return self
                 .message_store
-                .put_message(message_ext)
+                .put_message(message)
                 .await
                 .unwrap_or_else(|_| PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable));
         }
         let Some(authority) = policy.remote_escape_authority() else {
             return PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable);
         };
-        message_ext.set_wait_store_msg_ok(false);
+        message.message_mut().set_wait_store_msg_ok(false);
         match self
-            .dispatch_remote_message(message_ext, EscapeTargetPreference::Any, authority)
+            .dispatch_remote_message(message, EscapeTargetPreference::Any, authority)
             .await
         {
             Ok(result) => transform_send_result2put_result(Some(result)),
@@ -526,29 +520,29 @@ where
         }
     }
 
-    pub async fn put_message_to_specific_queue(&self, mut message_ext: MessageExtBrokerInner) -> PutMessageResult {
+    pub async fn put_message_to_specific_queue(&self, mut message: AppendMessage) -> PutMessageResult {
         let policy = self.policy_state.snapshot();
         if policy.broker_role != rocketmq_model::common::broker::broker_role::BrokerRole::Slave
             && self.message_store.is_local_writeable()
         {
             return self
                 .message_store
-                .put_message(message_ext)
+                .put_message(message)
                 .await
                 .unwrap_or_else(|_| PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable));
         }
         let Some(authority) = policy.remote_escape_authority() else {
             return PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable);
         };
-        message_ext.set_wait_store_msg_ok(false);
+        message.message_mut().set_wait_store_msg_ok(false);
         let stable_key = JavaStringHasher::hash_str(&format!(
             "{}{}",
-            message_ext.get_topic(),
-            message_ext.message_ext_inner.store_host
+            message.topic(),
+            std::net::SocketAddr::from(message.store_host())
         ))
         .unsigned_abs() as u64;
         match self
-            .dispatch_remote_message(message_ext, EscapeTargetPreference::Stable(stable_key), authority)
+            .dispatch_remote_message(message, EscapeTargetPreference::Stable(stable_key), authority)
             .await
         {
             Ok(result) => transform_send_result2put_result(Some(result)),
@@ -561,19 +555,19 @@ where
 
     async fn dispatch_remote_message(
         &self,
-        message_ext: MessageExtBrokerInner,
+        message: AppendMessage,
         preference: EscapeTargetPreference,
         authority: EscapeRemoteAuthority,
     ) -> Result<SendResult, EscapeDispatchError> {
-        let is_trans_half_message = TransactionalMessageUtil::build_half_topic() == message_ext.get_topic();
+        let is_trans_half_message = TransactionalMessageUtil::build_half_topic() == message.topic();
         let mut message_to_put = if is_trans_half_message {
-            TransactionalMessageUtil::build_transactional_message_from_half_message(&message_ext.message_ext_inner)
+            TransactionalMessageUtil::restore_half_append(message)
         } else {
-            message_ext
+            message
         };
         let topic_publish_info = self
             .topic_route_info_manager
-            .try_to_find_topic_publish_info(message_to_put.get_topic())
+            .try_to_find_topic_publish_info(message_to_put.topic())
             .await
             .filter(|route| route.is_usable())
             .ok_or(EscapeTargetError::RouteUnavailable)?;
@@ -586,7 +580,7 @@ where
             .find_broker_address_in_publish(Some(target.broker_name()))
             .ok_or(EscapeDispatchError::BrokerAddressUnavailable)?;
         let producer_group = self.get_producer_group(&message_to_put);
-        message_to_put.message_ext_inner.queue_id = target.queue_id();
+        message_to_put.metadata_mut().queue_id = target.queue_id();
 
         if !self.policy_state.is_remote_escape_authority_current(authority) {
             return Err(EscapeDispatchError::StaleRoleEpoch);
@@ -595,7 +589,7 @@ where
             .send_message_to_specific_broker(
                 &broker_address,
                 target.broker_name(),
-                message_to_put.message_ext_inner,
+                message_to_put,
                 producer_group,
                 SEND_TIMEOUT,
             )
@@ -610,7 +604,7 @@ where
         queue_id: i32,
         broker_name: &CheetahString,
         de_compress_body: bool,
-    ) -> BoxFuture<'_, (Option<MessageExt>, String, bool)> {
+    ) -> BoxFuture<'_, (Option<StoredMessage>, String, bool)> {
         let message_store = self.message_store.clone();
         if message_store.with_store(|_| ()).is_err() {
             return async { (None, "message store is unavailable".to_string(), false) }.boxed();
@@ -634,7 +628,10 @@ where
                     return (None, "getMessageResult is null".to_string(), false);
                 };
                 let status = result.status();
-                let mut list = decode_msg_list(result, de_compress_body);
+                let mut list = match decode_msg_list(result, de_compress_body) {
+                    Ok(list) => list,
+                    Err(error) => return (None, error.to_string(), true),
+                };
                 if list.is_empty() {
                     let need_retry = status == Some(GetMessageStatus::OffsetFoundNull);
                     warn!(
@@ -647,7 +644,7 @@ where
             }
             .boxed()
         } else {
-            self.get_message_from_remote_async(&topic, offset, queue_id, &broker_name)
+            self.get_message_from_remote_async(&topic, offset, queue_id, &broker_name, de_compress_body)
         }
     }
 
@@ -657,7 +654,8 @@ where
         offset: i64,
         queue_id: i32,
         broker_name: &CheetahString,
-    ) -> BoxFuture<'_, (Option<MessageExt>, String, bool)> {
+        decompress_body: bool,
+    ) -> BoxFuture<'_, (Option<StoredMessage>, String, bool)> {
         let topic_route_info_manager = self.topic_route_info_manager.clone();
         let broker_outer_api = self.broker_outer_api.clone();
         let inner_consumer_group_name = self.inner_consumer_group_name.clone();
@@ -693,6 +691,7 @@ where
                     offset,
                     1,
                     10000,
+                    decompress_body,
                 )
                 .await
             {
@@ -714,16 +713,26 @@ where
     }
 }
 
-fn decode_msg_list(get_message_result: GetMessageResult, de_compress_body: bool) -> Vec<MessageExt> {
-    let mut found_list = Vec::new();
-    for bb in get_message_result.message_mapped_list() {
-        let mut bytes = Bytes::copy_from_slice(bb.get_buffer());
-        let msg_ext = MessageDecoder::decode(&mut bytes, true, de_compress_body, false, false, false);
-        if let Some(msg_ext) = msg_ext {
-            found_list.push(msg_ext);
-        }
-    }
-    found_list
+fn decode_msg_list(
+    result: GetMessageResult,
+    decompress_body: bool,
+) -> crate::broker_error::BrokerResult<Vec<StoredMessage>> {
+    let policy = ReadPolicy {
+        decompress_body,
+        ..ReadPolicy::default()
+    };
+    result
+        .message_mapped_vec()
+        .into_iter()
+        .map(|mapped| {
+            let bytes = mapped
+                .try_into_owner_bytes()
+                .map_err(|error| crate::broker_error::internal("read_escape_message", error))?;
+            FrameView::parse(&bytes)
+                .and_then(|frame| frame.materialize(policy))
+                .map_err(crate::broker_error::invalid_argument_source)
+        })
+        .collect()
 }
 
 #[inline]

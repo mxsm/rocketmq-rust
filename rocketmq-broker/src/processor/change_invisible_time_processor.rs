@@ -22,9 +22,6 @@ use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_model::common::lite::to_lmq_name;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::FAQUrl;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -37,6 +34,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::AckMsg;
 use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::BrokerStatsManager;
@@ -102,7 +100,7 @@ impl<MS: BrokerReadWriteStore> ChangeInvisibleTimeStoreCapability<MS> {
         ))
     }
 
-    async fn put_message(&self, message: MessageExtBrokerInner) -> Result<PutMessageResult, MessageStoreUnavailable> {
+    async fn put_message(&self, message: AppendMessage) -> Result<PutMessageResult, MessageStoreUnavailable> {
         Ok(self
             .escape_bridge
             .upgrade()
@@ -492,22 +490,15 @@ where
         if self.context.pop_buffer.add_ack(rq_id, &ack_msg) {
             return Ok(());
         }
-        let mut inner = MessageExtBrokerInner::default();
-        inner.set_topic(self.context.policy.revive_topic.clone());
-        inner.set_body(Bytes::from(ack_msg.encode()?));
-        inner.message_ext_inner.queue_id = rq_id;
-        inner
-            .message_ext_inner
-            .set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-        inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        inner.message_ext_inner.born_host = self.context.policy.store_host;
-        inner.message_ext_inner.store_host = self.context.policy.store_host;
-        let deliver_time_ms = ExtraInfoUtil::get_pop_time(extra_info)? + ExtraInfoUtil::get_invisible_time(extra_info)?;
-        inner.message_ext_inner.set_deliver_time_ms(deliver_time_ms as u64);
-        inner.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        let inner = super::pop_message_processor::revive_append(
+            self.context.policy.revive_topic.clone(),
+            rq_id,
+            self.context.policy.store_host,
+            Bytes::from(ack_msg.encode()?),
+            PopAckConstants::ACK_TAG,
+            (ExtraInfoUtil::get_pop_time(extra_info)? + ExtraInfoUtil::get_invisible_time(extra_info)?) as u64,
             PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg),
-        );
+        )?;
         let result = match self.context.message_store.put_message(inner).await {
             Ok(result) => result,
             Err(MessageStoreUnavailable) => return Ok(()),
@@ -551,23 +542,15 @@ where
 
         ck.add_diff(0);
 
-        let mut inner = MessageExtBrokerInner::default();
-        inner.set_topic(self.context.policy.revive_topic.clone());
-        inner.set_body(Bytes::from(ck.encode()?));
-        inner.message_ext_inner.queue_id = revive_qid;
-        inner
-            .message_ext_inner
-            .set_tags(CheetahString::from_static_str(PopAckConstants::CK_TAG));
-        inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        inner.message_ext_inner.born_host = self.context.policy.store_host;
-        inner.message_ext_inner.store_host = self.context.policy.store_host;
-        let deliver_time_ms = ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL;
-        let deliver_time_ms = if deliver_time_ms > 0 { deliver_time_ms as u64 } else { 0 };
-        inner.message_ext_inner.set_deliver_time_ms(deliver_time_ms);
-        inner.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        let inner = super::pop_message_processor::revive_append(
+            self.context.policy.revive_topic.clone(),
+            revive_qid,
+            self.context.policy.store_host,
+            Bytes::from(ck.encode()?),
+            PopAckConstants::CK_TAG,
+            (ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL).max(0) as u64,
             PopMessageProcessor::<MS>::gen_ck_unique_id(&ck),
-        );
+        )?;
         let Ok(put_message_result) = self.context.message_store.put_message(inner).await else {
             return Ok(None);
         };
@@ -915,7 +898,13 @@ mod tests {
         let group = CheetahString::from_static_str("group-a");
 
         assert!(store.queue_offsets(&topic, 0).is_err());
-        assert!(store.put_message(MessageExtBrokerInner::default()).await.is_err());
+        assert!(store
+            .put_message(crate::test_support::append_message(
+                "revive".into(),
+                bytes::Bytes::new()
+            ))
+            .await
+            .is_err());
         assert!(!pop_buffer.add_ack(0, &AckMsg::default()));
         assert!(!order.update_next_visible_time(&topic, &group, 0, 0, 0, 1));
     }

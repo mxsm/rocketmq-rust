@@ -12,18 +12,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::SendMessagePolicy;
+use super::{RemotingCommand, SendMessageRequestHeader};
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::PropertyError;
+use rocketmq_model::message::SysFlag;
 use rocketmq_runtime::common::time_utils;
+use rocketmq_store::append::{AppendError, AppendMessage, AppendMetadata};
 use rocketmq_store::TIMER_TOPIC;
+use std::net::SocketAddr;
+
+pub(in crate::processor) fn append_from_send_request(
+    policy: &SendMessagePolicy,
+    inbound_peer: SocketAddr,
+    request: &RemotingCommand,
+    header: &SendMessageRequestHeader,
+    properties: MessageProperties,
+    queue_id: i32,
+) -> Result<AppendMessage, AppendError> {
+    let mut message = Message::default();
+    message.set_topic(header.topic.clone());
+    message.set_flag(header.flag);
+    message.set_body(request.body().cloned());
+    *message.properties_mut() = properties;
+    AppendMessage::from_request(
+        message,
+        AppendMetadata {
+            queue_id,
+            sys_flag: SysFlag::from_bits(header.sys_flag),
+            born_timestamp: header.born_timestamp,
+            born_host: inbound_peer.into(),
+            store_host: policy.store_host.into(),
+            reconsume_times: header.reconsume_times.unwrap_or_default(),
+            prepared_transaction_offset: 0,
+        },
+    )
+}
 
 pub(super) fn recall_handle_topic_and_timestamp(
-    message: &MessageExtBrokerInner,
+    message: &Message,
     timer_max_delay_sec: u64,
     timer_precision_ms: u64,
 ) -> Option<(CheetahString, i64)> {
@@ -37,17 +69,17 @@ pub(super) fn recall_handle_topic_and_timestamp(
                     .and_then(|value| value.parse::<i64>().ok())
                     .and_then(|timer_out_ms| i64::try_from(timer_precision_ms).ok()?.checked_add(timer_out_ms))
             })?;
-        return Some((real_topic, timestamp));
+        return Some((CheetahString::from_slice(real_topic), timestamp));
     }
 
-    if message.message_ext_inner.message.delay_time_level() > 0 || message.topic().as_str() == TIMER_TOPIC {
+    if message.delay_time_level() > 0 || message.topic().as_str() == TIMER_TOPIC {
         return None;
     }
 
     let max_delay_ms = timer_max_delay_sec.checked_mul(1000)?;
     let policy = TimerPolicySnapshot::try_new(timer_precision_ms, max_delay_ms).ok()?;
     let now = time_utils::current_millis();
-    let properties = message.message_ext_inner.message.properties();
+    let properties = message.properties();
     let normalized = normalize_timer_request_fields(
         properties.get_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
         properties.get_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
@@ -104,30 +136,25 @@ mod tests {
     use super::*;
     use rocketmq_store::MessageStoreConfig;
 
-    fn recall_handle_topic_and_timestamp_with_defaults(
-        message: &MessageExtBrokerInner,
-    ) -> Option<(CheetahString, i64)> {
+    fn recall_handle_topic_and_timestamp_with_defaults(message: &Message) -> Option<(CheetahString, i64)> {
         let config = MessageStoreConfig::default();
         recall_handle_topic_and_timestamp(message, config.timer_max_delay_sec, config.timer_precision_ms)
     }
 
-    fn message_with_topic(topic: &str) -> MessageExtBrokerInner {
-        let mut message = MessageExtBrokerInner::default();
-        message
-            .message_ext_inner
-            .message
-            .set_topic(CheetahString::from_slice(topic));
+    fn message_with_topic(topic: &str) -> Message {
+        let mut message = Message::default();
+        message.set_topic(CheetahString::from_slice(topic));
         message
     }
 
     #[test]
     fn recall_handle_timestamp_uses_transformed_timer_properties() {
         let mut message = message_with_topic(TIMER_TOPIC);
-        message.message_ext_inner.message.properties_mut().put(
+        message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
             CheetahString::from_static_str("123000"),
         );
-        message.message_ext_inner.message.properties_mut().put(
+        message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
             CheetahString::from_static_str("RecallTopic"),
         );
@@ -143,7 +170,7 @@ mod tests {
         let now = time_utils::current_millis();
         let deliver_ms = ((now + 60_000) / 1000) * 1000;
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().put(
+        message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
             CheetahString::from_string(deliver_ms.to_string()),
         );
@@ -157,7 +184,7 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_ms_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().put(
+        message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("60000"),
         );
@@ -177,7 +204,7 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_sec_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().put(
+        message.properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
             CheetahString::from_static_str("60"),
         );

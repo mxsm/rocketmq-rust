@@ -31,9 +31,7 @@ use dashmap::DashMap;
 use parking_lot::Mutex;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::key_builder::KeyBuilder;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+
 #[cfg(feature = "rocksdb_store")]
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
@@ -904,12 +902,14 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         if point_wrapper.get_revive_queue_offset() >= 0 {
             return;
         }
-        let msg_inner = PopMessageProcessor::<MS>::build_ck_msg(
+        let Ok(msg_inner) = PopMessageProcessor::<MS>::build_ck_msg(
             self.context.policy.snapshot().store_host,
             point_wrapper.get_ck(),
             point_wrapper.revive_queue_id,
             self.revive_topic.clone(),
-        );
+        ) else {
+            return;
+        };
         let Ok(put_message_result) = self.context.store.put_specific(msg_inner).await else {
             return;
         };
@@ -998,23 +998,20 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         for index in index_list {
             batch_ack_msg.ack_offset_list.push(point.ack_offset_by_index(*index));
         }
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(self.revive_topic.clone());
-        msg.set_body(Bytes::from(batch_ack_msg.serialize_json().unwrap()));
-        msg.message_ext_inner.queue_id = point_wrapper.revive_queue_id;
-        msg.message_ext_inner
-            .set_tags(CheetahString::from_static_str(PopAckConstants::BATCH_ACK_TAG));
-        msg.message_ext_inner.born_timestamp = current_millis() as i64;
-        let store_host = self.context.policy.snapshot().store_host;
-        msg.message_ext_inner.born_host = store_host;
-        msg.message_ext_inner.store_host = store_host;
-        msg.message_ext_inner
-            .set_deliver_time_ms(point.get_revive_time() as u64);
-        msg.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        let Ok(body) = batch_ack_msg.serialize_json() else {
+            return false;
+        };
+        let Ok(msg) = crate::processor::pop_message_processor::revive_append(
+            self.revive_topic.clone(),
+            point_wrapper.revive_queue_id,
+            self.context.policy.snapshot().store_host,
+            Bytes::from(body),
+            PopAckConstants::BATCH_ACK_TAG,
+            point.get_revive_time() as u64,
             PopMessageProcessor::<MS>::gen_batch_ack_unique_id(&batch_ack_msg),
-        );
-
+        ) else {
+            return false;
+        };
         let Ok(put_message_result) = self.context.store.put_specific(msg).await else {
             return false;
         };
@@ -1037,23 +1034,20 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
             pop_time: point.pop_time,
             broker_name: point.broker_name.clone().unwrap_or_default(),
         };
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(self.revive_topic.clone());
-        msg.set_body(Bytes::from(ack_msg.serialize_json().unwrap()));
-        msg.message_ext_inner.queue_id = point_wrapper.revive_queue_id;
-        msg.message_ext_inner
-            .set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-        msg.message_ext_inner.born_timestamp = current_millis() as i64;
-        let store_host = self.context.policy.snapshot().store_host;
-        msg.message_ext_inner.born_host = store_host;
-        msg.message_ext_inner.store_host = store_host;
-        msg.message_ext_inner
-            .set_deliver_time_ms(point.get_revive_time() as u64);
-        msg.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        let Ok(body) = ack_msg.serialize_json() else {
+            return false;
+        };
+        let Ok(msg) = crate::processor::pop_message_processor::revive_append(
+            self.revive_topic.clone(),
+            point_wrapper.revive_queue_id,
+            self.context.policy.snapshot().store_host,
+            Bytes::from(body),
+            PopAckConstants::ACK_TAG,
+            point.get_revive_time() as u64,
             PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg),
-        );
-
+        ) else {
+            return false;
+        };
         let Ok(put_message_result) = self.context.store.put_specific(msg).await else {
             return false;
         };

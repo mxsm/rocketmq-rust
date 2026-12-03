@@ -413,14 +413,14 @@ impl<MS: BrokerReadWriteStore> PopStoreCapability<MS> {
 
     pub(crate) async fn put_local(
         &self,
-        message: rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner,
+        message: rocketmq_store::append::AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         self.provider()?.put_message_to_local_store(message).await
     }
 
     pub(crate) async fn put_specific(
         &self,
-        message: rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner,
+        message: rocketmq_store::append::AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         Ok(self.provider()?.put_message_to_specific_queue(message).await)
     }
@@ -440,11 +440,7 @@ impl<MS: BrokerReadWriteStore> PopStoreCapability<MS> {
         queue_id: i32,
         broker_name: &CheetahString,
         de_compress_body: bool,
-    ) -> (
-        Option<rocketmq_model::common::message::message_ext::MessageExt>,
-        String,
-        bool,
-    ) {
+    ) -> (Option<rocketmq_model::message::StoredMessage>, String, bool) {
         let Ok(provider) = self.provider() else {
             return (None, "message store is unavailable".to_string(), false);
         };

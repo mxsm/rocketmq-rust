@@ -13,44 +13,52 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::result::SendStatus;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
+use rocketmq_store::append::AppendMessage;
 
 pub(super) fn build_send_message_request(
     command_factory: &RemotingCommandFactory,
-    msg: MessageExt,
+    mut msg: AppendMessage,
     group: CheetahString,
-) -> RemotingCommand {
+) -> crate::broker_error::BrokerResult<RemotingCommand> {
     let header = SendMessageRequestHeader {
         producer_group: group,
         topic: msg.topic().clone(),
         default_topic: CheetahString::from_static_str(TopicValidator::AUTO_CREATE_TOPIC_KEY_TOPIC),
         default_topic_queue_nums: 8,
-        queue_id: msg.queue_id,
-        sys_flag: msg.sys_flag,
-        born_timestamp: msg.born_timestamp,
-        flag: msg.get_flag(),
-        properties: Some(MessageDecoder::message_properties_to_string(msg.get_properties())),
-        reconsume_times: Some(msg.reconsume_times),
+        queue_id: msg.queue_id(),
+        sys_flag: msg.sys_flag().bits(),
+        born_timestamp: msg.born_timestamp(),
+        flag: msg.message().flag(),
+        properties: Some(
+            msg.message()
+                .properties()
+                .as_wire()
+                .map_err(crate::broker_error::invalid_argument_source)?
+                .to_wire_string(),
+        ),
+        reconsume_times: Some(msg.reconsume_times()),
         batch: Some(false),
         ..Default::default()
     };
     let header = SendMessageRequestHeaderV2::create_send_message_request_header_v2_with_move(header);
-    command_factory.create_request_command(RequestCode::SendMessage, header)
+    let mut request = command_factory.create_request_command(RequestCode::SendMessage, header);
+    if let Some(body) = msg.message_mut().take_body() {
+        request.set_body_mut_ref(body);
+    }
+    Ok(request)
 }
 
 pub(crate) fn process_send_response(
@@ -118,10 +126,14 @@ mod tests {
     #[test]
     fn send_request_uses_owning_factory_defaults() {
         let factory = RemotingCommandFactory::new(RemotingCommandDefaults::new(642, SerializeType::ROCKETMQ));
-        let mut message = MessageExt::default();
-        message.set_topic(CheetahString::from_static_str("factory-topic"));
+        let mut message = rocketmq_model::common::message::message_single::Message::default();
+        message.set_topic("factory-topic".into());
+        message.set_body(Some(bytes::Bytes::from_static(b"escaped payload")));
+        let message = AppendMessage::from_request(message, Default::default()).unwrap();
 
-        let request = build_send_message_request(&factory, message, CheetahString::from_static_str("producer-group"));
+        let request =
+            build_send_message_request(&factory, message, CheetahString::from_static_str("producer-group")).unwrap();
+        assert_eq!(request.body().unwrap().as_ref(), b"escaped payload");
 
         assert_eq!(request.version(), 642);
         assert_eq!(request.serialize_type(), SerializeType::ROCKETMQ);

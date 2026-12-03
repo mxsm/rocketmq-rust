@@ -18,11 +18,11 @@ use std::sync::Arc;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::DeferredWakeReason;
@@ -88,12 +88,12 @@ fn request() -> PopMessageRequestHeader {
     }
 }
 
-fn stored_message() -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_static_str("topic-a"));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(b"deferred-pop-message"));
-    message.set_wait_store_msg_ok(false);
+fn stored_message() -> AppendMessage {
+    let mut message = crate::test_support::append_message(
+        CheetahString::from_static_str("topic-a"),
+        Bytes::from_static(b"deferred-pop-message"),
+    );
+    message.message_mut().set_wait_store_msg_ok(false);
     message
 }
 

@@ -19,12 +19,9 @@ use crate::config::broker_config::BrokerConfig;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
-use rocketmq_model::common::TopicFilterType;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader;
@@ -32,6 +29,7 @@ use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::{AppendError, AppendMessage};
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::BrokerWriteStore;
 use rocketmq_store::MessageStoreConfig;
@@ -93,7 +91,7 @@ impl<MS: BrokerWriteStore> EndTransactionStoreCapability<MS> {
             .is_message_store_slave())
     }
 
-    async fn put_message(&self, message: MessageExtBrokerInner) -> Result<PutMessageResult, MessageStoreUnavailable> {
+    async fn put_message(&self, message: AppendMessage) -> Result<PutMessageResult, MessageStoreUnavailable> {
         self.escape_bridge
             .upgrade()
             .ok_or(MessageStoreUnavailable)?
@@ -339,12 +337,12 @@ where
             response_code,
             ..
         } = if MessageSysFlag::TRANSACTION_COMMIT_TYPE == request_header.commit_or_rollback {
-            let mut result = self.transactional_message_service.commit_message(&request_header).await;
+            let result = self.transactional_message_service.commit_message(&request_header).await;
             if result.response_code == ResponseCode::Success {
-                if self.reject_commit_or_rollback(
-                    request_header.from_transaction_check,
-                    result.prepare_message.as_ref().unwrap(),
-                ) {
+                let Some(prepared) = result.prepare_message.as_ref() else {
+                    return Ok(Some(self.check_prepare_message(None, &request_header)));
+                };
+                if self.reject_commit_or_rollback(request_header.from_transaction_check, prepared) {
                     warn!(
                         "Message commit fail [producer end]. currentTimeMillis - bornTime > checkImmunityTime, \
                          msgId={},commitLogOffset={}, wait check",
@@ -356,30 +354,38 @@ where
                             .create_response_command_with_code(ResponseCode::IllegalOperation),
                     ));
                 }
-                let res = self.check_prepare_message(result.prepare_message.as_ref(), &request_header);
+                let res = self.check_prepare_message(Some(prepared), &request_header);
                 if ResponseCode::from(res.code()) == ResponseCode::Success {
                     // Validation passed, send final message
-                    let mut msg_inner = end_message_transaction(result.prepare_message.as_mut().unwrap());
-                    msg_inner.message_ext_inner.sys_flag = MessageSysFlag::reset_transaction_value(
-                        msg_inner.message_ext_inner.sys_flag,
-                        request_header.commit_or_rollback,
-                    );
-                    msg_inner.message_ext_inner.queue_offset = request_header.tran_state_table_offset;
-                    msg_inner.message_ext_inner.prepared_transaction_offset = request_header.commit_log_offset;
-                    msg_inner.message_ext_inner.store_timestamp =
-                        result.prepare_message.as_ref().unwrap().store_timestamp;
+                    let mut msg_inner = match end_message_transaction(prepared) {
+                        Ok(message) => message,
+                        Err(error) => {
+                            return Ok(Some(
+                                self.context
+                                    .command_factory
+                                    .create_response_command_with_code(ResponseCode::MessageIllegal)
+                                    .set_remark(error.to_string()),
+                            ))
+                        }
+                    };
+                    msg_inner.metadata_mut().sys_flag =
+                        rocketmq_model::message::SysFlag::from_bits(MessageSysFlag::reset_transaction_value(
+                            msg_inner.sys_flag().bits(),
+                            request_header.commit_or_rollback,
+                        ));
+                    msg_inner.metadata_mut().prepared_transaction_offset = request_header.commit_log_offset;
 
                     // Save topic and born_timestamp before sending (msg_inner is moved)
-                    let topic = msg_inner.get_topic().clone();
+                    let topic = msg_inner.topic().clone();
                     // born_timestamp is copied from the client request and may be in the future or
                     // negative, so elapsed-time math must not assume it stays below current_millis.
-                    let born_timestamp = result.prepare_message.as_ref().unwrap().born_timestamp as u64;
+                    let born_timestamp = prepared.meta.born_timestamp as u64;
 
                     let send_result = self.send_final_message(msg_inner).await;
                     if ResponseCode::from(send_result.code()) == ResponseCode::Success {
                         let _ = self
                             .transactional_message_service
-                            .delete_prepare_message(result.prepare_message.as_ref().unwrap())
+                            .delete_prepare_message(prepared)
                             .await;
 
                         // Record metrics for successful commit
@@ -409,10 +415,10 @@ where
                 .rollback_message(&request_header)
                 .await;
             if result.response_code == ResponseCode::Success {
-                if self.reject_commit_or_rollback(
-                    request_header.from_transaction_check,
-                    result.prepare_message.as_ref().unwrap(),
-                ) {
+                let Some(prepared) = result.prepare_message.as_ref() else {
+                    return Ok(Some(self.check_prepare_message(None, &request_header)));
+                };
+                if self.reject_commit_or_rollback(request_header.from_transaction_check, prepared) {
                     warn!(
                         "Message commit fail [producer end]. currentTimeMillis - bornTime > checkImmunityTime, \
                          msgId={},commitLogOffset={}, wait check",
@@ -424,28 +430,24 @@ where
                             .create_response_command_with_code(ResponseCode::IllegalOperation),
                     ));
                 }
-                let res = self.check_prepare_message(result.prepare_message.as_ref(), &request_header);
+                let res = self.check_prepare_message(Some(prepared), &request_header);
                 if ResponseCode::from(res.code()) == ResponseCode::Success {
                     let _ = self
                         .transactional_message_service
-                        .delete_prepare_message(result.prepare_message.as_ref().unwrap())
+                        .delete_prepare_message(prepared)
                         .await;
 
                     // Record metrics for successful rollback
-                    if let Some(prepare_msg) = result.prepare_message.as_ref() {
-                        let real_topic = prepare_msg
-                            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-                            .unwrap_or_default();
-
-                        if let Some(metrics) = self.context.broker_metrics_manager.as_ref() {
-                            // Increment rollback messages counter
-                            metrics.inc_rollback_messages(&real_topic, 1);
-                        }
-
-                        self.transactional_message_service
-                            .get_transaction_metrics()
-                            .add_and_get(real_topic.as_str(), -1);
+                    let real_topic = prepared
+                        .properties
+                        .get(MessageConst::PROPERTY_REAL_TOPIC)
+                        .unwrap_or_default();
+                    if let Some(metrics) = self.context.broker_metrics_manager.as_ref() {
+                        metrics.inc_rollback_messages(real_topic, 1);
                     }
+                    self.transactional_message_service
+                        .get_transaction_metrics()
+                        .add_and_get(real_topic, -1);
                 }
                 return Ok(Some(res));
             }
@@ -461,7 +463,7 @@ where
         )))
     }
 
-    pub fn reject_commit_or_rollback(&self, from_transaction_check: bool, message_ext: &MessageExt) -> bool {
+    pub fn reject_commit_or_rollback(&self, from_transaction_check: bool, message_ext: &StoredMessage) -> bool {
         if from_transaction_check {
             return false;
         }
@@ -469,15 +471,17 @@ where
         // The setting of MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS is configured in the
         // SendMessageActivity of the Proxy. Therefore, messages sent through the SDK will not have
         // this property.
-        if let Some(check_immunity_time_str) = message_ext.user_property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS,
-        )) {
+        if let Some(check_immunity_time_str) = message_ext
+            .properties
+            .get(MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS)
+        {
             if !check_immunity_time_str.is_empty() {
                 // Keep the difference signed like DefaultTransactionalMessageService: a future or
                 // negative client-supplied born_timestamp must not reject the request.
-                let value_of_current_minus_born = (current_millis() as i64).saturating_sub(message_ext.born_timestamp);
+                let value_of_current_minus_born =
+                    (current_millis() as i64).saturating_sub(message_ext.meta.born_timestamp);
                 let check_immunity_time = TransactionalMessageUtil::get_immunity_time(
-                    &check_immunity_time_str,
+                    check_immunity_time_str,
                     self.context.policy.transaction_timeout,
                 );
                 return u64::try_from(value_of_current_minus_born).unwrap_or(0) > check_immunity_time;
@@ -488,14 +492,13 @@ where
 
     fn check_prepare_message(
         &self,
-        message_ext: Option<&MessageExt>,
+        message_ext: Option<&StoredMessage>,
         // params: &(String, i64, i64),
         request_header: &EndTransactionRequestHeader,
     ) -> RemotingCommand {
         let mut command = self.context.command_factory.create_success_response_command();
         if let Some(message_ext) = message_ext {
-            let pgroup_read =
-                message_ext.property(&CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP));
+            let pgroup_read = message_ext.properties.get(MessageConst::PROPERTY_PRODUCER_GROUP);
             match pgroup_read {
                 Some(pgroup) if pgroup == request_header.producer_group.as_str() => {
                     // Producer group matches, continue validation
@@ -511,12 +514,12 @@ where
                     return command;
                 }
             }
-            if message_ext.queue_offset != request_header.tran_state_table_offset {
+            if message_ext.meta.queue_offset != request_header.tran_state_table_offset {
                 command.set_code_mut(ResponseCode::SystemError);
                 command.set_remark_mut("The transaction state table offset wrong");
                 return command;
             }
-            if message_ext.commit_log_offset != request_header.commit_log_offset {
+            if message_ext.meta.commit_log_offset != request_header.commit_log_offset {
                 command.set_code_mut(ResponseCode::SystemError);
                 command.set_remark_mut("The commit log offset wrong");
                 return command;
@@ -530,9 +533,9 @@ where
         command
     }
 
-    async fn send_final_message(&self, msg_inner: MessageExtBrokerInner) -> RemotingCommand {
+    async fn send_final_message(&self, msg_inner: AppendMessage) -> RemotingCommand {
         // Save topic before moving msg_inner
-        let topic = msg_inner.get_topic().clone();
+        let topic = msg_inner.topic().clone();
 
         let put_message_result = match self.context.message_store.put_message(msg_inner).await {
             Ok(result) => result,
@@ -652,51 +655,32 @@ fn build_put_message_response(
     response
 }
 
-fn end_message_transaction(msg_ext: &mut MessageExt) -> MessageExtBrokerInner {
-    let mut msg_inner = MessageExtBrokerInner::default();
-    msg_inner.set_topic(
-        msg_ext
-            .user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-            .unwrap_or_default(),
-    );
-    msg_inner.message_ext_inner.queue_id = msg_ext
-        .user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-        .unwrap_or_default()
-        .parse()
+fn end_message_transaction(stored: &StoredMessage) -> Result<AppendMessage, AppendError> {
+    let mut append = AppendMessage::resend(stored)?;
+    let topic = stored
+        .properties
+        .get(MessageConst::PROPERTY_REAL_TOPIC)
+        .ok_or(AppendError::InvalidTopic)?;
+    if topic.is_empty() {
+        return Err(AppendError::InvalidTopic);
+    }
+    append.message_mut().set_topic(CheetahString::from_slice(topic));
+    append.metadata_mut().queue_id = stored
+        .properties
+        .get(MessageConst::PROPERTY_REAL_QUEUE_ID)
+        .and_then(|value| value.parse().ok())
         .unwrap_or_default();
-    if let Some(body) = msg_ext.take_body() {
-        msg_inner.set_body(body);
+    if let Some(id) = stored
+        .properties
+        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+    {
+        *append.message_mut().transaction_id_mut() = Some(CheetahString::from_slice(id));
     }
-    msg_inner.set_flag(msg_ext.get_flag());
-    msg_inner.message_ext_inner.born_timestamp = msg_ext.born_timestamp;
-    msg_inner.message_ext_inner.born_host = msg_ext.born_host;
-    msg_inner.message_ext_inner.store_host = msg_ext.store_host;
-    msg_inner.message_ext_inner.reconsume_times = msg_ext.reconsume_times;
-    if let Some(transaction_id) = msg_ext.user_property(&CheetahString::from_static_str(
-        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-    )) {
-        msg_inner.set_transaction_id(transaction_id);
-    }
-    msg_inner.message_ext_inner.sys_flag = msg_ext.sys_flag;
-    let topic_filter_type =
-        if msg_inner.message_ext_inner.sys_flag & MessageSysFlag::MULTI_TAGS_FLAG == MessageSysFlag::MULTI_TAGS_FLAG {
-            TopicFilterType::MultiTag
-        } else {
-            TopicFilterType::SingleTag
-        };
-    let tags_code_value = if let Some(tags) = msg_ext.tags() {
-        MessageExtBrokerInner::tags_string2tags_code(&topic_filter_type, tags.as_str())
-    } else {
-        0
-    };
-    msg_inner.tags_code = tags_code_value;
-    // The committed message inherits WAIT from the half message and drops the internal routing markers.
-    let ext = &mut msg_inner.message_ext_inner;
-    *ext.message.properties_mut() = msg_ext.message.properties().clone();
-    ext.clear_property(MessageConst::PROPERTY_REAL_TOPIC);
-    ext.clear_property(MessageConst::PROPERTY_REAL_QUEUE_ID);
-    ext.clear_property(MessageConst::PROPERTY_TRANSACTION_PREPARED);
-    msg_inner
+    let properties = append.message_mut().properties_mut();
+    properties.remove(MessageConst::PROPERTY_REAL_TOPIC);
+    properties.remove(MessageConst::PROPERTY_REAL_QUEUE_ID);
+    properties.remove(MessageConst::PROPERTY_TRANSACTION_PREPARED);
+    Ok(append)
 }
 
 #[cfg(test)]
@@ -705,7 +689,6 @@ mod tests {
 
     use super::*;
     use crate::broker_runtime::BrokerRuntime;
-    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
     use rocketmq_protocol::protocol::SerializeType;
     use rocketmq_security_api::AuthenticatedRequestContext;
@@ -839,19 +822,19 @@ mod tests {
             )
         };
 
-        let mut msg_ext = MessageExt::default();
-        msg_ext.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS),
-            CheetahString::from("60"),
-        );
+        let mut msg_ext = StoredMessage::default();
+        msg_ext
+            .properties
+            .set(MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS, "60")
+            .unwrap();
 
         // A future born timestamp must not underflow the elapsed-time subtraction
         // nor reject a fresh commit/rollback (matching the Java broker).
-        msg_ext.born_timestamp = current_millis() as i64 + 3_600_000;
+        msg_ext.meta.born_timestamp = current_millis() as i64 + 3_600_000;
         assert!(!processor.reject_commit_or_rollback(false, &msg_ext));
 
         // A negative born timestamp counts as a long-elapsed message, as in Java.
-        msg_ext.born_timestamp = -1;
+        msg_ext.meta.born_timestamp = -1;
         assert!(processor.reject_commit_or_rollback(false, &msg_ext));
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
@@ -883,92 +866,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn end_message_transaction_with_valid_message() {
-        let mut msg_ext = MessageExt::default();
-        let msg_inner = end_message_transaction(&mut msg_ext);
-        assert_eq!(
-            msg_inner.get_topic(),
-            &msg_ext
-                .user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-                .unwrap_or_default()
-        );
-        assert_eq!(
-            msg_inner.message_ext_inner.queue_id,
-            msg_ext
-                .user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-                .unwrap_or_default()
-                .parse::<i32>()
-                .unwrap_or_default()
-        );
-        assert_eq!(msg_inner.get_body(), msg_ext.get_body());
-        assert_eq!(msg_inner.get_flag(), msg_ext.get_flag());
-        assert_eq!(msg_inner.message_ext_inner.born_timestamp, msg_ext.born_timestamp);
-        assert_eq!(msg_inner.message_ext_inner.born_host, msg_ext.born_host);
-        assert_eq!(msg_inner.message_ext_inner.store_host, msg_ext.store_host);
-        assert_eq!(msg_inner.message_ext_inner.reconsume_times, msg_ext.reconsume_times);
-        assert!(msg_inner.is_wait_store_msg_ok());
-        assert_eq!(
-            msg_inner.get_transaction_id(),
-            msg_ext
-                .user_property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX
-                ))
-                .as_ref()
-        );
-        assert_eq!(msg_inner.message_ext_inner.sys_flag, msg_ext.sys_flag);
-        assert_eq!(msg_inner.get_properties(), msg_ext.get_properties());
-    }
-
-    #[test]
-    fn end_message_transaction_stores_properties_without_the_half_message_markers() {
-        let mut msg_ext = MessageExt::default();
+    fn prepared(body: Option<bytes::Bytes>) -> StoredMessage {
+        let mut stored = StoredMessage {
+            topic: TransactionalMessageUtil::build_half_topic().into(),
+            body,
+            meta: rocketmq_model::message::StoreMeta {
+                queue_offset: 30,
+                commit_log_offset: 5150,
+                born_timestamp: 62,
+                reconsume_times: 3,
+                flag: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         for (name, value) in [
-            (MessageConst::PROPERTY_TAGS, "TagA"),
             (MessageConst::PROPERTY_REAL_TOPIC, "orders"),
             (MessageConst::PROPERTY_REAL_QUEUE_ID, "3"),
             (MessageConst::PROPERTY_TRANSACTION_PREPARED, "true"),
+            (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "order-17"),
+            (MessageConst::PROPERTY_TAGS, "A"),
+            (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
         ] {
-            msg_ext.put_property(
-                CheetahString::from_static_str(name),
-                CheetahString::from_static_str(value),
-            );
+            stored.properties.set(name, value).unwrap();
         }
+        stored
+    }
 
-        let msg_inner = end_message_transaction(&mut msg_ext);
+    #[test]
+    fn end_message_transaction_restores_route_and_clears_half_message_markers() {
+        let stored = prepared(Some(bytes::Bytes::from_static(b"prepared-order")));
+        let final_append = end_message_transaction(&stored).unwrap();
+        assert_eq!(final_append.topic(), "orders");
+        assert_eq!(final_append.queue_id(), 3);
+        assert_eq!(final_append.message().body_slice(), b"prepared-order");
+        assert_eq!(final_append.message().flag(), 32);
+        assert_eq!(final_append.born_timestamp(), 62);
+        assert_eq!(final_append.reconsume_times(), 3);
+        assert_eq!(final_append.message().transaction_id(), Some("order-17"));
+        let props = final_append.message().properties().as_wire().unwrap();
+        assert_eq!(props.get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK), Some("false"));
+        assert_eq!(props.get(MessageConst::PROPERTY_TAGS), Some("A"));
+        for key in [
+            MessageConst::PROPERTY_REAL_TOPIC,
+            MessageConst::PROPERTY_REAL_QUEUE_ID,
+            MessageConst::PROPERTY_TRANSACTION_PREPARED,
+        ] {
+            assert_eq!(props.get(key), None);
+            assert!(stored.properties.get(key).is_some());
+        }
+    }
 
-        let stored = MessageDecoder::string_to_message_properties(Some(
-            &msg_inner.message_properties().as_wire().unwrap().to_wire_string(),
+    #[test]
+    fn end_message_transaction_distinguishes_empty_and_skipped_body() {
+        let empty = prepared(Some(bytes::Bytes::new()));
+        assert_eq!(
+            end_message_transaction(&empty).unwrap().message().body(),
+            Some(bytes::Bytes::new())
+        );
+        assert!(matches!(
+            end_message_transaction(&prepared(None)),
+            Err(AppendError::MissingBody)
         ));
-        assert_eq!(&stored, msg_inner.get_properties());
-        assert_eq!(stored.len(), 1);
-        assert_eq!(stored[MessageConst::PROPERTY_TAGS], "TagA");
-        assert_eq!(msg_inner.get_topic(), "orders");
-        assert_eq!(msg_inner.message_ext_inner.queue_id, 3);
-        assert_eq!(msg_ext.get_properties().len(), 4);
     }
 
     #[test]
-    fn end_message_transaction_with_empty_body() {
-        let mut msg_ext = MessageExt::default();
-        let msg_inner = end_message_transaction(&mut msg_ext);
-        assert!(!msg_inner.get_body().is_some_and(|b| b.is_empty()));
-    }
-
-    #[test]
-    fn end_message_transaction_with_missing_properties() {
-        let mut msg_ext = MessageExt::default();
-        msg_ext.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            CheetahString::empty(),
-        );
-        msg_ext.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            CheetahString::empty(),
-        );
-        let msg_inner = end_message_transaction(&mut msg_ext);
-        assert!(msg_inner.get_topic().is_empty());
-        assert_eq!(msg_inner.message_ext_inner.queue_id, 0);
+    fn end_message_transaction_requires_a_real_topic() {
+        let mut stored = prepared(Some(bytes::Bytes::new()));
+        stored.properties.remove(MessageConst::PROPERTY_REAL_TOPIC);
+        assert!(matches!(
+            end_message_transaction(&stored),
+            Err(AppendError::InvalidTopic)
+        ));
     }
 
     #[test]
@@ -1001,7 +970,10 @@ mod tests {
         };
 
         assert!(capability.is_slave().is_err());
-        assert!(capability.put_message(MessageExtBrokerInner::default()).await.is_err());
+        assert!(capability
+            .put_message(end_message_transaction(&prepared(Some(bytes::Bytes::new()))).unwrap())
+            .await
+            .is_err());
 
         let response = message_store_unavailable_response(&application_remoting_command_factory());
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::ServiceNotAvailable);

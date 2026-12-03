@@ -16,11 +16,11 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mq_version::RocketMqVersion;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::encode_frame;
 use rocketmq_protocol::protocol::body::response::get_consumer_status_body::GetConsumerStatusBody;
 use rocketmq_protocol::protocol::body::response::reset_offset_body::ResetOffsetBody;
 use rocketmq_protocol::protocol::body::response::reset_offset_body::ResetOffsetBodyForC;
@@ -78,19 +78,14 @@ impl Broker2Client {
         group: &CheetahString,
         sender: &ServerPushSender,
         request_header: CheckTransactionStateRequestHeader,
-        message_ext: MessageExt,
+        message_ext: StoredMessage,
     ) {
-        let msg_id = message_ext.msg_id().clone();
-        let body = match MessageDecoder::encode(&message_ext, false) {
-            Ok(body) => body,
-            Err(e) => {
-                error!(
-                    "Check transaction failed because encode message error. group={}, msgId={}, error={:?}",
-                    group, msg_id, e
-                );
-                return;
-            }
-        };
+        let mut frame = bytes::BytesMut::new();
+        if let Err(error) = encode_frame(&message_ext, &mut frame) {
+            error!(%error, %group, msg_id = %message_ext.offset_msg_id(), "Failed to encode transaction state check");
+            return;
+        }
+        let body = frame.freeze();
         // Java uses timeout=10ms for oneway
         if let Err(e) = sender
             .send(
@@ -104,7 +99,9 @@ impl Broker2Client {
         {
             error!(
                 "Check transaction failed because invoke producer exception. group={}, msgId={}, error={:?}",
-                group, msg_id, e
+                group,
+                message_ext.offset_msg_id(),
+                e
             );
         }
     }

@@ -27,9 +27,7 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::TelemetryHandle;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigSerializeWrapper;
@@ -38,6 +36,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_context::TopicQueueMappingContext;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
+use rocketmq_store::append::{AppendBatch, AppendMessage};
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::BrokerWriteStore;
@@ -256,18 +255,18 @@ trait SendMessageStorePort: Send + Sync {
     fn health_snapshot(&self, scope: StoreHealthScope) -> Result<StoreHealthSnapshot, MessageStoreUnavailable>;
     fn now(&self) -> Result<u64, MessageStoreUnavailable>;
     fn append_progress(&self) -> Result<(i64, i64), MessageStoreUnavailable>;
-    fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable>;
+    fn look_stored_message_by_offset(&self, offset: i64) -> Result<Option<StoredMessage>, MessageStoreUnavailable>;
     fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<PutMessageResult, MessageStoreUnavailable>> + Send + '_>>;
     fn append_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>>;
     fn append_batch(
         &self,
-        message: MessageExtBatch,
+        message: AppendBatch,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>>;
 }
 
@@ -284,27 +283,27 @@ impl<MS: BrokerWriteStore> SendMessageStorePort for EscapeBridge<MS> {
         self.send_append_progress()
     }
 
-    fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.look_message_by_offset_from_local_store(offset)
+    fn look_stored_message_by_offset(&self, offset: i64) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.look_stored_message_by_offset_from_local_store(offset)
     }
 
     fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<PutMessageResult, MessageStoreUnavailable>> + Send + '_>> {
         rocketmq_runtime::task::box_in_place(|| self.put_message_to_local_store(message))
     }
 
     fn append_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>> {
         rocketmq_runtime::task::box_in_place(|| self.send_append_message(message))
     }
 
     fn append_batch(
         &self,
-        message: MessageExtBatch,
+        message: AppendBatch,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>> {
         rocketmq_runtime::task::box_in_place(|| self.send_append_batch(message))
     }
@@ -350,13 +349,16 @@ impl SendMessageStoreCapability {
         self.provider()?.append_progress()
     }
 
-    pub(crate) fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.provider()?.look_message_by_offset(offset)
+    pub(crate) fn look_stored_message_by_offset(
+        &self,
+        offset: i64,
+    ) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.provider()?.look_stored_message_by_offset(offset)
     }
 
     pub(crate) async fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         self.provider()?.put_message(message).await
     }
@@ -366,10 +368,10 @@ fn append_store_unavailable() -> StoreError {
     StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Append)
 }
 
-impl MessageAppender<MessageExtBrokerInner> for SendMessageStoreCapability {
+impl MessageAppender<AppendMessage> for SendMessageStoreCapability {
     type Receipt = StoreAppendReceipt;
 
-    async fn append_message(&mut self, message: MessageExtBrokerInner) -> Result<Self::Receipt, StoreError> {
+    async fn append_message(&mut self, message: AppendMessage) -> Result<Self::Receipt, StoreError> {
         self.provider()
             .map_err(|_| append_store_unavailable())?
             .append_message(message)
@@ -377,10 +379,10 @@ impl MessageAppender<MessageExtBrokerInner> for SendMessageStoreCapability {
     }
 }
 
-impl MessageAppender<MessageExtBatch> for SendMessageStoreCapability {
+impl MessageAppender<AppendBatch> for SendMessageStoreCapability {
     type Receipt = StoreAppendReceipt;
 
-    async fn append_message(&mut self, message: MessageExtBatch) -> Result<Self::Receipt, StoreError> {
+    async fn append_message(&mut self, message: AppendBatch) -> Result<Self::Receipt, StoreError> {
         self.provider()
             .map_err(|_| append_store_unavailable())?
             .append_batch(message)

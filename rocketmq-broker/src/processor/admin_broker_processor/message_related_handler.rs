@@ -14,9 +14,7 @@
 
 use cheetah_string::CheetahString;
 use rocketmq_filter::utils::bits_array::BitsArray;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -32,6 +30,7 @@ use rocketmq_protocol::protocol::header::search_offset_response_header::SearchOf
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_context::TopicQueueMappingContext;
 use rocketmq_protocol::protocol::RemotingSerializable;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::MessageFilter;
 use rocketmq_store::PutMessageStatus;
@@ -131,10 +130,10 @@ impl MessageRelatedHandler {
             }
         };
 
-        let Some(mut message_ext) = broker_runtime_inner
+        let Some(stored) = broker_runtime_inner
             .message_store()
             .unwrap()
-            .look_message_by_offset(message_id.offset)
+            .look_stored_message_by_offset(message_id.offset)
         else {
             return Ok(Some(
                 response
@@ -143,16 +142,27 @@ impl MessageRelatedHandler {
             ));
         };
 
-        MessageAccessor::put_property(
-            &mut message_ext,
+        let mut half = match AppendMessage::resend(&stored) {
+            Ok(message) => message,
+            Err(error) => {
+                return Ok(Some(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                ))
+            }
+        };
+        half.message_mut().set_topic(CheetahString::from_static_str(
+            TransactionalMessageUtil::build_half_topic(),
+        ));
+        half.message_mut().set_wait_store_msg_ok(false);
+        half.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES),
             CheetahString::from_static_str("0"),
         );
-
-        let put_message_result = match broker_runtime_inner
-            .put_message(to_half_message_ext_broker_inner(&message_ext))
-            .await
-        {
+        half.metadata_mut().queue_id = 0;
+        half.metadata_mut().prepared_transaction_offset = 0;
+        let put_message_result = match broker_runtime_inner.put_message(half).await {
             Ok(result) => result,
             Err(_) => {
                 return Ok(Some(
@@ -439,29 +449,6 @@ impl MessageRelatedHandler {
     }
 }
 
-fn to_half_message_ext_broker_inner(msg_ext: &MessageExt) -> MessageExtBrokerInner {
-    let mut inner = MessageExtBrokerInner::default();
-    inner.set_topic(CheetahString::from_static_str(
-        TransactionalMessageUtil::build_half_topic(),
-    ));
-    if let Some(body) = msg_ext.get_body() {
-        inner.set_body(body.clone());
-    }
-    inner.set_flag(msg_ext.get_flag());
-    *inner.message_ext_inner.message.properties_mut() = msg_ext.message.properties().clone();
-    inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
-    inner.message_ext_inner.queue_id = 0;
-    inner.message_ext_inner.sys_flag = msg_ext.sys_flag();
-    inner.message_ext_inner.born_timestamp = msg_ext.born_timestamp;
-    inner.message_ext_inner.born_host = msg_ext.born_host;
-    inner.message_ext_inner.store_timestamp = msg_ext.store_timestamp;
-    inner.message_ext_inner.store_host = msg_ext.store_host;
-    inner.message_ext_inner.msg_id = msg_ext.msg_id().clone();
-    inner.message_ext_inner.reconsume_times = msg_ext.reconsume_times();
-    inner.set_wait_store_msg_ok(false);
-    inner
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SerializableCqExtUnit<'a> {
@@ -499,7 +486,6 @@ mod tests {
     use rocketmq_error::fields;
     use rocketmq_error::ViewValueRef;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
     use rocketmq_model::common::message::MessageConst;
     use rocketmq_model::common::message::MessageTrait;
     use rocketmq_protocol::code::request_code::RequestCode;
@@ -584,15 +570,15 @@ mod tests {
     async fn resume_check_half_message_requeues_half_message() {
         let runtime = new_test_runtime("resume-half").await;
         let admin = runtime.admin_runtime_for_test();
-        let mut half_message = MessageExtBrokerInner::default();
-        half_message.set_topic(CheetahString::from_static_str(
-            TransactionalMessageUtil::build_half_topic(),
-        ));
-        half_message.message_ext_inner.set_queue_id(0);
-        half_message.set_body(Bytes::from_static(b"half-message"));
-        half_message.put_property("OrderId".into(), "A-17".into());
-        half_message.put_property(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES.into(), "3".into());
-        half_message.put_property(
+        let mut half_message = crate::test_support::append_message(
+            CheetahString::from_static_str(TransactionalMessageUtil::build_half_topic()),
+            Bytes::from_static(b"half-message"),
+        );
+        half_message.message_mut().put_property("OrderId".into(), "A-17".into());
+        half_message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES.into(), "3".into());
+        half_message.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
             CheetahString::from_static_str("real-topic"),
         );
@@ -629,7 +615,7 @@ mod tests {
         let stored = admin
             .message_store()
             .unwrap()
-            .look_message_by_offset(max_phy_offset_before_resume)
+            .look_stored_message_by_offset(max_phy_offset_before_resume)
             .unwrap();
         for (name, expected) in [
             ("OrderId", "A-17"),
@@ -637,7 +623,7 @@ mod tests {
             (MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES, "0"),
             (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
         ] {
-            assert_eq!(stored.property(&name.into()).as_deref(), Some(expected), "{name}");
+            assert_eq!(stored.property(name), Some(expected), "{name}");
         }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());

@@ -31,10 +31,7 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
     let (processor, _) = runtime.init_processor_checked().expect("initialize real processors");
 
     for (existing_origin, delay_level) in [(None, -1), (Some("first-delivery-physical-id"), -1), (None, 1)] {
-        let mut original = MessageExtBrokerInner::default();
-        original.set_topic(topic.clone());
-        original.message_ext_inner.set_queue_id(0);
-        original.set_body(Bytes::from_static(b"send-back-body"));
+        let mut original = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"send-back-body"));
         for (key, value) in [
             (MessageConst::PROPERTY_RETRY_TOPIC, topic.as_str()),
             (
@@ -44,10 +41,12 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
             (MessageConst::PROPERTY_TAGS, "OriginalTag"),
             (MessageConst::PROPERTY_KEYS, "order-key"),
         ] {
-            original.put_property(key.into(), value.into());
+            original.message_mut().put_property(key.into(), value.into());
         }
         if let Some(origin) = existing_origin {
-            original.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID.into(), origin.into());
+            original
+                .message_mut()
+                .put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID.into(), origin.into());
         }
         let append = runtime
             .composition
