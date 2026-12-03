@@ -33,7 +33,6 @@ use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_client_rust::TelemetryHandle;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_runtime::RuntimeConfig;
