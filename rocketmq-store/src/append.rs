@@ -32,7 +32,7 @@ pub enum AppendWait {
 }
 
 /// Routing and producer metadata supplied before Store assigns an append position.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct AppendMetadata {
     pub queue_id: i32,
     pub sys_flag: SysFlag,
@@ -41,20 +41,6 @@ pub struct AppendMetadata {
     pub store_host: HostAddr,
     pub reconsume_times: i32,
     pub prepared_transaction_offset: i64,
-}
-
-impl Default for AppendMetadata {
-    fn default() -> Self {
-        Self {
-            queue_id: 0,
-            sys_flag: SysFlag::default(),
-            born_timestamp: 0,
-            born_host: HostAddr::V4([0; 4], 0),
-            store_host: HostAddr::V4([0; 4], 0),
-            reconsume_times: 0,
-            prepared_transaction_offset: 0,
-        }
-    }
 }
 
 /// A request cannot be represented as a new CommitLog record.
