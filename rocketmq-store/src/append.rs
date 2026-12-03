@@ -298,7 +298,9 @@ impl TryFrom<MessageExtBatch> for AppendBatch {
 
 #[cfg(test)]
 pub(crate) fn test_message() -> AppendMessage {
-    let message = Message::builder().topic("TestTopic").empty_body().build_unchecked();
+    let mut message = Message::default();
+    message.set_topic("TestTopic".into());
+    message.set_body(Some(bytes::Bytes::new()));
     AppendMessage::from_request(message, AppendMetadata::default()).unwrap()
 }
 

@@ -32,6 +32,7 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
@@ -106,18 +107,10 @@ async fn start_store(store: &mut LocalFileMessageStore) {
 }
 
 fn message(topic: &CheetahString, sequence: usize) -> AppendMessage {
-    let message = AppendMessage::from_request(
-        rocketmq_model::common::message::message_single::Message::builder()
-            .topic(topic.clone())
-            .body(expected_body(sequence))
-            .build_unchecked(),
-        rocketmq_store::append::AppendMetadata {
-            queue_id: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    message
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(expected_body(sequence)));
+    AppendMessage::from_request(logical, Default::default()).unwrap()
 }
 
 fn expected_body(sequence: usize) -> Bytes {

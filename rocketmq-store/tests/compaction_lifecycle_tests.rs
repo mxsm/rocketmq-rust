@@ -22,6 +22,7 @@ use dashmap::DashMap;
 use rocketmq_model::common::attribute::cleanup_policy::CleanupPolicy;
 use rocketmq_model::common::attribute::Attribute;
 use rocketmq_model::common::config::TopicConfig;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::TopicAttributes::TopicAttributes;
@@ -65,17 +66,10 @@ fn delete_topic(name: &str) -> TopicConfig {
 }
 
 fn message(topic: &CheetahString, key: Option<&str>, body: &'static [u8]) -> AppendMessage {
-    let mut message = AppendMessage::from_request(
-        rocketmq_model::common::message::message_single::Message::builder()
-            .topic(topic.clone())
-            .body(Bytes::from_static(body))
-            .build_unchecked(),
-        rocketmq_store::append::AppendMetadata {
-            queue_id: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(Bytes::from_static(body)));
+    let mut message = AppendMessage::from_request(logical, Default::default()).unwrap();
     if let Some(key) = key {
         message.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_KEYS),

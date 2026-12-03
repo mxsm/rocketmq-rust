@@ -28,9 +28,9 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
-use rocketmq_store::append::AppendMessage;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
@@ -169,18 +169,21 @@ fn new_test_store(store: RocksDBMessageStore) -> MessageStore {
 }
 
 fn build_test_message(topic: &CheetahString, queue_id: i32, body: &'static [u8]) -> AppendMessage {
-    let msg = AppendMessage::from_request(
-        rocketmq_model::common::message::message_single::Message::builder()
-            .topic(topic.clone())
-            .body(Bytes::from_static(body))
-            .build_unchecked(),
-        rocketmq_store::append::AppendMetadata {
-            queue_id: queue_id,
+    build_test_message_bytes(topic, queue_id, Bytes::from_static(body))
+}
+
+fn build_test_message_bytes(topic: &CheetahString, queue_id: i32, body: Bytes) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(body));
+    AppendMessage::from_request(
+        logical,
+        AppendMetadata {
+            queue_id,
             ..Default::default()
         },
     )
-    .unwrap();
-    msg
+    .unwrap()
 }
 
 async fn assert_trait_reads_rocksdb_cq<MS: BrokerReadStore>(
@@ -701,10 +704,7 @@ async fn rocksdb_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_b
     store.start().await.expect("start rollover store");
     let topic = CheetahString::from_static_str("af0s");
 
-    let mut tail = AppendMessage::default();
-    tail.message_mut().set_topic(topic.clone());
-    tail.metadata_mut().queue_id = 0;
-    tail.message_mut().set_body(Some(Bytes::from(vec![1_u8; 245])));
+    let mut tail = build_test_message_bytes(&topic, 0, Bytes::from(vec![1_u8; 245]));
     tail.message_mut().set_keys(CheetahString::from_static_str("tail-key"));
     let tail_result = store.append_message(tail).await;
     assert_eq!(tail_result.put_message_status(), PutMessageStatus::PutOk);
@@ -713,10 +713,7 @@ async fn rocksdb_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_b
         0
     );
 
-    let mut next = AppendMessage::default();
-    next.message_mut().set_topic(topic.clone());
-    next.metadata_mut().queue_id = 0;
-    next.message_mut().set_body(Some(Bytes::from(vec![2_u8; 75])));
+    let mut next = build_test_message_bytes(&topic, 0, Bytes::from(vec![2_u8; 75]));
     next.message_mut().set_keys(CheetahString::from_static_str("next-key"));
     let next_result = store.append_message(next).await;
     assert_eq!(next_result.put_message_status(), PutMessageStatus::PutOk);

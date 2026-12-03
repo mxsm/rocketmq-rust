@@ -24,6 +24,7 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
@@ -102,18 +103,10 @@ fn ha_test_config(temp_dir: &TempDir) -> MessageStoreConfig {
 }
 
 fn build_message(topic: &CheetahString, body: &'static [u8]) -> AppendMessage {
-    let msg = AppendMessage::from_request(
-        rocketmq_model::common::message::message_single::Message::builder()
-            .topic(topic.clone())
-            .body(Bytes::from_static(body))
-            .build_unchecked(),
-        rocketmq_store::append::AppendMetadata {
-            queue_id: 0,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    msg
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(Bytes::from_static(body)));
+    AppendMessage::from_request(logical, Default::default()).unwrap()
 }
 
 #[tokio::test]

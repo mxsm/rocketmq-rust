@@ -34,12 +34,13 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
-use rocketmq_store::append::AppendMessage;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::get_abort_file;
 use rocketmq_store::get_store_path_consume_queue;
 use rocketmq_store::BrokerReadStore;
@@ -130,18 +131,17 @@ fn phase6_store_config() -> MessageStoreConfig {
 }
 
 fn build_test_message(topic: &CheetahString, queue_id: i32, body: &'static [u8]) -> AppendMessage {
-    let msg = AppendMessage::from_request(
-        rocketmq_model::common::message::message_single::Message::builder()
-            .topic(topic.clone())
-            .body(Bytes::from_static(body))
-            .build_unchecked(),
-        rocketmq_store::append::AppendMetadata {
-            queue_id: queue_id,
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(Bytes::from_static(body)));
+    AppendMessage::from_request(
+        logical,
+        AppendMetadata {
+            queue_id,
             ..Default::default()
         },
     )
-    .unwrap();
-    msg
+    .unwrap()
 }
 
 fn first_commitlog_file(root: &Path) -> PathBuf {
