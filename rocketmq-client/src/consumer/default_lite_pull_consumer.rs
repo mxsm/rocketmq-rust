@@ -807,7 +807,32 @@ impl DefaultLitePullConsumer {
     ) -> ClientResult<QueryResult> {
         let topic = self.with_namespace(topic);
         self.try_impl_()?
-            .query_message(topic.as_str(), key, max_num, begin, end)
+            .query_message_projected(topic.as_str(), key, max_num, begin..=end, |_, message| message)
+            .await
+    }
+
+    /// Queries messages by key and pairs each record with the queue on the broker that returned it.
+    ///
+    /// The broker name comes from the topic route used for the query, including after failover.
+    /// Records with the same queue ID on different brokers retain distinct queues.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same route, query and decoding errors as [`Self::query_message`].
+    pub async fn query_message_with_queues(
+        &self,
+        topic: &str,
+        key: &str,
+        max_num: i32,
+        begin: u64,
+        end: u64,
+    ) -> ClientResult<rocketmq_model::result::QueryResult<(MessageQueue, StoredMessage)>> {
+        let topic = self.with_namespace(topic);
+        self.try_impl_()?
+            .query_message_projected(topic.as_str(), key, max_num, begin..=end, |broker_name, message| {
+                let queue = MessageQueue::from_parts(message.topic().clone(), broker_name.clone(), message.queue_id());
+                (queue, message)
+            })
             .await
     }
 

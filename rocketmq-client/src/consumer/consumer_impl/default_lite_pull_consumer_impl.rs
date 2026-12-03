@@ -70,7 +70,6 @@ use tracing::warn;
 
 use crate::base::client_config::ClientConfig;
 use crate::base::client_options::ClientOptions;
-use crate::base::query_result::QueryResult;
 use crate::consumer::allocate_message_queue_strategy::AllocateMessageQueueStrategy;
 use crate::consumer::consumer_impl::assigned_message_queue::AssignedMessageQueue;
 use crate::consumer::consumer_impl::lite_pull_consume_request::LitePullConsumeRequest;
@@ -2779,15 +2778,14 @@ impl DefaultLitePullConsumerImpl {
             .await
     }
 
-    /// Queries messages by key through the Java-compatible MQAdmin facade.
-    pub async fn query_message(
+    pub(crate) async fn query_message_projected<T>(
         &self,
         topic: &str,
         key: &str,
         max_num: i32,
-        begin: u64,
-        end: u64,
-    ) -> ClientResult<QueryResult> {
+        window: std::ops::RangeInclusive<u64>,
+        project: impl Fn(&CheetahString, StoredMessage) -> T,
+    ) -> ClientResult<rocketmq_model::result::QueryResult<T>> {
         self.make_sure_state_ok()?;
 
         let client_instance = self
@@ -2796,7 +2794,7 @@ impl DefaultLitePullConsumerImpl {
 
         client_instance
             .mq_admin_impl
-            .query_message(topic, key, max_num, begin, end)
+            .query_message_projected(topic, key, max_num, window, false, project)
             .await
     }
 

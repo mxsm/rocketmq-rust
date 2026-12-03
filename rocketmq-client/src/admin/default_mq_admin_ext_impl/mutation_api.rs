@@ -2200,6 +2200,83 @@ mod detailed_offset_tests {
 
     #[cfg(feature = "admin-full")]
     #[tokio::test]
+    async fn lite_query_pairs_same_queue_offsets_with_the_broker_that_returned_each_record() {
+        use rocketmq_model::message::{StoredMessage, SystemKey};
+        use rocketmq_protocol::message::frame::encode_frame;
+        use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+
+        let east = ProductionAdminHarness::new("query-east").await;
+        let west = ProductionAdminHarness::new("query-west").await;
+        let consumer = crate::DefaultLitePullConsumer::builder(east.client_runtime.clone())
+            .consumer_group("query-source-group")
+            .namespace("tenant")
+            .name_server_addr(east.broker_addr.clone())
+            .build()
+            .unwrap();
+        consumer.start().await.unwrap();
+
+        let mut route = TopicRouteData::default();
+        for (name, harness, payload, timestamp) in [("east", &east, "one", 29), ("west", &west, "two", 17)] {
+            route.broker_datas.push(BrokerData::new(
+                "cluster".into(),
+                name.into(),
+                HashMap::from([(0, harness.broker_addr.clone())]),
+                None,
+            ));
+            let mut body = bytes::BytesMut::new();
+            for key in ["sought", "index-collision"] {
+                let mut message = StoredMessage {
+                    topic: "tenant%orders".into(),
+                    body: Some(bytes::Bytes::from_static(payload.as_bytes())),
+                    ..Default::default()
+                };
+                message.meta.queue_id = 3;
+                message.meta.queue_offset = 7;
+                message.properties.set(SystemKey::Keys, key).unwrap();
+                encode_frame(&message, &mut body).unwrap();
+            }
+            let mut response =
+                RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
+                    index_last_update_timestamp: timestamp,
+                    index_last_update_phyoffset: 0,
+                })
+                .set_body(body.freeze());
+            response.try_make_custom_header_to_net().unwrap();
+            harness.ledger.push(RequestCode::QueryMessage, response);
+        }
+        east.ledger.push(
+            RequestCode::GetRouteinfoByTopic,
+            RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+        );
+        let result = consumer
+            .query_message_with_queues("orders", "sought", 16, 0, i64::MAX as u64)
+            .await;
+        consumer.shutdown().await;
+        west.shutdown().await;
+        east.shutdown().await;
+
+        let result = result.unwrap();
+        assert_eq!(result.index_last_update_timestamp(), 29);
+        assert_eq!(result.message_list().len(), 2);
+        let actual: HashSet<_> = result
+            .message_list()
+            .iter()
+            .map(|(queue, message)| {
+                assert_eq!(queue.topic().as_str(), "orders");
+                assert_eq!(message.topic(), queue.topic());
+                assert_eq!(queue.queue_id(), 3);
+                assert_eq!(message.queue_offset(), 7);
+                (queue.broker_name().as_str(), message.body.as_deref().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            HashSet::from([("east", b"one".as_slice()), ("west", b"two".as_slice())])
+        );
+    }
+
+    #[tokio::test]
     async fn topic_cluster_list_includes_every_routed_cluster() {
         use crate::admin::TopicAdmin;
         use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
