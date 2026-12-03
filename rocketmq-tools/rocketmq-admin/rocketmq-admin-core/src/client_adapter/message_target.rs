@@ -17,13 +17,13 @@
 use crate::core::{AdminError, AdminResult};
 use crate::IntoCanonicalError as _;
 use rocketmq_client_rust::{DefaultMQAdminExt, MQAdminMessageTargetReadExt, MessageTargetLookup};
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::{common::message::message_decoder, protocol::route::topic_route_data::TopicRouteData};
 use std::{collections::BTreeSet, future::Future};
 
 pub(crate) struct ResolvedPhysicalMessage {
     pub(crate) broker_addr: cheetah_string::CheetahString,
-    pub(crate) message: MessageExt,
+    pub(crate) message: StoredMessage,
 }
 
 pub(crate) async fn lookup_physical_message(
@@ -49,7 +49,7 @@ async fn lookup_physical_from<F, Fut>(
 ) -> AdminResult<ResolvedPhysicalMessage>
 where
     F: FnMut(MessageTargetLookup) -> Fut,
-    Fut: Future<Output = AdminResult<MessageExt>>,
+    Fut: Future<Output = AdminResult<StoredMessage>>,
 {
     let decoded = message_decoder::decode_message_id(id)
         .map_err(|_| AdminError::invalid_argument("messageId", "Message ID must resolve in the selected Topic"))?;
@@ -79,7 +79,8 @@ where
         .await
         {
             Ok(message)
-                if require_message_match(topic, id, message.topic().as_str(), message.msg_id().as_str()).is_ok() =>
+                if require_message_match(topic, id, message.topic().as_str(), message.offset_msg_id().as_str())
+                    .is_ok() =>
             {
                 return Ok(ResolvedPhysicalMessage { broker_addr, message })
             }
@@ -110,7 +111,6 @@ pub(crate) fn require_message_match(topic: &str, id: &str, actual_topic: &str, a
 mod tests {
     use super::*;
     use cheetah_string::CheetahString;
-    use rocketmq_model::common::message::MessageTrait as _;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use std::{collections::HashMap, sync::Mutex};
     const ID: &str = "7F00000100002A9F0000000000000001";
@@ -125,11 +125,17 @@ mod tests {
             ..Default::default()
         }
     }
-    fn message(topic: &str, id: &str) -> MessageExt {
-        let mut message = MessageExt::default();
-        message.set_topic(topic.into());
-        message.msg_id = id.into();
-        message
+    fn message(topic: &str, id: &str) -> StoredMessage {
+        let physical = message_decoder::decode_message_id(id).unwrap();
+        StoredMessage {
+            topic: topic.into(),
+            meta: rocketmq_model::message::StoreMeta {
+                store_host: physical.address.into(),
+                commit_log_offset: physical.offset,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
@@ -144,7 +150,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(message.message.msg_id().as_str(), ID);
+        assert_eq!(message.message.offset_msg_id().as_str(), ID);
         assert_eq!(message.broker_addr.as_str(), "broker.dev.example:10911");
         assert_eq!(
             *calls.lock().unwrap(),

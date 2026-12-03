@@ -25,9 +25,9 @@ use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
 use rocketmq_client_rust::TransactionSendResult;
 use rocketmq_error::Error as CanonicalError;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 
 use crate::core::topic::TopicSendRequest;
@@ -49,7 +49,7 @@ impl TransactionListener for CommitTransactionListener {
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _message: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _message: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
     }
 }

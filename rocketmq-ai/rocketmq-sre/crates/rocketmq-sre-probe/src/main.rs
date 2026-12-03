@@ -34,8 +34,8 @@ use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_client_rust::TelemetryHandle;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
 use rocketmq_sre_contracts::ClusterId;
@@ -559,7 +559,7 @@ impl CountingListener {
 impl MessageListenerConcurrently for CountingListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         let matched = match &self.expected_key_prefix {
@@ -567,7 +567,7 @@ impl MessageListenerConcurrently for CountingListener {
                 .iter()
                 .filter(|message| {
                     message
-                        .get_keys_ref()
+                        .keys()
                         .is_some_and(|keys| contains_expected_key(keys, expected.as_ref()))
                 })
                 .count(),

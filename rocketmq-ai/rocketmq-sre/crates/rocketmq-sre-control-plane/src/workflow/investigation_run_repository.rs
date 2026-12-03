@@ -42,7 +42,7 @@ pub(crate) use discovery::RunListFilter;
 pub(crate) use dispatch::{RunAdmissionProof, RunReadProof};
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct RunCommandOutcome {
+pub(crate) struct RunCommandResolution {
     pub receipt: InvestigationCommandReceipt,
     pub replayed: bool,
 }
@@ -243,7 +243,7 @@ impl PostgresRepository {
         context: &InvestigationRunContext,
         request: &InvestigationCommandRequest,
         at: DateTime<Utc>,
-    ) -> Result<RunCommandOutcome, ControlPlaneRequestFailure> {
+    ) -> Result<RunCommandResolution, ControlPlaneRequestFailure> {
         authorize_control(auth)?;
         let mut tx = self.pool.begin().await?;
         let mut state = load_run(&mut tx, auth, request.run_id, RunLoadMode::ActiveWrite).await?;
@@ -272,7 +272,7 @@ impl PostgresRepository {
             .await?;
         }
         tx.commit().await?;
-        Ok(RunCommandOutcome { receipt, replayed })
+        Ok(RunCommandResolution { receipt, replayed })
     }
 }
 
