@@ -3839,10 +3839,12 @@ mod tests {
             let body = super::embedded_contiguous_body(response.body())
                 .expect("view response body is contiguous")
                 .expect("view response carries the message");
-            let mut body = bytes::Bytes::copy_from_slice(body);
-            MessageDecoder::decode(&mut body, true, true, false, false, false)
+            let body = bytes::Bytes::copy_from_slice(body);
+            rocketmq_protocol::message::frame::FrameView::parse(&body)
                 .expect("stored message decodes")
-                .born_host()
+                .meta()
+                .born_host
+                .into()
         }
     }
 

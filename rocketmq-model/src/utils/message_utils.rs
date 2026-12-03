@@ -26,9 +26,9 @@ use crate::codec::bytes_to_string;
 use crate::codec::string_to_bytes;
 use crate::codec::NAME_VALUE_SEPARATOR;
 use crate::codec::PROPERTY_SEPARATOR;
-use crate::common::message::message_ext::MessageExt;
 use crate::common::message::MessageConst;
 use crate::message::id::{format_offset_msg_id, MessageIdText};
+use crate::message::MessageView;
 
 pub fn get_sharding_key_index(sharding_key: &str, index_size: usize) -> usize {
     if index_size == 0 {
@@ -94,19 +94,12 @@ fn murmur3_32_java_hash(bytes: &[u8]) -> i32 {
     h1 as i32
 }
 
-pub fn get_sharding_key_index_by_msg(msg: &MessageExt, index_size: usize) -> usize {
-    let sharding_key = msg
-        .message
-        .properties()
-        .as_map()
-        .get(MessageConst::PROPERTY_SHARDING_KEY)
-        .cloned()
-        .unwrap_or_default();
-
-    get_sharding_key_index(sharding_key.as_str(), index_size)
+pub fn get_sharding_key_index_by_msg(msg: &impl MessageView, index_size: usize) -> usize {
+    let sharding_key = msg.property(MessageConst::PROPERTY_SHARDING_KEY).unwrap_or_default();
+    get_sharding_key_index(sharding_key, index_size)
 }
 
-pub fn get_sharding_key_indexes(msgs: &[MessageExt], index_size: usize) -> HashSet<usize> {
+pub fn get_sharding_key_indexes(msgs: &[impl MessageView], index_size: usize) -> HashSet<usize> {
     let mut index_set = HashSet::with_capacity(index_size);
     for msg in msgs {
         let idx = get_sharding_key_index_by_msg(msg, index_size);
@@ -316,7 +309,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::common::message::message_ext::MessageExt;
+    use crate::message::Message;
 
     #[test]
     fn test_get_sharding_key_index() {
@@ -377,9 +370,8 @@ mod tests {
 
     #[test]
     fn test_get_sharding_key_index_by_msg() {
-        let mut message = MessageExt::default();
+        let mut message = Message::default();
         message
-            .message
             .properties_mut()
             .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "example_key".into());
         let index_size = 10;
@@ -390,15 +382,13 @@ mod tests {
     #[test]
     fn test_get_sharding_key_indexes() {
         let mut messages = Vec::new();
-        let mut message1 = MessageExt::default();
+        let mut message1 = Message::default();
         message1
-            .message
             .properties_mut()
             .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "key1".into());
         messages.push(message1);
-        let mut message2 = MessageExt::default();
+        let mut message2 = Message::default();
         message2
-            .message
             .properties_mut()
             .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "key2".into());
         messages.push(message2);

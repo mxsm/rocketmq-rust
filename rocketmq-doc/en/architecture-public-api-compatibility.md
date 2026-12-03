@@ -95,7 +95,7 @@ Client/Transport/Store root exports removed by this cutover.
 | Old symbol or path | Caller before cutover | Canonical target |
 |---|---|---|
 | `rocketmq_client_rust::proxy_adapter_compat::{ClientInstanceHandle, ClientRpcHook, client_config_for_managed_domain, rpc_hook_from_outbound_signer}` | `rocketmq-proxy-cluster` | Client-owned capability exported once at the Client root; the implementation module is private |
-| `rocketmq_client_rust::proxy_adapter_compat::{TopicMessageType, BoundaryType, ExpressionType, MessageExt, MessageId, MessageQueue, MessageQueueAssignment, Message, MessageConst, MessageTrait, LOGICAL_QUEUE_MOCK_BROKER_PREFIX, MASTER_ID, MessageSysFlag, PullSysFlag}` | `rocketmq-proxy-cluster` | Direct `rocketmq-model` imports |
+| `rocketmq_client_rust::proxy_adapter_compat::{TopicMessageType, BoundaryType, ExpressionType, MessageExt, MessageId, MessageQueue, MessageQueueAssignment, Message, MessageConst, MessageTrait, LOGICAL_QUEUE_MOCK_BROKER_PREFIX, MASTER_ID, MessageSysFlag, PullSysFlag}` | `rocketmq-proxy-cluster` | Direct `rocketmq-model` imports. Use `message::StoredMessage` for received records and `message::MessageView` for shared read-only access. Producers send `message::Message` or `message::MessageBatch` through `message::Outgoing`. |
 | `rocketmq_client_rust::proxy_adapter_compat::{MessageDecoder, BrokerDataExt}` | `rocketmq-proxy-cluster` | Direct `rocketmq-protocol` imports |
 | `rocketmq_client_rust::proxy_adapter_compat::current_millis` | `rocketmq-proxy-cluster` | Direct `rocketmq-runtime` import |
 | `MQClientAPIExt`, `MqClientAdminImpl` | No repository caller | Deleted; callers use scoped Client capabilities |

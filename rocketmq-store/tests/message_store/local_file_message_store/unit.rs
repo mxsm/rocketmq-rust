@@ -2511,13 +2511,21 @@ async fn inner_batch_persists_sequenced_bases_and_dispatches_every_logical_offse
     assert!(reopened.load().await);
     check_queue(&reopened);
     let physical = reopened.get_commit_log_offset_in_queue(&topic, 0, 11);
-    let mut stored = reopened
+    let stored = reopened
         .select_one_message_by_offset(physical)
         .unwrap()
         .get_bytes()
         .unwrap();
-    let decoded = message_decoder::decode(&mut stored, true, true, false, false, true).unwrap();
-    assert_eq!(decoded.message.get_body().unwrap().as_ref(), b"compressed single");
+    let decoded = rocketmq_protocol::message::frame::FrameView::parse(&stored)
+        .and_then(|view| {
+            view.materialize(rocketmq_protocol::message::frame::ReadPolicy {
+                read_body: true,
+                decompress_body: true,
+                check_crc: true,
+            })
+        })
+        .unwrap();
+    assert_eq!(decoded.body().unwrap().as_ref(), b"compressed single");
 }
 
 #[tokio::test]
@@ -4792,18 +4800,20 @@ async fn property_crc_is_the_final_property_of_every_persisted_frame() {
 
     let mut offset = single_result.append_message_result().unwrap().wrote_offset;
     for (body, value) in [(b"single".as_slice(), "single"), (b"a", "first"), (b"b", "second")] {
-        let message = store.look_message_by_offset(offset).expect("read persisted frame");
+        let message = store
+            .look_stored_message_by_offset(offset)
+            .expect("read persisted frame");
         let mut raw = BytesMut::new();
         assert!(store.get_data(offset, message.store_size(), &mut raw));
         assert_eq!(i32::from_be_bytes(raw[..4].try_into().unwrap()), message.store_size());
-        assert_eq!(message.message.get_body().unwrap().as_ref(), body);
-        assert_eq!(message.message.properties().get_str("UserKey"), Some(value));
+        assert_eq!(message.body().unwrap().as_ref(), body);
+        assert_eq!(message.property("UserKey"), Some(value));
         let crc_start = raw.len() - crate::log_file::commit_log::CRC32_RESERVED_LEN as usize;
         // Java writes ten decimal digits, least significant digit first.
         let expected_crc: String = format!("{:010}", crc32(&raw[..crc_start])).chars().rev().collect();
         assert_eq!(raw[crc_start - 1], message_decoder::PROPERTY_SEPARATOR as u8);
         assert_eq!(
-            message.message.properties().get_str(MessageConst::PROPERTY_CRC32),
+            message.property(MessageConst::PROPERTY_CRC32),
             Some(expected_crc.as_str())
         );
         assert_eq!(
@@ -5062,8 +5072,15 @@ async fn query_message_returns_each_physical_record_once_for_repeated_keys() {
     );
     store.reput_once().await;
     let result = store.query_message(&topic, &key, 10, 0, i64::MAX).await.unwrap();
-    let mut data = result.get_message_data().expect("indexed message bytes");
-    let messages = rocketmq_protocol::common::message::message_decoder::decodes_batch(&mut data, true, true);
+    let data = result.get_message_data().expect("indexed message bytes");
+    let messages = rocketmq_protocol::message::frame::decode_batch_with_policy(
+        &data,
+        rocketmq_protocol::message::frame::ReadPolicy {
+            decompress_body: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(messages.len(), 1, "repeated Keys must not repeat the physical record");
     assert_eq!(messages[0].body().unwrap().as_ref(), b"single indexed record");
 }
@@ -5094,13 +5111,20 @@ async fn query_message_returns_only_indexed_records_not_adjacent_commitlog_data(
     }
     store.reput_once().await;
     let result = store.query_message(&topic, &key, 10, 0, i64::MAX).await.unwrap();
-    let mut data = result.get_message_data().expect("indexed message bytes");
-    let messages = rocketmq_protocol::common::message::message_decoder::decodes_batch(&mut data, true, true);
+    let data = result.get_message_data().expect("indexed message bytes");
+    let messages = rocketmq_protocol::message::frame::decode_batch_with_policy(
+        &data,
+        rocketmq_protocol::message::frame::ReadPolicy {
+            decompress_body: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(messages.len(), 2, "only the two indexed records may be returned");
     assert!(messages.iter().all(|message| message.topic() == &topic));
     assert_eq!(messages[0].body().unwrap().as_ref(), b"first match");
     assert_eq!(messages[1].body().unwrap().as_ref(), b"second match");
-    assert_ne!(messages[0].msg_id(), messages[1].msg_id());
+    assert_ne!(messages[0].offset_msg_id(), messages[1].offset_msg_id());
 }
 
 #[tokio::test]
@@ -5394,6 +5418,40 @@ fn do_recheck_reput_offset_from_dispatchers_respects_controller_epoch_start_offs
 }
 
 #[tokio::test]
+async fn calc_delta_checksum_preserves_historical_bytes_and_a_complete_prefix() {
+    // Fixed V1 host-layout fixture: queue 19, offset 11, body "abc", topic "T".
+    // Guava Hashing.murmur3_128(0) on the historical unique record (i16 topic
+    // length, original CRC and size, with store time and address omitted).
+    const FRAME: &[u8] = b"\x00\x00\x00\x5f\xda\xa3\x20\xa7\x35\x24\x41\xc2\x00\x00\x00\x13\x00\x00\
+        \x00\x07\x00\x00\x00\x00\x00\x00\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x40\x00\x00\x02\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x01\x02\x03\x00\x00\
+        \x80\x00\x11\x12\x13\x14\x15\x16\x17\x18\xc0\x00\x02\x09\x00\x00\xff\xff\
+        \x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x63\x00\x00\x00\x03\x61\x62\
+        \x63\x01\x54\x00\x00";
+    const CHECKSUM: &[u8] = b"\x1d\xef\x93\x68\x86\x4b\x1c\x03\xc1\x72\xd3\x5e\x94\x3a\xd5\xad";
+    let temp_dir = tempdir().unwrap();
+    let mut store = new_async_flush_test_store(&temp_dir);
+    let mut bytes = FRAME.to_vec();
+    let mut empty = FRAME.to_vec();
+    empty.drain(88..91);
+    let empty_size = empty.len() as i32;
+    empty[..4].copy_from_slice(&empty_size.to_be_bytes());
+    empty[84..88].fill(0);
+    bytes.extend_from_slice(&empty);
+    bytes.extend_from_slice(&FRAME[..17]);
+    assert!(store
+        .append_replica_bytes(0, &bytes, 0, bytes.len() as i32)
+        .await
+        .unwrap());
+    let first_end = FRAME.len() as i64;
+    let empty_end = first_end + i64::from(empty_size);
+    assert_eq!(store.calc_delta_checksum(0, first_end), CHECKSUM);
+    assert!(store.calc_delta_checksum(first_end, empty_end).is_empty());
+    assert_eq!(store.calc_delta_checksum(0, bytes.len() as i64), CHECKSUM);
+    assert!(store.calc_delta_checksum(empty_end, bytes.len() as i64).is_empty());
+}
+
+#[tokio::test]
 async fn calc_delta_checksum_matches_truncated_range() {
     let temp_dir = tempdir().unwrap();
     let mut store = new_async_flush_test_store(&temp_dir);
@@ -5504,8 +5562,8 @@ async fn truncate_files_keeps_checksum_boundary_consistent() {
 
     let max_phy_offset_before_truncate = store.get_max_phy_offset();
     let first_message_end = store
-        .look_message_by_offset(0)
-        .map(|message| message.commit_log_offset + message.store_size as i64)
+        .look_stored_message_by_offset(0)
+        .map(|message| message.meta.commit_log_offset + i64::from(message.store_size()))
         .expect("first message");
 
     let full_checksum = store.calc_delta_checksum(0, max_phy_offset_before_truncate);

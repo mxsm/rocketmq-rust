@@ -33,7 +33,7 @@ Subscription mode lets the client assign queues. Explicit assignment is a separa
 ```rust
 let messages = consumer.poll_with_timeout(1_000).await;
 for message in &messages {
-    println!("RECEIVED id={}", message.msg_id());
+    println!("RECEIVED id={}", message.client_msg_id());
 }
 if !messages.is_empty() {
     consumer.commit_all().await?;
@@ -44,7 +44,7 @@ The ordinary polling call returns a vector of message values. An empty vector ma
 
 The example's completed work is printing message IDs. Replace that work with successful application processing. Keep failures from falling through to an unconditional batch commit. If processing uses concurrent workers, track completion per queue and advance only a contiguous completed prefix; a later successful message cannot justify skipping an earlier failed one.
 
-`poll_with_timeout_zero_copy` returns owned `Arc<MessageExt>` values. Retained values keep their message data alive. Bound both application batches and downstream concurrency, regardless of which polling variant you select.
+`poll_with_timeout_zero_copy` returns owned `Arc<StoredMessage>` values. Retained values keep their message data alive. Bound both application batches and downstream concurrency, regardless of which polling variant you select.
 
 ## What commit actually means
 

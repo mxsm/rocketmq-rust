@@ -6085,7 +6085,7 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
         .state
         .message_store()
         .expect("message store should be initialized")
-        .look_message_by_offset(commit_log_offset)
+        .look_stored_message_by_offset(commit_log_offset)
         .expect("seeded parent message should be readable");
     assert_eq!(seeded.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
@@ -6155,15 +6155,16 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
     let body = pop_response
         .take_body()
         .expect("pop lite success response should contain a body");
-    let mut bytes = body;
-    let message =
-        MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode pop lite response message");
+    let bytes = body;
+    let message = rocketmq_protocol::message::frame::FrameView::parse(&bytes)
+        .and_then(|view| view.materialize(Default::default()))
+        .expect("decode pop lite response message");
     assert_eq!(message.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
         message.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(lmq_name.as_str())
     );
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-body")));
+    assert_eq!(message.body, Some(Bytes::from_static(b"lite-body")));
     assert_eq!(
         runtime.composition.state.consumer_offset_manager().query_offset(
             &CheetahString::from_static_str("group-a"),

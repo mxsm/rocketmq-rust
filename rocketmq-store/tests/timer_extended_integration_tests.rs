@@ -157,7 +157,11 @@ fn invalid_timer_message(deliver_at_ms: i64) -> AppendMessage {
     AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
-async fn wait_for_materialized(store: &LocalFileMessageStore) {
+async fn wait_for_materialized(
+    store: &LocalFileMessageStore,
+    expected_records: u64,
+) -> std::collections::HashMap<String, String> {
+    let expected_records = expected_records.to_string();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let runtime = store.get_runtime_info();
@@ -166,13 +170,9 @@ async fn wait_for_materialized(store: &LocalFileMessageStore) {
             .is_some_and(|lag| lag == "0")
             && runtime
                 .get("timerExtendedMaterializedRecords")
-                .is_some_and(|records| records == "1")
+                .is_some_and(|records| records == &expected_records)
         {
-            assert_eq!(
-                runtime.get("timerExtendedShadowDifferences").map(String::as_str),
-                Some("0")
-            );
-            return;
+            return runtime;
         }
         tokio::task::yield_now().await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -206,7 +206,11 @@ async fn materializer_payload_first_shadow_restart_keeps_one_year_payload_idempo
     store.start().await.expect("start");
     assert!(store.append_message(timer_message(deliver_at_ms)).await.is_ok());
     store.reput_once().await;
-    wait_for_materialized(&store).await;
+    let runtime = wait_for_materialized(&store, 1).await;
+    assert_eq!(
+        runtime.get("timerExtendedShadowDifferences").map(String::as_str),
+        Some("0")
+    );
     store.shutdown().await;
     drop(store);
 
@@ -289,13 +293,9 @@ async fn materializer_drains_a_backlog_larger_than_one_batch_in_a_single_run() {
     store.reput_once().await;
 
     store.start().await.expect("start");
-    wait_for_zero_lag(&store).await;
-
+    let runtime = wait_for_materialized(&store, 10).await;
     assert_eq!(
-        store
-            .get_runtime_info()
-            .get("timerExtendedMaterializedRecords")
-            .map(String::as_str),
+        runtime.get("timerExtendedMaterializedRecords").map(String::as_str),
         Some("10")
     );
     store.shutdown().await;

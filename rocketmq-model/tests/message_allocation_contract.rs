@@ -22,12 +22,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
-use cheetah_string::CheetahString;
-use rocketmq_model::common::message::broker_message::BrokerMessage;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_envelope::MessageEnvelope;
 use rocketmq_model::common::message::message_property::MessageProperties;
-use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::{HostAddr, Message, StoreMeta, StoredMessage};
 
 struct CountingAllocator;
 
@@ -58,26 +55,28 @@ fn allocations_for<R>(operation: impl FnOnce() -> R) -> usize {
     ALLOCATIONS.load(Ordering::Relaxed)
 }
 
-fn broker_message_with_properties() -> BrokerMessage {
-    let mut envelope = MessageEnvelope::default();
-    envelope.message_mut().put_property(
-        CheetahString::from_static_str("KEYS"),
-        CheetahString::from_static_str("order-1001"),
-    );
-    envelope.message_mut().put_property(
-        CheetahString::from_static_str("TAGS"),
-        CheetahString::from_static_str("paid"),
-    );
-
-    BrokerMessage::from_envelope(envelope)
-}
-
 #[test]
-fn broker_message_property_lookup_allocation_baseline_is_bounded() {
-    let broker_message = broker_message_with_properties();
+fn borrowed_message_lookups_and_ids_do_not_allocate() {
+    let mut stored = StoredMessage {
+        meta: StoreMeta {
+            store_host: HostAddr::V4([127, 0, 0, 1], 10911),
+            commit_log_offset: 123,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    stored.properties.set("KEYS", "order-1001").unwrap();
+    stored.properties.set("TAGS", "paid").unwrap();
+    assert_eq!(
+        allocations_for(|| {
+            assert_eq!(stored.offset_msg_id().as_str(), "7F00000100002A9F000000000000007B");
+            assert_eq!(stored.client_msg_id().as_str(), stored.offset_msg_id().as_str());
+        }),
+        0
+    );
 
-    let existing_key_allocations = allocations_for(|| broker_message.property(black_box("KEYS")));
-    let missing_key_allocations = allocations_for(|| broker_message.property(black_box("NOT_EXISTS")));
+    let existing_key_allocations = allocations_for(|| stored.property(black_box("KEYS")));
+    let missing_key_allocations = allocations_for(|| stored.property(black_box("NOT_EXISTS")));
 
     assert_eq!(
         existing_key_allocations, 0,

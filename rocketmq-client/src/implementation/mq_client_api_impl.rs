@@ -80,8 +80,6 @@ use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-#[cfg(test)]
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 #[cfg(feature = "admin-full")]

@@ -19,12 +19,10 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use crate::append::AppendMessage;
-use cheetah_string::CheetahString;
 use parking_lot::Mutex;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::StoredMessage;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::encode_frame;
 
 use super::super::delivery::NativeCommitLogRead;
 use super::super::delivery::NativeCommitLogReader;
@@ -34,29 +32,35 @@ use super::super::delivery::NativeTimerWriter;
 use super::*;
 
 /// The stored timer message of timer `cq_offset`.
-fn message(cq_offset: i64, generation: u64) -> MessageExt {
-    let mut message = MessageExt::default();
+fn message(cq_offset: i64, generation: u64) -> StoredMessage {
+    let mut message = StoredMessage {
+        topic: "rmq_sys_wheel_timer".into(),
+        body: Some(Bytes::from(format!("body-{cq_offset}"))),
+        meta: rocketmq_model::message::StoreMeta {
+            queue_offset: cq_offset,
+            commit_log_offset: cq_offset * 100,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for (key, value) in [
+        (MessageConst::PROPERTY_REAL_TOPIC, TOPIC.to_owned()),
+        (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
+        (
+            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+            format!("key-{cq_offset}"),
+        ),
+        (MessageConst::PROPERTY_TIMER_GENERATION, generation.to_string()),
+    ] {
+        message.properties.set(key, &value).unwrap();
+    }
     message
-        .message
-        .set_topic(CheetahString::from_static_str("rmq_sys_wheel_timer"));
-    message.set_queue_offset(cq_offset);
-    message.set_commit_log_offset(cq_offset * 100);
-    message
-        .message
-        .set_body(Some(Bytes::from(format!("body-{cq_offset}").into_bytes())));
-    message.message.set_properties(HashMap::from(
-        [
-            (MessageConst::PROPERTY_REAL_TOPIC, TOPIC.to_owned()),
-            (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
-            (
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                format!("key-{cq_offset}"),
-            ),
-            (MessageConst::PROPERTY_TIMER_GENERATION, generation.to_string()),
-        ]
-        .map(|(key, value)| (CheetahString::from_static_str(key), CheetahString::from_string(value))),
-    ));
-    message
+}
+
+fn stored_frame(message: &StoredMessage) -> Bytes {
+    let mut output = bytes::BytesMut::new();
+    encode_frame(message, &mut output).unwrap();
+    output.freeze()
 }
 
 /// A CommitLog holding the records of timers, at the offsets [`timer`] gives them.
@@ -76,10 +80,10 @@ impl CommitLog {
         commit_log
     }
 
-    fn put(&mut self, message: MessageExt) {
-        let frame = MessageDecoder::encode(&message, false).unwrap();
+    fn put(&mut self, message: StoredMessage) {
+        let frame = stored_frame(&message);
         self.messages.insert(
-            message.commit_log_offset(),
+            message.meta.commit_log_offset,
             crate::timer::source::decode_timer_frame(&frame, true).unwrap(),
         );
     }
@@ -236,7 +240,7 @@ async fn a_copied_timer_is_delivered_from_its_copy() {
     let engine = open(&root, config(), H0);
     let due_ms = D3 + 5 * MINUTE_MS;
     let copied = NativeTimerSource {
-        frame: MessageDecoder::encode(&message(1, 0), false).unwrap(),
+        frame: stored_frame(&message(1, 0)),
         ..timer(1, due_ms)
     };
     ingest(&engine, &[copied], H0);
@@ -347,10 +351,10 @@ async fn a_timer_that_cannot_be_read_or_routed_blocks_its_lane_unless_unknown_er
     // offset belongs to another timer.
     let mut commit_log = CommitLog::of([1, 3]);
     let mut unroutable = message(4, 0);
-    unroutable.message.clear_property(MessageConst::PROPERTY_REAL_TOPIC);
+    unroutable.properties.remove(MessageConst::PROPERTY_REAL_TOPIC);
     commit_log.put(unroutable);
     let mut misplaced = message(9, 0);
-    misplaced.set_commit_log_offset(500);
+    misplaced.meta.commit_log_offset = 500;
     commit_log.put(misplaced);
 
     let writer = Writer::default();

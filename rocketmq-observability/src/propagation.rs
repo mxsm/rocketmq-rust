@@ -400,7 +400,7 @@ mod tests {
 
     #[cfg(feature = "otel-traces")]
     #[test]
-    fn producer_propagation_preserves_wire_text_and_decoder_metadata() {
+    fn producer_propagation_preserves_wire_text_and_user_properties() {
         use rocketmq_model::common::message::message_single::Message;
         use rocketmq_model::message::Properties;
 
@@ -413,7 +413,6 @@ mod tests {
         let _attached = extract_context_with_handle(&enabled, &context_properties).attach();
         let mut message = Message::default();
         *message.properties_mut() = Properties::from_text(WIRE.into()).unwrap().into();
-        message.properties_mut().set_decoded_raw_text(WIRE.into());
         for disabled in [crate::TelemetryHandle::noop(), trace_handle(false)] {
             inject_current_context_into_message(&disabled, &mut message).unwrap();
             assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), WIRE);
@@ -424,7 +423,7 @@ mod tests {
         assert_eq!(wire.get("propertiesString"), Some("real"));
         assert_eq!(wire.get(TRACEPARENT), Some(PARENT));
         assert_eq!(wire.get(TRACESTATE), Some("app=a"));
-        assert_eq!(message.properties().get_str("propertiesString"), Some(WIRE));
+        assert_eq!(message.properties().get_str("propertiesString"), Some("real"));
         let before_retry = wire.to_wire_string();
         inject_current_context_into_message(&enabled, &mut message).unwrap();
         assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), before_retry);

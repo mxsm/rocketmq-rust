@@ -25,15 +25,15 @@ use criterion::criterion_main;
 use criterion::BenchmarkId;
 use criterion::Criterion;
 use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::message::Properties;
+use rocketmq_model::message::UniqIdGenerator;
+use rocketmq_model::message::{HostAddr, StoreMeta, StoredMessage};
 use rocketmq_protocol::common::message::message_decoder;
-use rocketmq_protocol::message::frame::decode_batch_with_policy;
 use rocketmq_protocol::message::frame::ReadPolicy;
+use rocketmq_protocol::message::frame::{decode_batch_with_policy, FrameHeader};
 
 const USER_PROPERTIES: [(&str, &str); 4] = [
     ("bizType", "order"),
@@ -95,7 +95,7 @@ fn producer(c: &mut Criterion) {
         });
     });
     group.bench_function(BenchmarkId::new("uniq_id", "generate"), |b| {
-        b.iter(rocketmq_model::message::UniqIdGenerator::next_id);
+        b.iter(UniqIdGenerator::next_id);
     });
 }
 
@@ -103,16 +103,21 @@ fn consumer_frames() -> Bytes {
     let mut frames = BytesMut::new();
     let body = Bytes::from(vec![7; 1024]);
     for index in 0..32 {
-        let mut message = MessageExt::default();
-        message.set_topic(CheetahString::from_static_str("TopicTest"));
-        message.set_body(body.clone());
-        message.set_queue_id(3);
-        message.set_queue_offset(1000 + index);
-        message.set_commit_log_offset((1 << 30) | (index * 1200));
-        message.set_born_timestamp(1_700_000_000_000);
-        message.set_store_timestamp(1_700_000_000_005);
-        message.set_born_host(([10, 0, 0, 8], 53211).into());
-        message.set_store_host(([10, 0, 0, 9], 10911).into());
+        let mut message = StoredMessage {
+            topic: "TopicTest".into(),
+            body: Some(body.clone()),
+            properties: Properties::new(),
+            meta: StoreMeta {
+                queue_id: 3,
+                queue_offset: 1000 + index,
+                commit_log_offset: (1 << 30) | (index * 1200),
+                born_timestamp: 1_700_000_000_000,
+                store_timestamp: 1_700_000_000_005,
+                born_host: HostAddr::V4([10, 0, 0, 8], 53211),
+                store_host: HostAddr::V4([10, 0, 0, 9], 10911),
+                ..Default::default()
+            },
+        };
         for (key, value) in [
             ("TAGS", "TagA"),
             ("KEYS", "order-1001"),
@@ -120,16 +125,24 @@ fn consumer_frames() -> Bytes {
             ("TRACE_ON", "true"),
             ("CLUSTER", "DefaultCluster"),
         ] {
-            message.put_property(
-                CheetahString::from_static_str(key),
-                CheetahString::from_static_str(value),
-            );
+            message.properties.set(key, value).unwrap();
         }
-        message.put_property(
-            CheetahString::from_static_str("UNIQ_KEY"),
-            MessageClientIDSetter::create_uniq_id_cheetah(),
-        );
-        frames.put(message_decoder::encode(&message, false).unwrap());
+        message
+            .properties
+            .set("UNIQ_KEY", UniqIdGenerator::next_id().as_str())
+            .unwrap();
+        // The original Pull fixture carries a zero CRC and the timed read policy skips CRC.
+        let mut header = FrameHeader::new(MessageVersion::V1, message.topic.as_bytes(), &message.meta).unwrap();
+        header
+            .write(
+                &mut frames,
+                &body,
+                0,
+                message.meta.flag,
+                message.properties.encoded_len(),
+            )
+            .unwrap();
+        message.properties.encode_into(&mut frames);
     }
     frames.freeze()
 }
@@ -137,14 +150,12 @@ fn consumer_frames() -> Bytes {
 fn consumer(c: &mut Criterion) {
     let mut group = c.benchmark_group("message_model");
     let frames = consumer_frames();
-    let decoded = message_decoder::decode_client_batch(&mut frames.clone(), true, true);
-    assert_eq!(decoded.len(), 32);
     let policy = ReadPolicy {
         read_body: true,
         decompress_body: true,
         check_crc: false,
     };
-    assert_eq!(decode_batch_with_policy(&frames, policy).unwrap().len(), decoded.len());
+    assert_eq!(decode_batch_with_policy(&frames, policy).unwrap().len(), 32);
     for (offset_id, name) in [(false, "tags_client_id"), (true, "with_offset_id")] {
         for group_id in ["consumer_decode_32", "consumer_decode_32_v2"] {
             group.bench_function(BenchmarkId::new(group_id, name), |b| {
@@ -167,7 +178,7 @@ fn consumer(c: &mut Criterion) {
 }
 
 fn stored_properties(count: usize) -> Bytes {
-    let id = MessageClientIDSetter::create_uniq_id();
+    let id = UniqIdGenerator::next_id();
     let mut text = format!(
         "TAGS\u{1}TagA\u{2}KEYS\u{1}order-1001\u{2}WAIT\u{1}true\u{2}UNIQ_KEY\u{1}{id}\u{2}MSG_REGION\u{1}DefaultRegion\u{2}TRACE_ON\u{1}true\u{2}CLUSTER\u{1}DefaultCluster\u{2}"
     );
@@ -185,34 +196,6 @@ fn iteration_frame(count: usize) -> Bytes {
     Bytes::from(text)
 }
 
-fn properties(c: &mut Criterion) {
-    let mut group = c.benchmark_group("message_model");
-    for count in [8, 64] {
-        let frame = iteration_frame(count);
-        group.bench_function(BenchmarkId::new("properties_iterate", count), |b| {
-            b.iter(|| {
-                let properties = MessageProperties::from_frame_bytes(frame.clone());
-                let length: usize = properties.iter().map(|(key, value)| key.len() + value.len()).sum();
-                black_box((length, properties));
-            });
-        });
-    }
-
-    for count in [8, 36] {
-        let frame = stored_properties(count);
-        group.bench_function(BenchmarkId::new("properties_lookup_6", count), |b| {
-            b.iter(|| {
-                let properties = MessageProperties::from_frame_bytes(frame.clone());
-                let length: usize = LOOKUP_KEYS
-                    .iter()
-                    .map(|key| properties.get_str(key).map_or(0, str::len))
-                    .sum();
-                black_box((length, properties));
-            });
-        });
-    }
-}
-
 fn request_header(user_properties: usize) -> CheetahString {
     let mut header = String::new();
     let mut add = |name: &str, value: &str| {
@@ -226,7 +209,7 @@ fn request_header(user_properties: usize) -> CheetahString {
     add(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "true");
     add(
         MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        &MessageClientIDSetter::create_uniq_id(),
+        UniqIdGenerator::next_id().as_str(),
     );
     for &(name, value) in USER_PROPERTIES.iter().take(user_properties) {
         add(name, value);
@@ -253,11 +236,14 @@ fn is_broker_reserved_property(name: &str) -> bool {
     )
 }
 
-fn properties_v2(c: &mut Criterion) {
-    let mut group = c.benchmark_group("message_model/properties_v2");
+fn read_properties(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    iterate: &str,
+    lookup: &str,
+) {
     for count in [8, 64] {
         let frame = iteration_frame(count);
-        group.bench_function(BenchmarkId::new("iterate", count), |b| {
+        group.bench_function(BenchmarkId::new(iterate, count), |b| {
             b.iter(|| {
                 let text = CheetahText::try_from_bytes(frame.clone()).unwrap();
                 let properties = Properties::from_frame(text).unwrap();
@@ -268,7 +254,7 @@ fn properties_v2(c: &mut Criterion) {
     }
     for count in [8, 36] {
         let frame = stored_properties(count);
-        group.bench_function(BenchmarkId::new("lookup_6", count), |b| {
+        group.bench_function(BenchmarkId::new(lookup, count), |b| {
             b.iter(|| {
                 let text = CheetahText::try_from_bytes(frame.clone()).unwrap();
                 let properties = Properties::from_frame(text).unwrap();
@@ -280,6 +266,14 @@ fn properties_v2(c: &mut Criterion) {
             });
         });
     }
+}
+
+fn properties(c: &mut Criterion) {
+    let mut original = c.benchmark_group("message_model");
+    read_properties(&mut original, "properties_iterate", "properties_lookup_6");
+    original.finish();
+    let mut group = c.benchmark_group("message_model/properties_v2");
+    read_properties(&mut group, "iterate", "lookup_6");
     for user_count in [0, 4, 32, 64] {
         let header = request_header(user_count);
         let mut frame = BytesMut::with_capacity(4096);
@@ -312,5 +306,5 @@ fn properties_v2(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, producer, consumer, properties, properties_v2);
+criterion_group!(benches, producer, consumer, properties);
 criterion_main!(benches);

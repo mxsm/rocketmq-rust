@@ -192,9 +192,9 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
             .state
             .message_store()
             .unwrap()
-            .look_message_by_offset(id.offset)
+            .look_stored_message_by_offset(id.offset)
             .unwrap();
-        assert_eq!(stored.store_host, old_host);
+        assert_eq!(std::net::SocketAddr::from(stored.meta.store_host), old_host);
         assert_eq!(stored.property("OrderId"), Some("A-17"));
         if code == RequestCode::SendReplyMessage {
             assert_eq!(stored.property(MessageConst::PROPERTY_PUSH_REPLY_TIME), None);
@@ -231,9 +231,9 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
                 .state
                 .message_store()
                 .unwrap()
-                .look_message_by_offset(id.offset)
+                .look_stored_message_by_offset(id.offset)
                 .unwrap();
-            assert_eq!(stored.store_host, new_host);
+            assert_eq!(std::net::SocketAddr::from(stored.meta.store_host), new_host);
             assert_eq!(stored.property(MessageConst::PROPERTY_MSG_REGION), Some("after-region"));
             if code != RequestCode::SendReplyMessage {
                 assert_eq!(stored.property(MessageConst::PROPERTY_CLUSTER), Some("after-cluster"));
@@ -285,7 +285,7 @@ async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
             .state
             .message_store()
             .unwrap()
-            .look_message_by_offset(offset)
+            .look_stored_message_by_offset(offset)
             .unwrap();
         assert_eq!(half.topic().as_str(), TransactionalMessageUtil::build_half_topic());
         for (name, value) in [
@@ -328,7 +328,7 @@ async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
     {
         let store = runtime.composition.state.message_store().unwrap();
         while offset < store.get_max_phy_offset() {
-            let msg = store.look_message_by_offset(offset).unwrap();
+            let msg = store.look_stored_message_by_offset(offset).unwrap();
             offset += i64::from(msg.store_size());
             if msg.topic().as_str() == "TxTopic" {
                 assert_eq!(msg.property("OrderId"), Some("A-17"));
@@ -339,10 +339,10 @@ async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
                 ] {
                     assert_eq!(msg.property(cleared), None);
                 }
-                published.push(msg.prepared_transaction_offset());
+                published.push(msg.meta.prepared_transaction_offset);
             } else if msg.topic().as_str() == TransactionalMessageUtil::build_op_topic() {
                 assert_eq!(msg.tags(), Some(TransactionalMessageUtil::REMOVE_TAG));
-                let body = std::str::from_utf8(msg.get_body().unwrap()).unwrap();
+                let body = std::str::from_utf8(msg.body().unwrap()).unwrap();
                 removed.extend(body.split_terminator(',').map(|value| value.parse::<i64>().unwrap()));
             }
         }
@@ -416,7 +416,7 @@ async fn send_without_hooks_still_stores_broker_owned_properties() {
             .state
             .message_store()
             .unwrap()
-            .look_message_by_offset(id.offset)
+            .look_stored_message_by_offset(id.offset)
             .unwrap();
         assert_eq!(
             stored.property(MessageConst::PROPERTY_MSG_REGION),

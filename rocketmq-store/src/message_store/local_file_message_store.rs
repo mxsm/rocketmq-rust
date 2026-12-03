@@ -47,7 +47,6 @@ use crate::utils::store_util;
 use crate::utils::store_util::ensure_dir_ok;
 use crate::StoreResult;
 use arc_swap::ArcSwap;
-use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
@@ -56,7 +55,6 @@ use rocketmq_model::common::attribute::cleanup_policy::CleanupPolicy;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::is_lmq;
@@ -2356,14 +2354,13 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
         let mut encoded_messages = BytesMut::with_capacity(size);
         for buffer_result in buffer_results {
-            let Some(mut bytes) = buffer_result.get_bytes() else {
+            let Ok(mut bytes) = buffer_result.try_get_buffer() else {
                 continue;
             };
-
-            for message in MessageDecoder::decodes_batch(&mut bytes, true, false) {
-                match MessageDecoder::encode_uniquely(&message, false) {
-                    Ok(encoded) => encoded_messages.extend_from_slice(encoded.as_ref()),
-                    Err(error) => warn!("skip uniquely encoding message while calculating checksum: {}", error),
+            while !bytes.is_empty() {
+                match rocketmq_protocol::message::frame::append_checksum_frame(bytes, &mut encoded_messages) {
+                    Ok(consumed) => bytes = &bytes[consumed..],
+                    Err(_) => break,
                 }
             }
         }

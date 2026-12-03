@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use rocketmq_model::message::StoreMeta;
+use rocketmq_protocol::message::frame::encode_frame;
+
 use super::*;
 
 #[tokio::test]
@@ -77,12 +80,17 @@ async fn pop_found_without_start_offsets_builds_receipts_per_topic_queue() {
     ];
     let mut body = bytes::BytesMut::new();
     for (topic, queue_id, queue_offset) in queues {
-        let mut message = rocketmq_model::common::message::message_ext::MessageExt::default();
-        message.set_topic(CheetahString::from_static_str(topic));
-        message.set_queue_id(queue_id);
-        message.set_queue_offset(queue_offset);
-        message.message.set_body(Some(bytes::Bytes::from_static(b"body")));
-        body.extend_from_slice(&MessageDecoder::encode(&message, false).expect("message should encode"));
+        let message = StoredMessage {
+            topic: topic.into(),
+            body: Some(bytes::Bytes::from_static(b"body")),
+            meta: StoreMeta {
+                queue_id,
+                queue_offset,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        encode_frame(&message, &mut body).expect("message should encode");
     }
     let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
         pop_time: 1_700_000_000_123,
@@ -146,26 +154,26 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
         ("%RETRY%group_%LMQ%orders", 0, 7, 1, "98"),
         ("%RETRY%group+%LMQ%orders", 0, 8, 2, "99"),
     ] {
-        let mut message = rocketmq_model::common::message::message_ext::MessageExt::default();
-        message.set_topic(topic.into());
-        message.set_queue_id(queue_id);
-        message.set_queue_offset(queue_offset);
-        message.set_reconsume_times(retries);
+        let mut message = StoredMessage {
+            topic: topic.into(),
+            body: Some(bytes::Bytes::from_static(b"body")),
+            meta: StoreMeta {
+                queue_id,
+                queue_offset,
+                reconsume_times: retries,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         message
-            .message
-            .properties_mut()
-            .try_put(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), lmq.into())
+            .properties
+            .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, lmq)
             .unwrap();
         message
-            .message
-            .properties_mut()
-            .try_put(
-                MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(),
-                dispatch_offset.into(),
-            )
+            .properties
+            .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, dispatch_offset)
             .unwrap();
-        message.message.set_body(Some(bytes::Bytes::from_static(b"body")));
-        body.extend_from_slice(&MessageDecoder::encode(&message, false).unwrap());
+        encode_frame(&message, &mut body).unwrap();
     }
     let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
         pop_time: 1_700_000_000_123,

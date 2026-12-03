@@ -25,7 +25,7 @@ use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::FrameView;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
@@ -203,8 +203,10 @@ async fn delivered(store: &LocalFileMessageStore) -> Vec<(String, i64)> {
         .message_mapped_list()
         .iter()
         .map(|mapped| {
-            let mut bytes = mapped.get_bytes().expect("message bytes");
-            let message = MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode");
+            let bytes = mapped.get_bytes().expect("message bytes");
+            let message = FrameView::parse(&bytes)
+                .and_then(|view| view.materialize(Default::default()))
+                .expect("decode");
             let property = |key: &'static str| message.property(key).map(|value| value.to_string()).unwrap_or_default();
             (
                 property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),

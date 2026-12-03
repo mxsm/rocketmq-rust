@@ -141,7 +141,6 @@ impl TransactionalMessageCheckListener for DefaultTransactionalMessageCheckListe
 mod tests {
     use bytes::{Bytes, BytesMut};
     use rocketmq_model::message::{HostAddr, StoreMeta};
-    use rocketmq_protocol::common::message::message_decoder;
     use rocketmq_protocol::message::frame::encode_frame;
 
     use super::*;
@@ -180,18 +179,20 @@ mod tests {
         assert_eq!(header.transaction_id, header.msg_id);
         let mut frame = BytesMut::new();
         encode_frame(&half, &mut frame).unwrap();
-        let decoded = message_decoder::decode(&mut frame.freeze(), true, false, false, false, false).unwrap();
+        let decoded = rocketmq_protocol::message::frame::FrameView::parse(&frame.freeze())
+            .and_then(|view| view.materialize(Default::default()))
+            .unwrap();
         assert_eq!(decoded.topic().as_str(), "orders");
         assert_eq!(decoded.queue_id(), 7);
         assert_eq!(decoded.queue_offset(), 3);
-        assert_eq!(decoded.commit_log_offset(), 37);
-        assert_eq!(decoded.msg_id().as_str(), physical_id.as_str());
-        assert_eq!(decoded.body().as_deref(), Some(&b"order"[..]));
+        assert_eq!(decoded.meta.commit_log_offset, 37);
+        assert_eq!(decoded.offset_msg_id().as_str(), physical_id.as_str());
+        assert_eq!(decoded.body.as_deref(), Some(&b"order"[..]));
         assert_eq!(decoded.born_timestamp(), 10);
         assert_eq!(decoded.store_timestamp(), 12);
-        assert_eq!(decoded.message.flag(), 8);
+        assert_eq!(decoded.flag(), 8);
         assert_eq!(
-            decoded.message.property(MessageConst::PROPERTY_PRODUCER_GROUP),
+            decoded.property(MessageConst::PROPERTY_PRODUCER_GROUP),
             Some("payments")
         );
     }

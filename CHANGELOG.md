@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **refactor(model)!:** Remove the legacy message extension types, parallel message models and map-based property codec entry points. Use `StoredMessage` or `FrameView` to read records, `AppendMessage` and `AppendBatch` to write them, and `Properties` with `SystemKey` for property access ([#13472](https://github.com/mxsm/rocketmq-rust/issues/13472)).
+
 - **refactor(client)!:** Producers accept `Message` and `MessageBatch` through `Outgoing`. Queue selectors and local transaction listeners receive `&Message`. A retried send keeps its original message IDs, encoded properties and compressed body. Enabling automatic batching now starts the accumulator and preserves a separate send receipt for each member ([#13470](https://github.com/mxsm/rocketmq-rust/issues/13470)).
 
 - **refactor(proxy)!:** Proxy message property accessors now expose `Properties`. Use `get` or `iter` to read properties and handle errors from `put_property` when writing. Remoting and gRPC adapters retain the encoded properties across Broker handoffs ([#13471](https://github.com/mxsm/rocketmq-rust/issues/13471)).

@@ -1762,7 +1762,6 @@ mod detailed_offset_tests {
     async fn physical_message_lookups_reuse_the_ipv6_broker_connection() {
         use crate::admin::{ConsumerAdmin, MQAdminMessageReadExt};
 
-        use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
         use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 
         let config = SessionTransportServerConfig {
@@ -1770,16 +1769,11 @@ mod detailed_offset_tests {
             ..SessionTransportServerConfig::loopback()
         };
         let harness = ProductionAdminHarness::with_server_config("ipv6-message-lookup", config).await;
-        let mut message = rocketmq_model::common::message::message_ext::MessageExt {
-            store_host: harness.server.local_addr(),
-            commit_log_offset: 7,
-            sys_flag: MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
-            ..Default::default()
-        };
-        message.set_topic("orders".into());
-        message.set_body(bytes::Bytes::from_static(b"order"));
-        let message_id = build_message_id_cheetah(message.store_host, message.commit_log_offset);
-        let body = MessageDecoder::encode(&message, false).unwrap();
+        let message = lookup_message(harness.server.local_addr());
+        let message_id = build_message_id_cheetah(message.meta.store_host.into(), message.meta.commit_log_offset);
+        let mut bytes = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut bytes).unwrap();
+        let body = bytes.freeze();
         for _ in 0..3 {
             harness.ledger.push(
                 RequestCode::ViewMessageById,
@@ -1837,6 +1831,19 @@ mod detailed_offset_tests {
         .await;
     }
 
+    fn lookup_message(store_host: std::net::SocketAddr) -> StoredMessage {
+        StoredMessage {
+            topic: "orders".into(),
+            body: Some(bytes::Bytes::from_static(b"order")),
+            meta: rocketmq_model::message::StoreMeta {
+                store_host: store_host.into(),
+                commit_log_offset: 7,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     async fn assert_direct_consume_by_id(
         consume: impl AsyncFnOnce(&DefaultMQAdminExt, CheetahString) -> crate::ClientResult<ConsumeMessageDirectlyResult>,
     ) {
@@ -1852,18 +1859,13 @@ mod detailed_offset_tests {
         let mut connection = ConsumerConnection::new();
         connection.insert_connection(client);
 
-        let mut message = rocketmq_model::common::message::message_ext::MessageExt {
-            store_host: consumer_socket.local_addr().unwrap(),
-            commit_log_offset: 7,
-            ..Default::default()
-        };
-        message.set_topic("orders".into());
-        message.set_body(bytes::Bytes::from_static(b"order"));
-        let message_id = build_message_id_cheetah(harness.server.local_addr(), message.commit_log_offset);
+        let message = lookup_message(consumer_socket.local_addr().unwrap());
+        let message_id = build_message_id_cheetah(harness.server.local_addr(), message.meta.commit_log_offset);
+        let mut body = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut body).unwrap();
         harness.ledger.push(
             RequestCode::ViewMessageById,
-            RemotingCommand::create_success_response_command()
-                .set_body(MessageDecoder::encode(&message, false).unwrap()),
+            RemotingCommand::create_success_response_command().set_body(body.freeze()),
         );
         harness.ledger.push(
             RequestCode::GetConsumerConnectionList,
