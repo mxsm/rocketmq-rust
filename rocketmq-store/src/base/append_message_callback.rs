@@ -26,9 +26,9 @@ use rocketmq_store_local::commit_log::append_frame::AppendFrameKernel;
 use rocketmq_store_local::commit_log::append_frame::SegmentAppendDecision;
 use rocketmq_store_local::commit_log::append_frame::BLANK_MARKER_LENGTH;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_protocol::common::message::message_decoder::create_crc32;
 use tracing::error;
@@ -50,7 +50,7 @@ impl DefaultAppendMessageCallback {
     }
 
     #[inline]
-    pub(crate) fn message_num(&self, message: &MessageExtBrokerInner) -> i16 {
+    pub(crate) fn message_num(&self, message: &AppendMessage) -> i16 {
         get_message_num(&self.topic_config_table, message)
     }
 
@@ -63,7 +63,7 @@ impl DefaultAppendMessageCallback {
         &self,
         file_from_offset: i64,
         mapped_file: &MF,
-        msg_inner: &MessageExtBrokerInner,
+        msg_inner: &AppendMessage,
         prepared: &PreparedPayload,
         queue_offset: i64,
         message_num: i32,
@@ -83,7 +83,7 @@ impl DefaultAppendMessageCallback {
             msg_inner.store_timestamp(),
             message_num,
             |wrote_offset, _| MessageIdSource::Single {
-                store_host: msg_inner.message_ext_inner.store_host,
+                store_host: msg_inner.store_host().into(),
                 offset: wrote_offset,
             },
             |_| {},
@@ -95,7 +95,7 @@ impl DefaultAppendMessageCallback {
         &self,
         file_from_offset: i64,
         mapped_file: &MF,
-        msg_batch: &MessageExtBatch,
+        msg_batch: &AppendBatch,
         prepared: &PreparedPayload,
         put_message_context: &mut PutMessageContext,
     ) -> AppendMessageResult {
@@ -106,14 +106,14 @@ impl DefaultAppendMessageCallback {
                 ..Default::default()
             };
         }
-        let queue_offset = msg_batch.message_ext_broker_inner.queue_offset();
-        let address = msg_batch.message_ext_broker_inner.store_host();
+        let queue_offset = msg_batch.message().queue_offset();
+        let address: std::net::SocketAddr = msg_batch.message().store_host().into();
         self.append_prepared(
             file_from_offset,
             mapped_file,
             prepared,
             queue_offset,
-            msg_batch.message_ext_broker_inner.store_timestamp(),
+            msg_batch.message().store_timestamp(),
             i32::from(prepared.message_count()),
             move |_, physical_offsets| MessageIdSource::Batch {
                 store_host: address,
@@ -339,7 +339,6 @@ mod tests {
     use bytes::Buf;
     use bytes::BufMut;
     use bytes::Bytes;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_model::common::message::MessageVersion;
     use tempfile::tempdir;
 
@@ -353,22 +352,22 @@ mod tests {
         (callback, config)
     }
 
-    fn encoded_single_message(config: Arc<MessageStoreConfig>) -> MessageExtBrokerInner {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.with_version(MessageVersion::V1);
-        msg.set_topic(CheetahString::from_static_str("af0s"));
-        msg.set_body(Bytes::from(vec![7_u8; 75]));
-        msg.message_ext_inner.set_queue_id(0);
-        msg.message_ext_inner.set_store_timestamp(1234);
+    fn encoded_single_message(config: Arc<MessageStoreConfig>) -> (AppendMessage, Bytes) {
+        let mut msg = crate::append::test_message();
+        msg.set_version(MessageVersion::V1);
+        msg.message_mut().set_topic(CheetahString::from_static_str("af0s"));
+        msg.message_mut().set_body(Some(Bytes::from(vec![7_u8; 75])));
+        msg.metadata_mut().queue_id = 0;
+        msg.set_store_timestamp(1234);
 
         let mut encoder = MessageExtEncoder::new(config);
         assert!(encoder.encode(&msg).is_none());
-        msg.encoded_buff = Some(encoder.byte_buf());
-        assert_eq!(msg.encoded_buff.as_ref().unwrap().len(), 170);
-        msg
+        let encoded = encoder.get_encoder_buffer();
+        assert_eq!(encoded.len(), 170);
+        (msg, encoded)
     }
 
-    fn encoded_batch_message(config: Arc<MessageStoreConfig>) -> (MessageExtBatch, PutMessageContext) {
+    fn encoded_batch_message(config: Arc<MessageStoreConfig>) -> (AppendBatch, PutMessageContext, Bytes) {
         let mut batch_body = bytes::BytesMut::new();
         for byte in [8_u8, 9_u8] {
             let body = [byte; 75];
@@ -382,22 +381,18 @@ mod tests {
             batch_body.put_i16(0);
         }
 
-        let mut inner = MessageExtBrokerInner::default();
-        inner.with_version(MessageVersion::V1);
-        inner.set_topic(CheetahString::from_static_str("af0b"));
-        inner.message_ext_inner.set_queue_id(0);
-        inner.set_body(batch_body.freeze());
-        inner.message_ext_inner.set_store_timestamp(1234);
-        let mut batch = MessageExtBatch {
-            message_ext_broker_inner: inner,
-            is_inner_batch: false,
-            encoded_buff: None,
-        };
+        let mut inner = crate::append::test_message();
+        inner.set_version(MessageVersion::V1);
+        inner.message_mut().set_topic(CheetahString::from_static_str("af0b"));
+        inner.metadata_mut().queue_id = 0;
+        inner.message_mut().set_body(Some(batch_body.freeze()));
+        inner.set_store_timestamp(1234);
+        let batch = AppendBatch::new(inner);
         let mut context = PutMessageContext::new("af0b-0".to_string());
         let mut encoder = MessageExtEncoder::new(config);
-        batch.encoded_buff = encoder.encode_batch(&batch, &mut context);
-        assert_eq!(batch.encoded_buff.as_ref().unwrap().len(), 340);
-        (batch, context)
+        let encoded = encoder.encode_batch(&batch, &mut context).unwrap().freeze();
+        assert_eq!(encoded.len(), 340);
+        (batch, context, encoded)
     }
 
     #[test]
@@ -424,18 +419,17 @@ mod tests {
         let topic_config_table: Arc<DashMap<CheetahString, Arc<TopicConfig>>> = Arc::new(DashMap::new());
         let callback = DefaultAppendMessageCallback::new(topic_config_table);
 
-        let mut msg = MessageExtBrokerInner::default();
-        msg.with_version(MessageVersion::V1);
-        msg.set_topic(CheetahString::from_static_str("blank-marker-topic"));
-        msg.set_body(Bytes::from(vec![7_u8; 64]));
-        msg.message_ext_inner.set_queue_id(0);
-        msg.message_ext_inner.set_store_timestamp(1234);
+        let mut msg = crate::append::test_message();
+        msg.set_version(MessageVersion::V1);
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("blank-marker-topic"));
+        msg.message_mut().set_body(Some(Bytes::from(vec![7_u8; 64])));
+        msg.metadata_mut().queue_id = 0;
+        msg.set_store_timestamp(1234);
 
         let mut encoder = MessageExtEncoder::new(config);
         assert!(encoder.encode(&msg).is_none());
-        msg.encoded_buff = Some(encoder.byte_buf());
-
-        let prepared = PreparedPayload::try_single(msg.encoded_buff.take().unwrap().freeze(), 0).unwrap();
+        let prepared = PreparedPayload::try_single(encoder.get_encoder_buffer(), 0).unwrap();
         let result = callback.append_prepared_message(file_from_offset as i64, &mapped_file, &msg, &prepared, 0, 1);
 
         assert_eq!(result.status, AppendMessageStatus::EndOfFile);
@@ -455,8 +449,8 @@ mod tests {
 
         let standard_first = new_mapped_file(512, 512, 340);
         let standard_retry = new_mapped_file(1024, 512, 0);
-        let mut standard_msg = encoded_single_message(Arc::clone(&config));
-        let prepared = PreparedPayload::try_single(standard_msg.encoded_buff.take().unwrap().freeze(), 0).unwrap();
+        let (standard_msg, encoded) = encoded_single_message(Arc::clone(&config));
+        let prepared = PreparedPayload::try_single(encoded, 0).unwrap();
         let standard_eof = callback.append_prepared_message(512, &standard_first, &standard_msg, &prepared, 0, 1);
         assert_eq!(standard_eof.status, AppendMessageStatus::EndOfFile);
         assert_eq!(standard_first.get_wrote_position(), 512);
@@ -466,8 +460,8 @@ mod tests {
 
         let batch_first = new_mapped_file(1536, 512, 170);
         let batch_retry = new_mapped_file(2048, 512, 0);
-        let (mut batch, mut batch_context) = encoded_batch_message(Arc::clone(&config));
-        let prepared = PreparedPayload::try_batch(batch.encoded_buff.take().unwrap().freeze(), 0).unwrap();
+        let (batch, mut batch_context, encoded) = encoded_batch_message(Arc::clone(&config));
+        let prepared = PreparedPayload::try_batch(encoded, 0).unwrap();
         let batch_eof = callback.append_prepared_batch(1536, &batch_first, &batch, &prepared, &mut batch_context);
         assert_eq!(batch_eof.status, AppendMessageStatus::EndOfFile);
         assert_eq!(batch_first.get_wrote_position(), 512);

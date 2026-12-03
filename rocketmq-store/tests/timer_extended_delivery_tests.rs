@@ -24,7 +24,7 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -32,6 +32,7 @@ use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
@@ -113,11 +114,10 @@ fn new_formal_store_with_scheduler_interval(root: &TempDir, scheduler_interval_m
     store
 }
 
-fn canonical_timer(deliver_at_ms: i64) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn canonical_timer(deliver_at_ms: i64) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"formal-long-horizon-payload"));
+    message.set_body(Some(Bytes::from_static(b"formal-long-horizon-payload")));
     for (key, value) in [
         (MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC.to_owned()),
         ("OrderId", "A-17".to_owned()),
@@ -141,7 +141,7 @@ fn canonical_timer(deliver_at_ms: i64) -> MessageExtBrokerInner {
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 #[tokio::test]
@@ -153,7 +153,7 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
     store.start().await.expect("start formal store");
 
     let deliver_at_ms = current_millis() as i64 + 1_500;
-    assert!(store.put_message(canonical_timer(deliver_at_ms)).await.is_ok());
+    assert!(store.append_message(canonical_timer(deliver_at_ms)).await.is_ok());
     store.reput_once().await;
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -270,7 +270,7 @@ async fn admission_charges_unmaterialized_sources_their_commit_log_size() {
 
     let deliver_at_ms = current_millis() as i64 + 600_000;
     for sent in 0..1_100 {
-        let result = store.put_message(canonical_timer(deliver_at_ms)).await;
+        let result = store.append_message(canonical_timer(deliver_at_ms)).await;
         assert!(
             result.is_ok(),
             "message {sent} was rejected with {:?}",
@@ -298,7 +298,7 @@ async fn canary_horizon_rejects_a_message_supported_by_the_physical_format() {
 
     let four_days_ms = 4 * 86_400_000;
     let result = store
-        .put_message(canonical_timer(current_millis() as i64 + four_days_ms))
+        .append_message(canonical_timer(current_millis() as i64 + four_days_ms))
         .await;
     assert!(!result.is_ok(), "the 3-day canary horizon must bound new admissions");
 

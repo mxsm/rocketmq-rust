@@ -17,15 +17,15 @@
 //! decides what to do with it, [`NativeDueBatch::write`] writes the messages to their real
 //! topics, and [`NativeTimerEngine::settle`] moves the lane's watermark over the timers done.
 
+use crate::append::AppendMessage;
+use crate::timer::source::decode_timer_frame;
 use bytes::Bytes;
 use futures_util::future::ready;
 use futures_util::future::Either;
 use futures_util::stream::FuturesOrdered;
 use futures_util::FutureExt;
 use futures_util::StreamExt;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_store_local::timer::native_format::NativeDueCursor;
 use rocketmq_store_local::timer::native_format::NativeIndexEntry;
 use rocketmq_store_local::timer::native_format::NativeLocator;
@@ -47,7 +47,7 @@ pub(crate) trait NativeCommitLogReader {
     reason = "a read is moved out at once; boxing would add an allocation per due timer"
 )]
 pub(crate) enum NativeCommitLogRead {
-    Message(MessageExt),
+    Message(StoredMessage),
     /// CommitLog cleanup deleted the record.
     CleanedUp,
     /// The record is not there or does not decode.
@@ -59,7 +59,7 @@ pub(crate) enum NativeCommitLogRead {
 pub(crate) trait NativeTimerWriter {
     /// Writes `message` of the timer due at `due_ms` for delivery epoch `epoch`, and says what
     /// the write means for its timer: a write for an epoch that is no longer current must stay.
-    async fn write(&self, message: MessageExtBrokerInner, epoch: u64, due_ms: i64) -> NativeTimerWriteDisposition;
+    async fn write(&self, message: AppendMessage, epoch: u64, due_ms: i64) -> NativeTimerWriteDisposition;
 }
 
 /// What a delivery write means for its timer.
@@ -117,7 +117,7 @@ impl From<NativeTimerWriteDisposition> for NativeTimerDisposition {
 enum NativeDelivery {
     Write {
         entry: NativeIndexEntry,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     },
     Settled {
         entry: NativeIndexEntry,
@@ -314,11 +314,11 @@ impl NativeTimerEngine {
         &self,
         entry: &NativeIndexEntry,
         reader: &impl NativeCommitLogReader,
-    ) -> Result<MessageExt, NativeSettled> {
+    ) -> Result<StoredMessage, NativeSettled> {
         match entry.locator {
             NativeLocator::CommitLog { offset } => match reader.read(offset, entry.size) {
                 // A record of another Timer CQ offset means the entry points at the wrong one.
-                NativeCommitLogRead::Message(message) if message.queue_offset() == entry.cq_offset => Ok(message),
+                NativeCommitLogRead::Message(message) if message.meta.queue_offset == entry.cq_offset => Ok(message),
                 NativeCommitLogRead::Message(_) | NativeCommitLogRead::Unreadable => Err(NativeSettled::Unreadable),
                 NativeCommitLogRead::CleanedUp => Err(NativeSettled::CleanedUp),
             },
@@ -327,8 +327,8 @@ impl NativeTimerEngine {
                 if record.source_cq_offset.get() != entry.cq_offset {
                     return Err(NativeSettled::Unreadable);
                 }
-                let mut frame = Bytes::from(record.frame);
-                MessageDecoder::decode(&mut frame, true, false, false, false, false).ok_or(NativeSettled::Unreadable)
+                let frame = Bytes::from(record.frame);
+                decode_timer_frame(&frame, true).map_err(|_| NativeSettled::Unreadable)
             }
         }
     }

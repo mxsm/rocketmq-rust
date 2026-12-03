@@ -23,7 +23,7 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -31,6 +31,7 @@ use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::migrate_extended_timers_to_native;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
@@ -119,11 +120,10 @@ fn token(unique_key: &str) -> String {
 }
 
 /// A timer the Broker admitted to the Extended Timeline.
-fn extended_timer(deliver_at_ms: i64, unique_key: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn extended_timer(deliver_at_ms: i64, unique_key: &str) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"migrated-payload"));
+    message.set_body(Some(Bytes::from_static(b"migrated-payload")));
     for (key, value) in [
         (MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC.to_owned()),
         (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
@@ -150,7 +150,7 @@ fn extended_timer(deliver_at_ms: i64, unique_key: &str) -> MessageExtBrokerInner
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 fn delivered_count(store: &LocalFileMessageStore) -> i64 {
@@ -231,7 +231,7 @@ async fn pending_extended_timers_move_to_the_native_engine_and_are_delivered_onc
         extended_timer(late_ms, "late-1"),
         extended_timer(late_ms, "late-2"),
     ] {
-        assert!(store.put_message(timer).await.is_ok());
+        assert!(store.append_message(timer).await.is_ok());
     }
     wait_for(
         &mut store,
@@ -305,7 +305,7 @@ async fn a_timer_later_than_the_native_engine_admits_keeps_the_store_as_it_is() 
     let root = TempDir::new().expect("temporary store root");
     let mut store = open(store_config(&root, TimerStoreMode::ExtendedTimeline)).await;
     let due_ms = current_millis() as i64 + 2 * 86_400_000;
-    assert!(store.put_message(extended_timer(due_ms, "far")).await.is_ok());
+    assert!(store.append_message(extended_timer(due_ms, "far")).await.is_ok());
     wait_for(
         &mut store,
         Duration::from_secs(10),
@@ -344,7 +344,7 @@ async fn a_timer_later_than_the_native_engine_admits_keeps_the_store_as_it_is() 
 async fn extended_store_with_one_timer(root: &TempDir) {
     let mut store = open(store_config(root, TimerStoreMode::ExtendedTimeline)).await;
     assert!(store
-        .put_message(extended_timer(current_millis() as i64 + 60_000, "pending"))
+        .append_message(extended_timer(current_millis() as i64 + 60_000, "pending"))
         .await
         .is_ok());
     wait_for(

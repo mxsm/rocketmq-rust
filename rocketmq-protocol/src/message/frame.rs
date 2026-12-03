@@ -15,7 +15,10 @@
 //! Fixed-offset readers for the V1 and V2 CommitLog message formats.
 
 mod encode;
+mod header;
+
 pub use encode::encode_frame;
+pub use header::FrameHeader;
 
 use std::ops::Range;
 use std::str;

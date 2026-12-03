@@ -135,7 +135,7 @@ impl LocalFileMessageStore {
         Ok(result)
     }
 
-    pub(crate) async fn put_message_shared(&self, mut msg: MessageExtBrokerInner) -> PutMessageResult {
+    pub(crate) async fn put_message_shared(&self, mut msg: AppendMessage) -> PutMessageResult {
         if !self.is_store_available_for_io() || !self.running_flags.is_writeable() {
             warn!("message store is unavailable for writes, so putMessage is forbidden");
             return PutMessageResult::rejected_before_append(PutMessageStatus::ServiceNotAvailable);
@@ -185,10 +185,10 @@ impl LocalFileMessageStore {
         let lmq_dispatch_message_num = self.get_lmq_dispatch_message_num(&msg);
 
         if msg
-            .message_ext_inner
+            .message()
             .properties()
             .contains_key(MessageConst::PROPERTY_INNER_NUM)
-            && !MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG)
+            && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
                 "[BUG]The message had property {} but is not an inner batch",
@@ -197,7 +197,7 @@ impl LocalFileMessageStore {
             return PutMessageResult::rejected_before_append(PutMessageStatus::MessageIllegal);
         }
 
-        if MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG) {
+        if MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG) {
             let topic_config = self.get_topic_config(msg.topic());
             if !QueueTypeUtils::is_batch_cq_arc_mut(topic_config.as_ref()) {
                 error!("[BUG]The message is an inner batch but cq type is not batch cq");
@@ -234,23 +234,23 @@ impl LocalFileMessageStore {
         result
     }
 
-    pub(crate) async fn put_messages_shared(&self, mut message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    pub(crate) async fn put_messages_shared(&self, mut message_ext_batch: AppendBatch) -> PutMessageResult {
         if !self.is_store_available_for_io() || !self.running_flags.is_writeable() {
             warn!("message store is unavailable for writes, so putMessages is forbidden");
             return PutMessageResult::rejected_before_append(PutMessageStatus::ServiceNotAvailable);
         }
 
         for hook in self.put_message_hook_list.snapshot() {
-            if let Some(result) = hook.execute_before_put_message(&mut message_ext_batch.message_ext_broker_inner) {
+            if let Some(result) = hook.execute_before_put_message(message_ext_batch.message_mut()) {
                 return result;
             }
         }
-        let lmq_dispatch_queue_keys = self.prepare_lmq_dispatch(&mut message_ext_batch.message_ext_broker_inner);
+        let lmq_dispatch_queue_keys = self.prepare_lmq_dispatch(message_ext_batch.message_mut());
         let lmq_quota_reservation = match self.reserve_lmq_quota(&lmq_dispatch_queue_keys) {
             Some(reservation) => reservation,
             None => return PutMessageResult::rejected_before_append(PutMessageStatus::LmqConsumeQueueNumExceeded),
         };
-        let lmq_dispatch_message_num = self.get_lmq_dispatch_message_num(&message_ext_batch.message_ext_broker_inner);
+        let lmq_dispatch_message_num = self.get_lmq_dispatch_message_num(&message_ext_batch.message());
 
         let begin_time = Instant::now();
         let result = self.commit_log.put_messages(message_ext_batch).await;

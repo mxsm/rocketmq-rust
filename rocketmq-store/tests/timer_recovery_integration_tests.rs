@@ -26,13 +26,14 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::get_timer_check_path;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerStorePort;
@@ -98,11 +99,10 @@ fn new_test_store(temp_dir: &TempDir) -> LocalFileMessageStore {
     store
 }
 
-fn build_timer_message(real_topic: &CheetahString, deliver_ms: u64) -> MessageExtBrokerInner {
-    let mut msg = MessageExtBrokerInner::default();
+fn build_timer_message(real_topic: &CheetahString, deliver_ms: u64) -> AppendMessage {
+    let mut msg = Message::default();
     msg.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    msg.message_ext_inner.queue_id = 0;
-    msg.set_body(Bytes::from_static(b"phase6-timer-body"));
+    msg.set_body(Some(Bytes::from_static(b"phase6-timer-body")));
     msg.put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
         real_topic.clone(),
@@ -115,7 +115,7 @@ fn build_timer_message(real_topic: &CheetahString, deliver_ms: u64) -> MessageEx
         CheetahString::from_static_str(TIMER_OUT_MS),
         CheetahString::from_string(deliver_ms.to_string()),
     );
-    msg
+    AppendMessage::from_request(msg, Default::default()).unwrap()
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn restart_with_auto_initialized_timer_store_redelivers_due_message() {
         .expect("timer message store should be auto-initialized");
 
     let put_result = writer
-        .put_message(build_timer_message(
+        .append_message(build_timer_message(
             &real_topic,
             current_millis().saturating_sub(2_000) as u64,
         ))
@@ -182,7 +182,7 @@ async fn restart_revises_lagging_timer_checkpoint_in_default_store_path() {
         .expect("timer message store should be auto-initialized");
 
     let put_result = writer
-        .put_message(build_timer_message(&real_topic, current_millis() as u64 + 60_000))
+        .append_message(build_timer_message(&real_topic, current_millis() as u64 + 60_000))
         .await;
     assert!(put_result.is_ok(), "put timer message");
 
@@ -226,7 +226,7 @@ async fn timer_restart_soak_smoke_preserves_indexed_queue_checkpoint() {
         .cloned()
         .expect("timer message store should be auto-initialized");
     let put_result = writer
-        .put_message(build_timer_message(&real_topic, current_millis() as u64 + 60_000))
+        .append_message(build_timer_message(&real_topic, current_millis() as u64 + 60_000))
         .await;
     assert!(put_result.is_ok(), "put timer message");
 

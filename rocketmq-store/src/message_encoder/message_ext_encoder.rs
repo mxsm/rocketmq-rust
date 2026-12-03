@@ -14,16 +14,16 @@
 
 use std::sync::Arc;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use bytes::Buf;
 use bytes::BufMut;
 use bytes::BytesMut;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageVersion;
-use rocketmq_model::message::HostAddr;
-use rocketmq_model::message::SysFlag;
+use rocketmq_model::message::StoreMeta;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
+use rocketmq_protocol::message::frame::{FrameError, FrameHeader};
 use tracing::warn;
 
 use crate::base::message_result::PutMessageResult;
@@ -37,6 +37,7 @@ pub struct MessageExtEncoder {
     max_message_body_size: i32,
     max_message_size: i32,
     crc32_reserved_length: i32,
+    auto_version: bool,
 }
 
 impl MessageExtEncoder {
@@ -57,13 +58,14 @@ impl MessageExtEncoder {
             max_message_body_size,
             max_message_size,
             crc32_reserved_length,
+            auto_version: message_store_config.auto_message_version_on_topic_len,
         }
     }
 
-    pub fn encode(&mut self, msg_inner: &MessageExtBrokerInner) -> Option<PutMessageResult> {
+    pub fn encode(&mut self, msg_inner: &AppendMessage) -> Option<PutMessageResult> {
         self.byte_buf.clear();
 
-        let Ok(properties) = msg_inner.message_ext_inner.message.properties().as_wire() else {
+        let Ok(properties) = msg_inner.message().properties().as_wire() else {
             return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
         };
         let crc_bytes = self.crc32_reserved_length as usize;
@@ -82,16 +84,19 @@ impl MessageExtEncoder {
             ));
         }
 
-        let topic_data = msg_inner.topic().as_bytes();
-        let topic_length = topic_data.len();
-
-        let body_length = msg_inner.body().map_or(0, |body| body.len());
-        let mut header = FrameHeader::new(
+        let body = msg_inner.message().body_slice();
+        let body_length = body.len();
+        let Ok(mut header) = frame_header(
             msg_inner,
+            self.auto_version,
             msg_inner.queue_offset(),
             msg_inner.prepared_transaction_offset(),
-        );
-        let msg_len = header.overhead + body_length + properties_length;
+        ) else {
+            return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
+        };
+        let Ok(msg_len) = header.total_size(body_length, properties_length) else {
+            return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
+        };
 
         // Exceeds the maximum message body
         if body_length > self.max_message_body_size as usize {
@@ -103,7 +108,7 @@ impl MessageExtEncoder {
         }
 
         // Exceeds the maximum message
-        if msg_len > self.max_message_size as usize {
+        if msg_len > self.max_message_size {
             warn!(
                 "message size exceeded, msg total size: {}, msg body size: {}, maxMessageSize: {}",
                 msg_len, body_length, self.max_message_size
@@ -111,29 +116,18 @@ impl MessageExtEncoder {
             return Some(PutMessageResult::new(PutMessageStatus::MessageIllegal, None, false));
         }
 
-        header.write(
-            &mut self.byte_buf,
-            msg_len as i32,
-            msg_inner.body_crc(),
-            msg_inner.flag(),
-            body_length as i32,
-        );
-        if let Some(body) = msg_inner.body() {
-            if body_length > 0 {
-                self.byte_buf.put(body);
-            }
+        if header
+            .write(
+                &mut self.byte_buf,
+                body,
+                msg_inner.body_crc(),
+                msg_inner.message().flag(),
+                properties_length,
+            )
+            .is_err()
+        {
+            return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
         }
-
-        // 16 TOPIC
-        if MessageVersion::V2 == msg_inner.version() {
-            self.byte_buf.put_u16(topic_length as u16);
-        } else {
-            self.byte_buf.put_u8(topic_length as u8);
-        }
-        self.byte_buf.put_slice(topic_data);
-
-        // 17 PROPERTIES
-        self.byte_buf.put_u16(properties_length as u16);
         properties.encode_into(&mut self.byte_buf);
         if separator {
             self.byte_buf.put_u8(PROPERTY_SEPARATOR as u8);
@@ -145,13 +139,12 @@ impl MessageExtEncoder {
 
     pub fn encode_batch(
         &mut self,
-        message_ext_batch: &MessageExtBatch,
+        message_ext_batch: &AppendBatch,
         put_message_context: &mut PutMessageContext,
     ) -> Option<BytesMut> {
         self.byte_buf.clear();
 
-        let messages_byte_buff = message_ext_batch.wrap();
-        let mut messages_byte_buff = messages_byte_buff?;
+        let mut messages_byte_buff = message_ext_batch.message().message().body_slice();
         let total_length = messages_byte_buff.len();
         if total_length > self.max_message_body_size as usize {
             warn!(
@@ -161,19 +154,13 @@ impl MessageExtEncoder {
             return None;
         }
 
-        let batch_properties = message_ext_batch
-            .message_ext_broker_inner
-            .message_ext_inner
-            .message
-            .properties()
-            .as_wire()
-            .ok()?;
+        let batch_properties = message_ext_batch.message().message().properties().as_wire().ok()?;
         let batch_len = batch_properties.encoded_len();
         let crc_bytes = self.crc32_reserved_length as usize;
         let batch_crc_separator = crc_bytes != 0 && batch_properties.needs_trailing_separator();
 
         // Queue and physical offsets are patched at append time. Batch records cannot be transactional.
-        let mut header = FrameHeader::new(&message_ext_batch.message_ext_broker_inner, 0, 0);
+        let mut header = frame_header(message_ext_batch.message(), self.auto_version, 0, 0).ok()?;
         let mut batch_size = 0;
         while messages_byte_buff.has_remaining() {
             batch_size += 1;
@@ -185,7 +172,8 @@ impl MessageExtEncoder {
             if declared < 22 || declared - 4 > messages_byte_buff.remaining() {
                 return None;
             }
-            let mut entry = messages_byte_buff.split_to(declared - 4);
+            let (mut entry, remaining) = messages_byte_buff.split_at(declared - 4);
+            messages_byte_buff = remaining;
             entry.advance(8); // Batch magic and the CRC placeholder supplied by producers.
             let flag = entry.get_i32();
             let body_len = entry.get_i32();
@@ -193,8 +181,8 @@ impl MessageExtEncoder {
             if body_size > entry.remaining() - 2 {
                 return None;
             }
-            let body = entry.split_to(body_size);
-            let body_crc = crc32(&body);
+            let (body, mut entry) = entry.split_at(body_size);
+            let body_crc = crc32(body);
             let properties_len = usize::try_from(entry.get_i16()).ok()?;
             if properties_len != entry.remaining() {
                 return None;
@@ -204,29 +192,14 @@ impl MessageExtEncoder {
                 && properties_body
                     .last()
                     .is_some_and(|last| *last != PROPERTY_SEPARATOR as u8);
-            let topic_data = message_ext_batch.message_ext_broker_inner.topic().as_bytes();
-            let topic_length = topic_data.len() as i32;
             let properties_size = properties_body.len()
                 + usize::from(child_separator)
                 + batch_len
                 + usize::from(batch_crc_separator)
                 + crc_bytes;
-            let total_prop_len = i16::try_from(properties_size).ok()?;
-            let msg_len = i32::try_from(header.overhead + body.len() + properties_size).ok()?;
-            header.write(&mut self.byte_buf, msg_len, body_crc, flag, body_len);
-            if body_len > 0 {
-                self.byte_buf.put(body);
-            }
-            // 16 TOPIC
-            if message_ext_batch.message_ext_broker_inner.version() == MessageVersion::V2 {
-                self.byte_buf.put_i16(topic_length as i16);
-            } else {
-                self.byte_buf.put_u8(topic_length as u8);
-            }
-            self.byte_buf.put(topic_data);
-
-            // 17 PROPERTIES
-            self.byte_buf.put_i16(total_prop_len);
+            header
+                .write(&mut self.byte_buf, body, body_crc, flag, properties_size)
+                .ok()?;
             self.byte_buf.put(properties_body);
             if child_separator {
                 self.byte_buf.put_u8(PROPERTY_SEPARATOR as u8);
@@ -251,6 +224,7 @@ impl MessageExtEncoder {
     pub(crate) fn matches_config(&self, config: &MessageStoreConfig) -> bool {
         self.max_message_body_size == config.max_message_size
             && (self.crc32_reserved_length != 0) == config.enabled_append_prop_crc
+            && self.auto_version == config.auto_message_version_on_topic_len
     }
 
     pub fn get_max_message_body_size(&self) -> i32 {
@@ -272,50 +246,42 @@ impl MessageExtEncoder {
     }
 }
 
-const MAX_HEADER_LEN: usize = 112;
-
-/// CommitLog header through the body length. Batch records share all but four fields.
-struct FrameHeader {
-    bytes: [u8; MAX_HEADER_LEN],
-    len: usize,
-    /// Total frame size excluding body and properties, including the topic and length prefixes.
-    overhead: usize,
-}
-
-impl FrameHeader {
-    fn new(message: &MessageExtBrokerInner, queue_offset: i64, prepared_transaction_offset: i64) -> Self {
-        let born = HostAddr::from(message.born_host());
-        let store = HostAddr::from(message.store_host());
-        let flags = SysFlag::from_bits(message.sys_flag()).with_hosts(born, store);
-        let mut bytes = [0; MAX_HEADER_LEN];
-        bytes[4..8].copy_from_slice(&message.version().get_magic_code().to_be_bytes());
-        bytes[12..16].copy_from_slice(&message.queue_id().to_be_bytes());
-        bytes[20..28].copy_from_slice(&queue_offset.to_be_bytes());
-        // The sequencer patches the physical offset at 28..36.
-        bytes[36..40].copy_from_slice(&flags.bits().to_be_bytes());
-        bytes[40..48].copy_from_slice(&message.born_timestamp().to_be_bytes());
-        let mut tail = &mut bytes[48..];
-        born.encode_into(&mut tail);
-        tail.put_i64(message.store_timestamp());
-        store.encode_into(&mut tail);
-        tail.put_i32(message.reconsume_times());
-        tail.put_i64(prepared_transaction_offset);
-        let len = MAX_HEADER_LEN - tail.len() + 4;
-        let overhead = len + message.version().get_topic_length_size() + message.topic().len() + 2;
-        Self { bytes, len, overhead }
+fn frame_header(
+    message: &AppendMessage,
+    auto_version: bool,
+    queue_offset: i64,
+    prepared_transaction_offset: i64,
+) -> Result<FrameHeader<'_>, FrameError> {
+    if message.topic().is_empty() {
+        return Err(FrameError::InvalidLength("topic"));
     }
-
-    fn write(&mut self, buf: &mut BytesMut, total_size: i32, body_crc: u32, flag: i32, body_len: i32) {
-        self.bytes[0..4].copy_from_slice(&total_size.to_be_bytes());
-        self.bytes[8..12].copy_from_slice(&body_crc.to_be_bytes());
-        self.bytes[16..20].copy_from_slice(&flag.to_be_bytes());
-        self.bytes[self.len - 4..self.len].copy_from_slice(&body_len.to_be_bytes());
-        buf.put_slice(&self.bytes[..self.len]);
-    }
+    let meta = StoreMeta {
+        queue_id: message.queue_id(),
+        flag: message.message().flag(),
+        sys_flag: message.sys_flag(),
+        born_timestamp: message.born_timestamp(),
+        born_host: message.born_host(),
+        store_timestamp: message.store_timestamp(),
+        store_host: message.store_host(),
+        reconsume_times: message.reconsume_times(),
+        prepared_transaction_offset,
+        queue_offset,
+        // The append sequencer assigns the final physical offset under the writer lock.
+        commit_log_offset: 0,
+        store_size: 0,
+        body_crc: message.body_crc(),
+    };
+    let version = if auto_version && message.topic().len() > i8::MAX as usize {
+        MessageVersion::V2
+    } else {
+        message.version()
+    };
+    FrameHeader::new(version, message.topic().as_bytes(), &meta)
 }
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_model::message::HostAddr;
     use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -340,30 +306,26 @@ mod tests {
         }
     }
 
-    fn message_with_body_size(body_size: usize) -> MessageExtBrokerInner {
-        let mut message = MessageExtBrokerInner::default();
+    fn message_with_body_size(body_size: usize) -> AppendMessage {
+        let mut message = crate::append::test_message();
         message
-            .message_ext_inner
-            .message
+            .message_mut()
             .set_topic(CheetahString::from_static_str("TopicTest"));
-        message
-            .message_ext_inner
-            .message
-            .set_body(Some(Bytes::from(vec![0_u8; body_size])));
+        message.message_mut().set_body(Some(Bytes::from(vec![0_u8; body_size])));
         message
     }
 
     #[test]
     fn single_and_batch_frames_match_protocol_layout_for_all_host_families() {
-        use rocketmq_model::common::message::MessageTrait;
-
         let born_hosts = ["10.1.2.3:32768", "[2001:db8::1]:32768"];
         let store_hosts = ["192.0.2.9:65535", "[2001:db8::9]:65535"];
         let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
         for born in born_hosts.map(|host| host.parse::<SocketAddr>().unwrap()) {
             for store in store_hosts.map(|host| host.parse::<SocketAddr>().unwrap()) {
-                let mut inner = message_with_body_size(3);
-                let message = &mut inner.message_ext_inner;
+                let mut reference = rocketmq_model::common::message::message_ext::MessageExt::default();
+                reference.message.set_topic("TopicTest".into());
+                reference.message.set_body(Some(Bytes::from_static(&[0; 3])));
+                let message = &mut reference;
                 message.born_host = born;
                 message.store_host = store;
                 message.queue_id = 19;
@@ -379,7 +341,22 @@ mod tests {
                 let flags = 0x4000_0002 | host_bits;
                 message.sys_flag = flags;
                 let expected_single = MessageDecoder::encode(message, false).unwrap();
-                message.sys_flag ^= 0x30;
+                let mut inner = AppendMessage::from_request(
+                    message.message.clone(),
+                    crate::append::AppendMetadata {
+                        born_host: born.into(),
+                        store_host: store.into(),
+                        sys_flag: rocketmq_model::message::SysFlag::from_bits(flags ^ 0x30),
+                        queue_id: message.queue_id,
+                        reconsume_times: message.reconsume_times,
+                        born_timestamp: message.born_timestamp,
+                        prepared_transaction_offset: message.prepared_transaction_offset,
+                    },
+                )
+                .unwrap();
+                inner.set_queue_offset(message.queue_offset);
+                inner.set_store_timestamp(message.store_timestamp);
+                inner.set_body_crc(message.body_crc);
                 assert!(encoder.encode(&inner).is_none());
                 let mut encoded = encoder.get_encoder_buffer();
                 assert_eq!(encoded, expected_single);
@@ -389,23 +366,47 @@ mod tests {
                     (born, store, flags)
                 );
 
-                let message = &mut inner.message_ext_inner;
                 message.sys_flag = flags;
                 message.queue_offset = 0;
                 message.prepared_transaction_offset = 0;
                 let expected_batch = MessageDecoder::encode(message, false).unwrap();
                 let packed = MessageDecoder::encode_message(&message.message).unwrap();
-                message.sys_flag ^= 0x30;
-                inner.set_body(packed);
-                let batch = MessageExtBatch {
-                    message_ext_broker_inner: inner,
-                    is_inner_batch: false,
-                    encoded_buff: None,
-                };
+                inner.message_mut().set_body(Some(packed));
+                let batch = AppendBatch::new(inner);
                 let frame = encoder.encode_batch(&batch, &mut PutMessageContext::default()).unwrap();
                 assert_eq!(frame.freeze(), expected_batch);
             }
         }
+    }
+
+    #[test]
+    fn version_selection_preserves_topic_bytes_and_rejects_a_truncated_v1_length() {
+        use rocketmq_protocol::message::frame::FrameView;
+        let mut message = message_with_body_size(1);
+        let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig {
+            auto_message_version_on_topic_len: true,
+            ..Default::default()
+        }));
+        for (length, expected) in [
+            (127, MessageVersion::V1),
+            (128, MessageVersion::V2),
+            (256, MessageVersion::V2),
+        ] {
+            message.message_mut().set_topic("a".repeat(length).into());
+            assert!(encoder.encode(&message).is_none());
+            let bytes = encoder.get_encoder_buffer();
+            let frame = FrameView::parse(&bytes).unwrap();
+            assert_eq!(frame.layout().version, expected);
+            assert_eq!(frame.topic(), message.topic().as_str());
+        }
+        let mut fixed = MessageExtEncoder::new(Arc::new(MessageStoreConfig {
+            auto_message_version_on_topic_len: false,
+            ..Default::default()
+        }));
+        assert_eq!(
+            fixed.encode(&message).unwrap().put_message_status(),
+            PutMessageStatus::MessageIllegal
+        );
     }
 
     #[test]
@@ -420,7 +421,7 @@ mod tests {
     fn encoder_excludes_requested_decoder_metadata_from_legacy_property_snapshots() {
         let mut message = message_with_body_size(1);
         let text = "TAGS\u{1}events\u{2}";
-        let properties = message.message_ext_inner.message.properties_mut();
+        let properties = message.message_mut().properties_mut();
         *properties = rocketmq_model::common::message::message_property::MessageProperties::from_encoded(
             Bytes::from_static(text.as_bytes()),
         );
@@ -438,7 +439,7 @@ mod tests {
     fn encode_encodes_message_correctly() {
         let config = Arc::new(MessageStoreConfig::default());
         let mut encoder = MessageExtEncoder::new(Arc::clone(&config));
-        let msg_inner = MessageExtBrokerInner::default();
+        let msg_inner = crate::append::test_message();
 
         let result = encoder.encode(&msg_inner);
 
@@ -505,7 +506,6 @@ mod tests {
         use std::collections::BTreeMap;
 
         use rocketmq_model::common::message::message_single::Message;
-        use rocketmq_model::common::message::MessageTrait;
 
         use crate::log_file::commit_log::check_message_and_return_size;
 
@@ -518,17 +518,17 @@ mod tests {
                 .build_unchecked()
         };
         let messages = [batch_message(b"first batch body"), batch_message(b"second batch body")];
-        let mut inner = MessageExtBrokerInner::default();
-        inner.with_version(MessageVersion::V1);
-        inner.set_topic(CheetahString::from_static_str("BatchCrcTopic"));
-        inner.message_ext_inner.set_queue_id(0);
-        inner.set_body(MessageDecoder::encode_messages(&messages).unwrap());
-        inner.message_ext_inner.set_store_timestamp(1234);
-        let batch = MessageExtBatch {
-            message_ext_broker_inner: inner,
-            is_inner_batch: false,
-            encoded_buff: None,
-        };
+        let mut inner = crate::append::test_message();
+        inner.set_version(MessageVersion::V1);
+        inner
+            .message_mut()
+            .set_topic(CheetahString::from_static_str("BatchCrcTopic"));
+        inner.metadata_mut().queue_id = 0;
+        inner
+            .message_mut()
+            .set_body(Some(MessageDecoder::encode_messages(&messages).unwrap()));
+        inner.set_store_timestamp(1234);
+        let batch = AppendBatch::new(inner);
 
         let config = Arc::new(MessageStoreConfig::default());
         let mut encoder = MessageExtEncoder::new(Arc::clone(&config));

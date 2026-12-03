@@ -36,6 +36,7 @@ use super::support::with_property;
 use super::support::ManualClock;
 use super::support::REAL_TOPIC;
 use crate::base::message_store_engine::MessageStoreEngine;
+use crate::base::message_store_reader::MessageStoreReader;
 use crate::timer::timer_message_store::build_delete_key;
 use crate::timer::timer_message_store::TimerMessageStore;
 use crate::LocalFileMessageStore;
@@ -105,7 +106,11 @@ async fn an_overdue_timer_is_delivered_when_the_source_stage_reads_it() {
 async fn the_pipeline_source_stage_delivers_an_overdue_timer() {
     let mut store = store_past_the_read_slot().await;
 
-    put_all(&mut store.store, vec![timer_message(SECOND_MS - 2_000, "m1")]).await;
+    put_all(
+        &mut store.store,
+        vec![with_property(timer_message(SECOND_MS - 2_000, "m1"), "OrderId", "A-17")],
+    )
+    .await;
     let (processed, _) = store
         .timer_store
         .process_pipeline_enqueue_stage(16)
@@ -114,6 +119,16 @@ async fn the_pipeline_source_stage_delivers_an_overdue_timer() {
     store.store.reput_once().await;
     assert_eq!(processed, 1);
     assert_eq!(delivered_keys(&store.store), keys(0..2));
+    let queue_offset = store.store.get_commit_log_offset_in_queue(&REAL_TOPIC.into(), 0, 1);
+    let stored = store.store.look_message_by_offset(queue_offset).unwrap();
+    assert_eq!(stored.body().as_deref(), Some(&b"timer-test-body"[..]));
+    assert_eq!(stored.property(&"OrderId".into()).as_deref(), Some("A-17"));
+    assert_eq!(
+        stored
+            .property(&MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into())
+            .as_deref(),
+        Some("false")
+    );
     store.store.shutdown().await;
 }
 
@@ -127,7 +142,7 @@ async fn a_recall_that_may_have_reached_the_timer_cq_in_time_still_cancels_an_ov
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
         build_delete_key(REAL_TOPIC, "m0").as_str(),
     );
-    recall.set_body(Bytes::from_static(b"0"));
+    recall.message_mut().set_body(Some(Bytes::from_static(b"0")));
     put_all(
         &mut store.store,
         vec![timer_message(SECOND_MS, "m0"), timer_message(SECOND_MS, "m1"), recall],

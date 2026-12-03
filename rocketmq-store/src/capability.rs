@@ -30,6 +30,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::{AppendBatch, AppendMessage};
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
@@ -214,18 +215,36 @@ pub trait BrokerStorePort: BrokerAdminStore + BrokerReplicationStore {
 #[trait_variant::make(Send)]
 pub trait BrokerWriteStore: BrokerReadStore {
     async fn put_message(&mut self, message: MessageExtBrokerInner) -> PutMessageResult {
+        async move {
+            match AppendMessage::try_from(message) {
+                Ok(request) => self.append_message(request).await,
+                Err(error) => PutMessageResult::rejected_before_append(error.put_status()),
+            }
+        }
+    }
+
+    async fn append_message(&mut self, message: AppendMessage) -> PutMessageResult {
         MessageStoreEngine::put_message(self.message_store_mut(), message)
     }
 
     async fn put_messages(&mut self, batch: MessageExtBatch) -> PutMessageResult {
+        async move {
+            match AppendBatch::try_from(batch) {
+                Ok(request) => self.append_messages(request).await,
+                Err(error) => PutMessageResult::rejected_before_append(error.put_status()),
+            }
+        }
+    }
+
+    async fn append_messages(&mut self, batch: AppendBatch) -> PutMessageResult {
         MessageStoreEngine::put_messages(self.message_store_mut(), batch)
     }
 
-    fn assign_offset(&self, message: &mut MessageExtBrokerInner) -> Result<(), crate::store_error::StoreError> {
+    fn assign_offset(&self, message: &mut AppendMessage) -> Result<(), crate::store_error::StoreError> {
         MessageStoreEngine::assign_offset(self.message_store(), message)
     }
 
-    fn increase_offset(&self, message: &MessageExtBrokerInner, message_num: i16) {
+    fn increase_offset(&self, message: &AppendMessage, message_num: i16) {
         MessageStoreEngine::increase_offset(self.message_store(), message, message_num);
     }
 

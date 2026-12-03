@@ -34,15 +34,14 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use futures_util::future::join_all;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::metrics::timer::TimerMetricsRecorder;
 use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
@@ -656,7 +655,7 @@ impl NativeTimerService {
         let mut passed_through = units.first().map_or(next, |unit| unit.queue_offset);
         for (unit, frame) in units.iter().zip(frames) {
             match frame {
-                TimerSourceRead::Frame { bytes, message } => {
+                TimerSourceRead::Frame { bytes, message, .. } => {
                     sources.extend(native_source(
                         unit,
                         bytes,
@@ -740,7 +739,7 @@ impl NativeTimerService {
                 let bytes = units.iter().map(|unit| usize::try_from(unit.size).unwrap_or(0)).sum();
                 let frames = read_timer_source_frames(self.context.commit_log(), &locators, bytes);
                 for (unit, frame) in units.iter().zip(frames) {
-                    let TimerSourceRead::Frame { bytes, message } = frame else {
+                    let TimerSourceRead::Frame { bytes, message, .. } = frame else {
                         warn!("a native timer source a cut removes cannot be read");
                         continue;
                     };
@@ -1109,14 +1108,14 @@ fn write_marker(path: &Path) -> std::io::Result<()> {
 fn native_source(
     unit: &CqUnit,
     frame: Bytes,
-    message: &MessageExt,
+    message: &StoredMessage,
     precision_ms: i64,
     owner: NativeTimerOwner,
 ) -> Option<NativeTimerSource> {
-    let property = |name: &'static str| message.property(&CheetahString::from_static_str(name));
+    let property = |name: &'static str| message.properties.get(name);
     let recall_key = property(TIMER_DELETE_UNIQUE_KEY);
     let engine = property(MessageConst::TIMER_ENGINE_TYPE);
-    if recall_key.is_none() && !owner.owns(engine.as_ref().map(|engine| engine.as_str())) {
+    if recall_key.is_none() && !owner.owns(engine) {
         return None;
     }
     // `TIMER_OUT_MS` is the start of the precision slot, which can come before the deadline.
@@ -1170,19 +1169,20 @@ struct NativeWriter<'a> {
 }
 
 impl NativeTimerWriter for NativeWriter<'_> {
-    async fn write(&self, message: MessageExtBrokerInner, epoch: u64, _due_ms: i64) -> NativeTimerWriteDisposition {
+    async fn write(&self, message: AppendMessage, epoch: u64, _due_ms: i64) -> NativeTimerWriteDisposition {
         // Checked again right before the write: a demotion fences every batch still out.
         if !self.service.role.is_current_delivery_epoch(epoch) {
             return NativeTimerWriteDisposition::Stays;
         }
-        let token = message.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-        ));
+        let token = message
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
+            .map(CheetahString::from_slice);
         // Written by the old master before this Broker was promoted.
         if token.as_ref().is_some_and(|token| self.service.feed.take(token)) {
             return NativeTimerWriteDisposition::Written;
         }
-        let topic = message.get_topic().clone();
+        let topic = message.topic().clone();
         let result = self.service.context.put_message(message).await;
         let outcome = self.service.accept(token, &result);
         if outcome == NativeTimerWriteDisposition::Written {
@@ -1200,18 +1200,16 @@ struct ShadowWriter<'a> {
 }
 
 impl NativeTimerWriter for ShadowWriter<'_> {
-    async fn write(&self, message: MessageExtBrokerInner, _epoch: u64, due_ms: i64) -> NativeTimerWriteDisposition {
+    async fn write(&self, message: AppendMessage, _epoch: u64, due_ms: i64) -> NativeTimerWriteDisposition {
         let Some(report) = self.service.shadow.as_ref() else {
             return NativeTimerWriteDisposition::Stays;
         };
-        let Some(token) = message.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-        )) else {
+        let Some(token) = message.message().property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN) else {
             report.record_untracked();
             return NativeTimerWriteDisposition::Dropped;
         };
-        let delivered_ms = self.service.feed.take_seen(&token);
-        match report.judge(token.as_str(), due_ms, delivered_ms, self.now_ms) {
+        let delivered_ms = self.service.feed.take_seen(token);
+        match report.judge(token, due_ms, delivered_ms, self.now_ms) {
             NativeShadowVerdict::Matched => NativeTimerWriteDisposition::Written,
             NativeShadowVerdict::Waits => NativeTimerWriteDisposition::Stays,
             NativeShadowVerdict::NotDelivered => NativeTimerWriteDisposition::Dropped,
@@ -1225,11 +1223,9 @@ struct ObservingWriter<'a> {
 }
 
 impl NativeTimerWriter for ObservingWriter<'_> {
-    async fn write(&self, message: MessageExtBrokerInner, _epoch: u64, _due_ms: i64) -> NativeTimerWriteDisposition {
-        let token = message.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-        ));
-        if token.is_some_and(|token| self.feed.take(&token)) {
+    async fn write(&self, message: AppendMessage, _epoch: u64, _due_ms: i64) -> NativeTimerWriteDisposition {
+        let token = message.message().property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN);
+        if token.is_some_and(|token| self.feed.take(token)) {
             NativeTimerWriteDisposition::Written
         } else {
             NativeTimerWriteDisposition::Stays

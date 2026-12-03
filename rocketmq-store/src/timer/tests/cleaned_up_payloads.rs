@@ -20,11 +20,10 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use tempfile::tempdir;
 use tempfile::TempDir;
 
@@ -81,7 +80,7 @@ impl CleanupStore {
         }
     }
 
-    async fn put(&mut self, messages: Vec<MessageExtBrokerInner>) {
+    async fn put(&mut self, messages: Vec<AppendMessage>) {
         put_all(&mut self.store, messages).await;
     }
 
@@ -106,9 +105,11 @@ impl CleanupStore {
 }
 
 /// Timer `m{index}`, due at `SECOND_MS`, alone in its CommitLog file.
-fn timer(index: usize) -> MessageExtBrokerInner {
+fn timer(index: usize) -> AppendMessage {
     let mut message = timer_message(SECOND_MS, &format!("m{index}"));
-    message.set_body(Bytes::from(vec![b'x'; BODY_BYTES]));
+    message
+        .message_mut()
+        .set_body(Some(Bytes::from(vec![b'x'; BODY_BYTES])));
     message
 }
 
@@ -202,7 +203,7 @@ async fn a_recall_whose_payload_cleanup_deleted_cancels_nothing() {
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
         build_delete_key(REAL_TOPIC, "m0").as_str(),
     );
-    recall.set_body(Bytes::from(vec![b'0'; BODY_BYTES]));
+    recall.message_mut().set_body(Some(Bytes::from(vec![b'0'; BODY_BYTES])));
     store.put(vec![recall, timer(0)]).await;
     store.process().await;
 

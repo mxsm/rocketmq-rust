@@ -15,11 +15,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::utils::crc32_utils::crc32_bytes;
 use rocketmq_store_local::commit_log::runtime_state::CommitLogRuntimeState;
 use tracing::Instrument;
@@ -295,28 +294,23 @@ pub(crate) struct CommitLogInternalMessageWriteHandle {
 }
 
 impl CommitLogInternalMessageWriteHandle {
-    pub(crate) async fn put_message(&self, mut msg: MessageExtBrokerInner) -> PutMessageResult {
+    pub(crate) async fn put_message(&self, mut msg: AppendMessage) -> PutMessageResult {
         let append_span = rocketmq_observability::trace::store::append_span(&self.telemetry_handle);
         let requested_lease = match self.store_context.controller_write_lease.capture() {
             Ok(lease) => lease,
             Err(()) => return PutMessageResult::rejected_before_append(PutMessageStatus::ServiceNotAvailable),
         };
-        msg.set_wait_store_msg_ok(false);
+        msg.message_mut().set_wait_store_msg_ok(false);
         #[cfg(any(feature = "observability", feature = "observability-traces"))]
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg.message_properties(),
-            msg.get_body().map(|body| body.len()),
+            msg.message().properties(),
+            msg.message().get_body().map(|body| body.len()),
         );
-        msg.message_ext_inner.body_crc = crc32_bytes(msg.message_ext_inner.message.get_body());
+        msg.set_body_crc(crc32_bytes(msg.message().get_body()));
         if self.enabled_append_prop_crc {
-            msg.delete_property(MessageConst::PROPERTY_CRC32);
-        }
-
-        msg.with_version(MessageVersion::V1);
-        if self.message_store_config.auto_message_version_on_topic_len && msg.topic().len() > i8::MAX as usize {
-            msg.with_version(MessageVersion::V2);
+            msg.message_mut().clear_property(MessageConst::PROPERTY_CRC32);
         }
 
         let need_assign_offset = !(self.message_store_config.duplication_enable
@@ -326,7 +320,7 @@ impl CommitLogInternalMessageWriteHandle {
             .append_message(msg, need_assign_offset)
             .instrument(append_span)
             .await
-            .result;
+            .map_or_else(|result| result, |append| append.result);
         if !self.store_context.controller_write_lease.validate(requested_lease) {
             result.set_put_message_status(PutMessageStatus::ServiceNotAvailable);
         }

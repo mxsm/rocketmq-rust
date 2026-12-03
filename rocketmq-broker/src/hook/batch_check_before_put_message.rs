@@ -17,11 +17,9 @@ use std::sync::Arc;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::PutMessageHook;
 use rocketmq_store::PutMessageResult;
-use tracing::warn;
 
 use crate::util::hook_utils::HookUtils;
 
@@ -40,14 +38,8 @@ impl PutMessageHook for BatchCheckBeforePutMessageHook {
         "batchCheckBeforePutMessage"
     }
 
-    fn execute_before_put_message(&self, msg: &mut dyn MessageTrait) -> Option<PutMessageResult> {
-        if let Some(msg) = msg.as_any_mut().downcast_mut::<MessageExtBrokerInner>() {
-            HookUtils::check_inner_batch(&self.topic_config_table, &msg.message_ext_inner)
-        } else {
-            // This should not happen, but just in case
-            warn!("Message is not of type MessageExtBrokerInner");
-            None
-        }
+    fn execute_before_put_message(&self, msg: &mut AppendMessage) -> Option<PutMessageResult> {
+        HookUtils::check_inner_batch(&self.topic_config_table, msg)
     }
 }
 
@@ -58,10 +50,8 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext::MessageExt;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+    use rocketmq_store::append::AppendMessage;
     use rocketmq_store::PutMessageHook;
     use rocketmq_store::PutMessageStatus;
 
@@ -82,9 +72,10 @@ mod tests {
             Arc::new(TopicConfig::with_queues("orders", 1, 1)),
         );
         let hook = BatchCheckBeforePutMessageHook::new(topic_configs);
-        let mut message = MessageExtBrokerInner::default();
+        let mut message = rocketmq_model::common::message::message_single::Message::default();
         message.set_topic(CheetahString::from_static_str("orders"));
-        message.message_ext_inner.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG);
+        let mut message = AppendMessage::from_request(message, Default::default()).unwrap();
+        message.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG);
 
         let rejection = hook
             .execute_before_put_message(&mut message)
@@ -93,10 +84,11 @@ mod tests {
     }
 
     #[test]
-    fn batch_check_before_put_message_hook_ignores_other_message_types() {
+    fn batch_check_before_put_message_hook_accepts_ordinary_messages() {
         let hook = BatchCheckBeforePutMessageHook::new(Arc::new(DashMap::new()));
-        let mut message = MessageExt::default();
-
+        let mut message = rocketmq_model::common::message::message_single::Message::default();
+        message.set_topic("orders".into());
+        let mut message = AppendMessage::from_request(message, Default::default()).unwrap();
         assert!(hook.execute_before_put_message(&mut message).is_none());
     }
 }

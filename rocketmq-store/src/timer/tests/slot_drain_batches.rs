@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::common::time_utils::current_millis;
 use tempfile::tempdir;
 
@@ -51,7 +50,7 @@ async fn a_batch_prepared_on_several_threads_delivers_each_message_once() {
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
         build_delete_key(REAL_TOPIC, "m7").as_str(),
     );
-    recall.set_body(Bytes::from_static(b"0"));
+    recall.message_mut().set_body(Some(Bytes::from_static(b"0")));
     messages.push(recall);
     put_all(&mut store, messages).await;
     assert_eq!(timer_store.process_once().await, 41);

@@ -32,7 +32,7 @@ use crate::MessageStoreConfig;
 /// Delivers `m0`, `bad` and `m1`, all due, and returns the keys delivered and the number of
 /// quarantined timers.
 async fn deliver_around(
-    bad: impl FnOnce(i64) -> rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner,
+    bad: impl FnOnce(i64) -> crate::append::AppendMessage,
     skip_unknown_error: bool,
 ) -> (std::collections::HashSet<String>, usize) {
     let root = tempdir().unwrap();
@@ -63,7 +63,7 @@ fn key_set(keys: &[&str]) -> std::collections::HashSet<String> {
 }
 
 /// Claims the JavaCompat route but carries none of its envelope, so enqueue cannot accept it.
-fn unroutable(deliver_ms: i64) -> rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner {
+fn unroutable(deliver_ms: i64) -> crate::append::AppendMessage {
     with_property(
         timer_message(deliver_ms, "bad"),
         MessageConst::TIMER_ENGINE_TYPE,
@@ -72,7 +72,7 @@ fn unroutable(deliver_ms: i64) -> rocketmq_model::common::message::message_ext_b
 }
 
 /// Enqueues normally but names a queue that cannot be parsed, so it cannot be delivered.
-fn unconvertible(deliver_ms: i64) -> rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner {
+fn unconvertible(deliver_ms: i64) -> crate::append::AppendMessage {
     with_property(
         timer_message(deliver_ms, "bad"),
         MessageConst::PROPERTY_REAL_QUEUE_ID,

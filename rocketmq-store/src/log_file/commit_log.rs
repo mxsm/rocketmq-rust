@@ -32,6 +32,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::StoreResult;
 use bytes::Buf;
@@ -43,12 +45,9 @@ use parking_lot::Mutex as ParkingMutex;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
@@ -308,7 +307,7 @@ macro_rules! apply_recovery_completion {
 
 // This reduces heap allocations by ~50% by reusing encoder instances
 fn encode_message_ext(
-    message_ext: &MessageExtBrokerInner,
+    message_ext: &AppendMessage,
     message_store_config: &Arc<MessageStoreConfig>,
 ) -> (Option<PutMessageResult>, BytesMut) {
     message_encoder_pool::encode_message_with_pool(message_ext, message_store_config)
@@ -336,7 +335,7 @@ fn parse_property_crc(properties: &MessageProperties) -> Result<Option<u32>, ()>
 
 pub fn get_cq_type(
     topic_config_table: &Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
-    msg_inner: &MessageExtBrokerInner,
+    msg_inner: &AppendMessage,
 ) -> CQType {
     let binding = topic_config_table.get(msg_inner.topic());
     QueueTypeUtils::get_cq_type_arc_mut(binding.as_deref())
@@ -344,15 +343,17 @@ pub fn get_cq_type(
 
 pub fn get_message_num(
     topic_config_table: &Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
-    msg_inner: &MessageExtBrokerInner,
+    msg_inner: &AppendMessage,
 ) -> i16 {
     let mut message_num = 1i16;
     let cq_type = get_cq_type(topic_config_table, msg_inner);
-    if MessageSysFlag::check(msg_inner.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG) || cq_type == CQType::BatchCQ {
+    if MessageSysFlag::check(msg_inner.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
+        || cq_type == CQType::BatchCQ
+    {
         if let Some(num) = msg_inner
-            .message_ext_inner
-            .message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM))
+            .message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_NUM)
         {
             message_num = num.parse().unwrap_or(1i16);
         }
@@ -1142,7 +1143,7 @@ impl CommitLog {
         }
     }
 
-    pub async fn put_messages(&self, mut msg_batch: MessageExtBatch) -> PutMessageResult {
+    pub async fn put_messages(&self, msg_batch: AppendBatch) -> PutMessageResult {
         let append_span = rocketmq_observability::trace::store::append_span(&self.telemetry_handle);
         let requested_lease = match self.store_context.controller_write_lease.capture() {
             Ok(lease) => lease,
@@ -1152,34 +1153,23 @@ impl CommitLog {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg_batch.message_ext_broker_inner.message_properties(),
-            msg_batch.message_ext_broker_inner.get_body().map(|body| body.len()),
+            msg_batch.message().message().properties(),
+            msg_batch.message().message().get_body().map(|body| body.len()),
         );
-        let tran_type = MessageSysFlag::get_transaction_value(msg_batch.message_ext_broker_inner.sys_flag());
+        let tran_type = MessageSysFlag::get_transaction_value(msg_batch.message().sys_flag().bits());
         if MessageSysFlag::TRANSACTION_NOT_TYPE != tran_type {
             return PutMessageResult::rejected_before_append(PutMessageStatus::MessageIllegal);
         }
-        if msg_batch
-            .message_ext_broker_inner
-            .message_ext_inner
-            .message
-            .delay_time_level()
-            > 0
-        {
+        if msg_batch.message().message().delay_time_level() > 0 {
             return PutMessageResult::rejected_before_append(PutMessageStatus::MessageIllegal);
         }
 
         let curr_offset = self.mapped_file_queue.current_append_offset();
-        let need_handle_ha = self.need_handle_ha(&msg_batch.message_ext_broker_inner);
+        let need_handle_ha = self.need_handle_ha(msg_batch.message());
         let need_ack_nums = match self.handle_ha_service(curr_offset, need_handle_ha) {
             Ok(ack_nums) => ack_nums,
             Err(status) => return PutMessageResult::rejected_before_append(status),
         };
-        msg_batch.message_ext_broker_inner.version = MessageVersion::V1;
-        let auto_message_version_on_topic_len = self.message_store_config.auto_message_version_on_topic_len;
-        if auto_message_version_on_topic_len && msg_batch.message_ext_broker_inner.topic().len() > i8::MAX as usize {
-            msg_batch.message_ext_broker_inner.version = MessageVersion::V2;
-        }
         let mut put_message_context = PutMessageContext::default();
         let prepared = match message_encoder_pool::prepare_message_batch_with_pool(
             &msg_batch,
@@ -1189,18 +1179,22 @@ impl CommitLog {
             Ok(prepared) => prepared,
             Err(status) => return PutMessageResult::rejected_before_append(status),
         };
-        let sequenced = self
+        let sequenced = match self
             .append_runtime
             .port()
             .append_batch(msg_batch, prepared, put_message_context)
             .instrument(append_span)
-            .await;
+            .await
+        {
+            Ok(sequenced) => sequenced,
+            Err(result) => return result,
+        };
         if sequenced.result.put_message_status() != PutMessageStatus::PutOk {
             return sequenced.result;
         }
         self.handle_disk_flush_and_ha(
             sequenced.result,
-            sequenced.batch.message_ext_broker_inner,
+            sequenced.batch.into_message(),
             need_ack_nums,
             need_handle_ha,
             requested_lease,
@@ -1208,7 +1202,7 @@ impl CommitLog {
         .await
     }
 
-    pub async fn put_message(&self, mut msg: MessageExtBrokerInner) -> PutMessageResult {
+    pub async fn put_message(&self, mut msg: AppendMessage) -> PutMessageResult {
         let append_span = rocketmq_observability::trace::store::append_span(&self.telemetry_handle);
         let requested_lease = match self.store_context.controller_write_lease.capture() {
             Ok(lease) => lease,
@@ -1218,22 +1212,14 @@ impl CommitLog {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg.message_properties(),
-            msg.get_body().map(|body| body.len()),
+            msg.message().properties(),
+            msg.message().get_body().map(|body| body.len()),
         );
         // Set the message body CRC (consider the most appropriate setting on the client)
-        msg.message_ext_inner.body_crc = crc32_bytes(msg.message_ext_inner.message.get_body());
+        msg.set_body_crc(crc32_bytes(msg.message().get_body()));
         if self.enabled_append_prop_crc {
             // delete crc32 properties if exist
-            msg.delete_property(MessageConst::PROPERTY_CRC32);
-        }
-
-        //setting message version
-        msg.with_version(MessageVersion::V1);
-        let topic = msg.topic();
-        // setting auto message on topic length
-        if self.message_store_config.auto_message_version_on_topic_len && topic.len() > i8::MAX as usize {
-            msg.with_version(MessageVersion::V2);
+            msg.message_mut().clear_property(MessageConst::PROPERTY_CRC32);
         }
 
         //get last mapped file from mapped file queue
@@ -1248,12 +1234,16 @@ impl CommitLog {
         let need_assign_offset = !(self.message_store_config.duplication_enable
             && self.store_runtime_state.broker_role() != BrokerRole::Slave);
 
-        let sequenced = self
+        let sequenced = match self
             .append_runtime
             .port()
             .append_message(msg, need_assign_offset)
             .instrument(append_span)
-            .await;
+            .await
+        {
+            Ok(sequenced) => sequenced,
+            Err(result) => return result,
+        };
         if sequenced.result.put_message_status() != PutMessageStatus::PutOk {
             return sequenced.result;
         }
@@ -1297,7 +1287,7 @@ impl CommitLog {
     async fn handle_disk_flush_and_ha(
         &self,
         mut put_message_result: PutMessageResult,
-        msg: MessageExtBrokerInner,
+        msg: AppendMessage,
         need_ack_nums: i32,
         need_handle_ha: bool,
         requested_lease: Option<WriteLeaseToken>,
@@ -1387,7 +1377,7 @@ impl CommitLog {
     async fn handle_disk_flush(
         &self,
         put_message_result: &AppendMessageResult,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
     ) -> PutMessageStatus {
         let start_time = Instant::now();
 
@@ -1409,8 +1399,8 @@ impl CommitLog {
         status
     }
 
-    fn need_handle_ha(&self, msg_inner: &MessageExtBrokerInner) -> bool {
-        if !msg_inner.is_wait_store_msg_ok() {
+    fn need_handle_ha(&self, msg_inner: &AppendMessage) -> bool {
+        if !msg_inner.waits_for_store() {
             /*
              No need to sync messages that special config to extra broker slaves.
              @see MessageConst.PROPERTY_WAIT_STORE_MSG_OK
@@ -2829,7 +2819,7 @@ pub(crate) fn check_message_and_return_size_in_segment(
             }
         }
         let tags = properties.get_str(MessageConst::PROPERTY_TAGS).unwrap_or_default();
-        let mut tags_code = MessageExtBrokerInner::tags_string_to_tags_code(tags);
+        let mut tags_code = rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(tags) as i64;
 
         {
             // Timing message processing
@@ -3183,12 +3173,12 @@ mod tests {
         DefaultMappedFile::new(CheetahString::from(file_path.to_string_lossy().as_ref()), file_size)
     }
 
-    fn append_test_message(topic: &'static str, body: &'static [u8]) -> MessageExtBrokerInner {
-        let mut message = MessageExtBrokerInner::default();
-        message.set_topic(CheetahString::from_static_str(topic));
-        message.message_ext_inner.set_queue_id(0);
-        message.set_body(Bytes::from_static(body));
-        message.set_wait_store_msg_ok(false);
+    fn append_test_message(topic: &'static str, body: &'static [u8]) -> AppendMessage {
+        let mut message = crate::append::test_message();
+        message.message_mut().set_topic(CheetahString::from_static_str(topic));
+        message.metadata_mut().queue_id = 0;
+        message.message_mut().set_body(Some(Bytes::from_static(body)));
+        message.message_mut().set_wait_store_msg_ok(false);
         message
     }
 
@@ -3360,7 +3350,7 @@ mod tests {
             .install_controller_write_lease(token, Duration::from_secs(5)));
 
         let mut message = append_test_message("all-ack-topic", b"all-ack");
-        message.set_wait_store_msg_ok(true);
+        message.message_mut().set_wait_store_msg_ok(true);
         let result = store.get_commit_log().put_message(message).await;
 
         assert_eq!(result.put_message_status(), PutMessageStatus::FlushSlaveTimeout);
@@ -3398,14 +3388,10 @@ mod tests {
                     let mut item = rocketmq_model::common::message::message_single::Message::default();
                     item.set_body(Some(Bytes::from_static(b"held")));
                     let mut message = append_test_message("hold-topic", b"unused");
-                    message.set_body(
+                    message.message_mut().set_body(Some(
                         rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
-                    );
-                    log.put_messages(MessageExtBatch {
-                        message_ext_broker_inner: message,
-                        ..Default::default()
-                    })
-                    .await
+                    ));
+                    log.put_messages(AppendBatch::new(message)).await
                 } else {
                     log.put_message(append_test_message("hold-topic", b"held")).await
                 }
@@ -3477,13 +3463,10 @@ mod tests {
                 let mut item = rocketmq_model::common::message::message_single::Message::default();
                 item.set_body(Some(Bytes::from_static(b"renewed")));
                 let mut message = append_test_message("renewal-topic", b"unused");
-                message
-                    .set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap());
-                log.put_messages(MessageExtBatch {
-                    message_ext_broker_inner: message,
-                    ..Default::default()
-                })
-                .await
+                message.message_mut().set_body(Some(
+                    rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
+                ));
+                log.put_messages(AppendBatch::new(message)).await
             } else {
                 log.put_message(append_test_message("renewal-topic", b"renewed")).await
             };
@@ -3535,14 +3518,10 @@ mod tests {
                     let mut item = rocketmq_model::common::message::message_single::Message::default();
                     item.set_body(Some(Bytes::from_static(b"evidence")));
                     let mut message = append_test_message("evidence-topic", b"unused");
-                    message.set_body(
+                    message.message_mut().set_body(Some(
                         rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
-                    );
-                    log.put_messages(MessageExtBatch {
-                        message_ext_broker_inner: message,
-                        ..Default::default()
-                    })
-                    .await
+                    ));
+                    log.put_messages(AppendBatch::new(message)).await
                 } else {
                     log.put_message(append_test_message("evidence-topic", b"evidence"))
                         .await
@@ -3616,7 +3595,7 @@ mod tests {
         assert!(log
             .install_controller_write_lease(WriteLeaseToken::try_new(authority, 1).unwrap(), Duration::from_secs(60)));
         let mut message = append_test_message("flush-evidence", b"stored-before-flush");
-        message.set_wait_store_msg_ok(true);
+        message.message_mut().set_wait_store_msg_ok(true);
         let result = log.put_message(message).await;
         let receipt = crate::store_append_receipt(result, log.get_max_offset(), log.get_flushed_where());
         assert_eq!(
@@ -4580,16 +4559,17 @@ mod tests {
         let delay_level_table = BTreeMap::new();
 
         for (inner_base, inner_num) in [("not-a-number", "1"), ("0", "not-a-number"), ("0", "0")] {
-            let mut msg = MessageExtBrokerInner::default();
-            msg.with_version(MessageVersion::V1);
-            msg.set_topic(CheetahString::from_static_str("malformed-inner-batch-topic"));
-            msg.message_ext_inner.set_queue_id(0);
-            msg.set_body(Bytes::from_static(b"malformed-inner-batch-body"));
-            msg.put_property(
+            let mut msg = crate::append::test_message();
+            msg.message_mut()
+                .set_topic(CheetahString::from_static_str("malformed-inner-batch-topic"));
+            msg.metadata_mut().queue_id = 0;
+            msg.message_mut()
+                .set_body(Some(Bytes::from_static(b"malformed-inner-batch-body")));
+            msg.message_mut().put_property(
                 CheetahString::from_static_str(MessageConst::PROPERTY_INNER_BASE),
                 CheetahString::from_static_str(inner_base),
             );
-            msg.put_property(
+            msg.message_mut().put_property(
                 CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
                 CheetahString::from_static_str(inner_num),
             );

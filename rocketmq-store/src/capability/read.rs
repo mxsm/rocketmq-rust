@@ -185,6 +185,18 @@ pub trait BrokerReadStore: MessageStoreAccess {
         MessageStoreReader::look_message_by_offset_with_size(self.message_store(), commit_log_offset, size)
     }
 
+    fn look_stored_message_by_offset(&self, commit_log_offset: i64) -> Option<rocketmq_model::message::StoredMessage> {
+        MessageStoreReader::look_stored_message_by_offset(self.message_store(), commit_log_offset)
+    }
+
+    fn look_stored_message_by_offset_with_size(
+        &self,
+        commit_log_offset: i64,
+        size: i32,
+    ) -> Option<rocketmq_model::message::StoredMessage> {
+        MessageStoreReader::look_stored_message_by_offset_with_size(self.message_store(), commit_log_offset, size)
+    }
+
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
         MessageStoreReader::select_one_message_by_offset(self.message_store(), commit_log_offset)
     }
