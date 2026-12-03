@@ -54,7 +54,7 @@ pub(super) fn query(connection: &Connection, query: AuditQuery) -> DashboardResu
             query.to_ms,
             query.actor,
             query.action,
-            query.outcome.map(Outcome::as_str),
+            query.outcome.map(AuditedActionStatus::as_str),
             query.environment_id,
             cursor.map(|(time, _)| time),
             cursor.map(|(_, id)| id),
