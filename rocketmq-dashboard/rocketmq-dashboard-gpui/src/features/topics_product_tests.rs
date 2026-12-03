@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt as _};
 use rocketmq_dashboard_common::{
-    TopicCategory, TopicCompleteness, TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView,
+    TopicCategory, TopicCompleteness, TopicConfigEditReport, TopicConfigFieldsPatch, TopicConfigTargetView,
     TopicConfigView, TopicConsumerView, TopicConsumersView, TopicFailureCode, TopicFailureStage, TopicIdentity,
     TopicInventory, TopicInventoryItem, TopicMessageType, TopicMutationGuarantee, TopicMutationKind,
     TopicMutationReport, TopicPermission, TopicRouteView, TopicStatsView, TopicTargetFailure, TopicTargetIdentity,
@@ -303,7 +303,7 @@ fn visible_detail_buttons_open_and_submit_the_six_exact_mutation_intents(cx: &mu
         ));
         edit_form.update(app, |form, cx| form.set_edit_queue_counts(10, 11, window, cx));
     });
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));
@@ -429,7 +429,7 @@ fn remaining_six_dialogs_render_and_reach_the_coordinator_with_exact_commands(cx
     cx.run_until_parked();
     let broker_target = target("cluster-a", "broker-a", 10911);
 
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));
@@ -897,7 +897,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
     cx.update(gpui_component::init);
     let fake = Arc::new(FakeTopicBackend::default());
     fake.queue_inventory(Ok(inventory(8, 8)));
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: TopicMutationReport {
             topic: topic(),
             kind: TopicMutationKind::Edit,
@@ -953,7 +953,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
         form.update(app, |form, cx| form.keep_submitted_after_conflict(window, cx));
     });
 
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));

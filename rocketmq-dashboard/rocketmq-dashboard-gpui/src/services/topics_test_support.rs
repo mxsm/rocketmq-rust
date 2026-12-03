@@ -17,7 +17,7 @@
 use std::{collections::VecDeque, sync::Mutex};
 
 use rocketmq_dashboard_common::{
-    TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView, TopicConfigView, TopicConsumersView,
+    TopicConfigEditReport, TopicConfigFieldsPatch, TopicConfigTargetView, TopicConfigView, TopicConsumersView,
     TopicIdentity, TopicInventory, TopicMessageType, TopicMutationReport, TopicPermission, TopicRouteView,
     TopicStatsView, TopicTargetIdentity,
 };
@@ -101,8 +101,8 @@ struct Queues {
 }
 
 enum FieldResponse {
-    Ready(Result<TopicConfigEditOutcome, UiError>),
-    Pending(tokio::sync::oneshot::Receiver<Result<TopicConfigEditOutcome, UiError>>),
+    Ready(Result<TopicConfigEditReport, UiError>),
+    Pending(tokio::sync::oneshot::Receiver<Result<TopicConfigEditReport, UiError>>),
 }
 
 #[derive(Default)]
@@ -143,7 +143,7 @@ impl FakeTopicBackend {
     queue_method!(queue_reset, reset, TopicMutationReport);
     queue_method!(queue_skip, skip, TopicMutationReport);
 
-    pub fn queue_fields(&self, result: Result<TopicConfigEditOutcome, UiError>) {
+    pub fn queue_fields(&self, result: Result<TopicConfigEditReport, UiError>) {
         self.queues
             .lock()
             .expect("Topic fake queues")
@@ -151,7 +151,7 @@ impl FakeTopicBackend {
             .push_back(FieldResponse::Ready(result));
     }
 
-    pub fn queue_pending_fields(&self) -> tokio::sync::oneshot::Sender<Result<TopicConfigEditOutcome, UiError>> {
+    pub fn queue_pending_fields(&self) -> tokio::sync::oneshot::Sender<Result<TopicConfigEditReport, UiError>> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.queues
             .lock()
@@ -183,7 +183,7 @@ impl TopicBackend for FakeTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicFieldsPatchCommand,
-    ) -> ServiceFuture<'_, Result<TopicConfigEditOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicConfigEditReport, UiError>> {
         self.calls
             .lock()
             .expect("Topic fake calls")
