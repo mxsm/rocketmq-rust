@@ -413,11 +413,10 @@ mod tests {
                 };
                 let mut expected_single = BytesMut::new();
                 rocketmq_protocol::message::frame::encode_frame(&message, &mut expected_single).unwrap();
-                let outgoing = rocketmq_model::message::Message::builder()
-                    .topic(message.topic.clone())
-                    .body(message.body.clone().unwrap())
-                    .flag(rocketmq_model::message::MessageFlag::from_bits(message.flag()))
-                    .build_unchecked();
+                let mut outgoing = rocketmq_model::message::Message::default();
+                outgoing.set_topic(message.topic.clone());
+                outgoing.set_body(message.body.clone());
+                outgoing.set_flag(message.flag());
                 let mut inner = AppendMessage::from_request(
                     outgoing.clone(),
                     crate::append::AppendMetadata {
