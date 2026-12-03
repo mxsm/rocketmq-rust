@@ -13,6 +13,8 @@
 // limitations under the License.
 
 use super::*;
+use crate::features::message_dialogs::connection_message;
+use crate::i18n::{Message, editable_dialog_title, tr};
 
 impl DlqView {
     pub(super) fn review_recovery(&mut self, retry_failed: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -34,16 +36,7 @@ impl DlqView {
             return;
         }
         let state = self.services.connection_state();
-        let environment = state
-            .environments
-            .as_ref()
-            .and_then(|catalog| catalog.profiles.iter().find(|profile| profile.id == catalog.active_id))
-            .map_or("Local desktop", |profile| profile.name.as_str());
-        let connection = format!(
-            "Environment: {environment} · NameServer: {} · revision {}",
-            state.config.current_nameserver.as_deref().unwrap_or("not configured"),
-            self.revision
-        );
+        let connection = connection_message(state, self.revision);
         let confirmation = cx.new(|_| DlqConfirmation {
             targets,
             submitted: false,
@@ -56,16 +49,16 @@ impl DlqView {
             let close = owner.clone();
             let footer = confirmation.clone();
             dialog
-                .title(if retry_failed {
+                .title(editable_dialog_title(if retry_failed {
                     "Review failed DLQ entries"
                 } else {
                     "Confirm DLQ recovery"
-                })
+                }))
                 .confirm()
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Recover once")
-                        .cancel_text("Close"),
+                        .ok_text(tr("Recover once"))
+                        .cancel_text(tr("Close")),
                 )
                 .child(confirmation.clone())
                 .footer(move |ok, cancel, window, cx| {
@@ -77,7 +70,7 @@ impl DlqView {
                             .debug_selector(|| "dlq-confirm-submit".into())
                             .child(if footer.read(cx).submitted {
                                 Button::new("dlq-submitted")
-                                    .label("Submitted")
+                                    .label(tr("Submitted"))
                                     .disabled(true)
                                     .into_any_element()
                             } else {
@@ -133,7 +126,10 @@ impl DlqView {
                     Ok(result) => {
                         let count = result.entries.len();
                         view.store.merge_results(result);
-                        view.status = Some(format!("Completed {count} batch entries. Review each outcome below."));
+                        view.status = Some(Message::formatted(
+                            "Completed %{count} batch entries. Review each outcome below.",
+                            [("count", count.to_string())],
+                        ));
                     }
                     Err(error) => view.status = Some(error.summary().into()),
                 }
@@ -195,7 +191,10 @@ impl DlqView {
                 }
                 view.export_task = None;
                 view.status = Some(match result {
-                    Ok(Some(bytes)) => format!("Saved {bytes} full CSV bytes for the applied page."),
+                    Ok(Some(bytes)) => Message::formatted(
+                        "Saved %{bytes} full CSV bytes for the applied page.",
+                        [("bytes", bytes.to_string())],
+                    ),
                     Ok(None) => "Export cancelled; no file was written.".into(),
                     Err(error) => error.summary().into(),
                 });

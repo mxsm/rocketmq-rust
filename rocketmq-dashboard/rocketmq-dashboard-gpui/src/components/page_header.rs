@@ -14,24 +14,19 @@
 
 //! Reusable page heading composition.
 
+use crate::i18n::tr;
 use gpui::{Div, Hsla, InteractiveElement as _, ParentElement as _, Styled as _, div};
 use gpui_component::StyledExt as _;
 
 /// Renders a page title with a short scoped description.
-pub fn render(title: &str, description: &str, foreground: Hsla, muted_foreground: Hsla) -> Div {
+pub fn render(title: &'static str, description: &'static str, foreground: Hsla, muted_foreground: Hsla) -> Div {
     div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div()
-                .text_xl()
-                .font_semibold()
-                .text_color(foreground)
-                .child(title.to_owned()),
-        )
+        .child(div().text_xl().font_semibold().text_color(foreground).child(tr(title)))
         .child(
             div()
                 .debug_selector(|| "page-description".to_owned())
@@ -40,6 +35,6 @@ pub fn render(title: &str, description: &str, foreground: Hsla, muted_foreground
                 .whitespace_normal()
                 .text_sm()
                 .text_color(muted_foreground)
-                .child(description.to_owned()),
+                .child(tr(description)),
         )
 }

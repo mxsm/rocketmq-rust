@@ -14,6 +14,7 @@
 
 //! Real Broker inventory Table and typed Sheet navigation.
 
+use crate::i18n::{placeholder, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
@@ -93,6 +94,10 @@ impl TableDelegate for BrokerTableDelegate {
         &self.columns[col_ix]
     }
 
+    fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        crate::i18n::table_header(self.column(col_ix, cx))
+    }
+
     fn loading(&self, _: &App) -> bool {
         self.loading
     }
@@ -111,22 +116,22 @@ impl TableDelegate for BrokerTableDelegate {
             2 => item.identity.broker_id.to_string(),
             3 => item.identity.address.clone(),
             4 => match item.role {
-                BrokerRole::Master => "Master".into(),
-                BrokerRole::Slave => "Slave".into(),
-                BrokerRole::Unknown => "Unknown".into(),
+                BrokerRole::Master => tr("Master").into(),
+                BrokerRole::Slave => tr("Slave").into(),
+                BrokerRole::Unknown => tr("Unknown").into(),
             },
             5 => observed_string(&item.version),
             6 => match item.availability {
-                EndpointAvailability::Available => "Available".into(),
-                EndpointAvailability::Unavailable => "Unavailable".into(),
-                EndpointAvailability::Unknown => "Unknown".into(),
+                EndpointAvailability::Available => tr("Available").into(),
+                EndpointAvailability::Unavailable => tr("Unavailable").into(),
+                EndpointAvailability::Unknown => tr("Unknown").into(),
             },
             7 => observed_number(&item.produce_tps),
             8 => observed_number(&item.consume_tps),
             _ => {
                 return div().px_2().child(
                     Button::new(("open-broker-row", row_ix))
-                        .label("Open")
+                        .label(tr("Open"))
                         .small()
                         .outline()
                         .on_click({
@@ -153,7 +158,7 @@ impl TableDelegate for BrokerTableDelegate {
             .justify_center()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("No Brokers match the current inventory filters.")
+            .child(tr("No Brokers match the current inventory filters."))
     }
 }
 
@@ -177,7 +182,9 @@ impl EventEmitter<BrokersIntent> for BrokersView {}
 
 impl BrokersView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Search cluster, Broker, or address"));
+        let keyword = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Search cluster, Broker, or address", window, cx))
+        });
         let table = cx.new(|cx| {
             TableState::new(BrokerTableDelegate::new(), window, cx)
                 .col_movable(false)
@@ -491,28 +498,28 @@ impl Render for BrokersView {
             .filter
             .cluster
             .clone()
-            .unwrap_or_else(|| "All clusters".into());
+            .unwrap_or_else(|| tr("All clusters").into());
         let role = match self.store.filter.role {
-            None => "All roles",
-            Some(BrokerRole::Master) => "Master",
-            Some(BrokerRole::Slave) => "Slave",
-            Some(BrokerRole::Unknown) => "Unknown",
+            None => tr("All roles"),
+            Some(BrokerRole::Master) => tr("Master"),
+            Some(BrokerRole::Slave) => tr("Slave"),
+            Some(BrokerRole::Unknown) => tr("Unknown"),
         };
         let refreshing = matches!(self.store.inventory.state, Loadable::Refreshing(_));
         let initial_failure = match &self.store.inventory.state {
-            Loadable::Failed { previous: None, error } => Some(error.summary().to_owned()),
+            Loadable::Failed { previous: None, error } => Some(error.localized_summary().to_owned()),
             _ => None,
         };
         let refresh_failure = match &self.store.inventory.state {
             Loadable::Failed {
                 previous: Some(_),
                 error,
-            } => Some((error.summary().to_owned(), error.is_retryable())),
+            } => Some((error.localized_summary().to_owned(), error.is_retryable())),
             _ => None,
         };
         let inventory_body = if let Some(error) = initial_failure {
             crate::components::states::error_state(
-                "Broker inventory unavailable",
+                tr("Broker inventory unavailable"),
                 &error,
                 cx.theme().foreground,
                 cx.theme().muted_foreground,
@@ -557,13 +564,13 @@ impl Render for BrokersView {
                     )
                     .child(
                         Button::new("sort-brokers")
-                            .label("Sort")
+                            .label(tr("Sort"))
                             .outline()
                             .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
                     )
                     .child(
                         Button::new("refresh-brokers")
-                            .label(if refreshing { "Refreshing…" } else { "Refresh" })
+                            .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
                             .outline()
                             .disabled(refreshing)
                             .on_click(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),
@@ -579,7 +586,7 @@ impl Render for BrokersView {
                         .when(retryable, |this| {
                             this.child(
                                 Button::new("retry-broker-refresh")
-                                    .label("Retry")
+                                    .label(tr("Retry"))
                                     .outline()
                                     .on_click(cx.listener(|view, _, window, cx| view.refresh_in(window, cx))),
                             )
@@ -592,14 +599,18 @@ impl Render for BrokersView {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(format!("Page {} of {}", self.store.page + 1, self.store.page_count()))
+                    .child(tr_format!(
+                        "Page %{page} of %{total}",
+                        page = self.store.page + 1,
+                        total = self.store.page_count()
+                    ))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .child(
                                 Button::new("brokers-previous-page")
-                                    .label("Previous")
+                                    .label(tr("Previous"))
                                     .outline()
                                     .disabled(self.store.page == 0)
                                     .on_click(cx.listener(|view, _, _, cx| {
@@ -609,7 +620,7 @@ impl Render for BrokersView {
                             )
                             .child(
                                 Button::new("brokers-next-page")
-                                    .label("Next")
+                                    .label(tr("Next"))
                                     .outline()
                                     .disabled(!self.store.can_advance_page())
                                     .on_click(cx.listener(|view, _, _, cx| {
@@ -625,7 +636,7 @@ impl Render for BrokersView {
 fn observed_string(value: &Observed<String>) -> String {
     match value {
         Observed::Observed(value) => value.clone(),
-        Observed::Unknown => "Unknown".into(),
+        Observed::Unknown => tr("Unknown").into(),
     }
 }
 

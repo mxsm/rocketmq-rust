@@ -29,6 +29,7 @@ use gpui_component::{
 use rocketmq_dashboard_common::{MonitorMutationOutcome, MonitorRuleStatus, MonitorRuleView};
 
 use super::{monitor_dialog::MonitorDialog, monitors_store::MonitorsStore};
+use crate::i18n::{editable_dialog_title, placeholder, table_header, tr};
 use crate::{services::AppServices, state::Loadable};
 
 struct MonitorTable {
@@ -52,6 +53,10 @@ impl TableDelegate for MonitorTable {
     fn loading(&self, _: &App) -> bool {
         self.loading
     }
+    fn render_th(&mut self, column: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        table_header(self.column(column, cx))
+    }
+
     fn render_td(
         &mut self,
         row: usize,
@@ -63,18 +68,18 @@ impl TableDelegate for MonitorTable {
         let value = match column {
             0 => rule.consumer_group.clone(),
             1 => rule.thresholds.map_or_else(
-                || "Not configured".into(),
+                || tr("Not configured").into(),
                 |thresholds| thresholds.min_count.to_string(),
             ),
             2 => rule.thresholds.map_or_else(
-                || "Not configured".into(),
+                || tr("Not configured").into(),
                 |thresholds| thresholds.max_diff_total.to_string(),
             ),
             3 => match rule.status {
-                MonitorRuleStatus::Ready if rule.enabled => "Configured · enabled".into(),
-                MonitorRuleStatus::Ready => "Configured · disabled".into(),
-                MonitorRuleStatus::NeedsThresholds => "Needs thresholds".into(),
-                MonitorRuleStatus::NeedsEnvironmentAndThresholds => "Unassigned · needs thresholds".into(),
+                MonitorRuleStatus::Ready if rule.enabled => tr("Configured · enabled").into(),
+                MonitorRuleStatus::Ready => tr("Configured · disabled").into(),
+                MonitorRuleStatus::NeedsThresholds => tr("Needs thresholds").into(),
+                MonitorRuleStatus::NeedsEnvironmentAndThresholds => tr("Unassigned · needs thresholds").into(),
             },
             4 => format!(
                 "{} · {}",
@@ -83,7 +88,7 @@ impl TableDelegate for MonitorTable {
                     .and_then(|time| i64::try_from(time).ok())
                     .and_then(chrono::DateTime::from_timestamp_millis)
                     .map_or_else(
-                        || "unknown legacy write time".into(),
+                        || tr("unknown legacy write time").into(),
                         |time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string()
                     )
             ),
@@ -101,9 +106,9 @@ impl TableDelegate for MonitorTable {
                             .small()
                             .outline()
                             .label(if rule.environment_id.is_none() {
-                                "Assign / complete"
+                                tr("Assign / complete")
                             } else {
-                                "Edit"
+                                tr("Edit")
                             })
                             .disabled(!self.enabled)
                             .on_click(move |_, window, cx| {
@@ -119,7 +124,7 @@ impl TableDelegate for MonitorTable {
                             .debug_selector(move || format!("monitor-delete-{row}"))
                             .small()
                             .outline()
-                            .label("Delete")
+                            .label(tr("Delete"))
                             .disabled(!self.enabled || rule.environment_id.is_none())
                             .on_click(move |_, window, cx| {
                                 if let Some(owner) = &delete_owner {
@@ -134,7 +139,7 @@ impl TableDelegate for MonitorTable {
         div().px_2().text_sm().child(value)
     }
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div().p_4().child("No rule configurations match the Group search.")
+        div().p_4().child(tr("No rule configurations match the Group search."))
     }
 }
 
@@ -152,7 +157,8 @@ pub struct MonitorsView {
 
 impl MonitorsView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Search Consumer Group"));
+        let keyword =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Search Consumer Group", window, cx)));
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
             TableState::new(
@@ -292,11 +298,11 @@ impl MonitorsView {
             let owner = owner.clone();
             let close_owner = close_owner.clone();
             dialog
-                .title(if deleting {
+                .title(editable_dialog_title(if deleting {
                     "Delete Monitor rule"
                 } else {
                     "Configure Monitor rule"
-                })
+                }))
                 .margin_top(gpui::px(16.))
                 .max_h(window.viewport_size().height - gpui::px(32.))
                 .footer(|ok, cancel, window, cx| {
@@ -313,8 +319,8 @@ impl MonitorsView {
                 })
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text(if deleting { "Delete rule" } else { "Save rule" })
-                        .cancel_text("Close"),
+                        .ok_text(if deleting { tr("Delete rule") } else { tr("Save rule") })
+                        .cancel_text(tr("Close")),
                 )
                 .child(form.clone())
                 .on_ok(move |_, window, cx| {
@@ -386,7 +392,7 @@ impl MonitorsView {
 impl Render for MonitorsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let failure = match &self.store.rules.state {
-            Loadable::Failed { error, .. } => Some(error.summary().to_owned()),
+            Loadable::Failed { error, .. } => Some(error.localized_summary()),
             _ => None,
         };
         let loading = matches!(
@@ -394,13 +400,13 @@ impl Render for MonitorsView {
             Loadable::InitialLoading | Loadable::Refreshing(_)
         );
         div().size_full().flex().flex_col().gap_3().p_4().debug_selector(|| "monitor-rules-page".into())
-            .child("Rule configuration only · Min Count is a consumer count; Max Diff Total is a backlog message count. No evaluator, live alerts, or notifications.")
+            .child(tr("Rule configuration only · Min Count is a consumer count; Max Diff Total is a backlog message count. No evaluator, live alerts, or notifications."))
             .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().debug_selector(|| "monitor-search-input".into()).child(Input::new(&self.keyword)))
-                .child(Button::new("monitor-search").debug_selector(|| "monitor-search".into()).label("Search").on_click(cx.listener(|view, _, _, cx| { view.store.search(&view.keyword.read(cx).value()); view.sync_table(cx); })))
-                .child(Button::new("monitor-refresh").debug_selector(|| "monitor-refresh".into()).label("Refresh").on_click(cx.listener(|view, _, _, cx| view.refresh(cx))))
-                .child(Button::new("monitor-create").debug_selector(|| "monitor-create".into()).primary().label("Create rule").disabled(!self.verified() || self.mutation_task.is_some()).on_click(cx.listener(|view, _, window, cx| view.open_editor(None, false, window, cx)))))
-            .when(loading, |view| view.child("Loading rule configurations…"))
+                .child(Button::new("monitor-search").debug_selector(|| "monitor-search".into()).label(tr("Search")).on_click(cx.listener(|view, _, _, cx| { view.store.search(&view.keyword.read(cx).value()); view.sync_table(cx); })))
+                .child(Button::new("monitor-refresh").debug_selector(|| "monitor-refresh".into()).label(tr("Refresh")).on_click(cx.listener(|view, _, _, cx| view.refresh(cx))))
+                .child(Button::new("monitor-create").debug_selector(|| "monitor-create".into()).primary().label(tr("Create rule")).disabled(!self.verified() || self.mutation_task.is_some()).on_click(cx.listener(|view, _, window, cx| view.open_editor(None, false, window, cx)))))
+            .when(loading, |view| view.child(tr("Loading rule configurations…")))
             .when_some(failure, |view, message| view.child(div().text_color(cx.theme().danger).child(message)))
             .child(div().flex_1().min_h_0().child(Table::new(&self.table).bordered(true).small()))
     }

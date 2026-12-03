@@ -22,8 +22,9 @@ use gpui_component::{StyledExt as _, button::Button};
 use rocketmq_dashboard_common::{AuditAcceptedOperation, AuditAction, AuditEvent};
 
 use super::audit_presentation::{
-    action_label, actor_label, consumer_field_label, outcome_label, resource_label, timestamp, topic_field_label,
+    action_key, actor_label, consumer_field_label, outcome_key, resource_label, timestamp, topic_field_label,
 };
+use crate::i18n::{tr, tr_format};
 use crate::services::{AppServices, audit::AuditReadAccess};
 #[cfg(test)]
 use gpui::ClipboardItem;
@@ -85,7 +86,7 @@ fn line(label: &str, value: impl Into<String>) -> gpui::Div {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().font_semibold().child(label.to_owned()))
+        .child(div().font_semibold().child(tr(label).to_owned()))
         .child(
             div()
                 .id(gpui::SharedString::from(label.to_owned()))
@@ -107,9 +108,10 @@ fn target_count_projection(event: &AuditEvent) -> TargetCountProjection {
         return TargetCountProjection {
             label: "Session revocations",
             selector: "audit-session-target-facts",
-            value: format!(
-                "{} confirmed · {} unconfirmed",
-                event.facts.applied_targets, event.facts.unconfirmed_targets
+            value: tr_format!(
+                "%{confirmed} confirmed · %{unconfirmed} unconfirmed",
+                confirmed = event.facts.applied_targets,
+                unconfirmed = event.facts.unconfirmed_targets
             ),
         };
     }
@@ -128,9 +130,10 @@ fn target_count_projection(event: &AuditEvent) -> TargetCountProjection {
     TargetCountProjection {
         label,
         selector,
-        value: format!(
-            "{} applied · {} unconfirmed",
-            event.facts.applied_targets, event.facts.unconfirmed_targets
+        value: tr_format!(
+            "%{applied} applied · %{unconfirmed} unconfirmed",
+            applied = event.facts.applied_targets,
+            unconfirmed = event.facts.unconfirmed_targets
         ),
     }
 }
@@ -148,7 +151,7 @@ impl Render for AuditDetail {
             self.record = None;
             return div()
                 .debug_selector(|| "audit-detail-access-changed".into())
-                .child("Audit access changed. Reopen the record from an authorized query.")
+                .child(tr("Audit access changed. Reopen the record from an authorized query."))
                 .into_any_element();
         }
         let Some(record) = self.record.as_ref() else {
@@ -161,11 +164,11 @@ impl Render for AuditDetail {
             .flex()
             .flex_col()
             .gap_3()
-            .child("Native operations retained by the selected desktop storage")
+            .child(tr("Native operations retained by the selected desktop storage"))
             .child(
                 Button::new("audit-copy-request-id")
                     .debug_selector(|| "audit-copy-request-id".into())
-                    .label("Copy request ID")
+                    .label(tr("Copy request ID"))
                     .outline()
                     .on_click(cx.listener(|detail, _, window, cx| {
                         if !detail.access_is_current() {
@@ -187,7 +190,7 @@ impl Render for AuditDetail {
             )
             .child(line("Request ID", operation.context.request_id.clone()))
             .child(line("Actor", actor_label(&operation.context.actor)))
-            .child(line("Action", action_label(operation.action)))
+            .child(line("Action", tr(action_key(operation.action))))
             .child(line("Resource", resource_label(&operation.context.resource)))
             .child(line("Environment ID", operation.context.environment_id.as_str()))
             .child(line(
@@ -199,15 +202,15 @@ impl Render for AuditDetail {
             AuditRecord::Terminal(event) => {
                 let mut details = content
                     .child(line("Recorded (UTC)", timestamp(event.timestamp_epoch_ms)))
-                    .child(line("Outcome", outcome_label(event.outcome)))
+                    .child(line("Outcome", tr(outcome_key(event.outcome))))
                     .child(line("Event ID", event.event_id.to_string()))
                     .child(render_target_counts(event))
                     .child(line(
                         "Authoritative refresh",
                         if event.facts.refresh_failed {
-                            "Failed after operation"
+                            tr("Failed after operation")
                         } else {
-                            "No refresh failure recorded"
+                            tr("No refresh failure recorded")
                         },
                     ))
                     .child(line(
@@ -215,15 +218,17 @@ impl Render for AuditDetail {
                         event
                             .facts
                             .failure_code
-                            .map_or_else(|| "None recorded".into(), |code| format!("{code:?}")),
+                            .map_or_else(|| tr("None recorded").into(), |code| format!("{code:?}")),
                     ));
                 if let Some(cleanup) = &event.facts.consumer_cleanup {
                     details = details.child(div().debug_selector(|| "audit-consumer-cleanup-facts".into()).child(
                         line(
                             "Consumer internal Topic cleanup steps",
-                            format!(
-                                "{} applied · {} failed · {} unconfirmed",
-                                cleanup.applied_steps, cleanup.failed_steps, cleanup.unconfirmed_steps
+                            tr_format!(
+                                "%{applied} applied · %{failed} failed · %{unconfirmed} unconfirmed",
+                                applied = cleanup.applied_steps,
+                                failed = cleanup.failed_steps,
+                                unconfirmed = cleanup.unconfirmed_steps,
                             ),
                         ),
                     ));
@@ -235,7 +240,7 @@ impl Render for AuditDetail {
             }
             AuditRecord::Pending(_) => content.child(line(
                 "State",
-                "No terminal record. Verify authoritative state before any new operation; this page cannot replay it.",
+                tr("No terminal record. Verify authoritative state before any new operation; this page cannot replay it."),
             )),
         };
         if !operation.topic_fields.is_empty() {

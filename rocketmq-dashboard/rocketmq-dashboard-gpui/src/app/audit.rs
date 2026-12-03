@@ -20,6 +20,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, button::Button};
 
 use super::RocketmqDashboard;
+use crate::i18n::tr;
 
 impl RocketmqDashboard {
     pub(super) fn subscribe_audit(&mut self, cx: &mut Context<Self>) {
@@ -42,12 +43,12 @@ impl RocketmqDashboard {
         div().id("audit-persistence-warning").when(failed || recovery, |banner| {
             banner.flex().flex_wrap().items_center().gap_3().px_4().py_2()
                 .bg(theme.muted).text_color(theme.foreground).text_sm()
-                .child(if failed {
+                .child(tr(if failed {
                     "The operation result is preserved, but its local audit write failed. Retrying the audit will only save that result."
                 } else {
                     "Some earlier desktop operations have no confirmed outcome. Verify their server state before submitting another change."
-                })
-                .when(failed, |banner| banner.child(div().debug_selector(|| "retry-audit-write".to_owned()).child(Button::new("retry-audit-write").label("Retry audit write")
+                }))
+                .when(failed, |banner| banner.child(div().debug_selector(|| "retry-audit-write".to_owned()).child(Button::new("retry-audit-write").label(tr("Retry audit write"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let services = this.services.clone();
                         this.audit_retry_task = Some(cx.spawn(async move |_, _| { let _ = services.retry_audit_writes().await; }));

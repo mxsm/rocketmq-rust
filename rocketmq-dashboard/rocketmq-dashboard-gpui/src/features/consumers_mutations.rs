@@ -14,6 +14,7 @@
 
 //! Reviewed Consumer creation with selected Broker targets and app-owned mutation results.
 use super::ConsumersView;
+use crate::i18n::{Message, editable_dialog_title, tr};
 use crate::{
     features::consumer_dialogs::{ConsumerDialogForm, ConsumerDialogKind, PreparedConsumerCommand},
     services::consumers::{ConsumerMutationResult, ConsumerRequestScope},
@@ -43,15 +44,15 @@ impl ConsumersView {
             let close_owner = owner.clone();
             let cancel_form = form.clone();
             dialog
-                .title("Create Consumer group")
+                .title(editable_dialog_title("Create Consumer group"))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .confirm()
                 .child(form.clone())
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Create selected targets")
-                        .cancel_text("Close"),
+                        .ok_text(tr("Create selected targets"))
+                        .cancel_text(tr("Close")),
                 )
                 .footer(|ok, cancel, window, cx| {
                     vec![
@@ -126,11 +127,13 @@ impl ConsumersView {
                     Ok(ConsumerMutationResult::Rejected(outcome)) => {
                         view.mutation_replay_blocked = true;
                         view.mutation_outcome = Some(outcome.clone());
-                        view.mutation_status = Some(format!(
-                            "{} ({}/{} Broker targets applied). Close this form before a new command.",
-                            if outcome.has_unconfirmed_effects() {"Create result is unconfirmed; the command cannot be replayed"} else {"Create rejected before execution"},
-                            outcome.applied_count(),
-                            outcome.target_count()
+                        view.mutation_status = Some(Message::with_messages(
+                            "%{reason} (%{applied}/%{total} Broker targets applied). Close this form before a new command.",
+                            [
+                                ("reason", Message::text(if outcome.has_unconfirmed_effects() {"Create result is unconfirmed; the command cannot be replayed"} else {"Create rejected before execution"})),
+                                ("applied", Message::raw(outcome.applied_count().to_string())),
+                                ("total", Message::raw(outcome.target_count().to_string())),
+                            ],
                         ));
                     }
                     Ok(ConsumerMutationResult::Applied {
@@ -142,9 +145,12 @@ impl ConsumersView {
                         view.mutation_outcome = Some(outcome.clone());
                         view.observe_invalidations(&invalidations);
                         view.store.inventory.replace(inventory);
-                        view.mutation_status = Some(format!(
-                            "Create applied on {}/{} Broker target(s); authoritative inventory reloaded. Close this form before any new command.",
-                            outcome.applied_count(), outcome.target_count()
+                        view.mutation_status = Some(Message::formatted(
+                            "Create applied on %{applied}/%{total} Broker target(s); authoritative inventory reloaded. Close this form before any new command.",
+                            [
+                                ("applied", outcome.applied_count().to_string()),
+                                ("total", outcome.target_count().to_string()),
+                            ],
                         ));
                         view.sync_table(cx);
                     }
@@ -156,21 +162,27 @@ impl ConsumersView {
                         view.mutation_replay_blocked = true;
                         view.mutation_outcome = Some(outcome.clone());
                         view.observe_invalidations(&invalidations);
-                        view.mutation_status = Some(format!(
-                            "Create applied on {} Broker target(s), but authoritative reload failed: {} Draft retained for inspection; refresh and do not replay blindly.",
-                            outcome.applied_count(),
-                            error.summary()
+                        view.mutation_status = Some(Message::with_messages(
+                            "Create applied on %{applied} Broker target(s), but authoritative reload failed: %{error} Draft retained for inspection; refresh and do not replay blindly.",
+                            [
+                                ("applied", Message::raw(outcome.applied_count().to_string())),
+                                ("error", Message::text(error.summary())),
+                            ],
                         ));
                     }
                     Err(error) => {
                         view.mutation_replay_blocked = true;
-                        view.mutation_status = Some(format!(
-                            "{} Command state is unknown; change the draft before a new command.",
-                            error.summary()
+                        view.mutation_status = Some(Message::with_messages(
+                            "%{error} Command state is unknown; change the draft before a new command.",
+                            [
+                                ("error", Message::text(error.summary())),
+                            ],
                         ));
                     }
                 }
-                if let Some(form) = &view.create_dialog { let status = view.mutation_status.clone().unwrap_or_default(); form.update(cx,|form,cx| form.finish(status,cx)); }
+                if let (Some(form), Some(status)) = (&view.create_dialog, &view.mutation_status) {
+                    form.update(cx, |form, cx| form.finish(status.clone(), cx));
+                }
                 cx.notify();
             });
         }));

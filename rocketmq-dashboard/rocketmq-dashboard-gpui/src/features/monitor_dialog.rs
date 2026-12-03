@@ -28,6 +28,7 @@ use rocketmq_dashboard_common::{
     EnvironmentId, MonitorRuleChange, MonitorRuleMutation, MonitorRuleView, MonitorThresholds,
 };
 
+use crate::i18n::{placeholder, tr, tr_format};
 use crate::state::{UiError, UiErrorCode};
 
 pub struct MonitorDialog {
@@ -55,9 +56,11 @@ impl MonitorDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let group = cx.new(|cx| InputState::new(window, cx).placeholder("Consumer Group"));
-        let min_count = cx.new(|cx| InputState::new(window, cx).placeholder("Nonnegative integer"));
-        let max_diff_total = cx.new(|cx| InputState::new(window, cx).placeholder("Nonnegative integer"));
+        let group = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Consumer Group", window, cx)));
+        let min_count =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Nonnegative integer", window, cx)));
+        let max_diff_total =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Nonnegative integer", window, cx)));
         if let Some(rule) = &rule {
             group.update(cx, |input, cx| input.set_value(rule.consumer_group.clone(), window, cx));
             if let Some(thresholds) = rule.thresholds {
@@ -153,13 +156,15 @@ impl Render for MonitorDialog {
             .flex()
             .flex_col()
             .gap_3()
-            .child("Rule configuration only. No evaluation, alerts, or notifications are performed.")
-            .child(format!(
-                "Environment: {} · expected rule revision {}",
-                self.environment_id.as_str(),
-                self.expected_revision
+            .child(tr(
+                "Rule configuration only. No evaluation, alerts, or notifications are performed.",
             ))
-            .child("Consumer Group")
+            .child(tr_format!(
+                "Environment: %{environment} · expected rule revision %{revision}",
+                environment = self.environment_id.as_str(),
+                revision = self.expected_revision
+            ))
+            .child(tr("Consumer Group"))
             .child(
                 div()
                     .debug_selector(|| "monitor-group".into())
@@ -167,13 +172,13 @@ impl Render for MonitorDialog {
             );
         if !self.deleting {
             form = form
-                .child("Min Count · consumer count")
+                .child(tr("Min Count · consumer count"))
                 .child(
                     div()
                         .debug_selector(|| "monitor-min-count".into())
                         .child(Input::new(&self.min_count).disabled(self.busy)),
                 )
-                .child("Max Diff Total · backlog messages")
+                .child(tr("Max Diff Total · backlog messages"))
                 .child(
                     div()
                         .debug_selector(|| "monitor-max-diff-total".into())
@@ -182,7 +187,7 @@ impl Render for MonitorDialog {
                 .child(
                     Checkbox::new("monitor-enabled")
                         .debug_selector(|| "monitor-enabled".into())
-                        .label("Enabled")
+                        .label(tr("Enabled"))
                         .checked(self.enabled)
                         .disabled(self.busy)
                         .on_click(cx.listener(|form, checked, _, cx| {
@@ -197,47 +202,56 @@ impl Render for MonitorDialog {
                         .min_w_0()
                         .whitespace_normal()
                         .text_sm()
-                        .child("This setting only saves the rule configuration. It does not start evaluation, alerts, or notifications."),
+                        .child(tr("This setting only saves the rule configuration. It does not start evaluation, alerts, or notifications.")),
                 );
         } else {
-            form = form.child("Delete this rule configuration? Consumer data is unaffected.");
+            form = form.child(tr("Delete this rule configuration? Consumer data is unaffected."));
         }
         if self.adopt_legacy_id.is_some() {
-            form = form.child("Saving explicitly assigns this legacy entry to the selected environment.");
+            form = form.child(tr(
+                "Saving explicitly assigns this legacy entry to the selected environment.",
+            ));
         }
         if let Some(latest) = &self.conflict {
             let summary = latest.as_ref().map_or_else(
-                || "The rule is absent. Saving again would create it; a repeated delete cannot remove anything.".into(),
+                || tr("The rule is absent. Saving again would create it; a repeated delete cannot remove anything.").into(),
                 |rule| {
-                    format!(
-                        "Authoritative revision {} · enabled {} · Min Count {} · Max Diff Total {}",
-                        rule.revision,
-                        rule.enabled,
-                        rule.thresholds.map_or_else(
-                            || "not configured".into(),
+                    tr_format!(
+                        "Authoritative revision %{revision} · enabled %{enabled} · Min Count %{minimum} · Max Diff Total %{maximum}",
+                        revision = rule.revision,
+                        enabled = tr(if rule.enabled { "true" } else { "false" }),
+                        minimum = rule.thresholds.map_or_else(
+                            || tr("not configured").into(),
                             |thresholds| thresholds.min_count.to_string()
                         ),
-                        rule.thresholds.map_or_else(
-                            || "not configured".into(),
+                        maximum = rule.thresholds.map_or_else(
+                            || tr("not configured").into(),
                             |thresholds| thresholds.max_diff_total.to_string()
-                        )
+                        ),
                     )
                 },
             );
             form = form.child(div().text_sm().child(summary)).child(
                 Button::new("monitor-reconfirm")
                     .debug_selector(|| "monitor-reconfirm".into())
-                    .label("Keep draft and reconfirm revision")
+                    .label(tr("Keep draft and reconfirm revision"))
                     .disabled(self.deleting && latest.is_none())
                     .on_click(cx.listener(|form, _, _, cx| form.reconfirm(cx))),
             );
         }
         let form = form
-            .when_some(self.error.clone(), |form, error| {
-                form.child(div().text_sm().text_color(cx.theme().danger).child(error))
+            .when_some(self.error.as_ref(), |form, error| {
+                form.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(tr(error).to_owned()),
+                )
             })
             .when(self.busy, |form| {
-                form.child("Saving the accepted operation. Closing this dialog does not cancel persistence.")
+                form.child(tr(
+                    "Saving the accepted operation. Closing this dialog does not cancel persistence.",
+                ))
             });
         // Leave room for the official dialog title, footer, padding and window margins.
         let body_height = (window.viewport_size().height - px(200.)).max(px(120.));

@@ -5925,6 +5925,7 @@ dependencies = [
  "rocketmq-error",
  "rocketmq-observability",
  "rocketmq-runtime",
+ "rust-i18n",
  "serde",
  "serde_json",
  "serde_json_any_key",

@@ -78,6 +78,67 @@ fn set_topic(messages: &Entity<MessagesView>, topic: &str, cx: &mut gpui::Visual
 }
 
 #[gpui::test]
+fn message_table_language_change_preserves_resized_moved_columns_and_the_open_action(cx: &mut gpui::TestAppContext) {
+    use crate::i18n::Language;
+    use gpui_component::table::TableEvent;
+
+    let backend = Arc::new(FakeMessageBackend::default());
+    let (root, messages, cx) = open(cx, backend.clone());
+    set_topic(&messages, "orders", cx);
+    backend.queue_query(Ok(page()));
+    draw(&root, cx);
+    click(cx, "message-search");
+    draw(&root, cx);
+
+    let action_before = cx.debug_bounds("message-open-row-0").unwrap();
+    let table = cx.read(|app| messages.read(app).table.clone());
+    cx.update(|_, app| {
+        table.update(app, |table, cx| {
+            table.set_selected_row(0, cx);
+            let delegate = table.delegate();
+            let mut widths: Vec<_> = (0..delegate.columns_count(cx))
+                .map(|ix| delegate.column(ix, cx).width)
+                .collect();
+            widths[1] = px(238.);
+            cx.emit(TableEvent::ColumnWidthsChanged(widths));
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| {
+        table.update(app, |table, cx| table.delegate_mut().move_column(0, 2, window, cx));
+        app.set_global(Language::SimplifiedChinese);
+    });
+    draw(&root, cx);
+    cx.read(|app| {
+        let table = table.read(app);
+        let delegate = table.delegate();
+        assert_eq!(table.selected_row(), Some(0));
+        let columns: Vec<_> = (0..3)
+            .map(|ix| {
+                let col = delegate.column(ix, app);
+                (col.key.as_ref(), col.name.as_ref(), col.width)
+            })
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                ("id", "消息 ID", px(238.)),
+                ("topic", "主题", px(130.)),
+                ("actions", "操作", px(70.))
+            ]
+        );
+        assert_eq!(delegate.cell_value(0, 0), Some(row().identity.message_id));
+        assert_eq!(delegate.cell_value(0, 1), Some(row().identity.topic));
+        assert_eq!(delegate.cell_value(0, 2), None);
+    });
+    let action_after = cx.debug_bounds("message-open-row-0").unwrap();
+    assert_eq!(action_after.left() - action_before.left(), px(238. + 130.));
+    click(cx, "message-open-row-0");
+    assert!(cx.read(|app| messages.read(app).detail.is_some()));
+    assert_eq!(backend.calls().query.len(), 1);
+}
+
+#[gpui::test]
 fn message_query_fields_remain_usable_after_narrowing_in_each_mode(cx: &mut gpui::TestAppContext) {
     let backend = Arc::new(FakeMessageBackend::default());
     let (root, messages, cx) = open(cx, backend);
@@ -307,8 +368,8 @@ fn message_detail_cache_and_real_consume_confirmation_cancel_and_double_click(cx
     assert_eq!(command.scope, ConnectionScope::NameServer);
     cx.update(|_, app| {
         let view = messages.read(app);
-        assert!(view.status.as_ref().unwrap().contains("CR_LATER"));
-        assert!(view.status.as_ref().unwrap().contains("success: false"));
+        assert!(view.status.as_ref().unwrap().to_string().contains("CR_LATER"));
+        assert!(view.status.as_ref().unwrap().to_string().contains("success: false"));
         assert!(view.mutation_task.is_none());
     });
 }

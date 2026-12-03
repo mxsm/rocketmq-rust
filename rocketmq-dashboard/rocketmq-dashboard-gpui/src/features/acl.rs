@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     components::topic_picker,
+    i18n::{editable_dialog_title, placeholder, tr, tr_format},
     services::{AppServices, acl::AclRequest},
     state::Loadable,
 };
@@ -120,8 +121,10 @@ impl AclView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let cluster = topic_picker::state(window, cx);
         let broker = topic_picker::state(window, cx);
-        let users_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Users"));
-        let policies_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search Policies"));
+        let users_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Search Users", window, cx)));
+        let policies_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Search Policies", window, cx)));
         let subscriptions = vec![
             cx.subscribe_in(&cluster, window, |view, _, event, window, cx| {
                 let SelectEvent::Confirm(value) = event;
@@ -372,13 +375,13 @@ impl AclView {
                 AclForm::Policy(form) => form.clone().into_any_element(),
             };
             dialog
-                .title("Confirm ACL operation")
+                .title(editable_dialog_title("Confirm ACL operation"))
                 .margin_top(px(16.))
                 .max_h(window.viewport_size().height - px(32.))
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Confirm once")
-                        .cancel_text("Close"),
+                        .ok_text(tr("Confirm once"))
+                        .cancel_text(tr("Close")),
                 )
                 .footer(|ok, cancel, window, cx| {
                     vec![
@@ -459,14 +462,14 @@ impl AclView {
                 let password = match &user.password {
                     Some(password) if self.show_passwords => password.expose().to_owned(),
                     Some(_) => "••••••••".into(),
-                    None => "No retained password".into(),
+                    None => tr("No retained password").into(),
                 };
                 element = element
                     .child(format!(
                         "{} · {} · {} · {} @ {}",
                         user.username,
-                        user.user_type.as_deref().unwrap_or("Unknown type"),
-                        user.status.as_deref().unwrap_or("Unknown status"),
+                        user.user_type.as_deref().unwrap_or(tr("Unknown type")),
+                        user.status.as_deref().unwrap_or(tr("Unknown status")),
                         user.target.broker_name,
                         user.target.address
                     ))
@@ -486,7 +489,7 @@ impl AclView {
                         .child(
                             Button::new(("acl-user-edit", index))
                                 .debug_selector(move || format!("acl-user-edit-{index}"))
-                                .label("Edit user")
+                                .label(tr("Edit user"))
                                 .disabled(disabled || user.read_only)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.open_user(Some(edit.clone()), false, window, cx)
@@ -495,7 +498,7 @@ impl AclView {
                         .child(
                             Button::new(("acl-user-delete", index))
                                 .debug_selector(move || format!("acl-user-delete-{index}"))
-                                .label("Delete user")
+                                .label(tr("Delete user"))
                                 .disabled(disabled || user.read_only)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.open_user(Some(delete.clone()), true, window, cx)
@@ -503,7 +506,7 @@ impl AclView {
                         ),
                 );
                 if user.read_only {
-                    element = element.child("Read-only: unknown or unsupported user fields.");
+                    element = element.child(tr("Read-only: unknown or unsupported user fields."));
                 }
             }
             AclRow::Policy(policy, entry_index) => {
@@ -512,12 +515,12 @@ impl AclView {
                     policy.subject, policy.policy_type, policy.target.broker_name, policy.target.address
                 ));
                 if let Some(entry) = policy.entries.get(*entry_index) {
-                    element = element.child(format!(
-                        "{} · {} · {} · Source IPs: {}",
-                        entry.resource,
-                        entry.actions.join(", "),
-                        entry.decision,
-                        entry.source_ips.join(", ")
+                    element = element.child(tr_format!(
+                        "%{resource} · %{actions} · %{decision} · Source IPs: %{ips}",
+                        resource = entry.resource,
+                        actions = entry.actions.join(", "),
+                        decision = entry.decision,
+                        ips = entry.source_ips.join(", ")
                     ));
                 }
                 let edit = (policy.clone(), *entry_index);
@@ -530,7 +533,7 @@ impl AclView {
                         .child(
                             Button::new(("acl-policy-edit", index))
                                 .debug_selector(move || format!("acl-policy-edit-{index}"))
-                                .label("Edit entry")
+                                .label(tr("Edit entry"))
                                 .disabled(disabled || policy.read_only)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.open_policy(Some(edit.clone()), false, window, cx)
@@ -539,7 +542,7 @@ impl AclView {
                         .child(
                             Button::new(("acl-policy-delete", index))
                                 .debug_selector(move || format!("acl-policy-delete-{index}"))
-                                .label("Delete entry")
+                                .label(tr("Delete entry"))
                                 .disabled(disabled || policy.read_only)
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.open_policy(Some(delete.clone()), true, window, cx)
@@ -547,8 +550,9 @@ impl AclView {
                         ),
                 );
                 if policy.read_only {
-                    element =
-                        element.child("Read-only: unknown fields or enum values. The Broker document is preserved.");
+                    element = element.child(tr(
+                        "Read-only: unknown fields or enum values. The Broker document is preserved.",
+                    ));
                 }
             }
         }
@@ -576,9 +580,9 @@ impl Render for AclView {
             .p_4()
             .min_w_0()
             .debug_selector(|| "acl-workspace".into())
-            .child(
+            .child(tr(
                 "Select real Broker inventory and explicitly confirm scope. ACL reads start only after confirmation.",
-            )
+            ))
             .child(
                 div()
                     .flex()
@@ -587,17 +591,17 @@ impl Render for AclView {
                     .child(
                         div()
                             .w(px(220.))
-                            .child(Select::new(&self.cluster).placeholder("Cluster")),
+                            .child(Select::new(&self.cluster).placeholder(tr("Cluster"))),
                     )
                     .child(
                         div()
                             .w(px(240.))
-                            .child(Select::new(&self.broker).placeholder("All Brokers in Cluster")),
+                            .child(Select::new(&self.broker).placeholder(tr("All Brokers in Cluster"))),
                     )
                     .child(
                         Button::new("acl-entire-cluster")
                             .debug_selector(|| "acl-entire-cluster".into())
-                            .label("Use entire Cluster")
+                            .label(tr("Use entire Cluster"))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.store.draft_broker = None;
                                 view.broker
@@ -607,7 +611,7 @@ impl Render for AclView {
                     )
                     .child(
                         Button::new("acl-inventory")
-                            .label("Reload inventory")
+                            .label(tr("Reload inventory"))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.draft_changed(window, cx);
                                 view.load_inventory(window, cx);
@@ -617,7 +621,7 @@ impl Render for AclView {
                         Button::new("acl-confirm")
                             .debug_selector(|| "acl-confirm".into())
                             .primary()
-                            .label("Confirm scope")
+                            .label(tr("Confirm scope"))
                             .on_click(cx.listener(|view, _, window, cx| view.confirm(window, cx))),
                     ),
             )
@@ -629,14 +633,14 @@ impl Render for AclView {
                     .child(
                         Button::new("acl-users")
                             .debug_selector(|| "acl-users".into())
-                            .label("Users")
+                            .label(tr("Users"))
                             .selected(self.store.tab == AclTab::Users)
                             .on_click(cx.listener(|view, _, window, cx| view.change_tab(AclTab::Users, window, cx))),
                     )
                     .child(
                         Button::new("acl-policies")
                             .debug_selector(|| "acl-policies".into())
-                            .label("Policies")
+                            .label(tr("Policies"))
                             .selected(self.store.tab == AclTab::Policies)
                             .on_click(cx.listener(|view, _, window, cx| view.change_tab(AclTab::Policies, window, cx))),
                     ),
@@ -650,7 +654,7 @@ impl Render for AclView {
                     .child(
                         Button::new("acl-search")
                             .debug_selector(|| "acl-search".into())
-                            .label("Search")
+                            .label(tr("Search"))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 let value = match view.store.tab {
                                     AclTab::Users => view.users_search.read(cx).value(),
@@ -663,7 +667,7 @@ impl Render for AclView {
                     .child(
                         Button::new("acl-refresh")
                             .debug_selector(|| "acl-refresh".into())
-                            .label("Refresh")
+                            .label(tr("Refresh"))
                             .disabled(!confirmed)
                             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                     )
@@ -672,9 +676,9 @@ impl Render for AclView {
                             .debug_selector(|| "acl-create".into())
                             .primary()
                             .label(if self.store.tab == AclTab::Users {
-                                "Create user"
+                                tr("Create user")
                             } else {
-                                "Create policy entry"
+                                tr("Create policy entry")
                             })
                             .disabled(!confirmed || busy)
                             .on_click(cx.listener(|view, _, window, cx| match view.store.tab {
@@ -684,22 +688,24 @@ impl Render for AclView {
                     ),
             );
         if let Loadable::Failed { error, .. } = &self.store.inventory.state {
-            content = content.child(error.summary().to_owned());
+            content = content.child(error.localized_summary());
         }
         if !confirmed {
-            content = content.child("ACL scope is not confirmed; no records are loaded.");
+            content = content.child(tr("ACL scope is not confirmed; no records are loaded."));
         }
         if loading {
-            content = content.child("Loading ACL records…");
+            content = content.child(tr("Loading ACL records…"));
         }
         if let Some(error) = error {
             content = content.child(error);
         }
         if truncated {
-            content = content.child("Results are truncated. Broadened writes still require exact target confirmation.");
+            content = content.child(tr(
+                "Results are truncated. Broadened writes still require exact target confirmation.",
+            ));
         }
         if let Some(status) = &self.status {
-            content = content.child(status.clone());
+            content = content.child(tr(status).to_owned());
         }
         if !failures.is_empty() || self.write_result.is_some() {
             let mut notices = div().flex().flex_col().gap_1().pb_1();
@@ -709,7 +715,7 @@ impl Render for AclView {
                         "{} @ {}: {}",
                         failure.target.broker_name,
                         failure.target.address,
-                        failure.failure.summary()
+                        tr(failure.failure.summary())
                     ),
                 ));
             }
@@ -721,9 +727,9 @@ impl Render for AclView {
                             target.target.broker_name,
                             target.target.address,
                             match target.state {
-                                AclWriteState::Applied => "Applied",
-                                AclWriteState::Rejected(failure) => failure.summary(),
-                                AclWriteState::Unknown => AclFailure::Unknown.summary(),
+                                AclWriteState::Applied => tr("Applied"),
+                                AclWriteState::Rejected(failure) => tr(failure.summary()),
+                                AclWriteState::Unknown => tr(AclFailure::Unknown.summary()),
                             }
                         ),
                     ));
@@ -746,9 +752,9 @@ impl Render for AclView {
                 Button::new("acl-show-passwords")
                     .debug_selector(|| "acl-show-passwords".into())
                     .label(if self.show_passwords {
-                        "Hide returned passwords"
+                        tr("Hide returned passwords")
                     } else {
-                        "Show backend-returned passwords"
+                        tr("Show backend-returned passwords")
                     })
                     .disabled(!confirmed)
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -776,7 +782,9 @@ impl Render for AclView {
             list = list.child(self.render_row(row, index, cx));
         }
         if rows.is_empty() && confirmed && !loading {
-            list = list.child("No matching returned records. Target failures, if any, are shown above.");
+            list = list.child(tr(
+                "No matching returned records. Target failures, if any, are shown above.",
+            ));
         }
         content
             .child(
@@ -795,22 +803,22 @@ impl Render for AclView {
                     .child(
                         Button::new("acl-prev")
                             .debug_selector(|| "acl-prev".into())
-                            .label("Previous")
+                            .label(tr("Previous"))
                             .disabled(self.store.page() == 0)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.store.move_page(false);
                                 cx.notify();
                             })),
                     )
-                    .child(format!(
-                        "Page {} · {} matches",
-                        self.store.page() + 1,
-                        self.store.filtered_count
+                    .child(tr_format!(
+                        "Page %{page} · %{count} matches",
+                        page = self.store.page() + 1,
+                        count = self.store.filtered_count
                     ))
                     .child(
                         Button::new("acl-next")
                             .debug_selector(|| "acl-next".into())
-                            .label("Next")
+                            .label(tr("Next"))
                             .disabled((self.store.page() + 1) * ACL_PAGE_SIZE >= self.store.filtered_count)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.store.move_page(true);
@@ -822,7 +830,7 @@ impl Render for AclView {
 }
 fn read_state<T>(state: &Loadable<AclRead<T>>) -> (Option<String>, bool, Vec<AclTargetFailure>, bool) {
     let error = match state {
-        Loadable::Failed { error, .. } => Some(error.summary().into()),
+        Loadable::Failed { error, .. } => Some(error.localized_summary().into()),
         _ => None,
     };
     let loading = matches!(state, Loadable::InitialLoading | Loadable::Refreshing(_));

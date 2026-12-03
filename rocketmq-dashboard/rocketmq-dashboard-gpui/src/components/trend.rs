@@ -14,6 +14,7 @@
 
 //! Coordinate-based History line chart that never connects gaps.
 
+use crate::i18n::tr;
 use gpui::{Hsla, ParentElement as _, PathBuilder, Styled as _, canvas, div, point, px};
 use rocketmq_dashboard_common::{HistoryPoint, split_history_segments};
 
@@ -29,7 +30,7 @@ pub fn render(points: &[HistoryPoint], max_gap_ms: u64, foreground: Hsla, muted:
             .p_4()
             .text_sm()
             .text_color(muted)
-            .child("Warming Up — no successful samples yet");
+            .child(tr("Warming Up — no successful samples yet"));
     }
     let points = points.to_vec();
     let (min_value, max_value) = value_bounds(&points);
@@ -39,7 +40,7 @@ pub fn render(points: &[HistoryPoint], max_gap_ms: u64, foreground: Hsla, muted:
         .map(|point| point.timestamp_epoch_ms)
         .max()
         .unwrap_or(min_time);
-    let unit = points[0].metric.unit();
+    let unit = tr(points[0].metric.unit());
     div()
         .w_full()
         .h(px(190.))
@@ -116,7 +117,7 @@ fn axis_time(timestamp: u64) -> String {
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|time| time.format("%H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| "Unknown time".into())
+        .unwrap_or_else(|| tr("Unknown time").into())
 }
 
 fn value_bounds(points: &[HistoryPoint]) -> (f64, f64) {

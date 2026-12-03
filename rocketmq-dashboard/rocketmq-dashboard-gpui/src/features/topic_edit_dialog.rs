@@ -15,6 +15,7 @@
 //! Full-field edit drafts and explicit conflict rebasing.
 
 use super::*;
+use crate::i18n::{tr, tr_format};
 use gpui_component::{input::Input, radio::Radio};
 use rocketmq_dashboard_common::{TopicConfigTargetView, TopicConfigValues};
 
@@ -129,15 +130,33 @@ pub(super) fn prepare(
     })
 }
 
+fn edit_message_type_label(kind: TopicMessageType) -> &'static str {
+    match kind {
+        TopicMessageType::Fifo => tr("Fifo"),
+        TopicMessageType::Dlq => tr("Dlq"),
+        other => crate::features::topics::message_type_label(other),
+    }
+}
+
 pub(super) fn conflict_comparison(targets: &[TopicConfigTargetView], patch: TopicConfigFieldsPatch) -> String {
     targets.iter().filter_map(|target| {
         let current = target.editable_values()?;
         let draft = current.with_patch(patch);
-        Some(format!(
-            "{} / {} version {}: authoritative → kept draft: read {} → {}, write {} → {}, permission {} → {}, ordered {} → {}, message type {:?} → {:?}. Unchanged fields retain each Broker's current values.",
-            target.target.cluster_name(), target.target.broker_name(), target.version,
-            current.read_queue_count, draft.read_queue_count, current.write_queue_count, draft.write_queue_count,
-            current.permission.bits(), draft.permission.bits(), current.ordered, draft.ordered, current.message_type, draft.message_type,
+        Some(tr_format!(
+            "%{cluster} / %{broker} version %{version}: authoritative → kept draft: read %{read} → %{edited_read}, write %{write} → %{edited_write}, permission %{permission} → %{edited_permission}, ordered %{ordered} → %{edited_ordered}, message type %{message_type} → %{edited_type}. Unchanged fields retain each Broker's current values.",
+            cluster = target.target.cluster_name(),
+            broker = target.target.broker_name(),
+            version = target.version,
+            read = current.read_queue_count,
+            edited_read = draft.read_queue_count,
+            write = current.write_queue_count,
+            edited_write = draft.write_queue_count,
+            permission = current.permission.bits(),
+            edited_permission = draft.permission.bits(),
+            ordered = current.ordered,
+            edited_ordered = draft.ordered,
+            message_type = edit_message_type_label(current.message_type),
+            edited_type = edit_message_type_label(draft.message_type),
         ))
     }).collect::<Vec<_>>().join(" ")
 }
@@ -167,7 +186,7 @@ impl TopicDialogForm {
         } else {
             *submitted_patch
         };
-        let previous_outcome = render::format_outcome("Previous attempt", &result.edit.outcome);
+        let previous = result.edit.outcome.clone();
         let targets = result.edit.conflicts.clone();
         let primary_target = primary.target.clone();
         if let TopicDialogKind::Edit(draft) = &mut self.state.kind {
@@ -193,14 +212,10 @@ impl TopicDialogForm {
             };
         }
         self.state.submission = TopicSubmissionState::Idle;
-        self.status = Some(format!(
-            "{previous_outcome}. {}. Only conflicted Brokers remain selected; review every field and confirm again.",
-            if adopt_authoritative {
-                "Adopted authoritative values"
-            } else {
-                "Kept changed draft fields on the authoritative versions"
-            }
-        ));
+        self.status = Some(TopicFormStatus::ResolvedConflict {
+            previous,
+            adopted: adopt_authoritative,
+        });
         cx.notify();
     }
 
@@ -210,19 +225,23 @@ impl TopicDialogForm {
     }
 
     pub(super) fn render_edit_fields(&self, inputs: &TopicEditInputs, cx: &mut Context<Self>) -> gpui::Div {
-        let permissions = [2, 3, 4, 5, 6, 7].into_iter().filter_map(|bits| {
+        let permissions = [
+            (2, "Write "),
+            (3, "Write + Inherit"),
+            (4, "Read "),
+            (5, "Read + Inherit"),
+            (6, "Read Write "),
+            (7, "Read Write + Inherit"),
+        ]
+        .into_iter()
+        .filter_map(|(bits, label)| {
             let permission = TopicPermission::parse(bits).ok()?;
             let owner = cx.entity().downgrade();
             Some(
                 div().id(("topic-edit-permission-wrap", bits as usize)).child(
                     Radio::new(("topic-edit-permission", bits as usize))
                         .debug_selector(move || format!("topic-edit-permission-{bits}"))
-                        .label(format!(
-                            "{}{}{}",
-                            if permission.can_read() { "Read " } else { "" },
-                            if permission.can_write() { "Write " } else { "" },
-                            if permission.inherits() { "+ Inherit" } else { "" }
-                        ))
+                        .label(tr(label))
                         .checked(inputs.permission == permission)
                         .disabled(!matches!(self.state.submission, TopicSubmissionState::Idle))
                         .on_click(move |checked, _, cx| {
@@ -252,7 +271,7 @@ impl TopicDialogForm {
             div().id(("topic-edit-type-wrap", index)).child(
                 Radio::new(("topic-edit-message-type", index))
                     .debug_selector(move || format!("topic-edit-message-type-{index}"))
-                    .label(format!("{option:?}"))
+                    .label(edit_message_type_label(option))
                     .checked(inputs.message_type == option)
                     .disabled(!matches!(self.state.submission, TopicSubmissionState::Idle))
                     .on_click(move |checked, _, cx| {
@@ -271,17 +290,17 @@ impl TopicDialogForm {
             .flex()
             .flex_col()
             .gap_2()
-            .child("Read queues (1–128)")
+            .child(tr("Read queues (1–128)"))
             .child(div().id("topic-edit-read-queues").child(
                 Input::new(&inputs.read_queues).disabled(!matches!(self.state.submission, TopicSubmissionState::Idle)),
             ))
-            .child("Write queues (1–128)")
+            .child(tr("Write queues (1–128)"))
             .child(div().id("topic-edit-write-queues").child(
                 Input::new(&inputs.write_queues).disabled(!matches!(self.state.submission, TopicSubmissionState::Idle)),
             ))
-            .child("Permission")
+            .child(tr("Permission"))
             .child(div().flex().flex_wrap().gap_2().children(permissions))
-            .child("Message type")
+            .child(tr("Message type"))
             .child(div().flex().flex_wrap().gap_2().children(message_types));
         for ordered in [false, true] {
             let owner = cx.entity().downgrade();
@@ -289,7 +308,7 @@ impl TopicDialogForm {
                 div().id(("topic-edit-order-wrap", usize::from(ordered))).child(
                     Radio::new(("topic-edit-order", usize::from(ordered)))
                         .debug_selector(move || format!("topic-edit-ordered-{ordered}"))
-                        .label(if ordered { "Ordered" } else { "Unordered" })
+                        .label(if ordered { tr("Ordered") } else { tr("Unordered") })
                         .checked(inputs.ordered == ordered)
                         .disabled(!matches!(self.state.submission, TopicSubmissionState::Idle))
                         .on_click(move |checked, _, cx| {

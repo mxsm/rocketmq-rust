@@ -15,6 +15,7 @@
 //! Four-tab Message inspector with one lazy, bounded sensitive payload.
 
 pub(super) use crate::components::trace_timeline::format_time;
+use crate::i18n::{tr, tr_format};
 use crate::{
     features::dashboard_store::ResourceSlot,
     features::message_trace_store::SelectedTrace,
@@ -205,11 +206,11 @@ impl MessageDetail {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(format!("Topic: {}", self.row.identity.topic))
-                .child(format!("Message ID: {}", self.row.identity.message_id))
+                .child(tr_format!("Topic: %{topic}", topic = self.row.identity.topic))
+                .child(tr_format!("Message ID: %{id}", id = self.row.identity.message_id))
                 .child(
                     Button::new("message-copy-id")
-                        .label("Copy Message ID")
+                        .label(tr("Copy Message ID"))
                         .outline()
                         .debug_selector(|| "message-copy-id".into())
                         .on_click(cx.listener(|detail, _, window, cx| {
@@ -228,43 +229,49 @@ impl MessageDetail {
                             ));
                         })),
                 )
-                .children(self.copied.then(|| div().child("Message ID copied.")))
-                .child(format!(
-                    "Tags: {}",
-                    self.row
+                .children(self.copied.then(|| div().child(tr("Message ID copied."))))
+                .child(tr_format!(
+                    "Tags: %{tags}",
+                    tags = self
+                        .row
                         .tags
                         .as_ref()
                         .map_or_else(|| "-".into(), |value| value.display())
                 ))
-                .child(format!(
-                    "Keys: {}",
-                    self.row
+                .child(tr_format!(
+                    "Keys: %{keys}",
+                    keys = self
+                        .row
                         .keys
                         .as_ref()
                         .map_or_else(|| "-".into(), |value| value.display())
                 ))
-                .child(format!("Born host: {}", self.row.born_host.display()))
-                .child(format!("Store host: {}", self.row.store_host.display()))
-                .child(format!(
-                    "Born (UTC): {} · Stored (UTC): {}",
-                    format_time(self.row.born_timestamp),
-                    format_time(self.row.store_timestamp)
+                .child(tr_format!("Born host: %{host}", host = self.row.born_host.display()))
+                .child(tr_format!("Store host: %{host}", host = self.row.store_host.display()))
+                .child(tr_format!(
+                    "Born (UTC): %{born} · Stored (UTC): %{stored}",
+                    born = format_time(self.row.born_timestamp),
+                    stored = format_time(self.row.store_timestamp)
                 ))
-                .child(format!(
-                    "Queue: {} · Queue offset: {}",
-                    self.row.queue_id, self.row.queue_offset
+                .child(tr_format!(
+                    "Queue: %{queue} · Queue offset: %{offset}",
+                    queue = self.row.queue_id,
+                    offset = self.row.queue_offset
                 ))
-                .child(format!(
-                    "Stored bytes: {} · Reconsumed: {}",
-                    self.row.store_size, self.row.reconsume_times
+                .child(tr_format!(
+                    "Stored bytes: %{bytes} · Reconsumed: %{reconsumed}",
+                    bytes = self.row.store_size,
+                    reconsumed = self.row.reconsume_times
                 ))
-                .child(format!(
-                    "Flags: {} · System flags: {} · Transaction offset: {}",
-                    self.row.flag, self.row.sys_flag, self.row.prepared_transaction_offset
+                .child(tr_format!(
+                    "Flags: %{flags} · System flags: %{system} · Transaction offset: %{offset}",
+                    flags = self.row.flag,
+                    system = self.row.sys_flag,
+                    offset = self.row.prepared_transaction_offset
                 ))
                 .child(
                     Button::new("message-consume")
-                        .label("Consume directly…")
+                        .label(tr("Consume directly…"))
                         .outline()
                         .disabled(self.consume_disabled_reason.is_some())
                         .debug_selector(|| "message-consume".into())
@@ -274,7 +281,7 @@ impl MessageDetail {
                     div()
                         .text_sm()
                         .debug_selector(|| "message-consume-unavailable-reason".into())
-                        .child(reason)
+                        .child(tr(reason))
                 })),
             MessageTab::Trace => div()
                 .w_full()
@@ -285,11 +292,11 @@ impl MessageDetail {
                 .children(
                     self.trace_topic
                         .as_ref()
-                        .map(|topic| div().w_full().child("Trace Topic").child(Input::new(topic))),
+                        .map(|topic| div().w_full().child(tr("Trace Topic")).child(Input::new(topic))),
                 )
                 .child(
                     Button::new("message-trace-reload")
-                        .label("Reload Trace")
+                        .label(tr("Reload Trace"))
                         .outline()
                         .debug_selector(|| "message-trace-reload".into())
                         .on_click(cx.listener(|detail, _, _, cx| detail.load_trace(cx))),
@@ -298,18 +305,15 @@ impl MessageDetail {
             MessageTab::Body | MessageTab::Properties => {
                 let Some(payload) = self.payload.state.value() else {
                     return match &self.payload.state {
-                        Loadable::Failed { error, .. } => div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(error.summary().to_string())
-                            .child(
+                        Loadable::Failed { error, .. } => {
+                            div().flex().flex_col().gap_2().child(error.localized_summary()).child(
                                 Button::new("message-detail-retry")
-                                    .label("Retry details")
+                                    .label(tr("Retry details"))
                                     .outline()
                                     .on_click(cx.listener(|detail, _, _, cx| detail.load_payload(cx))),
-                            ),
-                        _ => div().child("Loading Message details…"),
+                            )
+                        }
+                        _ => div().child(tr("Loading Message details…")),
                     };
                 };
                 if self.tab == MessageTab::Properties {
@@ -318,9 +322,9 @@ impl MessageDetail {
                         .flex_col()
                         .gap_2()
                         .child(if payload.properties_truncated {
-                            "Properties preview is limited to 128 entries / 64 KiB."
+                            tr("Properties preview is limited to 128 entries / 64 KiB.")
                         } else {
-                            "Message properties"
+                            tr("Message properties")
                         })
                         .children(
                             payload
@@ -332,11 +336,11 @@ impl MessageDetail {
                             payload
                                 .properties()
                                 .is_empty()
-                                .then(|| div().child("No properties returned.")),
+                                .then(|| div().child(tr("No properties returned."))),
                         );
                 }
                 let Some(preview) = &self.preview else {
-                    return div().child("Body preview unavailable.");
+                    return div().child(tr("Body preview unavailable."));
                 };
                 let text = if self.json {
                     preview.pretty.as_ref().unwrap_or(&preview.raw)
@@ -347,21 +351,27 @@ impl MessageDetail {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(format!(
-                        "{} bytes in source · {}",
-                        payload.original_body_bytes,
-                        if preview.utf8 {
-                            "UTF-8 text"
+                    .child(tr_format!(
+                        "%{bytes} bytes in source · %{kind}",
+                        bytes = payload.original_body_bytes,
+                        kind = if preview.utf8 {
+                            tr("UTF-8 text")
                         } else {
-                            "Binary / lossy UTF-8 preview"
+                            tr("Binary / lossy UTF-8 preview")
                         }
                     ))
                     .children((payload.body_truncated || preview.limited).then(|| {
-                        div().child("Preview truncated to a bounded size; the original message is unchanged.")
+                        div().child(tr(
+                            "Preview truncated to a bounded size; the original message is unchanged.",
+                        ))
                     }))
                     .children(preview.pretty.as_ref().map(|_| {
                         Button::new("message-body-format")
-                            .label(if self.json { "Show plain text" } else { "Format JSON" })
+                            .label(if self.json {
+                                tr("Show plain text")
+                            } else {
+                                tr("Format JSON")
+                            })
                             .outline()
                             .debug_selector(|| "message-body-format".into())
                             .on_click(cx.listener(|detail, _, window, cx| {
@@ -414,10 +424,10 @@ impl Render for MessageDetail {
                     .selected_index(index)
                     .children(
                         [
-                            ("Overview", "message-tab-overview"),
-                            ("Properties", "message-tab-properties"),
-                            ("Body", "message-tab-body"),
-                            ("Trace", "message-tab-trace"),
+                            (tr("Overview"), "message-tab-overview"),
+                            (tr("Properties"), "message-tab-properties"),
+                            (tr("Body"), "message-tab-body"),
+                            (tr("Trace"), "message-tab-trace"),
                         ]
                         .into_iter()
                         .map(|(label, id)| Tab::new().label(label).debug_selector(move || id.into())),

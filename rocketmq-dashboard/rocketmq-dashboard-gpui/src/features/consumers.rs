@@ -17,6 +17,7 @@
 #[path = "consumers_mutations.rs"]
 mod mutations;
 
+use crate::i18n::{Language, Message, tr, tr_context, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
@@ -96,6 +97,10 @@ impl TableDelegate for ConsumerTableDelegate {
         &self.columns[index]
     }
 
+    fn render_th(&mut self, index: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        crate::i18n::table_header(self.column(index, cx))
+    }
+
     fn loading(&self, _: &App) -> bool {
         self.loading
     }
@@ -146,7 +151,7 @@ impl TableDelegate for ConsumerTableDelegate {
                     );
             }
             1 => category_label(item.category).into(),
-            2 => connection_label(&item.connection_state),
+            2 => connection_label(&item.connection_state, Language::current()).into(),
             3 => observed_value(&item.client_count),
             4 => observed_value(&item.lag),
             5 => observed_value(&item.consume_type),
@@ -154,7 +159,7 @@ impl TableDelegate for ConsumerTableDelegate {
             _ => {
                 return div().px_2().child(
                     Button::new(("open-consumer-row", row))
-                        .label("Open")
+                        .label(tr("Open"))
                         .small()
                         .outline()
                         .on_click({
@@ -181,7 +186,7 @@ impl TableDelegate for ConsumerTableDelegate {
             .justify_center()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("No Consumer groups match the applied filters.")
+            .child(tr("No Consumer groups match the applied filters."))
     }
 }
 
@@ -204,7 +209,7 @@ pub struct ConsumersView {
     inventory_task: Option<Task<()>>,
     mutation_task: Option<Task<()>>,
     mutation_epoch: u64,
-    mutation_status: Option<String>,
+    mutation_status: Option<Message>,
     mutation_outcome: Option<ConsumerMutationReport>,
     mutation_replay_blocked: bool,
     pending_route: Option<(String, ConsumerTab)>,
@@ -215,8 +220,12 @@ impl EventEmitter<ConsumersIntent> for ConsumersView {}
 
 impl ConsumersView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Search Consumer group"));
-        let create_group = cx.new(|cx| InputState::new(window, cx).placeholder("New Consumer group"));
+        let keyword = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Consumer group", window, cx))
+        });
+        let create_group = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::placeholder("New Consumer group", window, cx))
+        });
         let table = cx.new(|cx| {
             TableState::new(ConsumerTableDelegate::new(), window, cx)
                 .col_movable(false)
@@ -294,8 +303,8 @@ impl ConsumersView {
     }
 
     #[cfg(test)]
-    pub(crate) fn mutation_status_for_test(&self) -> Option<&str> {
-        self.mutation_status.as_deref()
+    pub(crate) fn mutation_status_for_test(&self) -> Option<String> {
+        self.mutation_status.as_ref().map(ToString::to_string)
     }
 
     pub fn set_revision(&mut self, revision: u64, cx: &mut Context<Self>) {
@@ -658,14 +667,14 @@ impl Render for ConsumersView {
             .value()
             .is_some_and(|inventory| inventory.observation == ConsumerObservationState::Partial);
         let initial_error = match &self.store.inventory.state {
-            Loadable::Failed { previous: None, error } => Some(error.summary().to_owned()),
+            Loadable::Failed { previous: None, error } => Some(error.localized_summary().to_owned()),
             _ => None,
         };
         let connection = match self.store.draft_filter.connection {
-            None => "All connections",
-            Some(ConsumerConnectionFilter::Connected) => "Connected",
-            Some(ConsumerConnectionFilter::Disconnected) => "Disconnected",
-            Some(ConsumerConnectionFilter::Unknown) => "Unknown",
+            None => tr("All connections"),
+            Some(ConsumerConnectionFilter::Connected) => tr("Connected"),
+            Some(ConsumerConnectionFilter::Disconnected) => tr("Disconnected"),
+            Some(ConsumerConnectionFilter::Unknown) => tr("Unknown"),
         };
         div()
             .id("consumers-page")
@@ -683,7 +692,7 @@ impl Render for ConsumersView {
                         .p_3()
                         .rounded_md()
                         .bg(cx.theme().warning.opacity(0.12))
-                        .child("Partial Consumer inventory — failed targets are not inferred as zero or offline."),
+                        .child(tr("Partial Consumer inventory — failed targets are not inferred as zero or offline.")),
                 )
             })
             .when(self.mutation_status.is_some() || self.mutation_outcome.is_some(), |this| {
@@ -698,11 +707,11 @@ impl Render for ConsumersView {
                         .overflow_y_scroll()
                         .child(
                             div().flex().flex_col().gap_3()
-                                .when_some(self.mutation_status.clone(), |body, status| {
-                                    body.child(div().p_3().rounded_md().bg(cx.theme().muted).child(status))
+                                .when_some(self.mutation_status.as_ref(), |body, status| {
+                                    body.child(div().p_3().rounded_md().bg(cx.theme().muted).child(status.to_string()))
                                 })
                                 .when_some(self.mutation_outcome.clone(), |body, outcome| {
-                                    body.child(render_consumer_outcome(&outcome, cx))
+                                    body.child(render_consumer_outcome(&outcome, div().p_3(), |index, _| format!("consumer-mutation-target-{index}"), cx))
                                 }),
                         ),
                 )
@@ -720,7 +729,7 @@ impl Render for ConsumersView {
                             .gap_2()
                             .child(
                                 Button::new("consumer-create")
-                                    .label("Create Consumer…")
+                                    .label(tr("Create Consumer…"))
                                     .disabled(!self.create_ready())
                                     .debug_selector(|| "consumer-create".to_owned())
                                     .on_click(cx.listener(|view, _, window, cx| view.open_create_dialog(window, cx))),
@@ -729,11 +738,14 @@ impl Render for ConsumersView {
                 },
             )
             .child(div().w_full().min_w_0().flex().flex_wrap().items_center().gap_2()
-                .child(div().w_full().min_w_0().whitespace_normal().child(format!("Consumer reads: {}",self.query_scope.description(&self.services.connection_state().config.connection_snapshot()))))
-                .child(Button::new("consumer-query-scope").debug_selector(|| "consumer-query-scope".to_owned()).label("Switch query scope").on_click(cx.listener(|view,_,window,cx| view.switch_query_scope(window,cx))))
+                .child(div().w_full().min_w_0().whitespace_normal().child(tr_format!(
+                    "Consumer reads: %{scope}",
+                    scope = query_scope_description(self.query_scope, &self.services.connection_state().config.connection_snapshot()),
+                )))
+                .child(Button::new("consumer-query-scope").debug_selector(|| "consumer-query-scope".to_owned()).label(tr("Switch query scope")).on_click(cx.listener(|view,_,window,cx| view.switch_query_scope(window,cx))))
                 .child(div().w_full().min_w_0().whitespace_normal()
                     .debug_selector(|| "consumer-read-description".to_owned())
-                    .child("Configuration and diagnostics use verified Broker Direct targets. Mutation capability follows the configured connection.")))
+                    .child(tr("Configuration and diagnostics use verified Broker Direct targets. Mutation capability follows the configured connection."))))
             .child(
                 div()
                     .flex()
@@ -742,7 +754,7 @@ impl Render for ConsumersView {
                     .child(Input::new(&self.keyword).w(px(240.)))
                     .child(
                         Button::new("consumer-apply-filter")
-                            .label("Apply")
+                            .label(tr("Apply"))
                             .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
                     )
                     .child(
@@ -753,14 +765,17 @@ impl Render for ConsumersView {
                     )
                     .child(
                         Button::new("consumer-sort")
-                            .label(format!("Sort: {:?}", self.store.sort.key))
+                            .label(tr_format!(
+                                "Sort: %{sort}",
+                                sort = match self.store.sort.key { ConsumerSortKey::Group => tr("Group"), ConsumerSortKey::Clients => tr("Clients"), ConsumerSortKey::Lag => tr("Lag"), ConsumerSortKey::ConsumeType => tr("ConsumeType"), },
+                            ))
                             .outline()
                             .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
                     )
                     .child(
                         Button::new("consumer-refresh")
                             .debug_selector(|| "consumer-refresh".to_owned())
-                            .label("Refresh")
+                            .label(tr("Refresh"))
                             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                     ),
             )
@@ -768,12 +783,15 @@ impl Render for ConsumersView {
                 this.child(
                     div().p_3().child(error).child(
                         Button::new("consumer-retry-inventory")
-                            .label("Retry")
+                            .label(tr("Retry"))
                             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                     ),
                 )
             })
-            .child(div().text_sm().child(format!("{} Consumer groups", page.total)))
+            .child(div().text_sm().child(tr_format!(
+                "%{count} Consumer groups",
+                count = page.total,
+            )))
             .child(
                 div()
                     .debug_selector(|| "consumer-inventory-table".to_owned())
@@ -789,17 +807,21 @@ impl Render for ConsumersView {
                     .gap_2()
                     .child(
                         Button::new("consumer-prev-page")
-                            .label("Previous")
+                            .label(tr("Previous"))
                             .disabled(page.page <= 1)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.store.set_page(view.store.page.saturating_sub(1));
                                 view.sync_table(cx);
                             })),
                     )
-                    .child(format!("Page {} of {}", page.page, page.page_count))
+                    .child(tr_format!(
+                        "Page %{page} of %{total}",
+                        page = page.page,
+                        total = page.page_count,
+                    ))
                     .child(
                         Button::new("consumer-next-page")
-                            .label("Next")
+                            .label(tr("Next"))
                             .disabled(page.page >= page.page_count)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.store.set_page(view.store.page.saturating_add(1));
@@ -810,74 +832,103 @@ impl Render for ConsumersView {
     }
 }
 
-fn render_consumer_outcome(outcome: &ConsumerMutationReport, cx: &gpui::App) -> impl IntoElement {
+pub(super) fn render_consumer_outcome(
+    outcome: &ConsumerMutationReport,
+    container: gpui::Div,
+    target_id: fn(usize, bool) -> String,
+    cx: &gpui::App,
+) -> impl IntoElement {
     let cleanup = outcome.counts().cleanup_steps;
-    div()
-        .p_3()
+    container
         .rounded_md()
         .bg(cx.theme().muted)
         .flex()
         .flex_col()
         .gap_1()
-        .child(format!(
-            "{}: {}/{} Broker targets applied",
-            if outcome.is_complete_success() {
-                "Complete"
+        .child(tr_format!(
+            "%{status}: %{applied}/%{total} Broker targets applied",
+            status = if outcome.is_complete_success() {
+                tr_context("consumer.mutation.complete", "Complete")
             } else if !outcome.has_applied_effects() && outcome.has_unconfirmed_effects() {
-                "Unconfirmed"
+                tr("Unconfirmed")
             } else if !outcome.has_applied_effects() {
-                "Rejected"
+                tr("Rejected")
             } else {
-                "Partial"
+                tr("Partial")
             },
-            outcome.applied_count(),
-            outcome.target_count()
+            applied = outcome.applied_count(),
+            total = outcome.target_count(),
         ))
         .when(cleanup.total() > 0, |this| {
-            this.child(format!(
-                "Cleanup steps: {} applied, {} not applied, {} unconfirmed",
-                cleanup.applied, cleanup.not_applied, cleanup.unconfirmed
+            this.child(tr_format!(
+                "Cleanup steps: %{applied} applied, %{pending} not applied, %{unconfirmed} unconfirmed",
+                applied = cleanup.applied,
+                pending = cleanup.not_applied,
+                unconfirmed = cleanup.unconfirmed,
             ))
         })
         .children(outcome.targets.iter().enumerate().map(|(index, target)| {
+            let applied = target.applied;
             div()
-                .debug_selector(move || format!("consumer-mutation-target-{index}"))
+                .debug_selector(move || target_id(index, applied))
                 .text_sm()
-                .child(format!(
-                    "{} · stage={:?} · code={} · retryable={} · applied={}",
-                    target.target,
-                    target.stage,
-                    target
+                .child(tr_format!(
+                    "%{target} · stage=%{stage} · code=%{code} · retryable=%{retryable} · applied=%{applied}",
+                    target = target.target,
+                    stage = format!("{:?}", target.stage),
+                    code = target
                         .failure
-                        .map_or_else(|| "None".to_owned(), |failure| format!("{failure:?}")),
-                    target.retryable,
-                    target.applied
+                        .map_or_else(|| tr("None").to_owned(), |failure| format!("{failure:?}")),
+                    retryable = target.retryable,
+                    applied = target.applied,
                 ))
         }))
 }
 
+pub(super) fn query_scope_description(
+    scope: rocketmq_dashboard_common::ConsumerQueryScope,
+    snapshot: &rocketmq_dashboard_common::ConnectionSnapshot,
+) -> String {
+    use rocketmq_dashboard_common::{ConnectionScope, ConsumerQueryScope};
+    match (scope, snapshot.scope) {
+        (ConsumerQueryScope::Configured, ConnectionScope::Proxy) => tr_format!(
+            "Proxy · %{address}",
+            address = snapshot.proxy.as_deref().unwrap_or_else(|| tr("no Proxy selected"))
+        ),
+        (ConsumerQueryScope::Configured, ConnectionScope::NameServer) | (ConsumerQueryScope::BrokerDirect, _) => {
+            tr_format!(
+                "Broker Direct · NameServer %{address}",
+                address = snapshot.nameserver.as_deref().unwrap_or_else(|| tr("not selected"))
+            )
+        }
+    }
+}
+
 fn category_label(category: ConsumerCategory) -> &'static str {
     match category {
-        ConsumerCategory::Application => "Application",
-        ConsumerCategory::System => "System",
-        ConsumerCategory::Unknown => "Unknown",
+        ConsumerCategory::Application => tr("Application"),
+        ConsumerCategory::System => tr("System"),
+        ConsumerCategory::Unknown => tr("Unknown"),
     }
 }
 
-fn connection_label(observation: &ConsumerObservation<ConsumerConnectionState>) -> String {
+pub(super) fn connection_label(
+    observation: &ConsumerObservation<ConsumerConnectionState>,
+    language: Language,
+) -> &'static str {
     match observation {
-        ConsumerObservation::Complete(ConsumerConnectionState::Connected) => "Connected".into(),
-        ConsumerObservation::Complete(ConsumerConnectionState::Disconnected) => "Disconnected".into(),
-        ConsumerObservation::Partial { .. } => "Partial".into(),
-        ConsumerObservation::Unknown { .. } => "Unknown".into(),
+        ConsumerObservation::Complete(ConsumerConnectionState::Connected) => language.translate("Connected"),
+        ConsumerObservation::Complete(ConsumerConnectionState::Disconnected) => language.translate("Disconnected"),
+        ConsumerObservation::Partial { .. } => language.partial_observation(),
+        ConsumerObservation::Unknown { .. } => language.translate("Unknown"),
     }
 }
 
-fn observed_value<T: std::fmt::Display>(observation: &ConsumerObservation<T>) -> String {
+pub(super) fn observed_value<T: std::fmt::Display>(observation: &ConsumerObservation<T>) -> String {
     match observation {
         ConsumerObservation::Complete(value) => value.to_string(),
-        ConsumerObservation::Partial { value, .. } => format!("Partial ({value})"),
-        ConsumerObservation::Unknown { .. } => "Unknown".into(),
+        ConsumerObservation::Partial { value, .. } => tr_format!("Partial (%{value})", value = value,),
+        ConsumerObservation::Unknown { .. } => tr("Unknown").into(),
     }
 }
 
@@ -888,6 +939,17 @@ mod environment_tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn partial_connection_is_an_observation_in_both_languages() {
+        let observation = ConsumerObservation::Partial {
+            value: ConsumerConnectionState::Connected,
+            successful_target_count: 1,
+            failures: vec![],
+        };
+        assert_eq!(connection_label(&observation, Language::English), "Partial");
+        assert_eq!(connection_label(&observation, Language::SimplifiedChinese), "不完整");
+    }
 
     #[gpui::test]
     fn environment_clear_retains_consumer_write_owners_and_clears_detail_data(cx: &mut gpui::TestAppContext) {
