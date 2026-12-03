@@ -26,10 +26,10 @@ use cheetah_string::CheetahString;
 use dashmap::DashSet;
 use parking_lot::Mutex;
 use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
+
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
 use rocketmq_protocol::protocol::body::cm_result::CMResult;
@@ -274,7 +274,7 @@ impl ConsumeMessagePopOrderlyService {
             .unwrap_or_default()
     }
 
-    pub fn reset_namespace(&self, msgs: &mut [Arc<MessageExt>]) {
+    pub fn reset_namespace(&self, msgs: &mut [Arc<StoredMessage>]) {
         let namespace = self.client_config.resolved_namespace().unwrap_or_default();
         if namespace.is_empty() {
             return;
@@ -282,8 +282,9 @@ impl ConsumeMessagePopOrderlyService {
 
         for msg in msgs {
             let topic = msg.topic().to_string();
-            Arc::make_mut(msg).set_topic(CheetahString::from_string(
-                NamespaceUtil::without_namespace_with_namespace(topic.as_str(), namespace.as_str()),
+            Arc::make_mut(msg).topic = CheetahString::from_string(NamespaceUtil::without_namespace_with_namespace(
+                topic.as_str(),
+                namespace.as_str(),
             ));
         }
     }
@@ -336,37 +337,42 @@ impl ConsumeMessagePopOrderlyService {
         }
     }
 
-    async fn check_reconsume_times(&self, msgs: &mut Vec<Arc<MessageExt>>) -> bool {
+    async fn check_reconsume_times(&self, msgs: &mut Vec<Arc<StoredMessage>>) -> bool {
         let mut retry = Vec::with_capacity(msgs.len());
         let max_times = self.get_max_reconsume_times();
         for mut msg in std::mem::take(msgs) {
-            let reconsume_times = msg.reconsume_times;
+            let reconsume_times = msg.meta.reconsume_times;
             if reconsume_times >= max_times {
-                MessageAccessor::set_reconsume_time(Arc::make_mut(&mut msg), reconsume_times.to_string().into());
+                if let Err(error) = Arc::make_mut(&mut msg)
+                    .properties
+                    .set(MessageConst::PROPERTY_RECONSUME_TIME, &reconsume_times.to_string())
+                {
+                    tracing::warn!(%error, "could not attach POP retry count");
+                    retry.push(msg);
+                    continue;
+                }
                 if self.send_message_back(msg.as_ref()).await {
                     self.ack_messages(std::slice::from_ref(&msg)).await;
                     continue;
                 }
             }
-            Arc::make_mut(&mut msg).reconsume_times = reconsume_times.saturating_add(1);
+            Arc::make_mut(&mut msg).meta.reconsume_times = reconsume_times.saturating_add(1);
             retry.push(msg);
         }
         *msgs = retry;
         !msgs.is_empty()
     }
 
-    async fn send_message_back(&self, msg: &MessageExt) -> bool {
+    async fn send_message_back(&self, msg: &StoredMessage) -> bool {
         use rocketmq_model::common::message::message_single::Message;
 
         let retry_topic = format!("%RETRY%{}", self.consumer_group);
 
-        let body = if let Some(body) = msg.body() {
-            body.to_vec()
-        } else {
-            Vec::new()
-        };
-
-        let mut new_msg = match Message::builder().topic(&retry_topic).body(body).build() {
+        let mut new_msg = match Message::builder()
+            .topic(&retry_topic)
+            .body(msg.body.clone().unwrap_or_default())
+            .build()
+        {
             Ok(message) => message,
             Err(error) => {
                 error!(
@@ -377,10 +383,14 @@ impl ConsumeMessagePopOrderlyService {
             }
         };
 
-        MessageAccessor::set_properties(&mut new_msg, msg.properties().clone());
-        let origin_msg_id = MessageAccessor::get_origin_message_id(msg).unwrap_or(msg.msg_id.clone());
+        *new_msg.properties_mut() = msg.properties.clone().into();
+        let origin_msg_id = msg
+            .properties
+            .get(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
+            .map(CheetahString::from_slice)
+            .unwrap_or_else(|| CheetahString::from_slice(msg.offset_msg_id().as_str()));
         MessageAccessor::set_origin_message_id(&mut new_msg, origin_msg_id);
-        new_msg.set_flag(msg.get_flag());
+        new_msg.set_flag(msg.meta.flag);
         MessageAccessor::put_property(
             &mut new_msg,
             CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
@@ -388,13 +398,13 @@ impl ConsumeMessagePopOrderlyService {
         );
         MessageAccessor::set_reconsume_time(
             &mut new_msg,
-            CheetahString::from_string(msg.reconsume_times.to_string()),
+            CheetahString::from_string(msg.meta.reconsume_times.to_string()),
         );
         MessageAccessor::set_max_reconsume_times(
             &mut new_msg,
             CheetahString::from_string(self.get_max_reconsume_times().to_string()),
         );
-        new_msg.set_delay_time_level(3 + msg.reconsume_times);
+        new_msg.set_delay_time_level(3 + msg.meta.reconsume_times);
 
         if let Some(impl_) = self.consumer_impl() {
             if let Some(client_factory) = impl_.get_mq_client_factory() {
@@ -413,14 +423,14 @@ impl ConsumeMessagePopOrderlyService {
         }
     }
 
-    async fn change_invisible_time(&self, msg: &MessageExt, invisible_time: u64) {
+    async fn change_invisible_time(&self, msg: &StoredMessage, invisible_time: u64) {
         if let Some(impl_) = self.consumer_impl() {
-            if let Some(extra_info) = msg.property(&CheetahString::from_static_str("POP_CK")) {
+            if let Some(extra_info) = msg.property("POP_CK") {
                 let result = impl_
                     .change_pop_invisible_time_async(
                         msg.topic(),
                         &self.consumer_group,
-                        &extra_info,
+                        extra_info,
                         invisible_time,
                         DefaultAckCallback,
                     )
@@ -440,7 +450,7 @@ impl ConsumeMessagePopOrderlyService {
 
     async fn process_consume_result(
         &self,
-        msgs: &[Arc<MessageExt>],
+        msgs: &[Arc<StoredMessage>],
         status: Result<ConsumeOrderlyStatus, crate::ClientError>,
         context: &ConsumeOrderlyContext,
     ) -> bool {
@@ -487,7 +497,7 @@ impl ConsumeMessagePopOrderlyService {
         }
     }
 
-    async fn ack_messages(&self, messages: &[Arc<MessageExt>]) {
+    async fn ack_messages(&self, messages: &[Arc<StoredMessage>]) {
         let Some(impl_) = self.consumer_impl() else {
             warn!(
                 "pop orderly ACK skipped: consumer is not initialized, group={}",
@@ -499,7 +509,9 @@ impl ConsumeMessagePopOrderlyService {
             if let Err(error) = result {
                 warn!(
                     "pop orderly ACK failed and will rely on redelivery: group={}, msg_id={}, error={}",
-                    self.consumer_group, messages[entry_index].msg_id, error
+                    self.consumer_group,
+                    messages[entry_index].offset_msg_id(),
+                    error
                 );
             }
         }
@@ -618,10 +630,10 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopOrderlyService {
     #[allow(deprecated)]
     async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult {
-        info!("consumeMessageDirectly receive new message: {}", msg);
+        info!("consumeMessageDirectly receive new message: {:?}", msg);
         let mq = MessageQueue::from_parts(msg.topic().clone(), broker_name.unwrap_or_default(), msg.queue_id());
         let mut msgs = vec![Arc::new(msg)];
         if let Some(default_mqpush_consumer_impl) = self.consumer_impl() {
@@ -637,14 +649,14 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopOrderlyService {
         let begin_timestamp = Instant::now();
 
         let listener = self.message_listener.clone();
-        let msgs_cloned: Vec<MessageExt> = msgs.iter().map(|m| m.as_ref().clone()).collect();
+        let msgs_cloned: Vec<StoredMessage> = msgs.iter().map(|m| m.as_ref().clone()).collect();
         let group_for_span = self.consumer_group.clone();
         let telemetry_handle = self.telemetry_handle.clone();
         let blocking_result = spawn_consume_listener_with_context(
             &self.service_context,
             "client.pop_orderly.consume_direct",
             move || {
-                let msg_refs: Vec<&MessageExt> = msgs_cloned.iter().collect();
+                let msg_refs: Vec<&StoredMessage> = msgs_cloned.iter().collect();
                 let mut ctx = ConsumeOrderlyContext::new(mq);
                 let process_span = crate::consumer::consumer_impl::observability::consumer_process_span(
                     &telemetry_handle,
@@ -707,7 +719,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopOrderlyService {
     async fn submit_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<Arc<MessageExt>>,
+        msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -718,11 +730,11 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopOrderlyService {
     async fn submit_pop_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     ) {
-        let arc_msgs: Vec<Arc<MessageExt>> = msgs.into_iter().map(Arc::new).collect();
+        let arc_msgs: Vec<Arc<StoredMessage>> = msgs.into_iter().map(Arc::new).collect();
         let request = ConsumeRequest::new(Arc::new(process_queue.clone()), message_queue.clone(), arc_msgs);
         this.submit_consume_request(this.clone(), request, false).await;
     }
@@ -763,7 +775,7 @@ struct ConsumeRequest {
     process_queue: Arc<PopProcessQueue>,
     message_queue: MessageQueue,
     sharding_key_index: i32,
-    msgs: Vec<Arc<MessageExt>>,
+    msgs: Vec<Arc<StoredMessage>>,
 }
 
 impl std::fmt::Debug for ConsumeRequest {
@@ -784,7 +796,11 @@ impl ConsumeRequest {
         }
     }
 
-    pub fn new(process_queue: Arc<PopProcessQueue>, message_queue: MessageQueue, msgs: Vec<Arc<MessageExt>>) -> Self {
+    pub fn new(
+        process_queue: Arc<PopProcessQueue>,
+        message_queue: MessageQueue,
+        msgs: Vec<Arc<StoredMessage>>,
+    ) -> Self {
         Self {
             process_queue,
             message_queue,
@@ -818,8 +834,8 @@ impl ConsumeRequest {
         }
         // A receipt may expire while queued or waiting for the queue lock.
         for msg in msgs.iter() {
-            let extra = msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))?;
-            let parts = rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil::split(&extra);
+            let extra = msg.property(MessageConst::PROPERTY_POP_CK)?;
+            let parts = rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil::split(extra);
             use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
             let (Ok(pop_time), Ok(invisible)) = (
                 ExtraInfoUtil::get_pop_time(&parts),
@@ -854,7 +870,7 @@ impl ConsumeRequest {
             "client.pop_orderly.consume",
             move || {
                 let _entered = process_span_for_blocking.enter();
-                let msg_refs: Vec<&MessageExt> = msgs_for_blocking.iter().map(|message| message.as_ref()).collect();
+                let msg_refs: Vec<&StoredMessage> = msgs_for_blocking.iter().map(|message| message.as_ref()).collect();
                 let mut ctx = ConsumeOrderlyContext::new(mq);
                 let result = listener.consume_message(&msg_refs, &mut ctx);
                 (result, ctx)
@@ -945,7 +961,7 @@ pub async fn run_pop_orderly_lock_refresh_lifecycle_probe(
     ));
     default_impl.initialize_self_reference();
     let listener: ArcMessageListenerOrderly =
-        Arc::new(|_msgs: &[&MessageExt], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success));
+        Arc::new(|_msgs: &[&StoredMessage], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success));
     let service = Arc::new(ConsumeMessagePopOrderlyService::new(
         client_runtime.component("pop-orderly-probe"),
         client_runtime.telemetry_handle().clone(),
@@ -1020,7 +1036,7 @@ mod tests {
     use std::sync::Arc;
 
     fn listener() -> ArcMessageListenerOrderly {
-        Arc::new(|_msgs: &[&MessageExt], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success))
+        Arc::new(|_msgs: &[&StoredMessage], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success))
     }
 
     fn test_context() -> ChildServiceContext {
@@ -1091,7 +1107,10 @@ mod tests {
         let service = new_service(None);
 
         let result = service
-            .consume_message_directly(MessageExt::default(), Some(CheetahString::from_static_str("broker-a")))
+            .consume_message_directly(
+                StoredMessage::default(),
+                Some(CheetahString::from_static_str("broker-a")),
+            )
             .await;
 
         assert!(matches!(result.consume_result(), Some(CMResult::CRSuccess)));
@@ -1131,8 +1150,10 @@ mod tests {
         let mut client_config = ClientConfig::default();
         client_config.set_namespace(CheetahString::from_static_str("ns"));
         let service = new_service_with_client_config(client_config);
-        let mut msg = MessageExt::default();
-        msg.set_topic(CheetahString::from_static_str("ns%topic-a"));
+        let msg = StoredMessage {
+            topic: CheetahString::from_static_str("ns%topic-a"),
+            ..Default::default()
+        };
         let mut msgs = vec![Arc::new(msg)];
 
         service.reset_namespace(msgs.as_mut_slice());
@@ -1253,7 +1274,7 @@ mod tests {
     async fn registration_deduplicates_without_retaining_payload_and_clears_on_shutdown() {
         let service = Arc::new(new_service(None));
         let pq = Arc::new(PopProcessQueue::new());
-        let message = Arc::new(MessageExt::default());
+        let message = Arc::new(StoredMessage::default());
         let first = ConsumeRequest::new(pq.clone(), message_queue(), vec![message.clone()]);
         let key = first.key();
         pq.inc_found_msg(1);
@@ -1264,7 +1285,7 @@ mod tests {
             service.consume_request_set.contains(&key),
             "mutable queue state cannot change registration hash"
         );
-        let duplicate_message = Arc::new(MessageExt::default());
+        let duplicate_message = Arc::new(StoredMessage::default());
         let duplicate = ConsumeRequest::new(pq.clone(), message_queue(), vec![duplicate_message.clone()]);
         service.submit_consume_request(service.clone(), duplicate, false).await;
         assert_eq!(
@@ -1285,12 +1306,13 @@ mod tests {
         use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
         let service = Arc::new(new_service(None));
         let mut request = consume_request();
-        let mut msg = MessageExt::default();
-        MessageAccessor::put_property(
-            &mut msg,
-            MessageConst::PROPERTY_POP_CK.into(),
-            ExtraInfoUtil::build_extra_info(0, 1, 1, 0, "topic", "broker-a", 0).into(),
-        );
+        let mut msg = StoredMessage::default();
+        msg.properties
+            .set(
+                MessageConst::PROPERTY_POP_CK,
+                &ExtraInfoUtil::build_extra_info(0, 1, 1, 0, "topic", "broker-a", 0),
+            )
+            .unwrap();
         request.msgs.push(Arc::new(msg));
         assert!(request.run(service).await.is_none());
         assert_eq!(request.msgs[0].reconsume_times(), 0);
@@ -1300,21 +1322,21 @@ mod tests {
         use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
         let service = Arc::new(new_service(None));
         let mut request = consume_request();
-        let mut msg = MessageExt::default();
-        MessageAccessor::put_property(
-            &mut msg,
-            MessageConst::PROPERTY_POP_CK.into(),
-            ExtraInfoUtil::build_extra_info(
-                0,
-                rocketmq_runtime::common::time_utils::current_millis() as i64,
-                60000,
-                0,
-                "topic",
-                "broker-a",
-                0,
+        let mut msg = StoredMessage::default();
+        msg.properties
+            .set(
+                MessageConst::PROPERTY_POP_CK,
+                &ExtraInfoUtil::build_extra_info(
+                    0,
+                    rocketmq_runtime::common::time_utils::current_millis() as i64,
+                    60000,
+                    0,
+                    "topic",
+                    "broker-a",
+                    0,
+                ),
             )
-            .into(),
-        );
+            .unwrap();
         request.msgs.push(Arc::new(msg));
         assert!(request.run(service.clone()).await.is_none());
         assert_eq!(request.msgs[0].reconsume_times(), 0);

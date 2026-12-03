@@ -19,12 +19,12 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::base::plain_access_config::PlainAccessConfig;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 #[allow(deprecated)]
 use rocketmq_model::common::tools::broker_operator_result::BrokerOperatorResult;
 #[allow(deprecated)]
 use rocketmq_model::common::tools::message_track::MessageTrack;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::admin::consume_stats_list::ConsumeStatsList;
 use rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats;
@@ -382,9 +382,9 @@ pub trait ConsumerAdmin: Send {
         msg_id: CheetahString,
     ) -> crate::ClientResult<ConsumeMessageDirectlyResult>;
     #[allow(deprecated)]
-    async fn message_track_detail(&self, msg: MessageExt) -> crate::ClientResult<Vec<MessageTrack>>;
+    async fn message_track_detail(&self, msg: StoredMessage) -> crate::ClientResult<Vec<MessageTrack>>;
     #[allow(deprecated)]
-    async fn message_track_detail_concurrent(&self, msg: MessageExt) -> AdminToolResult<Vec<MessageTrack>>;
+    async fn message_track_detail_concurrent(&self, msg: StoredMessage) -> AdminToolResult<Vec<MessageTrack>>;
 
     async fn fetch_consume_stats_in_broker(
         &self,
@@ -422,7 +422,7 @@ pub trait ConsumerAdmin: Send {
         cluster_name: CheetahString,
         topic: CheetahString,
         msg_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt>;
+    ) -> crate::ClientResult<StoredMessage>;
 
     async fn update_cold_data_flow_ctr_group_config(
         &self,
@@ -1389,12 +1389,12 @@ impl ConsumerAdmin for crate::admin::default_mq_admin_ext::DefaultMQAdminExt {
     }
 
     #[allow(deprecated)]
-    async fn message_track_detail(&self, msg: MessageExt) -> crate::ClientResult<Vec<MessageTrack>> {
+    async fn message_track_detail(&self, msg: StoredMessage) -> crate::ClientResult<Vec<MessageTrack>> {
         ConsumerAdmin::message_track_detail(self.inner(), msg).await
     }
 
     #[allow(deprecated)]
-    async fn message_track_detail_concurrent(&self, msg: MessageExt) -> AdminToolResult<Vec<MessageTrack>> {
+    async fn message_track_detail_concurrent(&self, msg: StoredMessage) -> AdminToolResult<Vec<MessageTrack>> {
         ConsumerAdmin::message_track_detail_concurrent(self.inner(), msg).await
     }
 
@@ -1444,7 +1444,7 @@ impl ConsumerAdmin for crate::admin::default_mq_admin_ext::DefaultMQAdminExt {
         cluster_name: CheetahString,
         topic: CheetahString,
         msg_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt> {
+    ) -> crate::ClientResult<StoredMessage> {
         ConsumerAdmin::query_message(self.inner(), cluster_name, topic, msg_id).await
     }
 

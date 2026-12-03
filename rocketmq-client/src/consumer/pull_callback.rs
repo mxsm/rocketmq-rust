@@ -83,7 +83,17 @@ impl PullCallback for DefaultPullCallback {
             push_consumer_impl.execute_pull_request_later(pull_request, delay);
             return;
         };
-        pull_api_wrapper.process_pull_result(&message_queue_inner, &mut pull_result_ext, &subscription_data);
+        if let Err(error) =
+            pull_api_wrapper.process_pull_result(&message_queue_inner, &mut pull_result_ext, &subscription_data)
+        {
+            warn!(
+                "pull response decode failed, mq={}, error={}",
+                message_queue_inner, error
+            );
+            let delay = push_consumer_impl.pull_time_delay_mills_when_exception;
+            push_consumer_impl.execute_pull_request_later(pull_request, delay);
+            return;
+        }
         match pull_result_ext.pull_result.pull_status {
             PullStatus::Found => {
                 let prev_request_offset = pull_request.next_offset;
@@ -109,7 +119,7 @@ impl PullCallback for DefaultPullCallback {
                         push_consumer_impl.execute_pull_request_immediately(pull_request).await;
                         return;
                     }
-                    first_msg_offset = msg_found_list.first().map_or(i64::MAX, |msg| msg.queue_offset);
+                    first_msg_offset = msg_found_list.first().map_or(i64::MAX, |msg| msg.meta.queue_offset);
                     if push_consumer_impl.consume_message_service().is_none() {
                         warn!(
                             "pull callback found messages but ConsumeMessageService is not initialized, mq={}",

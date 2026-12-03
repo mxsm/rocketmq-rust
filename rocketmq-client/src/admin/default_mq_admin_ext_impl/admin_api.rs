@@ -1068,7 +1068,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         Ok(())
     }
     #[allow(deprecated)]
-    async fn message_track_detail(&self, msg: MessageExt) -> crate::ClientResult<Vec<MessageTrack>> {
+    async fn message_track_detail(&self, msg: StoredMessage) -> crate::ClientResult<Vec<MessageTrack>> {
         let group_list = self.query_topic_consume_by_who(msg.topic().clone()).await?;
         let mut result = Vec::with_capacity(group_list.get_group_list().len());
 
@@ -1119,7 +1119,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         Ok(result)
     }
     #[allow(deprecated)]
-    async fn message_track_detail_concurrent(&self, msg: MessageExt) -> AdminToolResult<Vec<MessageTrack>> {
+    async fn message_track_detail_concurrent(&self, msg: StoredMessage) -> AdminToolResult<Vec<MessageTrack>> {
         match self.message_track_detail(msg).await {
             Ok(data) => AdminToolResult::success(data),
             Err(error) => AdminToolResult::failure(admin_result_code_for_error(&error), error.to_string()),
@@ -1191,7 +1191,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         _cluster_name: CheetahString,
         topic: CheetahString,
         msg_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt> {
+    ) -> crate::ClientResult<StoredMessage> {
         let client_instance = self.client_instance.as_ref().ok_or(crate::ClientError::not_started())?;
 
         let msg_id_str = msg_id.as_str();
@@ -1360,14 +1360,12 @@ impl BrokerAdmin for DefaultMQAdminExtImpl {
         let message = self
             .query_message(CheetahString::default(), topic.clone(), msg_id.clone())
             .await?;
-        let broker_addr = CheetahString::from_string(message.store_host().to_string());
+        let broker_addr = CheetahString::from_string(std::net::SocketAddr::from(message.meta.store_host).to_string());
         let broker_msg_id = if message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-            ))
+            .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
             .is_some()
         {
-            message.msg_id().clone()
+            CheetahString::from_slice(message.offset_msg_id().as_str())
         } else {
             msg_id
         };

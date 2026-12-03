@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 use crate::consumer::listener::consume_concurrently_context::ConsumeConcurrentlyContext;
 use crate::consumer::listener::consume_concurrently_status::ConsumeConcurrentlyStatus;
@@ -28,7 +28,7 @@ use crate::consumer::listener::consume_concurrently_status::ConsumeConcurrentlyS
 /// # Type Parameters
 ///
 /// Note: This trait does not use generic type parameters. The message type is
-/// fixed to `MessageExt` and the context to `ConsumeConcurrentlyContext` for
+/// fixed to `StoredMessage` and the context to `ConsumeConcurrentlyContext` for
 /// compatibility with RocketMQ protocol.
 ///
 /// # Performance
@@ -46,14 +46,14 @@ use crate::consumer::listener::consume_concurrently_status::ConsumeConcurrentlyS
 /// use rocketmq_client_rust::ConsumeConcurrentlyStatus;
 /// use rocketmq_client_rust::ClientResult;
 /// use rocketmq_client_rust::MessageListenerConcurrently;
-/// use rocketmq_model::common::message::message_ext::MessageExt;
+/// use rocketmq_model::message::StoredMessage;
 ///
 /// // Closures automatically implement MessageListenerConcurrently
-/// let listener = |msgs: &[&MessageExt],
+/// let listener = |msgs: &[&StoredMessage],
 ///                 _context: &ConsumeConcurrentlyContext|
 ///  -> ClientResult<ConsumeConcurrentlyStatus> {
 ///     for msg in msgs {
-///         println!("Processing message: {:?}", msg.msg_id());
+///         println!("Processing message: {:?}", msg.offset_msg_id());
 ///     }
 ///     Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
 /// };
@@ -64,7 +64,7 @@ use crate::consumer::listener::consume_concurrently_status::ConsumeConcurrentlyS
 /// impl MessageListenerConcurrently for MyListener {
 ///     fn consume_message(
 ///         &self,
-///         msgs: &[&MessageExt],
+///         msgs: &[&StoredMessage],
 ///         context: &ConsumeConcurrentlyContext,
 ///     ) -> ClientResult<ConsumeConcurrentlyStatus> {
 ///         // Process messages
@@ -94,7 +94,7 @@ pub trait MessageListenerConcurrently: Send + Sync {
     /// - The default batch size is 1, configurable via consumer settings
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         context: &ConsumeConcurrentlyContext,
     ) -> crate::ClientResult<ConsumeConcurrentlyStatus>;
 }
@@ -105,11 +105,13 @@ pub trait MessageListenerConcurrently: Send + Sync {
 /// without explicit trait implementation, providing a convenient and zero-cost API.
 impl<F> MessageListenerConcurrently for F
 where
-    F: Fn(&[&MessageExt], &ConsumeConcurrentlyContext) -> crate::ClientResult<ConsumeConcurrentlyStatus> + Send + Sync,
+    F: Fn(&[&StoredMessage], &ConsumeConcurrentlyContext) -> crate::ClientResult<ConsumeConcurrentlyStatus>
+        + Send
+        + Sync,
 {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         context: &ConsumeConcurrentlyContext,
     ) -> crate::ClientResult<ConsumeConcurrentlyStatus> {
         self(msgs, context)

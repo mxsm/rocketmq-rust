@@ -23,7 +23,6 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::compression::compression_type::CompressionType;
 use rocketmq_model::common::message::message_batch::MessageBatch;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
@@ -32,6 +31,7 @@ use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::MESSAGE_COMPRESS_LEVEL;
 use rocketmq_model::common::mix_all::MESSAGE_COMPRESS_TYPE;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::compression::compressor::Compressor;
 use rocketmq_protocol::common::compression::compressor_factory::CompressorFactory;
@@ -529,7 +529,7 @@ impl DefaultMQProducer {
         <Self as MessageProducer>::query_message(self, topic, key, max_num, begin, end).await
     }
 
-    pub async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         <Self as MessageProducer>::view_message(self, topic, msg_id).await
     }
 
@@ -791,7 +791,7 @@ impl DefaultMQProducer {
         <Self as MessageProducer>::send_batch_to_queue_with_callback_timeout(self, msgs, mq, f, timeout).await
     }
 
-    pub async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    pub async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -805,7 +805,7 @@ impl DefaultMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
         <Self as MessageProducer>::request_with_callback(self, msg, request_callback, timeout).await
@@ -817,7 +817,7 @@ impl DefaultMQProducer {
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
@@ -836,7 +836,7 @@ impl DefaultMQProducer {
     ) -> crate::ClientResult<()>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         T: Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
@@ -849,7 +849,7 @@ impl DefaultMQProducer {
         msg: M,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -864,7 +864,7 @@ impl DefaultMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
         <Self as MessageProducer>::request_to_queue_with_callback(self, msg, mq, request_callback, timeout).await
@@ -1836,7 +1836,7 @@ impl MessageProducer for DefaultMQProducer {
             .await
     }
 
-    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         let view_result = {
             let producer_impl = self
                 .default_mqproducer_impl
@@ -2285,7 +2285,7 @@ impl MessageProducer for DefaultMQProducer {
             .await
     }
 
-    async fn request<M>(&self, mut msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    async fn request<M>(&self, mut msg: M, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -2304,7 +2304,7 @@ impl MessageProducer for DefaultMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
         msg.set_topic(self.with_namespace(msg.topic()));
@@ -2321,7 +2321,7 @@ impl MessageProducer for DefaultMQProducer {
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
@@ -2345,7 +2345,7 @@ impl MessageProducer for DefaultMQProducer {
     ) -> crate::ClientResult<()>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         T: Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
@@ -2362,7 +2362,7 @@ impl MessageProducer for DefaultMQProducer {
         mut msg: M,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -2383,7 +2383,7 @@ impl MessageProducer for DefaultMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
         msg.set_topic(self.with_namespace(msg.topic()));
@@ -2418,6 +2418,7 @@ impl MessageProducer for DefaultMQProducer {
 
 #[cfg(test)]
 mod facade_tests {
+    use rocketmq_model::message::StoredMessage;
     use std::sync::Arc;
 
     use crate::ClientError;
@@ -2425,7 +2426,6 @@ mod facade_tests {
     use bytes::Bytes;
     use rocketmq_model::common::message::message_queue::MessageQueue;
     use rocketmq_model::common::message::message_single::Message;
-    use rocketmq_model::common::message::MessageTrait;
 
     use super::DefaultMQProducer;
     use super::ProducerConfig;
@@ -2553,7 +2553,7 @@ mod facade_tests {
 
     fn test_send_callback(_result: Option<&SendResult>, _err: Option<&ClientError>) {}
 
-    fn test_request_callback(_msg: Option<&dyn MessageTrait>, _err: Option<&crate::ClientError>) {}
+    fn test_request_callback(_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>) {}
 
     fn test_selector(_queues: &[MessageQueue], _msg: &Message, _arg: &i32) -> Option<MessageQueue> {
         None
@@ -2728,7 +2728,7 @@ mod facade_tests {
 
     #[tokio::test]
     async fn default_mq_producer_exposes_modern_java_request_facade_methods_without_trait_import() {
-        let request_callback = |_msg: Option<&dyn MessageTrait>, _err: Option<&crate::ClientError>| {};
+        let request_callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {};
         assert_not_initialized(
             unstarted_producer()
                 .request_with_callback(message(), request_callback, 1000)
@@ -2744,7 +2744,7 @@ mod facade_tests {
 
         assert_not_initialized(unstarted_producer().request_to_queue(message(), queue(), 1000).await);
 
-        let request_callback = |_msg: Option<&dyn MessageTrait>, _err: Option<&crate::ClientError>| {};
+        let request_callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {};
         assert_not_initialized(
             unstarted_producer()
                 .request_to_queue_with_callback(message(), queue(), request_callback, 1000)
@@ -2775,7 +2775,7 @@ mod tests {
             default_mqproducer_impl: None,
         };
         let msg = Message::builder().topic("test-topic").empty_body().build_unchecked();
-        let callback = |_msg: Option<&dyn MessageTrait>, _err: Option<&crate::ClientError>| {
+        let callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {
             // no-op
         };
         let result = producer.request_with_callback(msg, callback, 1000).await;
@@ -2812,7 +2812,7 @@ mod tests {
         };
         let msg = Message::builder().topic("test-topic").empty_body().build_unchecked();
         let selector = |_queues: &[MessageQueue], _msg: &Message, _arg: &i32| -> Option<MessageQueue> { None };
-        let callback = |_msg: Option<&dyn MessageTrait>, _err: Option<&crate::ClientError>| {
+        let callback = |_msg: Option<&StoredMessage>, _err: Option<&crate::ClientError>| {
             // no-op
         };
         let result = producer

@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 
@@ -391,7 +391,7 @@ pub trait AssignmentControl: Send + Sync {
 pub trait MessagePoll: Send + Sync {
     /// Fetches the next batch of messages without allocating owned copies.
     ///
-    /// Returns immutable `Arc<MessageExt>` handles without heap allocation or deep cloning.
+    /// Returns immutable `Arc<StoredMessage>` handles without heap allocation or deep cloning.
     /// The returned handles remain valid until
     /// they are dropped. Messages that need to outlive the poll scope must be cloned explicitly.
     ///
@@ -412,7 +412,7 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// // Clone only filtered messages
     /// let messages = consumer.poll_zero_copy().await;
-    /// let important: Vec<MessageExt> = messages.into_iter()
+    /// let important: Vec<StoredMessage> = messages.into_iter()
     ///     .filter(|msg| is_important(msg))
     ///     .map(|msg| (*msg).clone())
     ///     .collect();
@@ -420,7 +420,7 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// Returns an empty vector if no messages are available within the default timeout period.
     /// This function does not block the calling thread.
-    async fn poll_zero_copy(&self) -> Vec<std::sync::Arc<MessageExt>>;
+    async fn poll_zero_copy(&self) -> Vec<std::sync::Arc<StoredMessage>>;
 
     /// Fetches the next batch of messages without allocating owned copies, with a specified
     /// timeout.
@@ -440,7 +440,7 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// Returns an empty vector if no messages are available before the timeout expires.
     /// This function does not block the calling thread.
-    async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<std::sync::Arc<MessageExt>>;
+    async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<std::sync::Arc<StoredMessage>>;
 
     /// Fetches the next batch of messages, returning owned copies.
     ///
@@ -467,7 +467,7 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// Returns an empty vector if no messages are available within the timeout period.
     /// This function does not block the calling thread.
-    async fn poll(&self) -> Vec<MessageExt>;
+    async fn poll(&self) -> Vec<StoredMessage>;
 
     /// Fetches the next batch of messages with a specified timeout, returning owned copies.
     ///
@@ -480,7 +480,7 @@ pub trait MessagePoll: Send + Sync {
     ///
     /// Returns an empty vector if no messages are available before the timeout expires.
     /// This function does not block the calling thread.
-    async fn poll_with_timeout(&self, timeout: u64) -> Vec<MessageExt>;
+    async fn poll_with_timeout(&self, timeout: u64) -> Vec<StoredMessage>;
 
     /// Returns the default timeout used by [`poll`] in milliseconds.
     ///

@@ -213,8 +213,8 @@ impl DefaultMQAdminExtImpl {
         .ok_or_else(|| sync_pull_result_missing("DefaultMQAdminExtImpl::pull_message_from_queue"))?;
 
         if result.pull_result.pull_status == PullStatus::Found {
-            if let Some(mut message_binary) = result.message_binary.take() {
-                let msg_vec = MessageDecoder::decodes_batch(&mut message_binary, true, true);
+            if let Some(message_binary) = result.message_binary.take() {
+                let msg_vec = crate::implementation::decode_stored_batch(&message_binary, true, true)?;
                 result.pull_result.msg_found_list = Some(msg_vec);
             }
         }
@@ -288,7 +288,7 @@ impl DefaultMQAdminExtImpl {
             .await?
             .ok_or_else(|| admin_route_not_found(&route_topic))?;
 
-        let mut message_list: Vec<MessageExt> = Vec::new();
+        let mut message_list: Vec<StoredMessage> = Vec::new();
         let mut index_last_update_timestamp: u64 = 0;
 
         let api_impl = self.mq_client_api()?;
@@ -314,8 +314,8 @@ impl DefaultMQAdminExtImpl {
                 .await
             {
                 Ok(Some((response_header, body))) => {
-                    if let Some(mut body_bytes) = body {
-                        let msgs = MessageDecoder::decodes_batch(&mut body_bytes, true, true);
+                    if let Some(body_bytes) = body {
+                        let msgs = crate::implementation::decode_stored_batch(&body_bytes, true, true)?;
                         message_list.extend(msgs);
                     }
                     let response_index_timestamp = java_long_to_u64_field(

@@ -18,9 +18,9 @@ use std::sync::Arc;
 
 use crate::ClientError;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 use crate::base::query_result::QueryResult;
 use crate::producer::default_mq_producer::DefaultMQProducer;
@@ -299,7 +299,7 @@ impl MessageProducer for TransactionMQProducer {
             .await
     }
 
-    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         self.default_producer.view_message(topic, msg_id).await
     }
 
@@ -584,7 +584,7 @@ impl MessageProducer for TransactionMQProducer {
             .await
     }
 
-    async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -593,7 +593,7 @@ impl MessageProducer for TransactionMQProducer {
 
     async fn request_with_callback<F, M>(&self, msg: M, request_callback: F, timeout: u64) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
         self.default_producer
@@ -607,7 +607,7 @@ impl MessageProducer for TransactionMQProducer {
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
@@ -628,7 +628,7 @@ impl MessageProducer for TransactionMQProducer {
     ) -> crate::ClientResult<()>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         T: Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
@@ -642,7 +642,7 @@ impl MessageProducer for TransactionMQProducer {
         msg: M,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -657,7 +657,7 @@ impl MessageProducer for TransactionMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         M: MessageTrait + Send + Sync,
     {
         self.default_producer

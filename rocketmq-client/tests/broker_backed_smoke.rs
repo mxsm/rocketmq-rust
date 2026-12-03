@@ -68,12 +68,12 @@ use rocketmq_client_rust::SessionCredentials;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_transport::api::RPCHook;
 
 mod support;
@@ -437,7 +437,7 @@ impl TransactionListener for CommitTransactionListener {
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
     }
 }
@@ -599,11 +599,11 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
         .await
         {
             Ok(query_result) => {
-                if query_result.message_list().iter().any(|msg| {
-                    msg.body()
-                        .as_ref()
-                        .is_some_and(|body| body.as_ref() == message_body.as_bytes())
-                }) || tokio::time::Instant::now() >= query_deadline
+                if query_result
+                    .message_list()
+                    .iter()
+                    .any(|msg| msg.body().is_some_and(|body| body.as_ref() == message_body.as_bytes()))
+                    || tokio::time::Instant::now() >= query_deadline
                 {
                     break query_result;
                 }
@@ -618,11 +618,10 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
     };
     trace_smoke_step("mqadmin_offsets: producer query done");
     assert!(
-        query_result.message_list().iter().any(|msg| {
-            msg.body()
-                .as_ref()
-                .is_some_and(|body| body.as_ref() == message_body.as_bytes())
-        }),
+        query_result
+            .message_list()
+            .iter()
+            .any(|msg| { msg.body().is_some_and(|body| body.as_ref() == message_body.as_bytes()) }),
         "queryMessage should return the seeded keyed message"
     );
 
@@ -653,7 +652,6 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
                     Ok(message) => {
                         if message
                             .body()
-                            .as_ref()
                             .is_some_and(|body| body.as_ref() == message_body.as_bytes())
                             || tokio::time::Instant::now() >= view_deadline
                         {
@@ -681,7 +679,7 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
     .build();
     push_admin.subscribe(&topic, "*").await?;
     push_admin.register_message_listener_concurrently(
-        |_msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| Ok(ConsumeConcurrentlyStatus::ConsumeSuccess),
+        |_msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| Ok(ConsumeConcurrentlyStatus::ConsumeSuccess),
     );
     trace_smoke_step("mqadmin_offsets: push_admin.start begin");
     smoke_timeout("mqadmin_push.start", Duration::from_secs(30), push_admin.start()).await?;
@@ -717,11 +715,11 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
         .await
         {
             Ok(query_result) => {
-                if query_result.message_list().iter().any(|msg| {
-                    msg.body()
-                        .as_ref()
-                        .is_some_and(|body| body.as_ref() == message_body.as_bytes())
-                }) || tokio::time::Instant::now() >= push_query_deadline
+                if query_result
+                    .message_list()
+                    .iter()
+                    .any(|msg| msg.body().is_some_and(|body| body.as_ref() == message_body.as_bytes()))
+                    || tokio::time::Instant::now() >= push_query_deadline
                 {
                     break query_result;
                 }
@@ -747,7 +745,6 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
             Ok(message) => {
                 if message
                     .body()
-                    .as_ref()
                     .is_some_and(|body| body.as_ref() == message_body.as_bytes())
                     || tokio::time::Instant::now() >= push_view_deadline
                 {
@@ -791,13 +788,13 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
         "earliestMsgStoreTime should return a non-negative broker timestamp"
     );
     assert_eq!(
-        viewed_message.body().as_ref().map(|body| body.as_ref()),
+        viewed_message.body().map(|body| body.as_ref()),
         Some(message_body.as_bytes()),
         "viewMessage should return the seeded message body"
     );
     if let Some(viewed_by_unique_msg_id) = viewed_by_unique_msg_id {
         assert_eq!(
-            viewed_by_unique_msg_id.body().as_ref().map(|body| body.as_ref()),
+            viewed_by_unique_msg_id.body().map(|body| body.as_ref()),
             Some(message_body.as_bytes()),
             "producer viewMessage should fall back to uniq-key query for Java-compatible msgId lookup"
         );
@@ -808,15 +805,14 @@ async fn broker_backed_producer_mq_admin_offsets_smoke() -> ClientResult<()> {
         "push consumer maxOffset should not be below minOffset"
     );
     assert!(
-        push_query_result.message_list().iter().any(|msg| {
-            msg.body()
-                .as_ref()
-                .is_some_and(|body| body.as_ref() == message_body.as_bytes())
-        }),
+        push_query_result
+            .message_list()
+            .iter()
+            .any(|msg| { msg.body().is_some_and(|body| body.as_ref() == message_body.as_bytes()) }),
         "push consumer queryMessage should return the seeded keyed message"
     );
     assert_eq!(
-        push_viewed_message.body().as_ref().map(|body| body.as_ref()),
+        push_viewed_message.body().map(|body| body.as_ref()),
         Some(message_body.as_bytes()),
         "push consumer viewMessage should return the seeded message body"
     );
@@ -1066,7 +1062,7 @@ async fn broker_backed_trace_producer_send_smoke() -> ClientResult<()> {
         loop {
             let trace_messages = trace_consumer.poll_with_timeout(1_000).await;
             if trace_messages.iter().any(|message| {
-                message.body().as_ref().is_some_and(|body| {
+                message.body().is_some_and(|body| {
                     trace_body_matches(body.as_ref(), env.topic.as_str(), trace_message_key.as_str())
                 })
             }) {
@@ -1150,15 +1146,14 @@ async fn broker_backed_producer_request_reply_smoke() -> ClientResult<()> {
 
     responder.subscribe(&env.topic, tag).await?;
     responder.register_message_listener_concurrently(
-        move |msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        move |msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             for msg in msgs {
                 if msg
                     .body()
-                    .as_ref()
                     .is_some_and(|body| body.as_ref() == expected_request_body.as_bytes())
                 {
                     let reply_message =
-                        MessageUtil::create_reply_message(msg.message_inner(), reply_body_for_listener.as_bytes())?;
+                        MessageUtil::create_reply_message_from_stored(msg, reply_body_for_listener.as_bytes())?;
                     reply_tx_for_listener.send(reply_message).map_err(|error| {
                         rocketmq_client_rust::ClientError::illegal_argument(format!(
                             "request/reply smoke failed to enqueue reply message: {error}"
@@ -1195,7 +1190,7 @@ async fn broker_backed_producer_request_reply_smoke() -> ClientResult<()> {
     })??;
 
     assert_eq!(
-        response.get_body().map(|body| body.as_ref()),
+        response.body().map(|body| body.as_ref()),
         Some(reply_body.as_bytes()),
         "request should receive the body sent by the responder"
     );
@@ -1430,7 +1425,6 @@ async fn broker_backed_classic_pull_send_pull_commit_offset_smoke() -> ClientRes
                 messages.iter().any(|message| {
                     message
                         .body()
-                        .as_ref()
                         .is_some_and(|candidate| candidate.as_ref() == body.as_bytes())
                 })
             });
@@ -1485,13 +1479,9 @@ async fn broker_backed_push_consumer_concurrent_smoke() -> ClientResult<()> {
 
     consumer.subscribe(&env.topic, tag).await?;
     consumer.register_message_listener_concurrently(
-        move |msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        move |msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             for msg in msgs {
-                if msg
-                    .body()
-                    .as_ref()
-                    .is_some_and(|body| body.as_ref() == expected_body.as_bytes())
-                {
+                if msg.body().is_some_and(|body| body.as_ref() == expected_body.as_bytes()) {
                     *received_body_inner
                         .lock()
                         .expect("push listener result mutex should not be poisoned") = Some(expected_body.clone());
@@ -1589,13 +1579,9 @@ async fn broker_backed_push_consumer_retry_smoke() -> ClientResult<()> {
 
     consumer.subscribe(&topic, tag).await?;
     consumer.register_message_listener_concurrently(
-        move |msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        move |msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             for msg in msgs {
-                if msg
-                    .body()
-                    .as_ref()
-                    .is_some_and(|body| body.as_ref() == expected_body.as_bytes())
-                {
+                if msg.body().is_some_and(|body| body.as_ref() == expected_body.as_bytes()) {
                     let attempt = attempts_inner.fetch_add(1, Ordering::SeqCst) + 1;
                     if attempt == 1 {
                         return Ok(ConsumeConcurrentlyStatus::ReconsumeLater);
@@ -1691,7 +1677,7 @@ async fn broker_backed_push_consumer_orderly_smoke() -> ClientResult<()> {
     .build();
 
     consumer.subscribe(&env.topic, tag).await?;
-    consumer.register_message_listener_orderly(move |msgs: &[&MessageExt], context: &mut ConsumeOrderlyContext| {
+    consumer.register_message_listener_orderly(move |msgs: &[&StoredMessage], context: &mut ConsumeOrderlyContext| {
         context.set_auto_commit(true);
         for msg in msgs {
             let body = msg.body();
@@ -1869,7 +1855,6 @@ async fn broker_backed_lite_pull_subscribe_poll_smoke() -> ClientResult<()> {
         if messages.iter().any(|message| {
             message
                 .body()
-                .as_ref()
                 .is_some_and(|candidate| candidate.as_ref() == body.as_bytes())
         }) {
             received = true;

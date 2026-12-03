@@ -15,8 +15,8 @@
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
 
 use crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue;
@@ -92,7 +92,7 @@ where
 
     pub async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult {
         if let Some(consume_message_concurrently_service) = &self.consume_message_concurrently_service {
@@ -116,7 +116,7 @@ where
 
     pub async fn submit_consume_request(
         &self,
-        msgs: Vec<Arc<MessageExt>>,
+        msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -211,7 +211,7 @@ where
 
     pub(crate) async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult {
         if let Some(consume_message_pop_concurrently_service) = &self.consume_message_pop_concurrently_service {
@@ -235,7 +235,7 @@ where
 
     pub async fn submit_pop_consume_request(
         &self,
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     ) {
@@ -298,7 +298,7 @@ pub trait ConsumeMessageServiceTrait {
     /// A `ConsumeMessageDirectlyResult` indicating the result of the consumption.
     async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult;
 
@@ -314,7 +314,7 @@ pub trait ConsumeMessageServiceTrait {
     async fn submit_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<Arc<MessageExt>>,
+        msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -330,7 +330,7 @@ pub trait ConsumeMessageServiceTrait {
     async fn submit_pop_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     );

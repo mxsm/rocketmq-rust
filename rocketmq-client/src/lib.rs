@@ -105,6 +105,7 @@ pub use crate::common::session_credentials::SessionCredentials;
 pub use crate::common::thread_local_index::ThreadLocalIndex;
 pub use crate::consumer::pop_retry_policy::pop_retry_subscription_topics;
 pub use crate::consumer::pop_retry_policy::resolve_pop_retry_topic;
+pub use rocketmq_model::message::StoredMessage;
 
 mod cluster_session {
     use std::collections::HashMap;
@@ -119,9 +120,9 @@ mod cluster_session {
     use rocketmq_transport::api::RPCHook;
 
     pub use rocketmq_model::common::boundary_type::BoundaryType;
-    pub use rocketmq_model::common::message::message_ext::MessageExt;
     pub use rocketmq_model::common::message::message_queue::MessageQueue;
     pub use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
+    pub use rocketmq_model::message::StoredMessage;
 
     pub type ClientRpcHook = dyn RPCHook;
 
@@ -400,7 +401,7 @@ mod cluster_session {
             broker_addr: &str,
             request: rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader,
             timeout_millis: u64,
-        ) -> crate::ClientResult<rocketmq_model::result::PullResponse<MessageExt>> {
+        ) -> crate::ClientResult<rocketmq_model::result::PullResponse<StoredMessage>> {
             let _operation = self.operation().await;
             let result = self
                 .inner
@@ -414,7 +415,7 @@ mod cluster_session {
             &self,
             broker_addr: &str,
             broker_name: Option<&str>,
-            message: &MessageExt,
+            message: &StoredMessage,
             consumer_group: &str,
             delay_level: i32,
             timeout_millis: u64,

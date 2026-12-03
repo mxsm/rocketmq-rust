@@ -28,9 +28,9 @@ use rocketmq_client_rust::ClientResult;
 use rocketmq_client_rust::LocalTransactionState;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 pub const MESSAGE_COUNT: usize = 1;
 pub const PRODUCER_GROUP: &str = "please_rename_unique_group_name";
@@ -98,10 +98,13 @@ impl TransactionListener for TransactionListenerImpl {
         LocalTransactionState::Unknown
     }
 
-    fn check_local_transaction(&self, msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, msg: &StoredMessage) -> LocalTransactionState {
         let guard = self.local_trans.lock();
         let status = guard
-            .get(&msg.get_transaction_id().cloned().unwrap_or_default())
+            .get(
+                msg.property(rocketmq_model::message::SystemKey::UniqueClientMsgId)
+                    .unwrap_or_default(),
+            )
             .unwrap_or(&-1);
         match status {
             1 => LocalTransactionState::CommitMessage,

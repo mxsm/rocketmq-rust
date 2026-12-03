@@ -67,13 +67,9 @@ use rocketmq_model::common::constant::PermName;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 #[cfg(feature = "admin-full")]
-use rocketmq_model::common::message::message_ext::MessageExt;
-#[cfg(feature = "admin-full")]
 use rocketmq_model::common::message::message_queue::MessageQueue;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::message::MessageConst;
-#[cfg(feature = "admin-full")]
-use rocketmq_model::common::message::MessageTrait;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::mix_all;
 #[cfg(feature = "admin-full")]
@@ -93,6 +89,8 @@ use rocketmq_model::common::tools::message_track::MessageTrack;
 use rocketmq_model::common::tools::track_type::TrackType;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::topic::TopicValidator;
+#[cfg(feature = "admin-full")]
+use rocketmq_model::message::StoredMessage;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::code::response_code::ResponseCode;
 #[cfg(feature = "admin-full")]

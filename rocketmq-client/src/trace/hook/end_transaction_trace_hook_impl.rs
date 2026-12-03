@@ -15,7 +15,6 @@
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_enum::MessageType;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -56,18 +55,24 @@ impl EndTransactionHook for EndTransactionTraceHookImpl {
         trace_context.trace_type = Some(TraceType::EndTransaction);
         trace_context.group_name =
             CheetahString::from_string(NamespaceUtil::without_namespace(context.producer_group.as_str()));
-        trace_context.region_id = MessageTrait::property(
-            message,
-            &CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-        )
-        .filter(|region| !region.is_empty())
-        .unwrap_or_else(|| CheetahString::from_static_str(mix_all::DEFAULT_TRACE_REGION_ID));
+        trace_context.region_id = CheetahString::from_slice(
+            message
+                .property(MessageConst::PROPERTY_MSG_REGION)
+                .filter(|region| !region.is_empty())
+                .unwrap_or(mix_all::DEFAULT_TRACE_REGION_ID),
+        );
         trace_context.time_stamp = current_millis();
 
         let mut trace_bean = TraceBean {
             topic: CheetahString::from_string(NamespaceUtil::without_namespace(message.topic().as_str())),
-            tags: MessageTrait::tags(message).unwrap_or_default(),
-            keys: MessageTrait::get_keys(message).unwrap_or_default(),
+            tags: message
+                .property(MessageConst::PROPERTY_TAGS)
+                .map(CheetahString::from_slice)
+                .unwrap_or_default(),
+            keys: message
+                .property(MessageConst::PROPERTY_KEYS)
+                .map(CheetahString::from_slice)
+                .unwrap_or_default(),
             store_host: context.broker_addr.clone(),
             msg_type: Some(MessageType::TransMsgCommit),
             msg_id: context.msg_id.clone(),
@@ -92,6 +97,7 @@ mod tests {
     use std::sync::Mutex;
 
     use rocketmq_model::common::message::message_single::Message;
+    use rocketmq_model::common::message::MessageTrait;
 
     use super::*;
     use crate::base::access_channel::AccessChannel;
@@ -168,7 +174,7 @@ mod tests {
         EndTransactionContext {
             producer_group: CheetahString::from_static_str("ns%ProducerGroup"),
             broker_addr: CheetahString::from_static_str("broker-a:10911"),
-            message,
+            message: crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(message),
             msg_id: CheetahString::from_static_str("MSG_ID_001"),
             transaction_id: CheetahString::from_static_str("TX_ID_001"),
             transaction_state: LocalTransactionState::CommitMessage,

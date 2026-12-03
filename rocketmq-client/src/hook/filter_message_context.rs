@@ -14,13 +14,13 @@
 
 use std::fmt;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 
 #[derive(Default)]
 pub struct FilterMessageContext<'a> {
     pub(crate) consumer_group: Option<String>,
-    pub(crate) msg_list: &'a [MessageExt],
+    pub(crate) msg_list: &'a [StoredMessage],
     pub(crate) mq: Option<&'a MessageQueue>,
     pub(crate) arg: Option<Box<dyn std::any::Any>>,
     pub(crate) unit_mode: bool,
@@ -29,7 +29,7 @@ pub struct FilterMessageContext<'a> {
 impl<'a> FilterMessageContext<'a> {
     pub fn new(
         consumer_group: Option<String>,
-        msg_list: &'a [MessageExt],
+        msg_list: &'a [StoredMessage],
         mq: Option<&'a MessageQueue>,
         arg: Option<Box<dyn std::any::Any>>,
         unit_mode: bool,
@@ -47,7 +47,7 @@ impl<'a> FilterMessageContext<'a> {
         self.consumer_group.as_ref()
     }
 
-    pub fn msg_list(&self) -> &'a [MessageExt] {
+    pub fn msg_list(&self) -> &'a [StoredMessage] {
         self.msg_list
     }
 
@@ -67,7 +67,7 @@ impl<'a> FilterMessageContext<'a> {
         self.consumer_group = consumer_group;
     }
 
-    pub fn set_msg_list(&mut self, msg_list: &'a [MessageExt]) {
+    pub fn set_msg_list(&mut self, msg_list: &'a [StoredMessage]) {
         self.msg_list = msg_list;
     }
 

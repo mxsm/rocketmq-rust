@@ -22,9 +22,9 @@ use rocketmq_client_rust::LocalTransactionState;
 use rocketmq_client_rust::MQClientException;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducerBuilder;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 mod support;
 
@@ -39,7 +39,7 @@ impl TransactionListener for TestTransactionListener {
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
     }
 }

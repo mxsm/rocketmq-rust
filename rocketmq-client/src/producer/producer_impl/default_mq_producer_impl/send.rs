@@ -1299,7 +1299,7 @@ impl DefaultMQProducerImpl {
             .await
     }
 
-    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> crate::ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
         let begin = current_millis().saturating_sub(QUERY_UNIQ_KEY_LOOKBACK_MILLIS);
         let result = self
@@ -1314,7 +1314,7 @@ impl DefaultMQProducerImpl {
             .ok_or_else(|| mq_client_err!("query message by uniq key finished, but no message."))
     }
 
-    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
         self.client_instance()?.mq_admin_impl.view_message(topic, msg_id).await
     }
@@ -1325,7 +1325,7 @@ impl DefaultMQProducerImpl {
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync,
@@ -1435,7 +1435,7 @@ impl DefaultMQProducerImpl {
         mut msg: M,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -1583,7 +1583,7 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn request<M>(&self, mut msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    pub async fn request<M>(&self, mut msg: M, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -1644,7 +1644,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
         request_response_future: Arc<RequestResponseFuture>,
         remaining_timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>> {
+    ) -> crate::ClientResult<Box<StoredMessage>> {
         let response_message = request_response_future
             .wait_response_message(Duration::from_millis(remaining_timeout))
             .await;

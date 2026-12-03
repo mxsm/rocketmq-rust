@@ -256,7 +256,7 @@ impl DefaultMQProducerImpl {
         };
         if let Some(message) = message.as_ref() {
             self.do_execute_end_transaction_hook(
-                message,
+                crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(message),
                 &request_header.msg_id,
                 &broker_addr,
                 local_transaction_state,
@@ -279,7 +279,7 @@ impl DefaultMQProducerImpl {
 
     pub fn do_execute_end_transaction_hook(
         &self,
-        msg: &Message,
+        msg: crate::hook::end_transaction_context::EndTransactionMessage<'_>,
         msg_id: &CheetahString,
         broker_addr: &CheetahString,
         local_transaction_state: LocalTransactionState,
@@ -288,11 +288,23 @@ impl DefaultMQProducerImpl {
         if !self.has_end_transaction_hook() {
             return;
         }
+        let transaction_id = match &msg {
+            crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(message) => {
+                message.get_transaction_id().cloned()
+            }
+            // Java's producer check sets the listener's transaction ID from UNIQ_KEY.
+            // The Broker transaction ID is carried separately by the end-transaction request header.
+            crate::hook::end_transaction_context::EndTransactionMessage::Stored(message) => message
+                .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+                .filter(|id| !id.is_empty())
+                .map(CheetahString::from_slice),
+        }
+        .unwrap_or_default();
         let end_transaction_context = EndTransactionContext {
             producer_group: self.runtime_snapshot().producer_config.producer_group().clone(),
             message: msg,
             msg_id: msg_id.clone(),
-            transaction_id: msg.get_transaction_id().cloned().unwrap_or_default(),
+            transaction_id,
             broker_addr: broker_addr.clone(),
             from_transaction_check,
             transaction_state: local_transaction_state,

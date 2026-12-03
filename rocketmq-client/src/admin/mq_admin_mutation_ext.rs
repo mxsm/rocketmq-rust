@@ -23,8 +23,8 @@ use std::collections::HashSet;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::admin::rollback_stats::RollbackStats;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
@@ -780,7 +780,7 @@ pub trait MQAdminMutationExt: Send {
         &self,
         topic: CheetahString,
         message_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt>;
+    ) -> crate::ClientResult<StoredMessage>;
 }
 
 impl MQAdminMutationExt for DefaultMQAdminExt {
@@ -1261,7 +1261,7 @@ impl MQAdminMutationExt for DefaultMQAdminExt {
         &self,
         topic: CheetahString,
         message_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt> {
+    ) -> crate::ClientResult<StoredMessage> {
         MQAdminMutationExt::view_message_for_mutation(self.inner(), topic, message_id).await
     }
 }

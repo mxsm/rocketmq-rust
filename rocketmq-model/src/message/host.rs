@@ -25,6 +25,12 @@ pub enum HostAddr {
     V6([u8; 16], u16),
 }
 
+impl Default for HostAddr {
+    fn default() -> Self {
+        Self::V4([0; 4], 0)
+    }
+}
+
 impl HostAddr {
     pub const fn is_ipv6(self) -> bool {
         matches!(self, Self::V6(..))

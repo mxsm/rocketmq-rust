@@ -35,8 +35,8 @@ use rocketmq_client_rust::DefaultMQProducer;
 use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_namesrv::bootstrap::Builder as NameServerBuilder;
 use rocketmq_namesrv::NamesrvConfig;
 use rocketmq_observability::TelemetryHandle;
@@ -104,7 +104,7 @@ struct NoopMessageListener;
 impl MessageListenerConcurrently for NoopMessageListener {
     fn consume_message(
         &self,
-        _messages: &[&MessageExt],
+        _messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)

@@ -23,7 +23,7 @@ use super::id::format_offset_msg_id;
 use super::{ClientMsgId, HostAddr, MessageIdText, Properties, PropertyError, SysFlag, SystemKey};
 
 /// Fixed fields of a CommitLog message, including both address families.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StoreMeta {
     pub store_size: i32,
     pub body_crc: u32,
@@ -41,7 +41,7 @@ pub struct StoreMeta {
 }
 
 /// A decoded message. The body and received properties can share the response buffer.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct StoredMessage {
     pub topic: CheetahString,
     /// `None` when skipped by the read policy, `Some(Bytes::new())` for a read, empty body.
@@ -69,6 +69,79 @@ pub struct StoredBatchMember {
 }
 
 impl StoredMessage {
+    pub fn topic(&self) -> &CheetahString {
+        &self.topic
+    }
+
+    pub fn body(&self) -> Option<&Bytes> {
+        self.body.as_ref()
+    }
+
+    /// Replaces or removes the body and releases the properties' reference to its response buffer.
+    pub fn replace_body(&mut self, body: Option<Bytes>) -> Option<Bytes> {
+        self.properties.detach();
+        std::mem::replace(&mut self.body, body)
+    }
+
+    pub fn properties(&self) -> &Properties {
+        &self.properties
+    }
+
+    pub fn property(&self, key: impl AsRef<str>) -> Option<&str> {
+        self.properties.get(key)
+    }
+
+    pub fn tags(&self) -> Option<&str> {
+        self.properties.tags()
+    }
+
+    /// Returns the space-separated keys as stored on the wire.
+    pub fn keys(&self) -> Option<&str> {
+        self.properties.get(SystemKey::Keys)
+    }
+
+    /// Returns the producer ID used by the local transaction listener on prepared messages.
+    /// The Broker's transaction ID remains separately available through [`SystemKey::TransactionId`].
+    pub fn transaction_id(&self) -> Option<&str> {
+        if self
+            .properties
+            .get(SystemKey::TransactionPrepared)?
+            .eq_ignore_ascii_case("true")
+        {
+            self.properties.get(SystemKey::UniqueClientMsgId)
+        } else {
+            None
+        }
+    }
+
+    pub fn queue_offset(&self) -> i64 {
+        self.meta.queue_offset
+    }
+
+    pub fn queue_id(&self) -> i32 {
+        self.meta.queue_id
+    }
+
+    pub fn reconsume_times(&self) -> i32 {
+        self.meta.reconsume_times
+    }
+
+    pub fn store_timestamp(&self) -> i64 {
+        self.meta.store_timestamp
+    }
+
+    pub fn store_size(&self) -> i32 {
+        self.meta.store_size
+    }
+
+    pub fn born_timestamp(&self) -> i64 {
+        self.meta.born_timestamp
+    }
+
+    pub fn flag(&self) -> i32 {
+        self.meta.flag
+    }
+
     /// Formats the physical location on demand, including for logical children of an inner batch.
     pub fn offset_msg_id(&self) -> MessageIdText {
         format_offset_msg_id(self.meta.store_host, self.meta.commit_log_offset)
@@ -174,6 +247,20 @@ mod tests {
         assert_eq!(id, "producer-id");
         assert_eq!(id.as_ptr(), msg.properties.get("UNIQ_KEY").unwrap().as_ptr());
         assert_eq!(msg.offset_msg_id().as_str(), "0A00000F00002A9F0000000000002000");
+    }
+
+    #[test]
+    fn prepared_messages_keep_the_producer_transaction_id_distinct_from_the_broker_id() {
+        let mut message = parent();
+        message.properties.set(SystemKey::TransactionId, "broker-id").unwrap();
+        message
+            .properties
+            .set(SystemKey::UniqueClientMsgId, "producer-id")
+            .unwrap();
+        assert_eq!(message.transaction_id(), None);
+        message.properties.set(SystemKey::TransactionPrepared, "TRUE").unwrap();
+        assert_eq!(message.transaction_id(), Some("producer-id"));
+        assert_eq!(message.property(SystemKey::TransactionId), Some("broker-id"));
     }
 
     #[test]

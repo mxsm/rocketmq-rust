@@ -309,17 +309,24 @@ impl<'a> FrameView<'a> {
     ///
     /// Returns an error if a requested CRC check or decompression fails.
     pub fn materialize(self, policy: ReadPolicy) -> Result<StoredMessage, FrameError> {
-        let (body, sys_flag) = self.raw.read_body(policy)?;
-        let retains_wire_body =
-            policy.read_body && !self.raw.layout.body.is_empty() && sys_flag == self.raw.meta.sys_flag;
+        Self::finish(self.raw, self.topic, policy, |retains_wire_body| {
+            received_properties(self.properties, retains_wire_body)
+        })
+    }
+
+    fn finish(
+        raw: RawFrame<'a>,
+        topic: Topic<'a, 'a>,
+        policy: ReadPolicy,
+        properties: impl FnOnce(bool) -> Result<Properties, PropertyError>,
+    ) -> Result<StoredMessage, FrameError> {
+        let (body, sys_flag) = raw.read_body(policy)?;
+        let retains_wire_body = policy.read_body && !raw.layout.body.is_empty() && sys_flag == raw.meta.sys_flag;
         Ok(StoredMessage {
-            topic: self.topic.owned(),
+            topic: topic.owned(),
             body,
-            properties: received_properties(self.properties, retains_wire_body)?,
-            meta: StoreMeta {
-                sys_flag,
-                ..self.raw.meta
-            },
+            properties: properties(retains_wire_body)?,
+            meta: StoreMeta { sys_flag, ..raw.meta },
         })
     }
 }
@@ -340,6 +347,40 @@ pub fn decode_batch(input: &Bytes) -> Result<Vec<StoredMessage>, FrameError> {
 ///
 /// Returns the first invalid frame or body-policy error.
 pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec<StoredMessage>, FrameError> {
+    walk_batch(input, |view| view.materialize(policy).map(Some))
+}
+
+/// Selects messages from their metadata and indexed properties before checking or decoding their bodies.
+/// The selector returns a body policy for each retained record. All records, including rejected
+/// records, must have complete framing and valid text.
+///
+/// # Errors
+///
+/// Returns an error and discards the whole result if any frame is malformed or a selected body fails its read policy.
+pub fn decode_batch_filtered(
+    input: &Bytes,
+    mut select: impl FnMut(&StoreMeta, &Properties) -> Option<ReadPolicy>,
+) -> Result<Vec<StoredMessage>, FrameError> {
+    walk_batch(input, |view| {
+        let mut properties = Properties::from_frame(view.properties)?;
+        if let Some(policy) = select(&view.raw.meta, &properties) {
+            FrameView::finish(view.raw, view.topic, policy, |retains_wire_body| {
+                if !retains_wire_body {
+                    properties.detach();
+                }
+                Ok(properties)
+            })
+            .map(Some)
+        } else {
+            Ok(None)
+        }
+    })
+}
+
+fn walk_batch(
+    input: &Bytes,
+    mut materialize: impl FnMut(FrameView<'_>) -> Result<Option<StoredMessage>, FrameError>,
+) -> Result<Vec<StoredMessage>, FrameError> {
     let mut remaining = input.as_ref();
     let mut count = 0;
     while !remaining.is_empty() {
@@ -352,8 +393,10 @@ pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec
     for _ in 0..count {
         let raw = RawFrame::at(input, start)?;
         start += raw.frame.len();
-        let message = FrameView::from_raw(raw, messages.last().map(|m| &m.topic))?.materialize(policy)?;
-        messages.push(message);
+        let view = FrameView::from_raw(raw, messages.last().map(|m| &m.topic))?;
+        if let Some(message) = materialize(view)? {
+            messages.push(message);
+        }
     }
     Ok(messages)
 }

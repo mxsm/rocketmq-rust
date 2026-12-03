@@ -20,17 +20,17 @@ use std::collections::HashSet;
 
 use rocketmq_model::message::MessageQueue;
 
-use crate::propagation::MessagePropertiesLike;
+use crate::propagation::TracePropertyReader;
 use crate::TelemetryHandle;
 
 #[derive(Clone, Copy)]
 pub struct MessageSpanContext<'a> {
-    properties: &'a dyn MessagePropertiesLike,
+    properties: &'a dyn TracePropertyReader,
     body_size: Option<usize>,
 }
 
 impl<'a> MessageSpanContext<'a> {
-    pub fn new(properties: &'a dyn MessagePropertiesLike, body_size: Option<usize>) -> Self {
+    pub fn new(properties: &'a dyn TracePropertyReader, body_size: Option<usize>) -> Self {
         Self { properties, body_size }
     }
 }

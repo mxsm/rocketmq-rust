@@ -41,8 +41,27 @@ pub struct MessageUtil;
 
 impl MessageUtil {
     pub fn create_reply_message(request_message: &Message, body: &[u8]) -> crate::ClientResult<Message> {
+        Self::reply_message(body, |key| request_message.property(key))
+    }
+
+    /// Creates a reply using the received message's cluster, correlation and expiry fields.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reply-creation error when the request has no cluster property.
+    pub fn create_reply_message_from_stored(
+        request: &rocketmq_model::message::StoredMessage,
+        body: &[u8],
+    ) -> crate::ClientResult<Message> {
+        Self::reply_message(body, |key| request.properties.get(key.as_str()))
+    }
+
+    fn reply_message<'a>(
+        body: &[u8],
+        property: impl Fn(&CheetahString) -> Option<&'a str>,
+    ) -> crate::ClientResult<Message> {
         // Early return: check required cluster property
-        let Some(cluster) = request_message.property(&PROPERTY_CLUSTER) else {
+        let Some(cluster) = property(&PROPERTY_CLUSTER) else {
             return Err(mq_client_err!(
                 ClientErrorCode::CREATE_REPLY_MESSAGE_EXCEPTION,
                 format!(
@@ -66,7 +85,7 @@ impl MessageUtil {
         );
 
         // Copy optional properties if present
-        if let Some(reply_to) = request_message.property(&PROPERTY_MESSAGE_REPLY_TO_CLIENT) {
+        if let Some(reply_to) = property(&PROPERTY_MESSAGE_REPLY_TO_CLIENT) {
             MessageAccessor::put_property(
                 &mut reply_message,
                 PROPERTY_MESSAGE_REPLY_TO_CLIENT.clone(),
@@ -74,7 +93,7 @@ impl MessageUtil {
             );
         }
 
-        if let Some(correlation_id) = request_message.property(&PROPERTY_CORRELATION_ID) {
+        if let Some(correlation_id) = property(&PROPERTY_CORRELATION_ID) {
             MessageAccessor::put_property(
                 &mut reply_message,
                 PROPERTY_CORRELATION_ID.clone(),
@@ -82,7 +101,7 @@ impl MessageUtil {
             );
         }
 
-        if let Some(ttl) = request_message.property(&PROPERTY_MESSAGE_TTL) {
+        if let Some(ttl) = property(&PROPERTY_MESSAGE_TTL) {
             MessageAccessor::put_property(
                 &mut reply_message,
                 PROPERTY_MESSAGE_TTL.clone(),

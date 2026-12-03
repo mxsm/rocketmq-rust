@@ -24,7 +24,7 @@ pub mod send_stage;
 pub mod span_names;
 pub mod store;
 
-use crate::propagation::MessagePropertiesLike;
+use crate::propagation::TracePropertyReader;
 use crate::TelemetryHandle;
 use crate::TracePolicy;
 use sha2::Digest;
@@ -73,7 +73,7 @@ pub fn record_current_message_properties_with_handle<T>(
     properties: &T,
     body_size: Option<usize>,
 ) where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     record_message_properties_with_handle(handle, &tracing::Span::current(), properties, body_size);
 }
@@ -85,7 +85,7 @@ pub fn record_message_properties_with_handle<T>(
     properties: &T,
     body_size: Option<usize>,
 ) where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     record_message_properties_with_policy(handle.trace_policy(), span, properties, body_size);
 }
@@ -97,7 +97,7 @@ pub(crate) fn record_message_properties_with_policy<T>(
     properties: &T,
     body_size: Option<usize>,
 ) where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     record_message_properties_with_config(
         MessageSpanRecordingConfig::from_policy(policy),
@@ -113,16 +113,16 @@ fn record_message_properties_with_config<T>(
     properties: &T,
     body_size: Option<usize>,
 ) where
-    T: MessagePropertiesLike + ?Sized,
+    T: TracePropertyReader + ?Sized,
 {
     if config.record_message_id {
-        if let Some(message_id) = properties.get_property(PROPERTY_MESSAGE_ID) {
+        if let Some(message_id) = properties.trace_property(PROPERTY_MESSAGE_ID) {
             span.record(crate::semantic::trace::MESSAGING_MESSAGE_ID, message_id);
         }
     }
 
     if config.record_message_keys {
-        if let Some(message_keys) = properties.get_property(PROPERTY_MESSAGE_KEYS) {
+        if let Some(message_keys) = properties.trace_property(PROPERTY_MESSAGE_KEYS) {
             let message_keys_hash = correlation_hash(message_keys);
             span.record(
                 crate::semantic::trace::MESSAGING_ROCKETMQ_MESSAGE_KEYS,

@@ -19,14 +19,13 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::compression::compressor_factory::CompressorFactory;
+#[cfg(test)]
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::response::get_consumer_status_body::GetConsumerStatusBody;
 use rocketmq_protocol::protocol::body::response::reset_offset_body::ResetOffsetBody;
@@ -228,13 +227,15 @@ impl ClientRemotingProcessor {
             }
         };
 
-        let mut msg = MessageExt::default();
-        msg.message.set_topic(request_header.topic.clone());
-        msg.queue_id = request_header.queue_id;
-        msg.store_timestamp = request_header.store_timestamp;
+        let mut msg = StoredMessage {
+            topic: request_header.topic.clone(),
+            ..Default::default()
+        };
+        msg.meta.queue_id = request_header.queue_id;
+        msg.meta.store_timestamp = request_header.store_timestamp;
         if !request_header.born_host.is_empty() {
             match request_header.born_host.parse::<SocketAddr>() {
-                Ok(value) => msg.born_host = value,
+                Ok(value) => msg.meta.born_host = value.into(),
                 Err(_) => {
                     warn!("parse born_host failed: {}", request_header.store_host);
                     return Ok(Some(
@@ -247,7 +248,7 @@ impl ClientRemotingProcessor {
         }
         if !request_header.store_host.is_empty() {
             match request_header.store_host.parse::<SocketAddr>() {
-                Ok(value) => msg.store_host = value,
+                Ok(value) => msg.meta.store_host = value.into(),
                 Err(_) => {
                     warn!("parse store_host failed: {}", request_header.store_host);
                     return Ok(Some(
@@ -260,6 +261,7 @@ impl ClientRemotingProcessor {
         }
         let body = request.get_body();
         let sys_flag = request_header.sys_flag;
+        msg.meta.sys_flag = rocketmq_model::message::SysFlag::from_bits(sys_flag);
 
         if (sys_flag & MessageSysFlag::COMPRESSED_FLAG) == MessageSysFlag::COMPRESSED_FLAG {
             let Some(body) = body else {
@@ -273,27 +275,30 @@ impl ClientRemotingProcessor {
             match MessageSysFlag::try_get_compression_type(sys_flag)
                 .and_then(|compression_type| CompressorFactory::get_compressor(compression_type).decompress(body))
             {
-                Ok(decompressed) => msg.message.set_body(Some(decompressed)),
+                Ok(decompressed) => {
+                    msg.body = Some(decompressed);
+                    msg.meta.sys_flag =
+                        rocketmq_model::message::SysFlag::from_bits(MessageSysFlag::clear_compressed_flag(sys_flag));
+                }
                 Err(err) => {
                     warn!("err when uncompress reply message body: {}", err);
-                    msg.message.set_body(Some(body.clone()));
+                    msg.body = Some(body.clone());
                 }
             }
         } else {
-            msg.message.set_body(body.cloned());
+            msg.body = body.cloned();
         }
-        msg.message.set_flag(request_header.flag);
-        MessageAccessor::set_properties(
-            &mut msg.message,
-            MessageDecoder::string_to_message_properties(request_header.properties.as_ref()),
-        );
-        MessageAccessor::put_property(
-            &mut msg.message,
-            CheetahString::from_static_str(MessageConst::PROPERTY_REPLY_MESSAGE_ARRIVE_TIME),
-            CheetahString::from_string(receive_time.to_string()),
-        );
-        msg.born_timestamp = request_header.born_timestamp;
-        msg.reconsume_times = request_header.reconsume_times.unwrap_or(0);
+        msg.meta.flag = request_header.flag;
+        msg.properties = rocketmq_model::message::Properties::from_text(request_header.properties.unwrap_or_default())
+            .map_err(|e| crate::ClientError::response_process_source("reply properties", e))?;
+        msg.properties
+            .set(
+                MessageConst::PROPERTY_REPLY_MESSAGE_ARRIVE_TIME,
+                &receive_time.to_string(),
+            )
+            .map_err(|e| crate::ClientError::response_process_source("reply arrival time", e))?;
+        msg.meta.born_timestamp = request_header.born_timestamp;
+        msg.meta.reconsume_times = request_header.reconsume_times.unwrap_or(0);
         debug!("Receive reply message: {:?}", msg);
         self.process_reply_message(msg).await;
         Ok(Some(
@@ -303,17 +308,11 @@ impl ClientRemotingProcessor {
         ))
     }
 
-    async fn process_reply_message(&self, reply_msg: MessageExt) {
-        let correlation_id: CheetahString = reply_msg
-            .message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID))
-            .map(Into::into)
+    async fn process_reply_message(&self, reply_msg: StoredMessage) {
+        let correlation_id = reply_msg
+            .property(MessageConst::PROPERTY_CORRELATION_ID)
             .unwrap_or_default();
-        if let Some(request_response_future) = self
-            .request_future_holder
-            .remove_request_and_get(correlation_id.as_str())
-            .await
-        {
+        if let Some(request_response_future) = self.request_future_holder.remove_request_and_get(correlation_id).await {
             request_response_future.put_response_message(Some(Box::new(reply_msg)));
             if request_response_future.get_request_callback().is_some() {
                 request_response_future.on_success();
@@ -321,7 +320,8 @@ impl ClientRemotingProcessor {
         } else {
             warn!(
                 "receive reply message, but not matched any request, CorrelationId: {} , reply from host: {}",
-                correlation_id, reply_msg.born_host
+                correlation_id,
+                SocketAddr::from(reply_msg.meta.born_host)
             )
         }
     }
@@ -500,14 +500,14 @@ impl ClientRemotingProcessor {
                 return Ok(None);
             }
         };
-        let Some(body) = request.get_body_mut() else {
+        let Some(body) = request.get_body() else {
             warn!(
                 "ignore CheckTransactionState callback with missing body from {}",
                 remote_address
             );
             return Ok(None);
         };
-        let message_ext = MessageDecoder::decode(body, true, true, false, false, false);
+        let message_ext = crate::implementation::decode_stored(body).ok();
         if let Some(mut message_ext) = message_ext {
             let client_instance = self.client_instance()?;
             if let Some(namespace) = client_instance
@@ -516,19 +516,11 @@ impl ClientRemotingProcessor {
                 .filter(|namespace| !namespace.is_empty())
             {
                 let topic = Self::transaction_check_topic(message_ext.topic(), &namespace);
-                message_ext.set_topic(topic);
+                message_ext.topic = topic;
             }
-            let transaction_id = message_ext.property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-            ));
-            if let Some(transaction_id) = transaction_id {
-                if !transaction_id.is_empty() {
-                    message_ext.set_transaction_id(transaction_id);
-                }
-            }
-            let group = message_ext.property(&CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP));
+            let group = message_ext.property(MessageConst::PROPERTY_PRODUCER_GROUP);
             if let Some(group) = group {
-                let producer = client_instance.select_producer(&group).await;
+                let producer = client_instance.select_producer(group).await;
                 if let Some(producer) = producer {
                     let addr = CheetahString::from_string(remote_address.to_string());
                     producer.check_transaction_state(&addr, message_ext, request_header);
@@ -565,7 +557,7 @@ impl ClientRemotingProcessor {
                 ))));
             }
         };
-        let Some(body) = request.get_body_mut() else {
+        let Some(body) = request.get_body() else {
             warn!(
                 "ConsumeMessageDirectly request body is empty from {}; group={}",
                 remote_address, request_header.consumer_group
@@ -576,7 +568,7 @@ impl ClientRemotingProcessor {
                     .set_remark("consumeMessageDirectly request body is empty"),
             ));
         };
-        let Some(msg) = MessageDecoder::decode(body, true, true, false, false, false) else {
+        let Some(msg) = crate::implementation::decode_stored(body).ok() else {
             warn!(
                 "decode ConsumeMessageDirectly message body failed from {}; group={}",
                 remote_address, request_header.consumer_group
@@ -1122,12 +1114,11 @@ mod tests {
             .put_request(correlation_id.to_string(), request_future)
             .await;
 
-        let mut reply_msg = MessageExt::default();
-        MessageAccessor::put_property(
-            &mut reply_msg.message,
-            CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID),
-            correlation_id.clone(),
-        );
+        let mut reply_msg = StoredMessage::default();
+        reply_msg
+            .properties
+            .set(MessageConst::PROPERTY_CORRELATION_ID, correlation_id.as_str())
+            .unwrap();
 
         processor.process_reply_message(reply_msg).await;
 
@@ -1233,7 +1224,7 @@ mod tests {
             .get_response_msg()
             .expect("reply future should receive response");
         assert_eq!(
-            response_msg.get_body().map(Bytes::as_ref),
+            response_msg.body().map(Bytes::as_ref),
             Some(b"raw-reply-body".as_slice())
         );
         assert!(

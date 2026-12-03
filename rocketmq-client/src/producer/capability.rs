@@ -22,9 +22,9 @@ use std::any::Any;
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 use super::message_producer::MessageProducer;
 use super::request_callback::RequestCallbackFn;
@@ -185,7 +185,7 @@ pub enum ProducerQueryResponse {
     Offset(i64),
     Timestamp(i64),
     Query(QueryResult),
-    Message(Box<MessageExt>),
+    Message(Box<StoredMessage>),
 }
 
 /// Topic creation input shared by both legacy overloads.
@@ -318,10 +318,7 @@ pub trait RequestReply {
     /// # Errors
     ///
     /// Preserves the existing timeout, routing, and remoting errors.
-    async fn request_reply<M>(
-        &mut self,
-        request: RequestReplyRequest<M>,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    async fn request_reply<M>(&mut self, request: RequestReplyRequest<M>) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync;
 
@@ -345,7 +342,7 @@ pub trait RequestReply {
     async fn request_reply_selected<M, S, T>(
         &mut self,
         request: SelectedRequestReplyRequest<M, S, T>,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
@@ -605,10 +602,7 @@ impl MessageRecall for DefaultMQProducer {
 }
 
 impl RequestReply for DefaultMQProducer {
-    async fn request_reply<M>(
-        &mut self,
-        request: RequestReplyRequest<M>,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    async fn request_reply<M>(&mut self, request: RequestReplyRequest<M>) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -630,7 +624,7 @@ impl RequestReply for DefaultMQProducer {
         M: MessageTrait + Send + Sync,
     {
         let callback = request.callback;
-        let callback_fn = move |response: Option<&dyn MessageTrait>, error: Option<&crate::ClientError>| {
+        let callback_fn = move |response: Option<&StoredMessage>, error: Option<&crate::ClientError>| {
             callback(response, error);
         };
         match request.destination {
@@ -659,7 +653,7 @@ impl RequestReply for DefaultMQProducer {
     async fn request_reply_selected<M, S, T>(
         &mut self,
         request: SelectedRequestReplyRequest<M, S, T>,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
@@ -837,10 +831,7 @@ impl MessageRecall for TransactionMQProducer {
 }
 
 impl RequestReply for TransactionMQProducer {
-    async fn request_reply<M>(
-        &mut self,
-        request: RequestReplyRequest<M>,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    async fn request_reply<M>(&mut self, request: RequestReplyRequest<M>) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
     {
@@ -860,7 +851,7 @@ impl RequestReply for TransactionMQProducer {
     async fn request_reply_selected<M, S, T>(
         &mut self,
         request: SelectedRequestReplyRequest<M, S, T>,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
         M: MessageTrait + Send + Sync,
         S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
