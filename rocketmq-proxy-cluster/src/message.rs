@@ -13,30 +13,8 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_proxy_core::ProxyMessage;
-use rocketmq_proxy_core::ProxyMessageExt;
-
-pub(crate) fn message_ext_to_core(message: &MessageExt) -> ProxyMessageExt {
-    ProxyMessageExt {
-        message: message_to_core(message.message_inner()),
-        broker_name: message.broker_name().to_owned(),
-        queue_id: message.queue_id(),
-        store_size: message.store_size(),
-        queue_offset: message.queue_offset(),
-        sys_flag: message.sys_flag(),
-        born_timestamp: message.born_timestamp(),
-        born_host: message.born_host(),
-        store_timestamp: message.store_timestamp(),
-        store_host: message.store_host(),
-        msg_id: message.msg_id().to_string(),
-        commit_log_offset: message.commit_log_offset(),
-        body_crc: message.body_crc(),
-        reconsume_times: message.reconsume_times(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
-    }
-}
 
 pub(crate) fn message_from_core(message: &ProxyMessage) -> Message {
     let mut client = Message::default();
@@ -46,14 +24,4 @@ pub(crate) fn message_from_core(message: &ProxyMessage) -> Message {
     client.set_body(message.body_bytes().cloned());
     *client.transaction_id_mut() = message.transaction_id().map(CheetahString::from);
     client
-}
-
-fn message_to_core(message: &Message) -> ProxyMessage {
-    let mut core = ProxyMessage::default();
-    core.set_topic(message.topic().clone());
-    core.set_body_bytes(message.body());
-    core.set_flag(message.flag());
-    core.set_properties(message.properties().as_map().clone());
-    core.set_transaction_id(message.transaction_id());
-    core
 }

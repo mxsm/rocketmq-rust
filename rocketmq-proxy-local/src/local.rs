@@ -28,16 +28,14 @@ use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
 use rocketmq_model::common::message::message_batch::MessageBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_id::MessageId;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::result::SendStatus;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
@@ -151,10 +149,10 @@ use crate::config::LocalConfig;
 use crate::execution::run_local_execution;
 use crate::execution::LocalCommandHandler;
 use crate::execution::LocalExecutionPolicy;
-use crate::message::message_ext_to_core;
 use crate::message::message_from_core;
 use crate::message::message_properties_from_core;
 use crate::service::LocalServiceManager;
+use rocketmq_proxy_core::ProxyMessageExt;
 
 const LOCAL_LONG_POLL_TIMEOUT_MARGIN: Duration = Duration::from_millis(500);
 const LOCAL_REMOTING_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -1385,6 +1383,13 @@ async fn handle_local_broker_command(
         } => {
             let result = if let Some(error) = startup_error {
                 Err(ProxyError::from(Arc::clone(error)))
+            } else if RequestCode::from(request.code()) == RequestCode::PopMessage {
+                tokio::select! {
+                    biased;
+                    _ = control.cancellation.cancelled() => Err(ProxyError::Transport { message: "local POP cancelled".to_owned() }),
+                    _ = control.expired() => Err(control.timeout_error()),
+                    result = facade.process_client_request(request, client_addr, timeout) => result.map_err(Into::into),
+                }
             } else {
                 facade
                     .process_client_request(request, client_addr, timeout)
@@ -1584,7 +1589,7 @@ async fn send_compatible_batch(
     }
     .await;
     match result {
-        Ok(result) => split_batch_send_result(result, &entries),
+        Ok(result) => SendMessageResultEntry::from_batch(result, &entries),
         Err(error) => entries
             .iter()
             .map(|_| SendMessageResultEntry {
@@ -1593,33 +1598,6 @@ async fn send_compatible_batch(
             })
             .collect(),
     }
-}
-
-fn split_batch_send_result(result: SendResult, entries: &[SendMessageEntry]) -> Vec<SendMessageResultEntry> {
-    let broker_ids = result
-        .msg_id
-        .as_ref()
-        .map(|value| value.split_char(',').map(str::to_owned).collect::<Vec<_>>())
-        .filter(|ids| ids.len() == entries.len());
-    entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let mut item = result.clone();
-            item.queue_offset = result.queue_offset.saturating_add(index as u64);
-            item.msg_id = Some(CheetahString::from(
-                broker_ids
-                    .as_ref()
-                    .and_then(|ids| ids.get(index))
-                    .map(String::as_str)
-                    .unwrap_or(entry.client_message_id.as_str()),
-            ));
-            SendMessageResultEntry {
-                status: ProxyStatusMapper::from_send_result_payload(&item),
-                send_result: Some(item),
-            }
-        })
-        .collect()
 }
 
 async fn send_message_entry(
@@ -1653,7 +1631,15 @@ async fn send_message_entry_inner(
         control.remaining(LOCAL_REMOTING_RESPONSE_TIMEOUT)?,
     )
     .await?;
-    build_send_result(entry.topic, target.broker_name, response)
+    let mut result = build_send_result(entry.topic, target.broker_name, response)?;
+    if let Some(id) = entry
+        .message
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .filter(|id| !id.is_empty())
+    {
+        result.msg_id = Some(CheetahString::from_slice(id));
+    }
+    Ok(result)
 }
 
 async fn recall_message(
@@ -1748,6 +1734,14 @@ async fn receive_message_via_broker(
     request: &ReceiveMessageRequest,
     caller_deadline: Option<Duration>,
 ) -> ProxyResult<ReceiveMessagePlan> {
+    if let Some(name) = request
+        .target
+        .broker_name
+        .as_deref()
+        .filter(|name| *name != client.broker_name())
+    {
+        return Err(canonical::broker_not_found(name).into());
+    }
     let header = build_pop_request_header(client.broker_name(), request);
     let response = client
         .process_embedded_response_with_timeout(
@@ -1755,12 +1749,12 @@ async fn receive_message_via_broker(
             local_long_poll_timeout(request.long_polling_timeout, caller_deadline),
         )
         .await?;
-    process_pop_response(
-        response,
+    let queue = MessageQueue::from_parts(
+        request.target.topic.to_cheetah_string(),
         client.broker_name(),
-        request.target.topic.to_cheetah_string().as_str(),
-        request.target.fifo,
-    )
+        request.target.queue_id,
+    );
+    process_pop_response(response, &queue, request.target.fifo)
 }
 
 async fn pull_message_via_broker(
@@ -1775,7 +1769,14 @@ async fn pull_message_via_broker(
             local_long_poll_timeout(request.long_polling_timeout, caller_deadline),
         )
         .await?;
-    process_pull_response(response)
+    process_pull_response(
+        response,
+        &MessageQueue::from_parts(
+            request.target.topic.to_cheetah_string(),
+            client.broker_name(),
+            request.target.queue_id,
+        ),
+    )
 }
 
 fn local_long_poll_timeout(long_polling_timeout: Duration, caller_deadline: Option<Duration>) -> Duration {
@@ -1927,13 +1928,39 @@ async fn forward_message_to_dead_letter_queue_via_broker(
         .unwrap_or_else(|| request.topic.to_cheetah_string());
     let group = request.group.to_cheetah_string();
     let parsed = parse_receipt_handle(request.receipt_handle.as_str(), topic_name.as_str(), group.as_str())?;
-    let broker_message_id = decode_broker_message_id(request.message_id.as_str())?;
+    if parsed.broker_name.as_str() != client.broker_name() {
+        return Err(ProxyError::invalid_receipt_handle(
+            "receipt belongs to a different Broker",
+        ));
+    }
+    let source = rocketmq_proxy_core::receipt_source::ReceiptSource::new(
+        MessageQueue::from_parts(parsed.topic.clone(), client.broker_name(), parsed.queue_id),
+        parsed.queue_offset,
+        &request.message_id,
+    )?;
+    let pulled = client
+        .process_embedded_response(RemotingCommand::create_request_command(
+            RequestCode::PullMessage,
+            source.pull_header(group.clone()),
+        ))
+        .await?;
+    match ResponseCode::from(pulled.response_code()) {
+        ResponseCode::Success => {}
+        ResponseCode::PullNotFound | ResponseCode::PullOffsetMoved | ResponseCode::PullRetryImmediately => {
+            return Err(ProxyError::invalid_receipt_handle(
+                "receipt source message was not observed",
+            ));
+        }
+        _ => return Err(broker_operation_error("forwardMessageToDeadLetterQueue", &pulled)),
+    }
+    let (_, body) = pulled.into_parts();
+    let message = source.resolve(decode_embedded_messages(body)?)?;
     let header = ConsumerSendMsgBackRequestHeader {
-        offset: broker_message_id.offset,
+        offset: message.meta.commit_log_offset,
         group,
         delay_level: -1,
-        origin_msg_id: Some(CheetahString::from(request.message_id.as_str())),
-        origin_topic: Some(parsed.topic),
+        origin_msg_id: Some(CheetahString::from_slice(message.client_msg_id().as_str())),
+        origin_topic: Some(message.topic),
         unit_mode: false,
         max_reconsume_times: Some(request.max_delivery_attempts),
         rpc_request_header: Some(RpcRequestHeader {
@@ -2357,7 +2384,7 @@ fn build_send_result(
     let mut result = SendResult::new(
         send_status,
         Some(header.msg_id().clone()),
-        None,
+        Some(header.msg_id().to_string()),
         Some(MessageQueue::from_parts(
             topic.to_cheetah_string(),
             broker_name.clone(),
@@ -2376,8 +2403,7 @@ fn build_send_result(
 
 fn process_pop_response(
     response: EmbeddedResponse,
-    broker_name: &str,
-    topic: &str,
+    queue: &MessageQueue,
     is_order: bool,
 ) -> ProxyResult<ReceiveMessagePlan> {
     match ResponseCode::from(response.response_code()) {
@@ -2386,11 +2412,14 @@ fn process_pop_response(
                 .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
             let delivery_timestamp_ms = (response_header.pop_time > 0).then_some(response_header.pop_time as i64);
             let (_, body) = response.into_parts();
-            let mut messages = decode_embedded_messages(body)?;
+            let mut messages: Vec<_> = decode_embedded_messages(body)?
+                .into_iter()
+                .map(|message| ProxyMessageExt::from_stored(message, queue))
+                .collect();
             attach_pop_receipt_handles(
                 &mut messages,
-                topic,
-                &CheetahString::from(broker_name),
+                queue.topic_str(),
+                queue.broker_name(),
                 &response_header,
                 is_order,
             )?;
@@ -2409,7 +2438,7 @@ fn process_pop_response(
                 messages: messages
                     .into_iter()
                     .map(|message| ReceivedMessage {
-                        message: message_ext_to_core(&message),
+                        message,
                         invisible_duration,
                     })
                     .collect(),
@@ -2435,7 +2464,7 @@ fn process_pop_response(
     }
 }
 
-fn process_pull_response(response: EmbeddedResponse) -> ProxyResult<PullMessagePlan> {
+fn process_pull_response(response: EmbeddedResponse, queue: &MessageQueue) -> ProxyResult<PullMessagePlan> {
     enum PullResponseStatus {
         Found,
         NotFound,
@@ -2463,7 +2492,7 @@ fn process_pull_response(response: EmbeddedResponse) -> ProxyResult<PullMessageP
                 max_offset,
                 messages: decode_embedded_messages(body)?
                     .into_iter()
-                    .map(|message| message_ext_to_core(&message))
+                    .map(|message| ProxyMessageExt::from_stored(message, queue))
                     .collect(),
             })
         }
@@ -2491,7 +2520,7 @@ fn process_pull_response(response: EmbeddedResponse) -> ProxyResult<PullMessageP
 }
 
 fn attach_pop_receipt_handles(
-    messages: &mut Vec<MessageExt>,
+    messages: &mut [ProxyMessageExt],
     topic: &str,
     broker_name: &CheetahString,
     response_header: &PopMessageResponseHeader,
@@ -2503,13 +2532,15 @@ fn attach_pop_receipt_handles(
             .as_ref()
             .unwrap_or(&CheetahString::from_slice("")),
     )?;
+    let msg_offset_info =
+        ExtraInfoUtil::parse_msg_offset_info(response_header.msg_offset_info.as_deref().unwrap_or_default())?;
     let order_count_info = ExtraInfoUtil::parse_order_count_info(
         response_header
             .order_count_info
             .as_ref()
             .unwrap_or(&CheetahString::from_slice("")),
     )?;
-    let sort_map = build_queue_offset_sorted_map(topic, messages.as_slice())?;
+    let sort_map = build_queue_offset_sorted_map(topic, messages)?;
     // Every message of one response gets the same first-pop time and topic.
     let first_pop_time = cheetah_from_integer(response_header.pop_time);
     let topic_name = CheetahString::from_slice(topic);
@@ -2537,134 +2568,89 @@ fn attach_pop_receipt_handles(
                 MessageConst::KEY_SEPARATOR,
                 cheetah_from_integer(message.queue_offset()).as_str(),
             ]);
-            message.put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck);
-        } else if message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-            .is_none()
-        {
+            message
+                .message
+                .put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck);
+        } else if message.property(MessageConst::PROPERTY_POP_CK).is_none() {
             let dispatch = message
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-                ))
+                .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                 .unwrap_or_default();
-            if mix_all::is_lmq(Some(topic)) && !dispatch.is_empty() {
-                let queues: Vec<&str> = dispatch.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                let data = message
-                    .property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET,
-                    ))
-                    .unwrap_or_default();
-                let queue_offsets: Vec<&str> = data.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-                let offset = queues
-                    .iter()
-                    .position(|&queue| queue == topic)
-                    .and_then(|index| queue_offsets.get(index))
-                    .and_then(|value| value.parse::<i64>().ok())
-                    .filter(|offset| *offset >= 0)
-                    .unwrap_or_default();
-                ExtraInfoUtil::write_start_offset_info_map_key(&mut queue_id_key, topic, mix_all::LMQ_QUEUE_ID as i64);
-                ExtraInfoUtil::write_queue_offset_map_key(
-                    &mut queue_offset_key,
-                    topic,
-                    mix_all::LMQ_QUEUE_ID as i64,
-                    offset,
-                );
-                let index = sort_map
-                    .get(&queue_id_key)
-                    .and_then(|offsets| offsets.iter().position(|queue_offset| *queue_offset == offset as u64))
-                    .unwrap_or_default();
-                let msg_queue_offset = sort_map
-                    .get(&queue_offset_key)
-                    .and_then(|offsets| offsets.get(index))
-                    .copied()
-                    .unwrap_or_default();
-                let extra_info = ExtraInfoUtil::build_extra_info_cheetah(
-                    message.queue_offset(),
-                    response_header.pop_time as i64,
-                    response_header.invisible_time as i64,
-                    response_header.revive_qid as i32,
-                    message.topic(),
-                    broker_name,
-                    msg_queue_offset as i32,
-                );
-                message.put_property(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-                    extra_info,
-                );
-            } else {
-                ExtraInfoUtil::write_start_offset_info_map_key(
-                    &mut queue_id_key,
-                    message.topic(),
-                    message.queue_id() as i64,
-                );
-                ExtraInfoUtil::write_queue_offset_map_key(
-                    &mut queue_offset_key,
-                    message.topic(),
-                    message.queue_id() as i64,
-                    message.queue_offset(),
-                );
-                let index = sort_map
-                    .get(&queue_id_key)
-                    .and_then(|offsets| {
-                        offsets
-                            .iter()
-                            .position(|queue_offset| *queue_offset == message.queue_offset() as u64)
-                    })
-                    .unwrap_or_default();
-                let msg_queue_offset = sort_map
-                    .get(&queue_offset_key)
-                    .and_then(|offsets| offsets.get(index))
-                    .copied()
-                    .unwrap_or_default();
-                let extra_info = ExtraInfoUtil::build_extra_info_cheetah(
-                    message.queue_offset(),
-                    response_header.pop_time as i64,
-                    response_header.invisible_time as i64,
-                    response_header.revive_qid as i32,
-                    message.topic(),
-                    broker_name,
-                    msg_queue_offset as i32,
-                );
-                message.put_property(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-                    extra_info,
-                );
-            }
+            let (lookup_topic, queue_id, queue_offset) =
+                if mix_all::is_lmq(Some(topic)) && message.reconsume_times() == 0 && !dispatch.is_empty() {
+                    let offsets = message
+                        .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+                        .unwrap_or_default();
+                    let offset = dispatch
+                        .split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER)
+                        .zip(offsets.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER))
+                        .find(|(queue, _)| *queue == topic)
+                        .and_then(|(_, offset)| offset.parse::<i64>().ok())
+                        .filter(|offset| *offset >= 0)
+                        .unwrap_or_default();
+                    (topic, mix_all::LMQ_QUEUE_ID as i32, offset)
+                } else {
+                    (message.topic().as_str(), message.queue_id(), message.queue_offset())
+                };
+            ExtraInfoUtil::write_start_offset_info_map_key(&mut queue_id_key, lookup_topic, i64::from(queue_id));
+            ExtraInfoUtil::write_queue_offset_map_key(
+                &mut queue_offset_key,
+                lookup_topic,
+                i64::from(queue_id),
+                queue_offset,
+            );
+            let start = start_offset_info
+                .get(&queue_id_key)
+                .copied()
+                .ok_or_else(|| ProxyError::invalid_receipt_handle("POP response is missing the queue start offset"))?;
+            let offset = sort_map
+                .get(&queue_id_key)
+                .and_then(|offsets| offsets.iter().position(|&offset| offset == queue_offset as u64))
+                .and_then(|position| msg_offset_info.get(&queue_id_key)?.get(position))
+                .copied()
+                .ok_or_else(|| {
+                    ProxyError::invalid_receipt_handle("POP response is missing the message queue offset")
+                })?;
+            let receipt = ExtraInfoUtil::build_extra_info_with_offset_cheetah(
+                start,
+                response_header.pop_time as i64,
+                response_header.invisible_time as i64,
+                response_header.revive_qid as i32,
+                message.topic(),
+                broker_name,
+                queue_id,
+                offset,
+            );
+            message.message.put_property(MessageConst::PROPERTY_POP_CK, receipt);
             if is_order && !order_count_info.is_empty() {
                 let count = order_count_info
                     .get(&queue_offset_key)
                     .or_else(|| order_count_info.get(&queue_id_key));
                 if let Some(count) = count {
-                    message.set_reconsume_times(*count);
+                    message.reconsume_times = *count;
                 }
             }
         }
-        message.put_property(
+        message.message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
             first_pop_time.clone(),
         );
-        message.broker_name = broker_name.clone();
-        message.set_topic(topic_name.clone());
+        message.message.set_topic(topic_name.clone());
     }
     Ok(())
 }
 
-fn build_queue_offset_sorted_map(topic: &str, messages: &[MessageExt]) -> ProxyResult<HashMap<String, Vec<u64>>> {
+fn build_queue_offset_sorted_map(topic: &str, messages: &[ProxyMessageExt]) -> ProxyResult<HashMap<String, Vec<u64>>> {
     let mut sort_map = HashMap::with_capacity(16);
     for message in messages {
         let dispatch = message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-            ))
+            .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
             .unwrap_or_default();
         if mix_all::is_lmq(Some(topic)) && message.reconsume_times() == 0 && !dispatch.is_empty() {
-            let queues: Vec<&str> = dispatch.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+            let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
             let data = message
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET,
-                ))
+                .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
                 .unwrap_or_default();
-            let queue_offsets: Vec<&str> = data.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+            let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
             let key = ExtraInfoUtil::get_start_offset_info_map_key(topic, mix_all::LMQ_QUEUE_ID as i64);
             sort_map.entry(key).or_insert_with(|| Vec::with_capacity(4)).push(
                 queues
@@ -2680,10 +2666,7 @@ fn build_queue_offset_sorted_map(topic: &str, messages: &[MessageExt]) -> ProxyR
         }
         let key = ExtraInfoUtil::get_start_offset_info_map_key_with_pop_ck(
             message.topic(),
-            message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                .as_ref()
-                .map(|value| value.as_str()),
+            message.property(MessageConst::PROPERTY_POP_CK),
             message.queue_id() as i64,
         )
         .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
@@ -2729,11 +2712,6 @@ fn parse_receipt_handle(receipt_handle: &str, topic: &str, consumer_group: &str)
         queue_id,
         queue_offset,
     })
-}
-
-fn decode_broker_message_id(message_id: &str) -> ProxyResult<MessageId> {
-    MessageDecoder::decode_message_id(&CheetahString::from(message_id))
-        .map_err(|error| ProxyError::from(canonical::message_id_invalid_with_source(MessageIdDecodeError(error))))
 }
 
 #[derive(Debug)]
@@ -2851,14 +2829,26 @@ fn embedded_contiguous_body(body: &EmbeddedResponseBody) -> ProxyResult<Option<&
     }
 }
 
-fn decode_embedded_messages(body: EmbeddedResponseBody) -> ProxyResult<Vec<MessageExt>> {
+fn decode_embedded_messages(body: EmbeddedResponseBody) -> ProxyResult<Vec<StoredMessage>> {
+    use rocketmq_protocol::message::frame::{decode_batch_with_policy, ReadPolicy};
+    let decode = |bytes: &bytes::Bytes| {
+        decode_batch_with_policy(
+            bytes,
+            ReadPolicy {
+                read_body: true,
+                decompress_body: true,
+                check_crc: false,
+            },
+        )
+        .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))
+    };
     match body {
         EmbeddedResponseBody::Empty => Ok(Vec::new()),
-        EmbeddedResponseBody::Bytes(mut body) => Ok(MessageDecoder::decodes_batch(&mut body, true, true)),
+        EmbeddedResponseBody::Bytes(body) => decode(&body),
         EmbeddedResponseBody::Segments(segments) => {
             let mut messages = Vec::new();
-            for mut segment in segments {
-                messages.extend(MessageDecoder::decodes_batch(&mut segment, true, true));
+            for segment in segments {
+                messages.extend(decode(&segment)?);
             }
             Ok(messages)
         }
@@ -2923,10 +2913,9 @@ mod tests {
 
     use cheetah_string::CheetahString;
     use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
-    use rocketmq_model::common::message::message_ext::MessageExt;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_model::common::mix_all;
+    use rocketmq_model::message::MessageQueue;
     use rocketmq_model::result::SendResult;
     use rocketmq_model::result::SendStatus;
     use rocketmq_observability::TelemetryHandle;
@@ -2948,6 +2937,7 @@ mod tests {
     use rocketmq_proxy_core::ProxyContext;
     use rocketmq_proxy_core::ProxyError;
     use rocketmq_proxy_core::ProxyMessage;
+    use rocketmq_proxy_core::ProxyMessageExt;
     use rocketmq_proxy_core::ProxyRemotingRequestHandler;
     use rocketmq_proxy_core::ProxyTopicMessageType;
     use rocketmq_proxy_core::PullMessageRequest;
@@ -2972,19 +2962,16 @@ mod tests {
     use super::build_send_result;
     use super::compatible_batch_entries;
     use super::convert_topic_message_type;
-    use super::decode_broker_message_id;
     use super::local_long_poll_timeout;
     use super::parse_receipt_handle;
     use super::process_pop_response;
     use super::process_pull_response;
-    use super::split_batch_send_result;
     use super::transaction_resolution_flag;
     use super::validate_local_queue_config;
     use super::LocalBrokerCommandGateway;
     use super::LocalBrokerRemotingAdapter;
-    use super::MessageDecoder;
-    use super::MessageIdDecodeError;
     use crate::LocalConfig;
+    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 
     #[test]
     fn receipt_handles_without_start_offsets_reuse_extra_info_per_topic_queue() {
@@ -2999,10 +2986,13 @@ mod tests {
         let mut messages = queues
             .iter()
             .map(|&(topic, queue_id, queue_offset)| {
-                let mut message = MessageExt::default();
-                message.set_topic(topic.into());
-                message.set_queue_id(queue_id);
-                message.set_queue_offset(queue_offset);
+                let mut message = ProxyMessageExt {
+                    broker_name: "broker-a".into(),
+                    queue_id,
+                    queue_offset,
+                    ..Default::default()
+                };
+                message.message.set_topic(topic);
                 message
             })
             .collect::<Vec<_>>();
@@ -3020,18 +3010,52 @@ mod tests {
             format!("{} 8", extra_info("TopicA", 12, 8)),
         ];
         for (message, expected) in messages.iter().zip(expected) {
+            assert_eq!(message.property(MessageConst::PROPERTY_POP_CK), Some(expected.as_str()));
             assert_eq!(
-                message.property(&MessageConst::PROPERTY_POP_CK.into()).as_deref(),
-                Some(expected.as_str())
-            );
-            assert_eq!(
-                message
-                    .property(&MessageConst::PROPERTY_FIRST_POP_TIME.into())
-                    .as_deref(),
+                message.property(MessageConst::PROPERTY_FIRST_POP_TIME),
                 Some("1700000000123")
             );
             assert_eq!(message.topic().as_str(), "TopicA");
             assert_eq!(message.broker_name.as_str(), "broker-a");
+        }
+    }
+
+    #[test]
+    fn returned_pop_offsets_are_bound_to_their_queue_and_message_in_each_receipt() {
+        let mut messages: Vec<_> = [50, 53]
+            .into_iter()
+            .map(|queue_offset| ProxyMessageExt {
+                message: ProxyMessage::new("TopicA", vec![1]),
+                queue_id: 7,
+                queue_offset,
+                ..ProxyMessageExt::default()
+            })
+            .collect();
+        let mut start = String::new();
+        ExtraInfoUtil::build_start_offset_info(&mut start, "TopicA", 7, 49);
+        let mut offsets = String::new();
+        ExtraInfoUtil::build_msg_offset_info(&mut offsets, "TopicA", 7, &[50, 53]);
+        let header = PopMessageResponseHeader {
+            start_offset_info: Some(start.into()),
+            msg_offset_info: Some(offsets.into()),
+            pop_time: 1000,
+            invisible_time: 5000,
+            revive_qid: 2,
+            ..Default::default()
+        };
+        attach_pop_receipt_handles(&mut messages, "TopicA", &"broker-a".into(), &header, false).unwrap();
+        for msg in messages {
+            let expected = ExtraInfoUtil::build_extra_info_with_offset(
+                49,
+                1000,
+                5000,
+                2,
+                "TopicA",
+                "broker-a",
+                7,
+                msg.queue_offset,
+            );
+            assert_eq!(msg.property(MessageConst::PROPERTY_POP_CK), Some(expected.as_str()));
         }
     }
 
@@ -3045,11 +3069,15 @@ mod tests {
             ("%LMQ%target", "-1", 0),
             ("%LMQ%target", "42", 42),
         ] {
-            let mut message = MessageExt::default();
-            message.set_topic("TopicA".into());
-            message.set_queue_offset(9);
-            message.put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), dispatch.into());
-            message.put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(), offsets.into());
+            let mut message = ProxyMessageExt::default();
+            message.message.set_topic("TopicA");
+            message.queue_offset = 9;
+            message
+                .message
+                .put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, dispatch);
+            message
+                .message
+                .put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, offsets);
             let mut messages = vec![message];
 
             let sorted = build_queue_offset_sorted_map(topic, &messages).expect("malformed offsets must not panic");
@@ -3070,7 +3098,15 @@ mod tests {
                 expected_offset as i64,
                 7,
             );
+            let mut msg_offset_info = String::new();
+            ExtraInfoUtil::build_msg_offset_info(
+                &mut msg_offset_info,
+                topic,
+                mix_all::LMQ_QUEUE_ID as i32,
+                &[expected_offset],
+            );
             let header = PopMessageResponseHeader {
+                msg_offset_info: Some(msg_offset_info.into()),
                 start_offset_info: Some(start_offset_info.into()),
                 order_count_info: Some(order_count_info.into()),
                 ..Default::default()
@@ -3082,7 +3118,7 @@ mod tests {
                 7,
                 "the parsed offset must select its order count"
             );
-            assert!(messages[0].property(&MessageConst::PROPERTY_POP_CK.into()).is_some());
+            assert!(messages[0].property(MessageConst::PROPERTY_POP_CK).is_some());
         }
     }
 
@@ -3103,15 +3139,6 @@ mod tests {
         )
         .unwrap()
         .root()
-    }
-
-    #[test]
-    fn message_id_decode_failure_keeps_typed_source() {
-        let error = decode_broker_message_id("not-a-message-id").expect_err("invalid message id must fail");
-        assert_eq!(error.descriptor(), &rocketmq_error::PROXY_MESSAGE_ID_INVALID);
-        let canonical = std::error::Error::source(&error).expect("Proxy error keeps canonical source");
-        let decoder = canonical.source().expect("canonical error keeps decoder source");
-        assert!(decoder.downcast_ref::<MessageIdDecodeError>().is_some());
     }
 
     #[test]
@@ -3139,20 +3166,28 @@ mod tests {
         let entries = vec![batch_entry("client-a"), batch_entry("client-b")];
         let result = SendResult::new(
             SendStatus::SendOk,
-            Some(CheetahString::from("broker-a,broker-b")),
-            None,
+            Some(CheetahString::from("client-a,client-b")),
+            Some("broker-a,broker-b".to_owned()),
             None,
             8,
         );
 
-        let split = split_batch_send_result(result, &entries);
+        let split = super::SendMessageResultEntry::from_batch(result, &entries);
 
         assert_eq!(split.len(), 2);
         assert_eq!(
             split[0].send_result.as_ref().expect("first").msg_id.as_deref(),
-            Some("broker-a")
+            Some("client-a")
         );
         assert_eq!(split[1].send_result.as_ref().expect("second").queue_offset, 9);
+        assert_eq!(
+            split[0].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-a")
+        );
+        assert_eq!(
+            split[1].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-b")
+        );
     }
 
     /// Serializes tests that start a real embedded Broker.
@@ -3242,8 +3277,8 @@ mod tests {
             ResponseCode::NoPermission,
             "private pull failure",
         ));
-        let pull_error =
-            process_pull_response(pull_response).expect_err("failure response must not require a pull header");
+        let pull_error = process_pull_response(pull_response, &MessageQueue::from_parts("TopicA", "broker-a", 0))
+            .expect_err("failure response must not require a pull header");
         let ProxyError::BrokerResponse(pull_error) = pull_error else {
             panic!("pull failure must use the normalized Broker response");
         };
@@ -3292,7 +3327,7 @@ mod tests {
         ] {
             let response = embedded_response(RemotingCommand::create_response_command_with_code(response_code));
 
-            let result = process_pop_response(response, "broker-a", "TopicA", false)
+            let result = process_pop_response(response, &MessageQueue::from_parts("TopicA", "broker-a", 0), false)
                 .expect("business receive response remains a normal outcome");
 
             assert_eq!(result.status.code(), expected_code as i32);
@@ -3326,7 +3361,8 @@ mod tests {
                 },
             ));
 
-            let result = process_pull_response(response).expect("business pull response remains a normal outcome");
+            let result = process_pull_response(response, &MessageQueue::from_parts("TopicA", "broker-a", 0))
+                .expect("business pull response remains a normal outcome");
 
             assert_eq!(result.status.code(), expected_code as i32);
             assert_eq!(result.next_offset, 7);
@@ -3793,7 +3829,8 @@ mod tests {
         /// Reads the stored message back by its commit log message id and
         /// returns the born host the Broker persisted.
         async fn stored_born_host(&self, topic: &str, message_id: &str) -> SocketAddr {
-            let message_id = decode_broker_message_id(message_id).expect("Broker message id decodes");
+            let message_id =
+                MessageDecoder::decode_message_id(&CheetahString::from(message_id)).expect("Broker message id decodes");
             let header = ViewMessageRequestHeader {
                 topic: Some(CheetahString::from(topic)),
                 offset: message_id.offset,
@@ -3862,6 +3899,182 @@ mod tests {
         result
     }
 
+    fn embedded_pop_request(topic: &str, group: &str, broker: &str) -> ReceiveMessageRequest {
+        ReceiveMessageRequest {
+            group: ResourceIdentity::new("", group),
+            target: ReceiveTarget {
+                topic: ResourceIdentity::new("", topic),
+                broker_name: Some(broker.to_owned()),
+                queue_id: 0,
+                broker_addr: None,
+                fifo: false,
+            },
+            filter_expression: ConsumerFilterExpression {
+                expression_type: "TAG".into(),
+                expression: "*".into(),
+            },
+            batch_size: 1,
+            invisible_duration: Duration::from_secs(15),
+            auto_renew: false,
+            long_polling_timeout: Duration::from_secs(5),
+            attempt_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn embedded_pop_waits_for_an_arrival_and_acknowledges_its_handle() {
+        const TOPIC: &str = "EmbeddedPopTopic";
+        let broker = EmbeddedLocalBroker::start("proxy-local-embedded-pop").await;
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let client: SocketAddr = "198.51.100.40:51001".parse().unwrap();
+        let context = client_context("ReceiveMessage", Some(client));
+        let mut seed = send_request(TOPIC, vec![ProxyMessage::new(TOPIC, b"other queue".to_vec())]);
+        seed.messages[0].queue_id = Some(1);
+        sent(&messages.send_message(&context, &seed).await.unwrap()[0]);
+
+        let mut request = embedded_pop_request(TOPIC, "EmbeddedPopGroup", "wrong-broker");
+        assert!(consumer.receive_message(&context, &request).await.is_err());
+        request.target.broker_name = Some(broker.client.broker_name().to_owned());
+        assert!(consumer
+            .receive_message(&client_context("ReceiveMessage", None), &request)
+            .await
+            .is_err());
+
+        // A client may leave while its POP is outstanding. A successor for the same
+        // group and queue must be able to claim the next arrival with its own request.
+        let mut cancelled = consumer.receive_message(&context, &request);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut cancelled)
+            .await
+            .is_err());
+        drop(cancelled);
+        let mut receive = consumer.receive_message(&context, &request);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut receive)
+            .await
+            .is_err());
+        let mut message = ProxyMessage::new(TOPIC, b"arrives during POP".to_vec());
+        message.put_property("custom", "value");
+        let sends = messages
+            .send_message(&context, &send_request(TOPIC, vec![message]))
+            .await
+            .unwrap();
+        let stored = sent(&sends[0]);
+        let plan = receive.await.expect("suspended POP completes on arrival");
+        assert!(plan.status.is_ok(), "{:?}", plan.status);
+        assert_eq!(plan.messages.len(), 1);
+        let received = &plan.messages[0].message;
+        assert_eq!(received.msg_id(), stored.offset_msg_id.as_deref().unwrap());
+        assert_eq!(received.queue_offset(), stored.queue_offset as i64);
+        assert_eq!(received.queue_id(), 0);
+        assert_eq!(received.broker_name(), broker.client.broker_name());
+        assert_eq!(received.body(), Some(&b"arrives during POP"[..]));
+        assert_eq!(received.property("custom"), Some("value"));
+        let receipt = received.property(MessageConst::PROPERTY_POP_CK).unwrap().to_owned();
+        let acknowledgments = consumer
+            .ack_message(
+                &context,
+                &super::AckMessageRequest {
+                    topic: request.target.topic.clone(),
+                    group: request.group.clone(),
+                    entries: vec![rocketmq_proxy_core::AckMessageEntry {
+                        message_id: received.msg_id().to_owned(),
+                        receipt_handle: receipt.clone(),
+                        lite_topic: None,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(acknowledgments.len(), 1);
+        assert!(acknowledgments[0].status.is_ok(), "{:?}", acknowledgments[0].status);
+        assert_eq!(acknowledgments[0].receipt_handle, receipt);
+
+        request.long_polling_timeout = Duration::from_millis(200);
+        let empty = consumer.receive_message(&context, &request).await.unwrap();
+        assert_eq!(
+            empty.status.code(),
+            rocketmq_proxy_core::proto::v2::Code::MessageNotFound as i32
+        );
+        assert!(empty.messages.is_empty());
+        broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn local_dead_letter_forward_resolves_the_client_id_from_its_pop_receipt() {
+        const TOPIC: &str = "EmbeddedDlqSource";
+        const GROUP: &str = "EmbeddedDlqGroup";
+        // Also a plausible-looking physical ID. Only the receipt determines the read position.
+        const CLIENT_ID: &str = "0A00000100002A9F0000000000000007";
+        let broker = EmbeddedLocalBroker::start("proxy-local-dlq").await;
+        let client = "198.51.100.41:51002".parse().unwrap();
+        let context = client_context("ForwardMessageToDeadLetterQueue", Some(client));
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let mut message = ProxyMessage::new(TOPIC, b"dead letter body".to_vec());
+        message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, CLIENT_ID);
+        message.put_property("custom", "kept");
+        sent(
+            &messages
+                .send_message(&context, &send_request(TOPIC, vec![message]))
+                .await
+                .unwrap()[0],
+        );
+        let pop = embedded_pop_request(TOPIC, GROUP, broker.client.broker_name());
+        let first = consumer.receive_message(&context, &pop).await.unwrap();
+        let [received] = first.messages.as_slice() else {
+            panic!("expected one source message: {:?}", first.status)
+        };
+        assert_eq!(
+            received
+                .message
+                .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+            Some(CLIENT_ID)
+        );
+        let mut forward = super::ForwardMessageToDeadLetterQueueRequest {
+            group: pop.group.clone(),
+            topic: pop.target.topic.clone(),
+            receipt_handle: received
+                .message
+                .property(MessageConst::PROPERTY_POP_CK)
+                .unwrap()
+                .to_owned(),
+            message_id: "wrong-id".to_owned(),
+            delivery_attempt: 1,
+            max_delivery_attempts: 3,
+            lite_topic: None,
+        };
+        let error = consumer
+            .forward_message_to_dead_letter_queue(&context, &forward)
+            .await
+            .unwrap_err();
+        assert_eq!(error.descriptor(), &rocketmq_error::PROXY_RECEIPT_HANDLE_INVALID);
+        forward.message_id = CLIENT_ID.to_owned();
+        let plan = consumer
+            .forward_message_to_dead_letter_queue(&context, &forward)
+            .await
+            .unwrap();
+        assert!(plan.status.is_ok(), "{:?}", plan.status);
+        let dlq = embedded_pop_request(
+            &super::mix_all::get_dlq_topic(GROUP),
+            "EmbeddedDlqObserver",
+            broker.client.broker_name(),
+        );
+        let output = consumer.receive_message(&context, &dlq).await.unwrap();
+        let [record] = output.messages.as_slice() else {
+            panic!("expected one dead letter: {:?}", output.status)
+        };
+        assert_eq!(record.message.queue_offset(), 0);
+        assert_eq!(record.message.body(), Some(&b"dead letter body"[..]));
+        assert_eq!(record.message.property("custom"), Some("kept"));
+        assert_eq!(
+            record
+                .message
+                .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+            Some(CLIENT_ID)
+        );
+        broker.shutdown().await;
+    }
+
     #[tokio::test]
     async fn embedded_sends_persist_the_proxy_client_as_born_host() {
         const TOPIC: &str = "EmbeddedSendTopic";
@@ -3878,7 +4091,10 @@ mod tests {
             .await
             .expect("embedded send completes");
         let single = sent(&single[0]);
-        let message_id = single.msg_id.as_ref().expect("send result carries a message id");
+        let message_id = single
+            .offset_msg_id
+            .as_ref()
+            .expect("send result carries a physical ID");
         assert_eq!(broker.stored_born_host(TOPIC, message_id.as_str()).await, client);
 
         // A local pull for the same client reads the message back.
@@ -3939,7 +4155,10 @@ mod tests {
             .expect("embedded batch send completes");
         assert_eq!(batch.len(), 2);
         for entry in &batch {
-            let message_id = sent(entry).msg_id.as_ref().expect("batch entry carries a message id");
+            let message_id = sent(entry)
+                .offset_msg_id
+                .as_ref()
+                .expect("batch entry carries a physical ID");
             assert_eq!(broker.stored_born_host(TOPIC, message_id.as_str()).await, client);
         }
 

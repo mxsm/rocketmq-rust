@@ -17,6 +17,7 @@ use std::net::SocketAddr;
 
 use bytes::Bytes;
 use cheetah_string::CheetahString;
+use rocketmq_model::message::{MessageQueue, StoredMessage};
 
 /// Provider-neutral message payload passed across the Proxy Core boundary.
 ///
@@ -167,6 +168,40 @@ impl Default for ProxyMessageExt {
 }
 
 impl ProxyMessageExt {
+    /// Projects a consumed CommitLog record with the Broker identity resolved for its queue.
+    pub fn from_stored(message: StoredMessage, queue: &MessageQueue) -> Self {
+        let msg_id = message.offset_msg_id().as_str().to_owned();
+        let meta = message.meta;
+        let properties = message
+            .properties
+            .iter()
+            .map(|(key, value)| (CheetahString::from_slice(key), CheetahString::from_slice(value)))
+            .collect();
+        Self {
+            message: ProxyMessage {
+                topic: message.topic,
+                body: message.body,
+                flag: meta.flag,
+                properties,
+                transaction_id: None,
+            },
+            broker_name: queue.broker_name().to_string(),
+            queue_id: meta.queue_id,
+            store_size: meta.store_size,
+            queue_offset: meta.queue_offset,
+            sys_flag: meta.sys_flag.bits(),
+            born_timestamp: meta.born_timestamp,
+            born_host: meta.born_host.into(),
+            store_timestamp: meta.store_timestamp,
+            store_host: meta.store_host.into(),
+            msg_id,
+            commit_log_offset: meta.commit_log_offset,
+            body_crc: meta.body_crc,
+            reconsume_times: meta.reconsume_times,
+            prepared_transaction_offset: meta.prepared_transaction_offset,
+        }
+    }
+
     pub fn topic(&self) -> &CheetahString {
         self.message.topic()
     }

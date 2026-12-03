@@ -17,6 +17,7 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
 
@@ -82,6 +83,7 @@ pub(crate) struct BrokerDeferredProducer<MS: BrokerReadWriteStore> {
     pop_lag_refresh_callback: Arc<PopLagRefreshCallback>,
     pull_processor: Weak<PullMessageProcessor<MS>>,
     pop_processor: Weak<PopMessageProcessor<MS>>,
+    embedded_pop: Arc<OnceLock<crate::long_polling::embedded_pop::EmbeddedPopArrivals>>,
     notification_processor: Weak<NotificationProcessor<MS>>,
     pop_lite_processor: Weak<PopLiteMessageProcessor<MS>>,
     task_group: TaskGroup,
@@ -170,6 +172,7 @@ where
                 pop_lag_refresh_callback,
                 pull_processor: Arc::downgrade(pull_processor),
                 pop_processor: Arc::downgrade(pop_processor),
+                embedded_pop: Arc::clone(&pop_processor.embedded_arrivals),
                 notification_processor: Arc::downgrade(notification_processor),
                 pop_lite_processor: Arc::downgrade(pop_lite_processor),
                 task_group,
@@ -304,6 +307,9 @@ where
         filter_bitmap: Option<&[u8]>,
         properties: Option<&HashMap<CheetahString, CheetahString>>,
     ) {
+        if let Some(embedded) = self.embedded_pop.get() {
+            embedded.arriving(topic, Some(queue_id), None);
+        }
         match self.pop.latch_arrival(
             topic,
             queue_id,
@@ -333,6 +339,9 @@ where
         _filter_bitmap: Option<&[u8]>,
         _properties: Option<&MessageProperties>,
     ) {
+        if let Some(embedded) = self.embedded_pop.get() {
+            embedded.arriving(topic, Some(queue_id), None);
+        }
         match self.pop.latch_offset(topic, queue_id, logic_offset) {
             Ok(PendingArrivalAdmissionStatus::Accepted) => self.produce_pending_pop_offsets(),
             Ok(PendingArrivalAdmissionStatus::Rejected(_)) => {}
@@ -395,6 +404,9 @@ where
         topic: &CheetahString,
         consumer_group: &CheetahString,
     ) -> Option<PopWakeupCompletion> {
+        if let Some(embedded) = self.embedded_pop.get() {
+            embedded.arriving(topic, None, Some(consumer_group));
+        }
         for key in self.pop.forced_target_batch(topic, consumer_group) {
             let Ok(route) =
                 self.handoff

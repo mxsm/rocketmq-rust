@@ -260,7 +260,7 @@ impl QueryMsgByIdSubCommand {
             println!("Message Body ({}):", charset);
             println!("{}", "-".repeat(50));
 
-            match Self::decode_body_with_charset(&body, charset) {
+            match Self::decode_body_with_charset(body, charset) {
                 Ok(body_str) => {
                     if body_str.is_empty() {
                         println!("<Empty body>");
@@ -268,7 +268,7 @@ impl QueryMsgByIdSubCommand {
                         println!("{}", body_str);
                     }
                 }
-                Err(_) => Self::print_hex_dump(&body),
+                Err(_) => Self::print_hex_dump(body),
             }
             println!("{}", "-".repeat(50));
         } else {

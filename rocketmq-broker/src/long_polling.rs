@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod embedded_pop;
 pub(crate) mod notification_deferred;
 pub(crate) mod notify_message_arriving_listener;
 pub(crate) mod pending_arrival_latch;

@@ -94,6 +94,33 @@ pub struct SendMessageResultEntry {
     pub send_result: Option<SendResult>,
 }
 
+impl SendMessageResultEntry {
+    /// Pairs the producer IDs with the Broker's physical record IDs and logical queue offsets.
+    pub fn from_batch(mut result: SendResult, entries: &[SendMessageEntry]) -> Vec<Self> {
+        let physical = result.offset_msg_id.take().unwrap_or_default();
+        // A BatchCQ inner batch has one enclosing physical record for all of its logical children.
+        let shared = (!physical.is_empty() && !physical.contains(',')).then_some(physical.as_str());
+        let mut offsets = physical.split(',');
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let mut item = result.clone();
+                item.queue_offset = result.queue_offset.saturating_add(index as u64);
+                item.msg_id = Some(entry.client_message_id.as_str().into());
+                item.offset_msg_id = shared
+                    .or_else(|| offsets.next())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                Self {
+                    status: crate::status::ProxyStatusMapper::from_send_result_payload(&item),
+                    send_result: Some(item),
+                }
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RecallMessageRequest {
     pub topic: ResourceIdentity,

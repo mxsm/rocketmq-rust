@@ -93,6 +93,7 @@ pub struct PopMessageProcessor<MS: BrokerReadWriteStore> {
     revive_topic: CheetahString,
     context: Arc<PopMessageProcessorContext<MS>>,
     pop_deferred_service: OnceLock<Arc<PopDeferredService>>,
+    pub(crate) embedded_arrivals: Arc<OnceLock<crate::long_polling::embedded_pop::EmbeddedPopArrivals>>,
     lag_refresh_producer: Mutex<Option<Arc<PopLagRefreshProducer>>>,
     #[cfg(feature = "rocksdb_store")]
     profile_store: Option<Arc<PopConsumerProfileStore>>,
@@ -184,6 +185,7 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
             revive_topic,
             context,
             pop_deferred_service: OnceLock::new(),
+            embedded_arrivals: Arc::new(OnceLock::new()),
             lag_refresh_producer: Mutex::new(None),
             #[cfg(feature = "rocksdb_store")]
             profile_store,

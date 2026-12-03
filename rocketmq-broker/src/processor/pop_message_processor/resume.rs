@@ -45,13 +45,14 @@ use crate::processor::response_assembly::BrokerResponseParts;
 #[derive(Clone, Copy)]
 pub(super) enum PopCallerHost<'a> {
     Network(SocketAddr),
+    EmbeddedClient(SocketAddr),
     Retained(&'a CheetahString),
 }
 
 impl PopCallerHost<'_> {
     pub(super) fn to_owned(self) -> CheetahString {
         match self {
-            Self::Network(address) => CheetahString::from_string(address.to_string()),
+            Self::Network(address) | Self::EmbeddedClient(address) => CheetahString::from_string(address.to_string()),
             Self::Retained(address) => address.clone(),
         }
     }

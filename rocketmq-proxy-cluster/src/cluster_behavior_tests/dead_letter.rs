@@ -29,18 +29,17 @@ fn request(message_id: &str) -> ForwardMessageToDeadLetterQueueRequest {
     }
 }
 
-fn original_message() -> MessageExt {
-    let mut message = found_message(BROKER_ID, b"original-body");
-    message.set_queue_offset(7);
-    message.set_commit_log_offset(123);
-    message.put_property(
-        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-        CLIENT_ID.into(),
-    );
+fn original_message() -> StoredMessage {
+    let mut message = found_message(123, b"original-body");
+    message.meta.queue_offset = 7;
+    message
+        .properties
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, CLIENT_ID)
+        .unwrap();
     message
 }
 
-fn client_with_message(message: Option<MessageExt>) -> Arc<ScriptedClientIo> {
+fn client_with_message(message: Option<StoredMessage>) -> Arc<ScriptedClientIo> {
     let client = Arc::new(ScriptedClientIo::new(Arc::new(Mutex::new(Vec::new()))));
     let status = if message.is_some() {
         PullStatus::Found
@@ -74,9 +73,9 @@ async fn public_receive_id_is_resolved_from_the_exact_receipt_message_before_exp
         );
         let sent = client.send_back_messages.lock().unwrap();
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0.msg_id(), BROKER_ID);
-        assert_eq!(sent[0].0.commit_log_offset(), 123);
-        assert_eq!(sent[0].0.queue_offset(), 7);
+        assert_eq!(sent[0].0.offset_msg_id().as_str(), BROKER_ID);
+        assert_eq!(sent[0].0.meta.commit_log_offset, 123);
+        assert_eq!(sent[0].0.meta.queue_offset, 7);
         assert!(
             sent[0].1 <= pulls[0].1,
             "the extra read cannot reset the shared deadline"
@@ -88,18 +87,18 @@ async fn public_receive_id_is_resolved_from_the_exact_receipt_message_before_exp
 async fn missing_or_foreign_receipt_source_never_writes_a_dead_letter_message() {
     let original = original_message();
     let mut wrong_topic = original.clone();
-    wrong_topic.set_topic("OtherTopic".into());
+    wrong_topic.topic = "OtherTopic".into();
     let mut wrong_queue = original.clone();
-    wrong_queue.set_queue_id(1);
+    wrong_queue.meta.queue_id = 1;
     let mut wrong_offset = original.clone();
-    wrong_offset.set_queue_offset(8);
+    wrong_offset.meta.queue_offset = 8;
     let mut wrong_identity = original.clone();
-    wrong_identity.put_property(
-        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-        "other-client-id".into(),
-    );
+    wrong_identity
+        .properties
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "other-client-id")
+        .unwrap();
     let mut wrong_storage_identity = original.clone();
-    wrong_storage_identity.set_msg_id("not-a-broker-id".into());
+    wrong_storage_identity.meta.commit_log_offset = -1;
     for message in [
         None,
         Some(wrong_topic),

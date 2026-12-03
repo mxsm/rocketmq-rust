@@ -38,7 +38,6 @@ use rocketmq_error::PROXY_REMOTING_REQUEST_INVALID;
 use rocketmq_error::PROXY_UPSTREAM_REQUEST_FAILED;
 use rocketmq_model::common::entity::ClientGroup;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
@@ -50,6 +49,7 @@ use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::encode_frame;
 use rocketmq_protocol::protocol::body::connection::Connection;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 use rocketmq_protocol::protocol::body::get_broker_lite_info_response_body::GetBrokerLiteInfoResponseBody;
@@ -141,8 +141,8 @@ use crate::context::ProxyContext;
 use crate::error::canonical;
 use crate::error::ProxyError;
 use crate::error::ProxyResult;
-use crate::message::message_ext_from_core;
 use crate::message::message_to_core;
+use crate::message::stored_from_core;
 use crate::processor::ConsumerFilterExpression;
 use crate::processor::GetOffsetRequest;
 use crate::processor::MessageQueueTarget;
@@ -1615,8 +1615,7 @@ where
         let body = if plan.messages.is_empty() {
             None
         } else {
-            let messages = plan.messages.iter().map(message_ext_from_core).collect::<Vec<_>>();
-            match encode_message_ext_batch(messages.as_slice()) {
+            match encode_pull_messages(&plan.messages) {
                 Ok(body) => Some(body),
                 Err(error) => {
                     return serialization_error_response(
@@ -2508,7 +2507,12 @@ fn build_send_message_response_header(send_result: &SendResult, fallback_queue_i
         .map(|queue| queue.queue_id())
         .unwrap_or(fallback_queue_id);
     SendMessageResponseHeader::new(
-        send_result.msg_id.clone().unwrap_or_default(),
+        send_result
+            .offset_msg_id
+            .as_deref()
+            .map(CheetahString::from_slice)
+            .or_else(|| send_result.msg_id.clone())
+            .unwrap_or_default(),
         queue_id,
         send_result.queue_offset as i64,
         send_result.transaction_id.as_deref().map(CheetahString::from),
@@ -2517,11 +2521,11 @@ fn build_send_message_response_header(send_result: &SendResult, fallback_queue_i
     )
 }
 
-fn encode_message_ext_batch(messages: &[MessageExt]) -> crate::error::ProxyResult<Bytes> {
+fn encode_pull_messages(messages: &[rocketmq_proxy_core::ProxyMessageExt]) -> crate::error::ProxyResult<Bytes> {
     let mut encoded = BytesMut::new();
     for message in messages {
-        let body = MessageDecoder::encode(message, false)?;
-        encoded.extend_from_slice(body.as_ref());
+        let stored = stored_from_core(message).map_err(rocketmq_proxy_core::error::canonical::argument_with_source)?;
+        encode_frame(&stored, &mut encoded).map_err(rocketmq_proxy_core::error::canonical::argument_with_source)?;
     }
     Ok(encoded.freeze())
 }
