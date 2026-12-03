@@ -42,7 +42,6 @@ use rocketmq_runtime::TaskGroup;
 use rocketmq_store::append::AppendMessage;
 use rocketmq_store::AckMessage;
 use rocketmq_store::AckMsg;
-use rocketmq_store::AppendMessageStatus;
 use rocketmq_store::BatchAckMsg;
 use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::PopCheckPoint;
@@ -146,9 +145,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         let Ok(put_message_result) = self.context.store.put_specific(msg_inner).await else {
             return false;
         };
-        if put_message_result.append_message_result().is_none()
-            || put_message_result.append_message_result().unwrap().status != AppendMessageStatus::PutOk
-        {
+        if !put_message_result.is_ok() {
             error!(
                 "reviveQueueId={}, revive error, put message failed, ck={:?}",
                 self.queue_id, pop_check_point
@@ -860,6 +857,7 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
         new_ck.set_bit_map(0);
         new_ck.set_num(u8::try_from(pending.len()).map_err(crate::broker_error::invalid_argument_source)?);
         new_ck.retry_topic_version = old_ck.retry_topic_version;
+        new_ck.retry_policy_generation = old_ck.retry_policy_generation;
         new_ck.set_pop_time(old_ck.get_pop_time());
         new_ck.set_invisible_time(old_ck.get_invisible_time());
         new_ck.set_start_offset(first_offset);
@@ -1031,7 +1029,10 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
     ) -> (Option<StoredMessage>, String, bool) {
         let topic = pop_check_point.get_topic();
         let queue_id = pop_check_point.get_queue_id();
-        let broker_name = pop_check_point.get_broker_name().unwrap();
+        let Some(broker_name) = pop_check_point.get_broker_name().filter(|name| !name.is_empty()) else {
+            // A historical checkpoint without a source cannot be resolved to a particular store.
+            return (None, "checkpoint has no source broker".to_owned(), true);
+        };
         self.context
             .store
             .get_message_async(topic, offset, queue_id, broker_name, false)
@@ -1151,19 +1152,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn failed_checkpoint_rewrite_keeps_the_source_until_all_pending_offsets_are_durable() {
+    async fn missing_broker_checkpoints_keep_their_pending_offsets_until_the_rewrite_is_durable() {
         use crate::broker_runtime::BrokerRuntime;
         use rocketmq_store::{BrokerReadStore, BrokerStorePort, PutMessageHook, PutMessageResult, PutMessageStatus};
 
         struct RejectNext(AtomicBool);
         impl PutMessageHook for RejectNext {
             fn hook_name(&self) -> &'static str {
-                "reject-first-revive-checkpoint"
+                "reject-alternate-revive-checkpoints"
             }
 
             fn execute_before_put_message(&self, _: &mut AppendMessage) -> Option<PutMessageResult> {
                 self.0
-                    .swap(false, Ordering::AcqRel)
+                    .fetch_xor(true, Ordering::AcqRel)
                     .then(|| PutMessageResult::new(PutMessageStatus::ServiceNotAvailable, None, false))
             }
         }
@@ -1174,50 +1175,151 @@ mod tests {
         });
         runtime.start_message_store_for_test().await.unwrap();
         let ctx = runtime.pop_revive_context_for_test();
-        let service = PopReviveService::new("revive".into(), 0, ctx);
+        let service = Arc::new(PopReviveService::new("revive".into(), 0, ctx));
+        service.set_should_run_pop_revive(true);
         let admin = runtime.admin_runtime_for_test();
+        let revive_group = CheetahString::from_static_str(PopAckConstants::REVIVE_GROUP);
+        for (revive_offset, broker_name) in [(47, None), (48, Some(CheetahString::new()))] {
+            let point = PopCheckPoint {
+                topic: "Orders".into(),
+                cid: "group".into(),
+                start_offset: 3,
+                num: 3,
+                bit_map: 0b010,
+                queue_offset_diff: vec![0, 2, 4],
+                pop_time: current_millis() as i64,
+                invisible_time: 60_000,
+                revive_offset,
+                broker_name,
+                retry_topic_version: Some(2),
+                retry_policy_generation: Some(13),
+                ..Default::default()
+            };
+            let offset = admin.message_store().unwrap().get_max_phy_offset();
+            let previous = service
+                .context
+                .offsets
+                .query_offset(&revive_group, &service.revive_topic, 0);
+            assert!(PopReviveService::revive_msg_from_ck(service.clone(), &point)
+                .await
+                .is_err());
+            assert_eq!(admin.message_store().unwrap().get_max_phy_offset(), offset);
+            assert!(matches!(
+                service.inflight_revive_request_map.lock().await.get(&point),
+                Some((_, false))
+            ));
+            assert_eq!(
+                service
+                    .context
+                    .offsets
+                    .query_offset(&revive_group, &service.revive_topic, 0),
+                previous
+            );
+
+            PopReviveService::revive_msg_from_ck(service.clone(), &point)
+                .await
+                .unwrap();
+            assert!(service.inflight_revive_request_map.lock().await.is_empty());
+            assert_eq!(
+                service
+                    .context
+                    .offsets
+                    .query_offset(&revive_group, &service.revive_topic, 0),
+                revive_offset
+            );
+            let stored = admin
+                .message_store()
+                .unwrap()
+                .look_stored_message_by_offset(offset)
+                .unwrap();
+            let replacement: PopCheckPoint = serde_json::from_slice(stored.body.as_deref().unwrap()).unwrap();
+            assert_eq!(replacement.num, 2);
+            assert_eq!(replacement.ack_offset_by_index(0), 3);
+            assert_eq!(replacement.ack_offset_by_index(1), 7);
+            assert_eq!(replacement.broker_name, point.broker_name);
+            assert_eq!(replacement.retry_topic_version, point.retry_topic_version);
+            assert_eq!(replacement.retry_policy_generation, point.retry_policy_generation);
+            assert_eq!(
+                admin.message_store().unwrap().get_max_phy_offset(),
+                offset + i64::from(stored.meta.store_size)
+            );
+        }
+        drop(service);
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
+
+    #[tokio::test]
+    async fn revive_rewrites_only_remote_rejections_and_retires_accepted_offsets() {
+        use crate::broker_runtime::BrokerRuntime;
+        use rocketmq_store::{BrokerReadStore, BrokerStorePort, PutMessageHook, PutMessageResult, PutMessageStatus};
+
+        struct RemoteReceipt;
+        impl PutMessageHook for RemoteReceipt {
+            fn hook_name(&self) -> &'static str {
+                "remote-revive-receipt"
+            }
+
+            fn execute_before_put_message(&self, message: &mut AppendMessage) -> Option<PutMessageResult> {
+                if !message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
+                    return None;
+                }
+                let status = if message.message().body_slice() == b"accepted" {
+                    PutMessageStatus::PutOk
+                } else {
+                    PutMessageStatus::PutToRemoteBrokerFail
+                };
+                Some(PutMessageResult::new(status, None, true))
+            }
+        }
+
+        let topic = CheetahString::from_static_str("Orders");
+        let group = CheetahString::from_static_str("group");
+        let mut runtime = BrokerRuntime::new_timer_commit_log_readback_test("pop-revive-remote-receipts").await;
+        runtime.seed_pop_topic_and_group_for_test(&topic, &group);
+        runtime.with_message_store_mut_for_test(|store| store.set_put_message_hook(Box::new(RemoteReceipt)));
+        runtime.start_message_store_for_test().await.unwrap();
+        let admin = runtime.admin_runtime_for_test();
+        for payload in [b"accepted".as_slice(), b"rejected".as_slice()] {
+            let source = crate::test_support::append_message(topic.clone(), bytes::Bytes::from_static(payload));
+            assert!(admin.put_message(source).await.unwrap().is_ok());
+        }
+        runtime.reput_message_store_once_for_test().await;
+        let ctx = runtime.pop_revive_context_for_test();
+        let service = Arc::new(PopReviveService::new("revive".into(), 0, ctx.clone()));
+        service.set_should_run_pop_revive(true);
         let point = PopCheckPoint {
-            topic: "Orders".into(),
-            cid: "group".into(),
-            start_offset: 3,
-            num: 3,
-            queue_offset_diff: vec![0, 2, 4],
+            topic: topic.clone(),
+            cid: group.clone(),
+            num: 2,
+            queue_offset_diff: vec![0, 1],
             pop_time: current_millis() as i64,
-            invisible_time: 60_000,
             revive_offset: 47,
-            retry_topic_version: Some(2),
+            broker_name: Some(ctx.policy.snapshot().broker_name.clone()),
             ..Default::default()
         };
-        let offset = admin.message_store().unwrap().get_max_phy_offset();
-        service
-            .inflight_revive_request_map
-            .lock()
+        ctx.inflight.increment_in_flight_message_num(&topic, &group, 0, 2);
+        let before = admin.message_store().unwrap().get_max_phy_offset();
+        PopReviveService::revive_msg_from_ck(service.clone(), &point)
             .await
-            .insert(point.clone(), (0, false));
-        assert!(service.complete_revive(&point, &[3, 7]).await.is_err());
-        assert_eq!(admin.message_store().unwrap().get_max_phy_offset(), offset);
-        assert_eq!(
-            service.inflight_revive_request_map.lock().await.get(&point),
-            Some(&(0, false))
-        );
-
-        service.complete_revive(&point, &[3, 7]).await.unwrap();
-        assert!(service.inflight_revive_request_map.lock().await.is_empty());
-        let stored = admin
-            .message_store()
-            .unwrap()
-            .look_stored_message_by_offset(offset)
             .unwrap();
-        let replacement: PopCheckPoint = serde_json::from_slice(stored.body.as_deref().unwrap()).unwrap();
-        assert_eq!(replacement.num, 2);
-        assert_eq!(replacement.ack_offset_by_index(0), 3);
-        assert_eq!(replacement.ack_offset_by_index(1), 7);
-        assert_eq!(replacement.retry_topic_version, point.retry_topic_version);
+
+        assert_eq!(ctx.inflight.get_group_pop_in_flight_message_num(&topic, &group, 0), 1);
+        assert!(service.inflight_revive_request_map.lock().await.is_empty());
         assert_eq!(
-            admin.message_store().unwrap().get_max_phy_offset(),
-            offset + i64::from(stored.meta.store_size)
+            ctx.offsets
+                .query_offset(&PopAckConstants::REVIVE_GROUP.into(), &service.revive_topic, 0),
+            47
         );
+        let store = admin.message_store().unwrap();
+        let ck = store.look_stored_message_by_offset(before).unwrap();
+        let pending: PopCheckPoint = serde_json::from_slice(ck.body.as_deref().unwrap()).unwrap();
+        assert_eq!(pending.num, 1);
+        assert_eq!(pending.ack_offset_by_index(0), 1);
+        assert_eq!(store.get_max_phy_offset(), before + i64::from(ck.meta.store_size));
+        drop(store);
         drop(service);
+        drop(ctx);
         drop(admin);
         runtime.finish_commit_log_readback_test().await;
     }
