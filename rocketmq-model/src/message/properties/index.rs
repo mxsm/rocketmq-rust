@@ -169,22 +169,30 @@ impl Hidden {
     pub fn duplicates(text: &str, base: &[Span]) -> Self {
         let key = |i: usize| &text[usize::from(base[i].key)..usize::from(base[i].sep)];
         if base.len() <= 64 {
-            let mut buckets = [0u64; 4];
-            let mut hashes = [0u32; 64];
+            // At most 64 visible positions fit in the mask. Keep only the latest position
+            // for each distinct key, linked to the other keys in its hash bucket.
+            const END: u8 = 64;
+            const BUCKETS: usize = 128;
+            let mut heads = [END; BUCKETS];
+            let mut next = [END; 64];
             let mut hidden = 0;
-            for i in (0..base.len()).rev() {
+            'entries: for i in (0..base.len()).rev() {
                 let name = key(i);
                 let hash = name
                     .bytes()
                     .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-                hashes[i] = hash;
-                let bucket = (hash >> 24) as usize;
-                let mask = 1 << (bucket % 64);
-                if buckets[bucket / 64] & mask != 0 && (i + 1..base.len()).any(|j| hashes[j] == hash && key(j) == name)
-                {
-                    hidden |= 1 << i;
+                let head = &mut heads[hash as usize & (BUCKETS - 1)];
+                let mut entry = *head;
+                while entry != END {
+                    let j = usize::from(entry);
+                    if key(j) == name {
+                        hidden |= 1 << i;
+                        continue 'entries;
+                    }
+                    entry = next[j];
                 }
-                buckets[bucket / 64] |= mask;
+                next[i] = *head;
+                *head = i as u8;
             }
             Self::Small(hidden)
         } else {
