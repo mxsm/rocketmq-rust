@@ -34,6 +34,16 @@ flowchart LR
 
 The applications own separate runtime and persistence lifecycles. The diagram shows shared responsibility, not one shared process or a common live database. NameServer discovery and Broker operations require reachable advertised addresses from the machine running the backend/desktop process.
 
+## Display language
+
+All three Dashboards offer **English** (the default) and **简体中文** (Simplified Chinese). The interface updates as soon as you choose a language. Each Dashboard has its own preference and uses the last language it saved when you open it again.
+
+| Dashboard | Where to switch | Where the preference is saved |
+| --- | --- | --- |
+| Web | Sign-in page or workspace top bar | In the current browser profile, shared by tabs on the same origin |
+| GPUI | Upper right at sign-in, then the bottom of the workspace sidebar (top bar in narrow windows) | Beside the active GPUI configuration file, one preference per configuration |
+| Tauri | Sign-in form or bottom of the workspace sidebar | In the desktop app’s local webview storage |
+
 ## Web: separate backend and frontend
 
 Run the backend from its own Cargo root:
@@ -116,4 +126,5 @@ Sources: [Dashboard common](https://github.com/mxsm/rocketmq-rust/blob/main/rock
 ## Detailed setup guides
 
 - [Web Dashboard setup and operations](./dashboard-web.md)
-- [GPUI and Tauri desktop setup](./dashboard-desktop.md)
+- [Build and run the GPUI Dashboard](./dashboard-desktop.md#gpui-build-and-run)
+- [Develop, build and package the Tauri Dashboard](./dashboard-desktop.md#tauri-develop-build-and-package)
