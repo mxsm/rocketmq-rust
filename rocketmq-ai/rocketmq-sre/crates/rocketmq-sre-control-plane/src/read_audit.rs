@@ -368,18 +368,12 @@ mod tests {
 
     #[test]
     fn response_outcome_is_bounded_to_the_audit_contract() {
-        assert_eq!(
-            read_audit_result_code_from_http_status(StatusCode::OK),
-            "success"
-        );
+        assert_eq!(read_audit_result_code_from_http_status(StatusCode::OK), "success");
         assert_eq!(
             read_audit_result_code_from_http_status(StatusCode::PARTIAL_CONTENT),
             "partial"
         );
-        assert_eq!(
-            read_audit_result_code_from_http_status(StatusCode::FORBIDDEN),
-            "denied"
-        );
+        assert_eq!(read_audit_result_code_from_http_status(StatusCode::FORBIDDEN), "denied");
         assert_eq!(
             read_audit_result_code_from_http_status(StatusCode::BAD_GATEWAY),
             "failed"
