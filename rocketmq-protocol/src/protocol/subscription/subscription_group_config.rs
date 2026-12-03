@@ -274,7 +274,7 @@ impl SubscriptionGroupConfig {
             .get(&CheetahString::from_static_str(
                 LITE_SUB_RESET_OFFSET_EXCLUSIVE_ATTRIBUTE_NAME,
             ))
-            .is_some_and(|value| value.parse::<bool>().unwrap_or(false))
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
     }
 
     #[inline]
@@ -283,7 +283,7 @@ impl SubscriptionGroupConfig {
             .get(&CheetahString::from_static_str(
                 LITE_SUB_RESET_OFFSET_UNSUBSCRIBE_ATTRIBUTE_NAME,
             ))
-            .is_some_and(|value| value.parse::<bool>().unwrap_or(false))
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
     }
 
     #[inline]
@@ -552,6 +552,31 @@ mod subscription_group_config_tests {
             ),
             (2000, -1, 100)
         );
+    }
+
+    #[test]
+    fn lite_offset_reset_attributes_accept_mixed_case_true() {
+        let mut config = SubscriptionGroupConfig::default();
+        for (exclusive, unsubscribe, expected) in [
+            ("TRUE", "False", (true, false)),
+            ("false", "TrUe", (false, true)),
+            (" true", "yes", (false, false)),
+        ] {
+            config.set_attributes(HashMap::from([
+                (LITE_SUB_RESET_OFFSET_EXCLUSIVE_ATTRIBUTE_NAME.into(), exclusive.into()),
+                (
+                    LITE_SUB_RESET_OFFSET_UNSUBSCRIBE_ATTRIBUTE_NAME.into(),
+                    unsubscribe.into(),
+                ),
+            ]));
+            assert_eq!(
+                (
+                    config.reset_offset_in_exclusive_mode(),
+                    config.reset_offset_on_unsubscribe()
+                ),
+                expected
+            );
+        }
     }
 
     #[test]
