@@ -312,8 +312,8 @@ async fn derived_replay_no_holes() {
         let replayed = recovered
             .look_stored_message_by_offset(physical_offset)
             .unwrap_or_else(|| panic!("missing authoritative CommitLog message {sequence}"));
-        assert_eq!(replayed.queue_offset, sequence as i64);
-        assert_eq!(replayed.body(), Some(expected_body(sequence)));
+        assert_eq!(replayed.queue_offset(), sequence as i64);
+        assert_eq!(replayed.body, Some(expected_body(sequence)));
     }
     recovered.shutdown().await;
 }
