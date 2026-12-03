@@ -29,7 +29,7 @@ use rocketmq_dashboard_common::{
     TopicConsumersView, TopicFailureCode, TopicFailureStage, TopicIdentity, TopicInventory, TopicInventoryItem,
     TopicMessageType, TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicPermission,
     TopicQueueOffsetView, TopicRouteBrokerView, TopicRouteQueueView, TopicRouteView, TopicStatsView,
-    TopicTargetFailure, TopicTargetIdentity, TopicTargetOutcome,
+    TopicTargetFailure, TopicTargetIdentity, TopicTargetMutationReport,
 };
 
 use super::{GpuiAdminProvider, ProviderFailure, mutation_for_revision, query_for_revision, select_admin};

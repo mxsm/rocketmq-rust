@@ -24,7 +24,7 @@ use rocketmq_dashboard_common::{
     TopicConfigView, TopicConsumerView, TopicConsumersView, TopicFailureCode, TopicFailureStage, TopicIdentity,
     TopicInventory, TopicInventoryItem, TopicMessageType, TopicMutationGuarantee, TopicMutationKind,
     TopicMutationReport, TopicPermission, TopicRouteView, TopicStatsView, TopicTargetFailure, TopicTargetIdentity,
-    TopicTargetOutcome,
+    TopicTargetMutationReport,
 };
 
 use super::{
@@ -144,7 +144,7 @@ fn edit_draft(read: u32, write: u32, version: u64) -> TopicEditDraft {
 }
 
 fn outcome(kind: TopicMutationKind, partial: bool) -> TopicMutationReport {
-    let mut targets = vec![TopicTargetOutcome {
+    let mut targets = vec![TopicTargetMutationReport {
         target: "broker-a / queue 0".into(),
         stage: rocketmq_dashboard_common::TopicFailureStage::Mutation,
         applied: true,
@@ -152,7 +152,7 @@ fn outcome(kind: TopicMutationKind, partial: bool) -> TopicMutationReport {
         retryable: false,
     }];
     if partial {
-        targets.push(TopicTargetOutcome {
+        targets.push(TopicTargetMutationReport {
             target: "broker-b / queue 1".into(),
             stage: rocketmq_dashboard_common::TopicFailureStage::Mutation,
             applied: false,
@@ -975,7 +975,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
             topic: topic(),
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,
-            targets: vec![TopicTargetOutcome {
+            targets: vec![TopicTargetMutationReport {
                 target: "broker-a".into(),
                 stage: TopicFailureStage::Mutation,
                 applied: false,
@@ -1056,7 +1056,7 @@ fn delete_target_race_is_rejected_without_reload_or_replay(cx: &mut gpui::TestAp
         topic: topic(),
         kind: TopicMutationKind::DeleteTopic,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
-        targets: vec![TopicTargetOutcome {
+        targets: vec![TopicTargetMutationReport {
             target: "cluster set changed".into(),
             stage: TopicFailureStage::Mutation,
             applied: false,

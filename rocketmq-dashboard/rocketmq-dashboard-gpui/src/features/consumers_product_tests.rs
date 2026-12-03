@@ -32,7 +32,7 @@ use rocketmq_dashboard_common::{
     ConsumerTargetMutationReport, ProducerCapabilities, ProducerConnectionQuery, ProducerConnectionQueryDraft,
     ProducerConnections, ProducerGroupObservation, ProducerIdentity, ProducerInventory, TopicCompleteness,
     TopicConsumerView, TopicConsumersView, TopicIdentity, TopicMutationGuarantee, TopicMutationKind,
-    TopicMutationReport, TopicTargetOutcome,
+    TopicMutationReport, TopicTargetMutationReport,
 };
 
 use super::{consumer_dialogs::ConsumerNumberField, consumers::ConsumersView, producers::ProducersView};
@@ -207,14 +207,14 @@ fn topic_outcome(kind: TopicMutationKind) -> TopicMutationReport {
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
         targets: vec![
-            TopicTargetOutcome {
+            TopicTargetMutationReport {
                 target: "broker-a / queue 0".into(),
                 stage: rocketmq_dashboard_common::TopicFailureStage::Mutation,
                 applied: true,
                 failure: None,
                 retryable: false,
             },
-            TopicTargetOutcome {
+            TopicTargetMutationReport {
                 target: "broker-a / queue 1".into(),
                 stage: rocketmq_dashboard_common::TopicFailureStage::Mutation,
                 applied: false,

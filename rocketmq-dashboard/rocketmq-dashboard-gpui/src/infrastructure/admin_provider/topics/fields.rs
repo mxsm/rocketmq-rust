@@ -97,7 +97,7 @@ impl GpuiAdminProvider {
                         conflicts.push(conflict);
                     }
                 }
-                targets.push(TopicTargetOutcome {
+                targets.push(TopicTargetMutationReport {
                     target: result.target.broker_name,
                     stage: TopicFailureStage::Mutation,
                     applied: result.applied,
@@ -117,7 +117,7 @@ impl GpuiAdminProvider {
                 });
             }
             if let Some(reconciled) = report.order_reconciled {
-                targets.push(TopicTargetOutcome {
+                targets.push(TopicTargetMutationReport {
                     target: "order_topic_config".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: reconciled,

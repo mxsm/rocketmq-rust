@@ -50,7 +50,7 @@ fn edited(states: &[(bool, Option<TopicFailureCode>)]) -> TopicConfigEditReport 
             targets: states
                 .iter()
                 .enumerate()
-                .map(|(index, (applied, failure))| TopicTargetOutcome {
+                .map(|(index, (applied, failure))| TopicTargetMutationReport {
                     target: format!("broker-{index}"),
                     stage: TopicFailureStage::Mutation,
                     applied: *applied,

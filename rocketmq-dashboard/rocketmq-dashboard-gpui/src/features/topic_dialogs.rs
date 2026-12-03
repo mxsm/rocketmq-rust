@@ -1112,7 +1112,7 @@ mod tests {
             topic: topic.clone(),
             kind: rocketmq_dashboard_common::TopicMutationKind::DeleteTopic,
             guarantee: rocketmq_dashboard_common::TopicMutationGuarantee::PreflightBestEffort,
-            targets: vec![rocketmq_dashboard_common::TopicTargetOutcome {
+            targets: vec![rocketmq_dashboard_common::TopicTargetMutationReport {
                 target: "broker-a".into(),
                 stage: TopicFailureStage::Mutation,
                 applied: true,
@@ -1168,14 +1168,14 @@ mod tests {
                 kind,
                 guarantee: rocketmq_dashboard_common::TopicMutationGuarantee::PreflightBestEffort,
                 targets: vec![
-                    rocketmq_dashboard_common::TopicTargetOutcome {
+                    rocketmq_dashboard_common::TopicTargetMutationReport {
                         target: "broker-a / queue 0".into(),
                         stage: TopicFailureStage::Mutation,
                         applied: true,
                         failure: None,
                         retryable: false,
                     },
-                    rocketmq_dashboard_common::TopicTargetOutcome {
+                    rocketmq_dashboard_common::TopicTargetMutationReport {
                         target: "broker-a / queue 1".into(),
                         stage: TopicFailureStage::Mutation,
                         applied: false,

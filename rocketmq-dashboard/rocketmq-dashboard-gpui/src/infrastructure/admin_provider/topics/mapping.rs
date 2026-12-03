@@ -265,7 +265,7 @@ pub(super) fn sanitize_batch_outcome(
     let mut targets = response
         .targets
         .into_iter()
-        .map(|target| TopicTargetOutcome {
+        .map(|target| TopicTargetMutationReport {
             target: target.broker_name,
             stage: TopicFailureStage::Mutation,
             applied: target.success,
@@ -276,7 +276,7 @@ pub(super) fn sanitize_batch_outcome(
     if let Some(order) = response.order_config
         && !order.success
     {
-        targets.push(TopicTargetOutcome {
+        targets.push(TopicTargetMutationReport {
             target: "order-configuration".into(),
             stage: TopicFailureStage::Mutation,
             applied: false,
@@ -336,7 +336,7 @@ pub(super) fn rejected_names(
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
         targets: targets
             .iter()
-            .map(|target| TopicTargetOutcome {
+            .map(|target| TopicTargetMutationReport {
                 target: target.clone(),
                 stage: TopicFailureStage::Mutation,
                 applied: false,
@@ -358,7 +358,7 @@ pub(super) fn single_mutation_outcome(
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
-        targets: vec![TopicTargetOutcome {
+        targets: vec![TopicTargetMutationReport {
             target,
             stage: TopicFailureStage::Mutation,
             applied: true,
@@ -381,7 +381,7 @@ pub(super) fn sanitize_offset_outcome(
         targets: response
             .targets
             .into_iter()
-            .map(|target| TopicTargetOutcome {
+            .map(|target| TopicTargetMutationReport {
                 target: target.queue_id.map_or(target.broker_name.clone(), |queue_id| {
                     format!("{} / queue {queue_id}", target.broker_name)
                 }),
