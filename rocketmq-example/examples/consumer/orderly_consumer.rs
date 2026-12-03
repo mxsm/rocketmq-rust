@@ -23,8 +23,7 @@ use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerOrderly;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_runtime::wait_for_signal;
 use tracing::info;
@@ -66,7 +65,7 @@ struct OrderlyListener;
 impl MessageListenerOrderly for OrderlyListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         context: &mut ConsumeOrderlyContext,
     ) -> ClientResult<ConsumeOrderlyStatus> {
         context.set_auto_commit(true);
@@ -75,8 +74,8 @@ impl MessageListenerOrderly for OrderlyListener {
                 "orderly receive queue={} offset={} msg_id={} keys={:?} body={}",
                 context.get_message_queue(),
                 message.queue_offset(),
-                message.msg_id(),
-                message.get_keys(),
+                message.client_msg_id(),
+                message.keys(),
                 message_body(message)
             );
         }
@@ -84,9 +83,9 @@ impl MessageListenerOrderly for OrderlyListener {
     }
 }
 
-fn message_body(message: &MessageExt) -> String {
+fn message_body(message: &StoredMessage) -> String {
     message
-        .get_body()
+        .body()
         .map(|body| String::from_utf8_lossy(body.as_ref()).into_owned())
         .unwrap_or_default()
 }

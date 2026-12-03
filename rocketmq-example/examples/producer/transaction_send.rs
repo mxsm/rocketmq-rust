@@ -27,8 +27,8 @@ use rocketmq_client_rust::LocalTransactionState;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
 use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 
 pub const PRODUCER_GROUP: &str = "producer_transaction_send_group";
 pub const DEFAULT_NAMESRVADDR: &str = "127.0.0.1:9876";
@@ -101,13 +101,15 @@ impl TransactionListener for ExampleTransactionListener {
         state
     }
 
-    fn check_local_transaction(&self, msg: &MessageExt) -> LocalTransactionState {
-        let transaction_id = msg.get_transaction_id().cloned().unwrap_or_default();
+    fn check_local_transaction(&self, msg: &StoredMessage) -> LocalTransactionState {
+        let transaction_id = msg
+            .property(rocketmq_model::message::SystemKey::UniqueClientMsgId)
+            .unwrap_or_default();
         let state = self
             .states
             .lock()
             .expect("transaction state mutex poisoned")
-            .get(&transaction_id)
+            .get(transaction_id)
             .copied()
             .unwrap_or(LocalTransactionState::Unknown);
 

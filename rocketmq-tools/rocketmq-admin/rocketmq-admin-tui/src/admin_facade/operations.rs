@@ -3055,7 +3055,7 @@ pub(super) fn message_pull_progress_message(event_count: usize, event: &MessageP
             mq.broker_name(),
             mq.queue_id()
         ),
-        MessagePullEvent::Messages { messages } => format!("received {} messages", messages.len()),
+        MessagePullEvent::Messages { messages, .. } => format!("received {} messages", messages.len()),
         MessagePullEvent::ConsumeOk => "consume ok".to_string(),
         MessagePullEvent::CountLimit {
             message_number,

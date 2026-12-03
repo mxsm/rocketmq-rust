@@ -30,9 +30,8 @@ use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 
 const DEFAULT_NAMESRV_ADDR: &str = "127.0.0.1:9876";
@@ -203,7 +202,7 @@ struct SmokeListener {
 impl MessageListenerConcurrently for SmokeListener {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         let mut received_bodies = self.received_bodies.lock().map_err(|err| {
@@ -214,7 +213,7 @@ impl MessageListenerConcurrently for SmokeListener {
         })?;
 
         for message in msgs {
-            if let Some(body) = message.get_body() {
+            if let Some(body) = message.body() {
                 let body = String::from_utf8_lossy(body).to_string();
                 if body.contains(&self.run_id) {
                     received_bodies.push(body);
