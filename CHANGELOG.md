@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **refactor(admin)!:** Rename `TopicConfigFieldsTargetOutcome` to `TopicConfigFieldsTargetReport` for the per-broker entries of `TopicConfigFieldsPatchReport` ([#13453](https://github.com/mxsm/rocketmq-rust/issues/13453)).
 - **refactor(broker)!:** Remove the writable `MessageExtBrokerInner::properties_string` and its refresh method. Broker-generated messages and CommitLog frames now encode the message's properties directly, including CRC-enabled batches ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
 - **refactor(model)!:** Property accessors such as `property_ref` now borrow `&str`. Use key updates in place of mutable map access. The protocol batch encoders `encode_message`, `encode_messages`, and `encode_message_into` now return `Result` for invalid properties or frames that exceed the wire size limits ([#13461](https://github.com/mxsm/rocketmq-rust/issues/13461)).
 - **refactor(sre)!:** Rename `DriverDispatchOutcome` to `DriverActionReport` for the sanitized report shared by action dispatch and compensation ([#13437](https://github.com/mxsm/rocketmq-rust/issues/13437)).
