@@ -15,6 +15,7 @@
 use std::fmt;
 
 use base64::engine::general_purpose::URL_SAFE;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use cheetah_string::CheetahString;
 
@@ -61,7 +62,12 @@ impl RecallMessageHandle {
             ));
         }
 
-        let raw_bytes = URL_SAFE
+        let decoder = if handle.ends_with('=') {
+            &URL_SAFE
+        } else {
+            &URL_SAFE_NO_PAD
+        };
+        let raw_bytes = decoder
             .decode(handle.as_bytes())
             .map_err(|source| crate::error::serialization_source("decode", "RecallHandle", source))?;
 
@@ -282,6 +288,26 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert_eq!(err.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
+    }
+
+    #[test]
+    fn decode_v1_without_base64_padding() {
+        for message_id in ["A", "AB"] {
+            let padded = HandleV1::build_handle("orders", "broker-a", "1700000000000", message_id);
+            let unpadded = padded.trim_end_matches('=');
+            assert_ne!(unpadded, padded);
+            assert_eq!(
+                RecallMessageHandle::decode_handle(unpadded).unwrap(),
+                RecallMessageHandle::decode_handle(&padded).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn decode_v1_rejects_incomplete_base64_padding() {
+        let padded = HandleV1::build_handle("orders", "broker-a", "1700000000000", "A");
+        assert!(padded.ends_with("=="));
+        assert!(RecallMessageHandle::decode_handle(padded.strip_suffix('=').unwrap()).is_err());
     }
 
     #[test]
