@@ -22,7 +22,7 @@ use rocketmq_dashboard_common::{
     AuditEvent, AuditFilter, BrokerConfigPatch, BrokerIdentity, ConsumerAclClassification, ConsumerConfigEntries,
     ConsumerCreateCommand, ConsumerFailureCode, ConsumerFailureStage, ConsumerIdentity, ConsumerInventory,
     ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservationState,
-    ConsumerTargetIdentity, ConsumerTargetOutcome, TopicFailureCode, TopicFailureStage, TopicIdentity,
+    ConsumerTargetIdentity, ConsumerTargetMutationReport, TopicFailureCode, TopicFailureStage, TopicIdentity,
     TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicTargetOutcome,
 };
 use rocketmq_runtime::{ChildServiceContext, ProcessMemoryLimit, RuntimeConfig, RuntimeOwner};
@@ -412,14 +412,14 @@ fn audit_topic_send_and_consumer_partial_use_real_service_hooks_and_never_persis
         guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
         reload_failed: false,
         targets: vec![
-            ConsumerTargetOutcome {
+            ConsumerTargetMutationReport {
                 target: "applied".into(),
                 stage: ConsumerFailureStage::Mutation,
                 applied: true,
                 failure: None,
                 retryable: false,
             },
-            ConsumerTargetOutcome {
+            ConsumerTargetMutationReport {
                 target: "unknown".into(),
                 stage: ConsumerFailureStage::Mutation,
                 applied: false,
