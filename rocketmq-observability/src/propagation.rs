@@ -19,6 +19,11 @@ const MAX_TRACEPARENT_BYTES: usize = 128;
 #[cfg(feature = "otel-traces")]
 const MAX_TRACESTATE_BYTES: usize = 512;
 
+/// Maximum wire growth when adding both bounded context fields to a terminated property block.
+#[cfg(feature = "otel-traces")]
+pub const MAX_TRACE_CONTEXT_PROPERTY_BYTES: usize =
+    TRACEPARENT.len() + MAX_TRACEPARENT_BYTES + TRACESTATE.len() + MAX_TRACESTATE_BYTES + 4;
+
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;

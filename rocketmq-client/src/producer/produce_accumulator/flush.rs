@@ -114,7 +114,7 @@ struct BatchDelivery {
 
 impl BatchDelivery {
     async fn send(&self, mode: BatchMode) -> crate::ClientResult<()> {
-        let (producer, mq, messages, key, keys) = {
+        let (producer, mq, messages, key, keys, preceding) = {
             let mut batch = self.batch.lock();
             (
                 batch.default_mq_producer.clone(),
@@ -122,8 +122,13 @@ impl BatchDelivery {
                 std::mem::take(&mut batch.messages),
                 batch.aggregate_key.clone(),
                 std::mem::take(&mut batch.keys),
+                batch.after_preceding.take(),
             )
         };
+        // A wire-size split keeps the accepted order even when its successor also fills immediately.
+        if let Some(preceding) = preceding {
+            let _ = preceding.await;
+        }
         let outgoing = build_message_batch(messages, &key, &keys)?;
         match mode {
             BatchMode::Sync => {
@@ -169,6 +174,9 @@ impl BatchDelivery {
             release_hold_size(&self.held_bytes, batch.messages_size.load(Ordering::Acquire) as u64);
             batch.resource_permits.clear();
             batch.mark_closed();
+            if let Some(finished) = batch.on_finish.take() {
+                let _ = finished.send(());
+            }
             let notify = batch.completion_notify.clone();
             if let Err(error) = &results {
                 batch.send_error = Some(error.clone());

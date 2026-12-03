@@ -38,6 +38,7 @@ use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::Message;
 use rocketmq_model::message::MessageBatch;
+use rocketmq_model::message::MessageIdText;
 use rocketmq_model::message::Outgoing;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::BudgetLimit;
@@ -61,7 +62,66 @@ use crate::runtime::ClientTrackedTaskHandle;
 
 const GUARD_TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-type BatchMap = Arc<DashMap<AggregateKey, Arc<Mutex<MessageAccumulation>>>>;
+type Batch = Arc<Mutex<MessageAccumulation>>;
+type BatchMap = Arc<DashMap<AggregateKey, Batch>>;
+
+pub(super) struct BatchMemberSize {
+    bytes: usize,
+    limit: usize,
+    key_bytes: usize,
+    key_limit: usize,
+}
+
+impl BatchMemberSize {
+    pub(super) fn for_message(message: &Message, max_message_size: u32, namespace: Option<&str>) -> Option<Self> {
+        let limit = max_message_size as usize;
+        let bytes = rocketmq_protocol::common::message::message_decoder::encoded_message_len(message).ok()?;
+        if bytes > limit {
+            return None;
+        }
+
+        // Normal queues append shared envelope properties to each stored member. BatchCQ stores
+        // the complete envelope itself. Both record lengths are signed i16. The Broker owns its
+        // configured cluster, region and any additional hook fields, and checks its final record.
+        const STORED_LIMIT: usize = i16::MAX as usize;
+        let field = |name: &str, value_bytes| name.len() + 2 + value_bytes;
+        let shared = field(
+            MessageConst::PROPERTY_WAIT_STORE_MSG_OK,
+            if message.is_wait_store_msg_ok() { 4 } else { 5 },
+        ) + namespace.map_or(0, |ns| field(MessageConst::PROPERTY_INSTANCE_ID, ns.len()));
+        #[cfg(feature = "observability")]
+        let shared = shared + rocketmq_observability::MAX_TRACE_CONTEXT_PROPERTY_BYTES;
+        let properties = message.properties().as_wire().ok()?;
+        if properties.encoded_len() + usize::from(properties.needs_trailing_separator()) + shared > STORED_LIMIT {
+            return None;
+        }
+        let envelope = shared
+            + field(
+                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                MessageIdText::MAX_LEN,
+            )
+            + field(MessageConst::PROPERTY_INNER_NUM, i16::MAX.ilog10() as usize + 1)
+            + message
+                .tags()
+                .map_or(0, |tag| field(MessageConst::PROPERTY_TAGS, tag.len()));
+        let remaining = STORED_LIMIT.checked_sub(envelope)?;
+        // Reserve the KEYS field and its two delimiters only if it is used. Count one separator
+        // per nonempty raw input, including the final separator which join() omits.
+        let key_limit = remaining
+            .saturating_sub(field(MessageConst::PROPERTY_KEYS, 0))
+            .saturating_add(1);
+        let key_bytes = message
+            .property(MessageConst::PROPERTY_KEYS)
+            .filter(|value| !value.is_empty())
+            .map_or(0, |value| value.len() + MessageConst::KEY_SEPARATOR.len());
+        (key_bytes <= key_limit).then_some(Self {
+            bytes,
+            limit,
+            key_bytes,
+            key_limit,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProduceAccumulatorGuardLifecycleProbe {
@@ -393,68 +453,37 @@ impl ProduceAccumulator {
         }
     }
 
-    pub(crate) async fn send(
+    pub(super) async fn send(
         &self,
         message: Message,
         mq: Option<MessageQueue>,
-        default_mq_producer: DefaultMQProducer,
+        callback: Option<ArcSendCallback>,
+        producer: &DefaultMQProducer,
+        size: BatchMemberSize,
     ) -> crate::ClientResult<Option<SendResult>> {
-        let partition_key = AggregateKey::new_from_message_queue(&message, mq);
-        let hold_size = self.batch_max_bytes();
-        let hold_ms = self.batch_max_delay_ms();
-        let reserved_size = message.body_slice().len() as u64;
-        let resource_permit = match self
-            .message_budget
-            .try_acquire_data(estimated_message_retained_bytes(&message))
-        {
-            Ok(permit) => permit,
-            Err(_rejection) => {
-                self.release_hold_size(reserved_size);
-                return Err(crate::mq_client_err!("producer accumulation capacity is exhausted"));
-            }
+        let key = AggregateKey::new_from_message_queue(&message, mq);
+        let mode = if callback.is_some() {
+            BatchMode::Async
+        } else {
+            BatchMode::Sync
         };
-
-        let batch = match self
-            .get_or_create_sync_send_batch(partition_key.clone(), &default_mq_producer, hold_ms)
-            .await
-        {
-            Ok(batch) => batch,
-            Err(error) => {
-                self.release_hold_size(reserved_size);
-                return Err(error);
-            }
-        };
-
-        // Lock the batch for exclusive access and add message
-        let add_result = {
-            let mut batch_guard = batch.lock();
-            batch_guard.add_with_resource_permit(message, None, hold_size, hold_ms as u64, resource_permit)
-        };
-        let append_receipt = match add_result {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.release_hold_size(reserved_size);
-                return Err(error);
-            }
-        };
-
-        // Check if add failed (batch closed)
-        let Some(append_receipt) = append_receipt else {
-            // Batch is closed, cannot retry because message is already consumed
-            remove_batch_if_same(&self.sync_send_batchs, &partition_key, &batch);
-            self.release_hold_size(reserved_size);
-            return Err(crate::mq_client_err!("Batch is closed, cannot add message"));
-        };
-
-        let msg_index = append_receipt.index;
-        let notify = append_receipt.notify;
-        if append_receipt.should_flush {
-            let batch_to_send = remove_batch_if_same(&self.sync_send_batchs, &partition_key, &batch);
-            if let Some(batch_arc) = batch_to_send {
-                self.flushes.submit(batch_arc, BatchMode::Sync)?;
+        let reserved = message.body_slice().len() as u64;
+        let accepted = self.append(&key, message, callback, producer, size, mode);
+        let (batch, receipt, preceding) = accepted.inspect_err(|_| self.release_hold_size(reserved))?;
+        if let Some(preceding) = preceding {
+            // Its independent receipts carry its send or shutdown outcome.
+            let _ = self.flushes.submit(preceding, mode);
+        }
+        if receipt.should_flush {
+            if let Some(ready) = remove_batch_if_same(self.batches(mode), &key, &batch) {
+                self.flushes.submit(ready, mode)?;
             }
         }
-
+        if matches!(mode, BatchMode::Async) {
+            return Ok(None);
+        }
+        let msg_index = receipt.index;
+        let notify = receipt.notify;
         // Register first: a deadline or completed send may notify every waiter
         // between the state check and the next await.
         loop {
@@ -478,152 +507,89 @@ impl ProduceAccumulator {
         }
     }
 
-    pub(crate) async fn send_callback(
+    fn batches(&self, mode: BatchMode) -> &BatchMap {
+        match mode {
+            BatchMode::Sync => &self.sync_send_batchs,
+            BatchMode::Async => &self.async_send_batchs,
+        }
+    }
+
+    fn schedule_batch(
         &self,
+        key: &AggregateKey,
+        producer: &DefaultMQProducer,
+        hold_ms: u32,
+        mode: BatchMode,
+    ) -> crate::ClientResult<Batch> {
+        let batch = MessageAccumulation::new(key.clone(), producer.clone());
+        let deadline = batch.deadline_ms(u64::from(hold_ms));
+        match mode {
+            BatchMode::Sync => {
+                self.guard_thread_for_sync_send
+                    .schedule_batch(key.clone(), batch.create_time, deadline)?
+            }
+            BatchMode::Async => {
+                self.guard_thread_for_async_send
+                    .schedule_batch(key.clone(), batch.create_time, deadline)?
+            }
+        }
+        Ok(Arc::new(Mutex::new(batch)))
+    }
+
+    fn scheduled_entry(
+        &self,
+        key: &AggregateKey,
+        producer: &DefaultMQProducer,
+        hold_ms: u32,
+        mode: BatchMode,
+    ) -> crate::ClientResult<dashmap::mapref::one::RefMut<'_, AggregateKey, Batch>> {
+        // Publish only after the guard owns the deadline, while holding the shard exclusively.
+        Ok(match self.batches(mode).entry(key.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(entry) => entry.into_ref(),
+            dashmap::mapref::entry::Entry::Vacant(entry) => {
+                entry.insert(self.schedule_batch(key, producer, hold_ms, mode)?)
+            }
+        })
+    }
+
+    fn append(
+        &self,
+        key: &AggregateKey,
         message: Message,
-        mq: Option<MessageQueue>,
-        send_callback: Option<ArcSendCallback>,
-        default_mq_producer: DefaultMQProducer,
-    ) -> crate::ClientResult<()> {
-        let partition_key = AggregateKey::new_from_message_queue(&message, mq);
-        let hold_size = self.batch_max_bytes();
-        let hold_ms = self.batch_max_delay_ms();
-        let reserved_size = message.body_slice().len() as u64;
-        let resource_permit = match self
+        callback: Option<ArcSendCallback>,
+        producer: &DefaultMQProducer,
+        size: BatchMemberSize,
+        mode: BatchMode,
+    ) -> crate::ClientResult<(Batch, BatchAppendReceipt, Option<Batch>)> {
+        let permit = self
             .message_budget
             .try_acquire_data(estimated_message_retained_bytes(&message))
+            .map_err(|_| crate::mq_client_err!("producer accumulation capacity is exhausted"))?;
+        let hold_ms = self.batch_max_delay_ms();
+        let mut entry = self.scheduled_entry(key, producer, hold_ms, mode)?;
+        let mut batch = entry.lock();
+        let preceding = if batch.encoded_bytes > size.limit - size.bytes
+            || batch.key_bytes > size.key_limit - size.key_bytes
+            || batch.count == i16::MAX as usize
         {
-            Ok(permit) => permit,
-            Err(_rejection) => {
-                self.release_hold_size(reserved_size);
-                return Err(crate::mq_client_err!("producer accumulation capacity is exhausted"));
-            }
+            let next = self.schedule_batch(key, producer, hold_ms, mode)?;
+            let (finished, wait) = tokio::sync::oneshot::channel();
+            batch.on_finish = Some(finished);
+            drop(batch);
+            let previous = std::mem::replace(entry.value_mut(), next);
+            batch = entry.lock();
+            batch.after_preceding = Some(wait);
+            Some(previous)
+        } else {
+            None
         };
-
-        let batch = match self
-            .get_or_create_async_send_batch(partition_key.clone(), &default_mq_producer, hold_ms)
-            .await
-        {
-            Ok(batch) => batch,
-            Err(error) => {
-                self.release_hold_size(reserved_size);
-                return Err(error);
-            }
-        };
-
-        // Lock the batch for exclusive access
-        let add_result = {
-            let mut batch_guard = batch.lock();
-            batch_guard.add_with_resource_permit(message, send_callback, hold_size, hold_ms as u64, resource_permit)
-        };
-        let append_receipt = match add_result {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.release_hold_size(reserved_size);
-                return Err(error);
-            }
-        };
-
-        // Try to add message to batch
-        match append_receipt {
-            Some(append_receipt) => {
-                // Message added successfully, check if ready to send
-                if append_receipt.should_flush {
-                    // Remove batch from map
-                    let batch_to_send = remove_batch_if_same(&self.async_send_batchs, &partition_key, &batch);
-
-                    if let Some(batch_arc) = batch_to_send {
-                        // Send the batch (without holding the lock)
-                        self.flushes.submit(batch_arc, BatchMode::Async)?;
-                    }
-                }
-                Ok(())
-            }
-            None => {
-                // Batch is closed, remove it and return error
-                remove_batch_if_same(&self.async_send_batchs, &partition_key, &batch);
-                self.release_hold_size(reserved_size);
-                Err(crate::mq_client_err!("Batch is closed, please retry"))
-            }
-        }
-    }
-
-    async fn get_or_create_sync_send_batch(
-        &self,
-        aggregate_key: AggregateKey,
-        default_mq_producer: &DefaultMQProducer,
-        hold_ms: u32,
-    ) -> crate::ClientResult<Arc<Mutex<MessageAccumulation>>> {
-        match self.sync_send_batchs.entry(aggregate_key.clone()) {
-            dashmap::mapref::entry::Entry::Occupied(entry) => Ok(entry.get().clone()),
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                let accumulation = MessageAccumulation::new(aggregate_key.clone(), default_mq_producer.clone());
-                let create_time = accumulation.create_time;
-                let deadline_ms = accumulation.deadline_ms(hold_ms as u64);
-                let batch = Arc::new(Mutex::new(accumulation));
-                // Keep the DashMap shard exclusively borrowed until the
-                // deadline command is accepted. Concurrent senders must never
-                // observe a batch that has no scheduler ownership.
-                let inserted = entry.insert(batch.clone());
-                if let Err(error) =
-                    self.guard_thread_for_sync_send
-                        .schedule_batch(aggregate_key.clone(), create_time, deadline_ms)
-                {
-                    {
-                        let mut accumulation = batch
-                            .try_lock()
-                            .expect("new sync accumulation is inaccessible while its map shard is locked");
-                        accumulation.send_error = Some(error.clone());
-                        accumulation.mark_closed();
-                        accumulation.completion_notify.notify_waiters();
-                    }
-                    drop(inserted);
-                    remove_batch_if_same(&self.sync_send_batchs, &aggregate_key, &batch);
-                    return Err(error);
-                }
-                drop(inserted);
-                Ok(batch)
-            }
-        }
-    }
-
-    async fn get_or_create_async_send_batch(
-        &self,
-        aggregate_key: AggregateKey,
-        default_mq_producer: &DefaultMQProducer,
-        hold_ms: u32,
-    ) -> crate::ClientResult<Arc<Mutex<MessageAccumulation>>> {
-        match self.async_send_batchs.entry(aggregate_key.clone()) {
-            dashmap::mapref::entry::Entry::Occupied(entry) => Ok(entry.get().clone()),
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                let accumulation = MessageAccumulation::new(aggregate_key.clone(), default_mq_producer.clone());
-                let create_time = accumulation.create_time;
-                let deadline_ms = accumulation.deadline_ms(hold_ms as u64);
-                let batch = Arc::new(Mutex::new(accumulation));
-                // Keep the DashMap shard exclusively borrowed until the
-                // deadline command is accepted. Concurrent senders must never
-                // observe a batch that has no scheduler ownership.
-                let inserted = entry.insert(batch.clone());
-                if let Err(error) =
-                    self.guard_thread_for_async_send
-                        .schedule_batch(aggregate_key.clone(), create_time, deadline_ms)
-                {
-                    {
-                        let mut accumulation = batch
-                            .try_lock()
-                            .expect("new async accumulation is inaccessible while its map shard is locked");
-                        accumulation.send_error = Some(error.clone());
-                        accumulation.mark_closed();
-                        accumulation.completion_notify.notify_waiters();
-                    }
-                    drop(inserted);
-                    remove_batch_if_same(&self.async_send_batchs, &aggregate_key, &batch);
-                    return Err(error);
-                }
-                drop(inserted);
-                Ok(batch)
-            }
-        }
+        let receipt = batch
+            .add_with_resource_permit(message, callback, self.batch_max_bytes(), u64::from(hold_ms), permit)?
+            .ok_or_else(|| crate::mq_client_err!("Batch is closed, cannot add message"))?;
+        batch.encoded_bytes += size.bytes;
+        batch.key_bytes += size.key_bytes;
+        drop(batch);
+        Ok((entry.value().clone(), receipt, preceding))
     }
 }
 
@@ -1162,7 +1128,9 @@ mod tests {
             .build_unchecked();
         let key = AggregateKey::new_from_message(&message);
         assert!(accumulator.try_add_message(&message));
-        let mut send = Box::pin(accumulator.send(message, None, DefaultMQProducer::unbound()));
+        let producer = DefaultMQProducer::unbound();
+        let size = BatchMemberSize::for_message(&message, producer.max_message_size(), None).unwrap();
+        let mut send = Box::pin(accumulator.send(message, None, None, &producer, size));
         assert!(futures::poll!(send.as_mut()).is_pending());
         let batch = accumulator.sync_send_batchs.get(&key).unwrap().value().clone();
         drop(send);
@@ -1204,8 +1172,8 @@ mod tests {
 
         let aggregate_key = AggregateKey::new(CheetahString::from("test-topic"), None, true, None);
         let batch = accumulator
-            .get_or_create_sync_send_batch(aggregate_key, &DefaultMQProducer::unbound(), 100)
-            .await
+            .scheduled_entry(&aggregate_key, &DefaultMQProducer::unbound(), 100, BatchMode::Sync)
+            .map(|entry| entry.value().clone())
             .expect("schedule sync batch");
         let notify = {
             let mut batch_guard = batch.lock();
@@ -1236,8 +1204,8 @@ mod tests {
 
         let aggregate_key = AggregateKey::new(CheetahString::from("test-topic"), None, true, None);
         let batch = accumulator
-            .get_or_create_sync_send_batch(aggregate_key.clone(), &DefaultMQProducer::unbound(), 30)
-            .await
+            .scheduled_entry(&aggregate_key, &DefaultMQProducer::unbound(), 30, BatchMode::Sync)
+            .map(|entry| entry.value().clone())
             .expect("schedule sync batch");
         {
             let mut batch_guard = batch.lock();
@@ -1267,14 +1235,14 @@ mod tests {
         let async_key = AggregateKey::new(CheetahString::from("async-topic"), None, false, None);
 
         assert!(accumulator
-            .get_or_create_sync_send_batch(sync_key.clone(), &producer, 10)
-            .await
+            .scheduled_entry(&sync_key, &producer, 10, BatchMode::Sync)
+            .map(|entry| entry.value().clone())
             .is_err());
         assert!(!accumulator.sync_send_batchs.contains_key(&sync_key));
 
         assert!(accumulator
-            .get_or_create_async_send_batch(async_key.clone(), &producer, 10)
-            .await
+            .scheduled_entry(&async_key, &producer, 10, BatchMode::Async)
+            .map(|entry| entry.value().clone())
             .is_err());
         assert!(!accumulator.async_send_batchs.contains_key(&async_key));
     }
@@ -1500,6 +1468,10 @@ impl Hash for AggregateKey {
 struct MessageAccumulation {
     default_mq_producer: DefaultMQProducer,
     messages: Vec<Message>,
+    encoded_bytes: usize,
+    key_bytes: usize,
+    after_preceding: Option<tokio::sync::oneshot::Receiver<()>>,
+    on_finish: Option<tokio::sync::oneshot::Sender<()>>,
     resource_permits: Vec<ResourcePermit>,
     send_callbacks: Vec<ArcSendCallback>,
     keys: HashSet<String>,
@@ -1597,6 +1569,10 @@ impl MessageAccumulation {
         Self {
             default_mq_producer,
             messages: vec![],
+            encoded_bytes: 0,
+            key_bytes: 0,
+            after_preceding: None,
+            on_finish: None,
             resource_permits: vec![],
             send_callbacks: vec![],
             keys: HashSet::new(),

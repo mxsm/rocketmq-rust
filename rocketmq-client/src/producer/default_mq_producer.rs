@@ -46,7 +46,7 @@ use crate::base::validators::Validators;
 use crate::latency::mq_fault_strategy::MQFaultStrategy;
 use crate::producer::default_mq_produce_builder::DefaultMQProducerBuilder;
 use crate::producer::message_producer::MessageProducer;
-use crate::producer::produce_accumulator::ProduceAccumulator;
+use crate::producer::produce_accumulator::{BatchMemberSize, ProduceAccumulator};
 use crate::producer::producer_impl::default_mq_producer_impl::DefaultMQProducerImpl;
 use crate::producer::send_callback::ArcSendCallback;
 use crate::producer::send_result::SendResult;
@@ -1511,14 +1511,6 @@ impl DefaultMQProducer {
             .ok_or_else(|| mq_client_err!("DefaultMQProducerImpl is not initialized, call start() first"))
     }
 
-    #[inline]
-    fn get_accumulator(&self) -> crate::ClientResult<Arc<ProduceAccumulator>> {
-        self.producer_config
-            .snapshot()
-            .produce_accumulator
-            .clone()
-            .ok_or_else(|| mq_client_err!("ProduceAccumulator is not initialized, auto-batch is enabled"))
-    }
     async fn dispatch_to_queue(
         &self,
         msg: Outgoing,
@@ -1572,63 +1564,41 @@ impl DefaultMQProducer {
         // Validate the final child, including its generated ID, before reserving batch capacity.
         ensure_client_id(&mut msg)?;
         Validators::check_message(&msg, &producer_config)?;
-        if !self.can_batch(&msg) {
-            self.send_direct(msg, mq, send_callback).await
-        } else {
-            if send_callback.is_none() {
-                let mq_producer = self.clone();
-                self.get_accumulator()?.send(msg, mq, mq_producer).await
-            } else {
-                let mq_producer = self.clone();
-                self.get_accumulator()?
-                    .send_callback(msg, mq, send_callback, mq_producer)
-                    .await?;
-                Ok(None)
+        if let Some(accumulator) = producer_config.produce_accumulator.as_ref() {
+            if let Some(size) = self.batch_member_size(&msg, producer_config.max_message_size()) {
+                if accumulator.try_add_message(&msg) {
+                    return accumulator.send(msg, mq, send_callback, self, size).await;
+                }
             }
         }
+        self.send_direct(msg, mq, send_callback).await
     }
 
-    fn can_batch(&self, msg: &Message) -> bool {
+    fn batch_member_size(&self, msg: &Message, max_message_size: u32) -> Option<BatchMemberSize> {
         // delay message do not support batch processing
         if msg.delay_time_level() > 0
             || msg.properties().delay_time_ms().unwrap_or(0) > 0
             || msg.properties().delay_time_sec().unwrap_or(0) > 0
             || msg.properties().deliver_time_ms().unwrap_or(0) > 0
         {
-            return false;
+            return None;
         }
         // retry message do not support batch processing
         if msg.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-            return false;
+            return None;
         }
         // Replies need the Broker's reply opcode. Prepared messages need the transaction
         // flag on their own request. A batch request cannot express either operation.
         if msg.property(MessageConst::PROPERTY_MESSAGE_TYPE) == Some(mix_all::REPLY_MESSAGE_FLAG)
             || msg.property(MessageConst::PROPERTY_TRANSACTION_PREPARED) == Some("true")
         {
-            return false;
+            return None;
         }
-        // A valid single-message request can exceed the signed length of a batch member.
-        if !msg
-            .properties()
-            .as_wire()
-            .is_ok_and(|properties| i16::try_from(properties.encoded_len()).is_ok())
-        {
-            return false;
-        }
-        // message which have been assigned to producer group do not support batch processing
         if msg.properties().contains_key(MessageConst::PROPERTY_PRODUCER_GROUP) {
-            return false;
+            return None;
         }
-        // produceAccumulator is full
-        let producer_config = self.producer_config.snapshot();
-        let Some(produce_accumulator) = producer_config.produce_accumulator.as_ref() else {
-            return false;
-        };
-        if !produce_accumulator.try_add_message(msg) {
-            return false;
-        }
-        true
+        let config = self.client_config.snapshot();
+        BatchMemberSize::for_message(msg, max_message_size, config.resolved_namespace().as_deref())
     }
 }
 
@@ -3167,16 +3137,26 @@ mod tests {
             *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
                 .unwrap()
                 .into();
-            assert_eq!(producer.can_batch(&message), eligible);
+            assert_eq!(
+                producer
+                    .batch_member_size(&message, producer.max_message_size())
+                    .is_some(),
+                eligible
+            );
             assert_eq!(message.properties().approximate_byte_len(), text.len());
         }
-        for (length, eligible) in [(32_767, true), (32_768, false)] {
+        for (length, eligible) in [(32_000, true), (32_767, false), (32_768, false)] {
             let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
             let text = format!("k\u{1}{}\u{2}", "v".repeat(length - 3));
             *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
                 .unwrap()
                 .into();
-            assert_eq!(producer.can_batch(&message), eligible);
+            assert_eq!(
+                producer
+                    .batch_member_size(&message, producer.max_message_size())
+                    .is_some(),
+                eligible
+            );
         }
     }
 
