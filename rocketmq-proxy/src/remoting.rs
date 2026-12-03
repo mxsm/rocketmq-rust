@@ -2507,7 +2507,12 @@ fn build_send_message_response_header(send_result: &SendResult, fallback_queue_i
         .map(|queue| queue.queue_id())
         .unwrap_or(fallback_queue_id);
     SendMessageResponseHeader::new(
-        send_result.msg_id.clone().unwrap_or_default(),
+        send_result
+            .offset_msg_id
+            .as_deref()
+            .map(CheetahString::from_slice)
+            .or_else(|| send_result.msg_id.clone())
+            .unwrap_or_default(),
         queue_id,
         send_result.queue_offset as i64,
         send_result.transaction_id.as_deref().map(CheetahString::from),

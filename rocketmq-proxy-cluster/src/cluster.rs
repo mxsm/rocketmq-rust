@@ -1991,39 +1991,12 @@ async fn send_compatible_batch(
         None => producer.send_batch(messages, timeout).await,
     };
     match result {
-        Ok(result) => split_batch_send_result(result, &entries),
+        Ok(result) => SendMessageResultEntry::from_batch(result, &entries),
         Err(error) => {
             let error = ProxyError::from_client_error(error);
             entries.iter().map(|_| failure_send_result_entry(&error)).collect()
         }
     }
-}
-
-fn split_batch_send_result(result: SendResult, entries: &[SendMessageEntry]) -> Vec<SendMessageResultEntry> {
-    let broker_ids = result
-        .msg_id
-        .as_ref()
-        .map(|value| value.split_char(',').map(str::to_owned).collect::<Vec<_>>())
-        .filter(|ids| ids.len() == entries.len());
-    entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let mut item = result.clone();
-            item.queue_offset = result.queue_offset.saturating_add(index as u64);
-            item.msg_id = Some(CheetahString::from(
-                broker_ids
-                    .as_ref()
-                    .and_then(|ids| ids.get(index))
-                    .map(String::as_str)
-                    .unwrap_or(entry.client_message_id.as_str()),
-            ));
-            SendMessageResultEntry {
-                status: ProxyStatusMapper::from_send_result_payload(&item),
-                send_result: Some(item),
-            }
-        })
-        .collect()
 }
 
 async fn recall_message_inner(
@@ -3290,7 +3263,6 @@ mod tests {
     use super::select_auth_metadata_broker_addr;
     use super::select_master_broker_addr;
     use super::single_broker_and_topic;
-    use super::split_batch_send_result;
     use super::test_client_runtime;
     use super::CachedValue;
     use super::ClusterCommand;
@@ -3401,24 +3373,32 @@ mod tests {
         let entries = vec![batch_entry("client-a"), batch_entry("client-b")];
         let result = SendResult::new(
             SendStatus::SendOk,
-            Some(CheetahString::from("broker-a,broker-b")),
-            None,
+            Some(CheetahString::from("client-a,client-b")),
+            Some("broker-a,broker-b".to_owned()),
             None,
             41,
         );
 
-        let split = split_batch_send_result(result, &entries);
+        let split = super::SendMessageResultEntry::from_batch(result, &entries);
 
         assert_eq!(split.len(), 2);
         assert_eq!(
             split[0].send_result.as_ref().expect("first result").msg_id.as_deref(),
-            Some("broker-a")
+            Some("client-a")
         );
         assert_eq!(
             split[1].send_result.as_ref().expect("second result").msg_id.as_deref(),
-            Some("broker-b")
+            Some("client-b")
         );
         assert_eq!(split[1].send_result.as_ref().expect("second result").queue_offset, 42);
+        assert_eq!(
+            split[0].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-a")
+        );
+        assert_eq!(
+            split[1].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-b")
+        );
     }
 
     #[test]

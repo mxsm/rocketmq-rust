@@ -1589,7 +1589,7 @@ async fn send_compatible_batch(
     }
     .await;
     match result {
-        Ok(result) => split_batch_send_result(result, &entries),
+        Ok(result) => SendMessageResultEntry::from_batch(result, &entries),
         Err(error) => entries
             .iter()
             .map(|_| SendMessageResultEntry {
@@ -1598,33 +1598,6 @@ async fn send_compatible_batch(
             })
             .collect(),
     }
-}
-
-fn split_batch_send_result(result: SendResult, entries: &[SendMessageEntry]) -> Vec<SendMessageResultEntry> {
-    let broker_ids = result
-        .msg_id
-        .as_ref()
-        .map(|value| value.split_char(',').map(str::to_owned).collect::<Vec<_>>())
-        .filter(|ids| ids.len() == entries.len());
-    entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let mut item = result.clone();
-            item.queue_offset = result.queue_offset.saturating_add(index as u64);
-            item.msg_id = Some(CheetahString::from(
-                broker_ids
-                    .as_ref()
-                    .and_then(|ids| ids.get(index))
-                    .map(String::as_str)
-                    .unwrap_or(entry.client_message_id.as_str()),
-            ));
-            SendMessageResultEntry {
-                status: ProxyStatusMapper::from_send_result_payload(&item),
-                send_result: Some(item),
-            }
-        })
-        .collect()
 }
 
 async fn send_message_entry(
@@ -1658,7 +1631,15 @@ async fn send_message_entry_inner(
         control.remaining(LOCAL_REMOTING_RESPONSE_TIMEOUT)?,
     )
     .await?;
-    build_send_result(entry.topic, target.broker_name, response)
+    let mut result = build_send_result(entry.topic, target.broker_name, response)?;
+    if let Some(id) = entry
+        .message
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .filter(|id| !id.is_empty())
+    {
+        result.msg_id = Some(CheetahString::from_slice(id));
+    }
+    Ok(result)
 }
 
 async fn recall_message(
@@ -2403,7 +2384,7 @@ fn build_send_result(
     let mut result = SendResult::new(
         send_status,
         Some(header.msg_id().clone()),
-        None,
+        Some(header.msg_id().to_string()),
         Some(MessageQueue::from_parts(
             topic.to_cheetah_string(),
             broker_name.clone(),
@@ -2985,7 +2966,6 @@ mod tests {
     use super::parse_receipt_handle;
     use super::process_pop_response;
     use super::process_pull_response;
-    use super::split_batch_send_result;
     use super::transaction_resolution_flag;
     use super::validate_local_queue_config;
     use super::LocalBrokerCommandGateway;
@@ -3186,20 +3166,28 @@ mod tests {
         let entries = vec![batch_entry("client-a"), batch_entry("client-b")];
         let result = SendResult::new(
             SendStatus::SendOk,
-            Some(CheetahString::from("broker-a,broker-b")),
-            None,
+            Some(CheetahString::from("client-a,client-b")),
+            Some("broker-a,broker-b".to_owned()),
             None,
             8,
         );
 
-        let split = split_batch_send_result(result, &entries);
+        let split = super::SendMessageResultEntry::from_batch(result, &entries);
 
         assert_eq!(split.len(), 2);
         assert_eq!(
             split[0].send_result.as_ref().expect("first").msg_id.as_deref(),
-            Some("broker-a")
+            Some("client-a")
         );
         assert_eq!(split[1].send_result.as_ref().expect("second").queue_offset, 9);
+        assert_eq!(
+            split[0].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-a")
+        );
+        assert_eq!(
+            split[1].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-b")
+        );
     }
 
     /// Serializes tests that start a real embedded Broker.
@@ -3975,7 +3963,7 @@ mod tests {
         assert!(plan.status.is_ok(), "{:?}", plan.status);
         assert_eq!(plan.messages.len(), 1);
         let received = &plan.messages[0].message;
-        assert_eq!(received.msg_id(), stored.msg_id.as_deref().unwrap());
+        assert_eq!(received.msg_id(), stored.offset_msg_id.as_deref().unwrap());
         assert_eq!(received.queue_offset(), stored.queue_offset as i64);
         assert_eq!(received.queue_id(), 0);
         assert_eq!(received.broker_name(), broker.client.broker_name());
@@ -4103,7 +4091,10 @@ mod tests {
             .await
             .expect("embedded send completes");
         let single = sent(&single[0]);
-        let message_id = single.msg_id.as_ref().expect("send result carries a message id");
+        let message_id = single
+            .offset_msg_id
+            .as_ref()
+            .expect("send result carries a physical ID");
         assert_eq!(broker.stored_born_host(TOPIC, message_id.as_str()).await, client);
 
         // A local pull for the same client reads the message back.
@@ -4164,7 +4155,10 @@ mod tests {
             .expect("embedded batch send completes");
         assert_eq!(batch.len(), 2);
         for entry in &batch {
-            let message_id = sent(entry).msg_id.as_ref().expect("batch entry carries a message id");
+            let message_id = sent(entry)
+                .offset_msg_id
+                .as_ref()
+                .expect("batch entry carries a physical ID");
             assert_eq!(broker.stored_born_host(TOPIC, message_id.as_str()).await, client);
         }
 
