@@ -23,7 +23,7 @@ use rocketmq_dashboard_common::{
     ConsumerCreateCommand, ConsumerFailureCode, ConsumerFailureStage, ConsumerIdentity, ConsumerInventory,
     ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservationState,
     ConsumerTargetIdentity, ConsumerTargetOutcome, TopicFailureCode, TopicFailureStage, TopicIdentity,
-    TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicTargetOutcome,
+    TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicTargetMutationReport,
 };
 use rocketmq_runtime::{ChildServiceContext, ProcessMemoryLimit, RuntimeConfig, RuntimeOwner};
 
@@ -504,7 +504,7 @@ fn audit_domain_projection_distinguishes_rejection_unknown_partial_and_refresh_f
         kind: TopicMutationKind::Create,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
         reload_failed: false,
-        targets: vec![TopicTargetOutcome {
+        targets: vec![TopicTargetMutationReport {
             target: "broker-a".into(),
             stage: TopicFailureStage::Mutation,
             applied: false,

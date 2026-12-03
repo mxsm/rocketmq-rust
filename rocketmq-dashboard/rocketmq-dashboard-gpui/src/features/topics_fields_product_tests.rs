@@ -138,14 +138,14 @@ fn full_field_controls_freeze_cluster_targets_and_rebase_only_conflicted_brokers
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,
             targets: vec![
-                TopicTargetOutcome {
+                TopicTargetMutationReport {
                     target: "broker-a".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: true,
                     failure: None,
                     retryable: false,
                 },
-                TopicTargetOutcome {
+                TopicTargetMutationReport {
                     target: "broker-b".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: false,

@@ -143,7 +143,7 @@ mod tests {
     use crate::services::topics::test_support::FakeTopicBackend;
     use rocketmq_dashboard_common::{
         TopicCompleteness, TopicFailureCode, TopicFailureStage, TopicMutationGuarantee, TopicMutationKind,
-        TopicTargetOutcome,
+        TopicTargetMutationReport,
     };
 
     #[tokio::test]
@@ -164,7 +164,7 @@ mod tests {
                 topic: topic.clone(),
                 kind: TopicMutationKind::Edit,
                 guarantee: TopicMutationGuarantee::VersionCas,
-                targets: vec![TopicTargetOutcome {
+                targets: vec![TopicTargetMutationReport {
                     target: "broker-a".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: false,
