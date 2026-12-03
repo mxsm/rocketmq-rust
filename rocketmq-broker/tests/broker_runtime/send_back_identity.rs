@@ -102,19 +102,14 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
                 rocketmq_model::common::topic::TopicValidator::RMQ_SYS_SCHEDULE_TOPIC
             );
             assert_eq!(
-                stored.property(&MessageConst::PROPERTY_REAL_TOPIC.into()).as_deref(),
+                stored.property(MessageConst::PROPERTY_REAL_TOPIC),
                 Some(retry_topic.as_str())
             );
-            assert_eq!(
-                stored
-                    .property(&MessageConst::PROPERTY_DELAY_TIME_LEVEL.into())
-                    .as_deref(),
-                Some("1")
-            );
+            assert_eq!(stored.property(MessageConst::PROPERTY_DELAY_TIME_LEVEL), Some("1"));
         }
         assert_eq!(
-            stored.property(&MessageConst::PROPERTY_ORIGIN_MESSAGE_ID.into()),
-            Some(expected_origin)
+            stored.property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID),
+            Some(expected_origin.as_str())
         );
         for key in [
             MessageConst::PROPERTY_RETRY_TOPIC,
@@ -122,7 +117,7 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
             MessageConst::PROPERTY_TAGS,
             MessageConst::PROPERTY_KEYS,
         ] {
-            assert_eq!(stored.property(&key.into()), source.property(&key.into()));
+            assert_eq!(stored.property(key), source.property(key));
         }
         assert_eq!(stored.get_body(), source.get_body());
     }

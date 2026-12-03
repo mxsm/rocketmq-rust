@@ -64,7 +64,7 @@ impl EndTransactionHook for EndTransactionTraceHookImpl {
         trace_context.time_stamp = current_millis();
 
         let mut trace_bean = TraceBean {
-            topic: CheetahString::from_string(NamespaceUtil::without_namespace(message.topic().as_str())),
+            topic: CheetahString::from_string(NamespaceUtil::without_namespace(message.topic())),
             tags: message
                 .property(MessageConst::PROPERTY_TAGS)
                 .map(CheetahString::from_slice)
@@ -96,8 +96,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use rocketmq_model::common::message::message_single::Message;
-    use rocketmq_model::common::message::MessageTrait;
+    use rocketmq_model::message::Message;
 
     use super::*;
     use crate::base::access_channel::AccessChannel;
@@ -163,10 +162,13 @@ mod tests {
             .tags("tag-a")
             .key("key-a")
             .build_unchecked();
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-            CheetahString::from_static_str("RegionA"),
-        );
+        message
+            .properties_mut()
+            .try_put(
+                CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
+                CheetahString::from_static_str("RegionA"),
+            )
+            .unwrap();
         message
     }
 
@@ -174,7 +176,7 @@ mod tests {
         EndTransactionContext {
             producer_group: CheetahString::from_static_str("ns%ProducerGroup"),
             broker_addr: CheetahString::from_static_str("broker-a:10911"),
-            message: crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(message),
+            message,
             msg_id: CheetahString::from_static_str("MSG_ID_001"),
             transaction_id: CheetahString::from_static_str("TX_ID_001"),
             transaction_state: LocalTransactionState::CommitMessage,

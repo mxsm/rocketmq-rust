@@ -26,8 +26,7 @@ use rocketmq_client_rust::ClientResult;
 use rocketmq_client_rust::LocalTransactionState;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::Message;
 use rocketmq_model::message::StoredMessage;
 
 pub const PRODUCER_GROUP: &str = "producer_transaction_send_group";
@@ -60,7 +59,7 @@ async fn run(client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>
             .body(format!("transaction message {index}"))
             .build()?;
 
-        let result = producer.send_message_in_transaction::<(), _>(message, None).await?;
+        let result = producer.send_message_in_transaction::<()>(message, None).await?;
         println!("transaction index={index}, send result: {result}");
     }
 
@@ -78,7 +77,7 @@ struct ExampleTransactionListener {
 impl TransactionListener for ExampleTransactionListener {
     fn execute_local_transaction(
         &self,
-        msg: &dyn MessageTrait,
+        msg: &Message,
         _arg: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         let state = match self.next_state.fetch_add(1, Ordering::AcqRel) % 3 {

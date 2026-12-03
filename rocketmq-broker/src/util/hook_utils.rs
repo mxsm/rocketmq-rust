@@ -23,7 +23,6 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
@@ -362,7 +361,6 @@ mod tests {
     use std::sync::Arc;
 
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_store::append::AppendMessage;
     use rocketmq_store::MessageStoreConfig;
     use rocketmq_store::PutMessageStatus;

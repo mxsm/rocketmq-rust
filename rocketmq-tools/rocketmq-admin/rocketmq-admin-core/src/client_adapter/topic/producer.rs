@@ -25,8 +25,7 @@ use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
 use rocketmq_client_rust::TransactionSendResult;
 use rocketmq_error::Error as CanonicalError;
-use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 
@@ -43,7 +42,7 @@ struct CommitTransactionListener;
 impl TransactionListener for CommitTransactionListener {
     fn execute_local_transaction(
         &self,
-        _message: &dyn MessageTrait,
+        _message: &Message,
         _argument: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
@@ -151,7 +150,7 @@ pub(crate) async fn send_transaction_message(
         .await
         .map_err(|source| promote_to_admin_error("start_topic_transaction_test_producer", source))?;
     let send_result = producer
-        .send_message_in_transaction::<(), _>(build_send_message(request), None)
+        .send_message_in_transaction::<()>(build_send_message(request), None)
         .await;
     producer.shutdown().await;
     map_transaction_send_result(

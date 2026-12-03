@@ -69,10 +69,9 @@ use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::Message;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_transport::api::RPCHook;
 
@@ -431,7 +430,7 @@ struct CommitTransactionListener;
 impl TransactionListener for CommitTransactionListener {
     fn execute_local_transaction(
         &self,
-        _msg: &dyn MessageTrait,
+        _msg: &Message,
         _arg: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
@@ -481,6 +480,63 @@ async fn broker_backed_producer_sync_oneway_batch_smoke() -> ClientResult<()> {
 
     producer.shutdown().await;
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn broker_backed_auto_batch_flushes_two_normal_sends_and_reads_back_each_member() -> ClientResult<()> {
+    let Some(env) = broker_env()? else {
+        return Ok(());
+    };
+    let mut producer = maybe_with_acl_rpc_hook!(DefaultMQProducer::builder(support::client_runtime(
+        "broker-backed-auto-batch"
+    )))
+    .producer_group(unique_group("auto-batch-producer"))
+    .name_server_addr(env.namesrv_addr)
+    .send_msg_timeout(5_000)
+    .auto_batch(true)
+    .batch_max_bytes(4096)
+    .batch_max_delay_ms(250)
+    .build();
+    producer.start().await?;
+    let pending = producer
+        .produce_accumulator()
+        .expect("auto batching must initialize the producer's accumulator");
+    let id_prefix = unique_group("auto-batch-id");
+    let make_member = |ordinal, body| {
+        let id = format!("{id_prefix}-{ordinal}");
+        let mut member = message(&env.topic, "AutoBatch", body);
+        member.set_keys(format!("key-{ordinal}").into());
+        member
+            .properties_mut()
+            .put(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(), id.into());
+        member
+    };
+    let (first, second) = tokio::join!(
+        biased;
+        producer.send(make_member(0, "first")),
+        producer.send(make_member(1, "second")),
+    );
+    let first = first?.expect("first member receipt");
+    let second = second?.expect("second member receipt");
+    assert_eq!(pending.guard_metrics_snapshot().sync.flush_count, 1);
+    assert_eq!(first.message_queue, second.message_queue);
+    assert_eq!(first.queue_offset + 1, second.queue_offset);
+    for (ordinal, receipt, body) in [(0, first, "first"), (1, second, "second")] {
+        let expected_id = format!("{id_prefix}-{ordinal}");
+        let expected_key = format!("key-{ordinal}");
+        assert_eq!(receipt.msg_id.as_deref(), Some(expected_id.as_str()));
+        let physical_id = receipt.offset_msg_id.as_deref().expect("physical ID");
+        let stored = producer.view_message(&env.topic, physical_id).await?;
+        assert_eq!(stored.body.as_deref(), Some(body.as_bytes()));
+        assert_eq!(stored.keys(), Some(expected_key.as_str()));
+        assert_eq!(stored.offset_msg_id().as_str(), physical_id);
+        assert_eq!(
+            stored.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+            Some(expected_id.as_str())
+        );
+    }
+    producer.shutdown().await;
     Ok(())
 }
 
@@ -1106,6 +1162,7 @@ async fn broker_backed_producer_request_reply_smoke() -> ClientResult<()> {
         .producer_group(unique_group("reply-producer"))
         .name_server_addr(reply_namesrv_addr)
         .send_msg_timeout(5_000)
+        .auto_batch(true)
         .build();
 
         reply_producer.start().await?;
@@ -1116,7 +1173,11 @@ async fn broker_backed_producer_request_reply_smoke() -> ClientResult<()> {
             ));
         };
 
-        let send_result = reply_producer.send_with_timeout(reply_message, 5_000).await?;
+        let accumulator = reply_producer
+            .produce_accumulator()
+            .expect("automatic batching is enabled");
+        let send_result = reply_producer.send(reply_message).await?;
+        assert_eq!(accumulator.guard_metrics_snapshot().sync.flush_count, 0);
         reply_producer.shutdown().await;
 
         assert!(

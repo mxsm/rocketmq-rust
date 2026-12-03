@@ -28,7 +28,6 @@ use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSe
 use rocketmq_model::common::message::message_envelope::MessageEnvelope;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
 
 struct CountingAllocator;
 
@@ -61,11 +60,11 @@ fn allocations_for<R>(operation: impl FnOnce() -> R) -> usize {
 
 fn broker_message_with_properties() -> BrokerMessage {
     let mut envelope = MessageEnvelope::default();
-    envelope.put_property(
+    envelope.message_mut().put_property(
         CheetahString::from_static_str("KEYS"),
         CheetahString::from_static_str("order-1001"),
     );
-    envelope.put_property(
+    envelope.message_mut().put_property(
         CheetahString::from_static_str("TAGS"),
         CheetahString::from_static_str("paid"),
     );
@@ -94,8 +93,8 @@ fn broker_message_property_lookup_allocation_baseline_is_bounded() {
     *single.properties_mut() = MessageProperties::from_frame_bytes(bytes);
     assert_eq!(
         allocations_for(|| {
-            assert_eq!(single.tags_ref(), Some("paid"));
-            assert_eq!(single.get_keys_ref(), Some("order-1001"));
+            assert_eq!(single.tags(), Some("paid"));
+            assert_eq!(single.property("KEYS"), Some("order-1001"));
             assert_eq!(single.properties().iter().count(), 2);
             assert!(!single.properties().contains_key("missing"));
         }),
@@ -108,7 +107,8 @@ fn broker_message_property_lookup_allocation_baseline_is_bounded() {
     assert_eq!(
         allocations_for(|| {
             MessageClientIDSetter::set_uniq_id(&mut single);
-            assert_eq!(MessageTrait::delay_time_level(&single), 0);
+            single.ensure_client_id().unwrap();
+            assert_eq!(single.delay_time_level(), 0);
         }),
         0,
         "checking an existing ID and parsing a typed field should only borrow their values"

@@ -39,7 +39,6 @@ use parking_lot::Mutex as ParkingMutex;
 use rocketmq_error::SharedError;
 
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::message::StoredMessage;

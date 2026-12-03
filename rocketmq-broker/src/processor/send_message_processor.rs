@@ -35,7 +35,6 @@ use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSe
 use rocketmq_model::common::message::message_enum::MessageType;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::mq_version::RocketMqVersion;
@@ -172,7 +171,7 @@ struct ParsedSendRequest {
 
 impl ParsedSendRequest {
     fn from_header(header: SendMessageRequestHeader) -> Option<Self> {
-        let mut wire = Properties::from_text(header.properties.clone().unwrap_or_default()).ok()?;
+        let mut wire = Properties::from_frame(header.properties.clone().unwrap_or_default()).ok()?;
         wire.remove_base_where(is_broker_reserved_property);
         Some(Self {
             header,
@@ -2280,7 +2279,7 @@ mod tests {
     #[test]
     fn received_header_enforces_the_byte_limit_before_parsing_properties() {
         let header = |bytes: usize| super::SendMessageRequestHeader {
-            properties: Some(CheetahString::from_string(format!("k\u{1}{}", "v".repeat(bytes - 2)))),
+            properties: Some(format!("k\u{1}{}", "v".repeat(bytes - 2)).into()),
             ..Default::default()
         };
         assert!(super::ParsedSendRequest::from_header(header(65_535)).is_some());

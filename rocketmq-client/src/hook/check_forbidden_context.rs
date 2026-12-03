@@ -17,7 +17,7 @@ use std::fmt;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::MessageView;
 
 use crate::implementation::communication_mode::CommunicationMode;
 use crate::producer::send_result::SendResult;
@@ -45,7 +45,7 @@ pub struct CheckForbiddenContext<'a> {
     /// Producer or consumer group name
     pub group: Option<CheetahString>,
     /// Message being sent (borrowed reference)
-    pub message: Option<&'a dyn MessageTrait>,
+    pub message: Option<&'a (dyn MessageView + Send + Sync)>,
     /// Target message queue (borrowed reference)
     pub mq: Option<&'a MessageQueue>,
     /// Broker address

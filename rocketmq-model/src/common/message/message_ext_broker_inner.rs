@@ -12,20 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::any::Any;
-use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Debug;
 use std::fmt::Formatter;
 use std::net::SocketAddr;
 
-use bytes::Bytes;
 use cheetah_string::CheetahString;
 
 use crate::codec::message_properties_to_string;
 use crate::common::hasher::string_hasher::JavaStringHasher;
 use crate::common::message::message_ext::MessageExt;
-use crate::common::message::MessageTrait;
+
 use crate::common::message::MessageVersion;
 use crate::common::TopicFilterType;
 
@@ -234,131 +231,15 @@ impl Debug for MessageExtBrokerInner {
     }
 }
 
-impl MessageTrait for MessageExtBrokerInner {
-    fn is_wait_store_msg_ok(&self) -> bool {
-        MessageExtBrokerInner::is_wait_store_msg_ok(self)
-    }
-
-    #[inline]
-    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
-        self.message_ext_inner.message_properties()
-    }
-
-    fn try_put_property(
-        &mut self,
-        key: CheetahString,
-        value: CheetahString,
-    ) -> std::result::Result<(), crate::message::PropertyError> {
-        self.message_ext_inner.try_put_property(key, value)
-    }
-
-    fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.message_ext_inner.put_property(key, value);
-    }
-
-    #[inline]
-    fn clear_property(&mut self, name: &str) {
-        self.delete_property(name);
-    }
-
-    #[inline]
-    fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.message_ext_inner.property(name)
-    }
-
-    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
-        self.message_properties().get_str(name)
-    }
-
-    #[inline]
-    fn topic(&self) -> &CheetahString {
-        self.message_ext_inner.topic()
-    }
-
-    #[inline]
-    fn set_topic(&mut self, topic: CheetahString) {
-        self.message_ext_inner.set_topic(topic);
-    }
-
-    #[inline]
-    fn get_flag(&self) -> i32 {
-        self.message_ext_inner.get_flag()
-    }
-
-    #[inline]
-    fn set_flag(&mut self, flag: i32) {
-        self.message_ext_inner.set_flag(flag);
-    }
-
-    #[inline]
-    fn get_body(&self) -> Option<&Bytes> {
-        self.message_ext_inner.get_body()
-    }
-
-    #[inline]
-    fn set_body(&mut self, body: Bytes) {
-        self.message_ext_inner.set_body(body);
-    }
-
-    #[inline]
-    fn get_properties(&self) -> &HashMap<CheetahString, CheetahString> {
-        self.message_ext_inner.get_properties()
-    }
-
-    #[inline]
-    fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        self.message_ext_inner.set_properties(properties);
-    }
-
-    #[inline]
-    fn transaction_id(&self) -> Option<&CheetahString> {
-        self.message_ext_inner.transaction_id()
-    }
-
-    #[inline]
-    fn set_transaction_id(&mut self, transaction_id: CheetahString) {
-        self.message_ext_inner.set_transaction_id(transaction_id);
-    }
-
-    #[inline]
-    fn get_compressed_body_mut(&mut self) -> Option<&mut Bytes> {
-        self.message_ext_inner.get_compressed_body_mut()
-    }
-
-    #[inline]
-    fn get_compressed_body(&self) -> Option<&Bytes> {
-        self.message_ext_inner.get_compressed_body()
-    }
-
-    #[inline]
-    fn set_compressed_body_mut(&mut self, compressed_body: Bytes) {
-        self.message_ext_inner.set_compressed_body_mut(compressed_body);
-    }
-
-    #[inline]
-    fn take_body(&mut self) -> Option<Bytes> {
-        self.message_ext_inner.take_body()
-    }
-
-    #[inline]
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    #[inline]
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
 // Conversion to new BrokerMessage type
 impl From<MessageExtBrokerInner> for crate::common::message::broker_message::BrokerMessage {
     fn from(inner: MessageExtBrokerInner) -> Self {
         use crate::common::message::broker_message::BrokerMessage;
         use crate::common::message::message_envelope::MessageEnvelope;
 
-        let properties_text = inner.message_properties().as_wire().map_or_else(
-            |_| message_properties_to_string(inner.get_properties()),
+        let properties = inner.message_ext_inner.message.properties();
+        let properties_text = properties.as_wire().map_or_else(
+            |_| message_properties_to_string(properties.as_map()),
             |properties| properties.to_wire_string(),
         );
         let envelope = MessageEnvelope::from(inner.message_ext_inner);
@@ -391,13 +272,15 @@ mod tests {
 
     use super::MessageExtBrokerInner;
     use crate::codec::string_to_message_properties;
-    use crate::common::message::MessageTrait;
+
     use cheetah_string::CheetahString;
 
     #[test]
     fn message_ext_broker_inner_get_transaction_id_delegates_to_inner_message() {
         let mut message = MessageExtBrokerInner::default();
-        MessageTrait::set_transaction_id(&mut message, CheetahString::from("tx-123"));
+        message
+            .message_ext_inner
+            .set_transaction_id(CheetahString::from("tx-123"));
 
         assert_eq!(message.get_transaction_id(), Some(&CheetahString::from("tx-123")));
     }
@@ -406,10 +289,19 @@ mod tests {
     fn message_ext_broker_inner_put_property_updates_stored_properties() {
         let mut message = MessageExtBrokerInner::default();
 
-        message.put_property(CheetahString::from("k"), CheetahString::from("v"));
+        message
+            .message_ext_inner
+            .put_property(CheetahString::from("k"), CheetahString::from("v"));
 
-        let decoded =
-            string_to_message_properties(Some(&message.message_properties().as_wire().unwrap().to_wire_string()));
+        let decoded = string_to_message_properties(Some(
+            &message
+                .message_ext_inner
+                .message
+                .properties()
+                .as_wire()
+                .unwrap()
+                .to_wire_string(),
+        ));
         assert_eq!(decoded.get("k").map(CheetahString::as_str), Some("v"));
     }
 
@@ -418,10 +310,17 @@ mod tests {
         let mut message = MessageExtBrokerInner::default();
         let properties = HashMap::from([(CheetahString::from("k"), CheetahString::from("v"))]);
 
-        message.set_properties(properties);
+        message.message_ext_inner.set_properties(properties);
 
-        let decoded =
-            string_to_message_properties(Some(&message.message_properties().as_wire().unwrap().to_wire_string()));
+        let decoded = string_to_message_properties(Some(
+            &message
+                .message_ext_inner
+                .message
+                .properties()
+                .as_wire()
+                .unwrap()
+                .to_wire_string(),
+        ));
         assert_eq!(decoded.get("k").map(CheetahString::as_str), Some("v"));
     }
 

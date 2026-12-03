@@ -26,7 +26,6 @@ use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
@@ -193,26 +192,24 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
     let mut bytes = result.message_mapped_list()[0].get_bytes().expect("final frame bytes");
     let delivered = MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode final message");
     assert_eq!(delivered.topic(), REAL_TOPIC);
-    assert_eq!(delivered.property(&"OrderId".into()).as_deref(), Some("A-17"));
+    assert_eq!(delivered.property("OrderId"), Some("A-17"));
     for removed in [
         MessageConst::PROPERTY_REAL_TOPIC,
         MessageConst::PROPERTY_REAL_QUEUE_ID,
         TIMER_OUT_MS,
     ] {
-        assert_eq!(delivered.property(&removed.into()), None, "{removed}");
+        assert_eq!(delivered.property(removed), None, "{removed}");
     }
     assert_eq!(
         delivered.body(),
         Some(Bytes::from_static(b"formal-long-horizon-payload"))
     );
     assert_eq!(
-        delivered.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-        )),
-        Some(CheetahString::from_static_str(DELIVERY_TOKEN))
+        delivered.property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
+        Some(DELIVERY_TOKEN)
     );
     let dequeue_time = delivered
-        .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS))
+        .property(MessageConst::PROPERTY_TIMER_DEQUEUE_MS)
         .and_then(|value| value.parse::<i64>().ok())
         .expect("final dequeue timestamp");
     assert!(dequeue_time >= deliver_at_ms);

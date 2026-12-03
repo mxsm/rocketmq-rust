@@ -19,7 +19,6 @@ use futures::future::BoxFuture;
 use futures::FutureExt;
 use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_model::result::PullStatus;
 use rocketmq_model::result::SendResult;

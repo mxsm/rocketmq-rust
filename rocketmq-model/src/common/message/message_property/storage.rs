@@ -151,6 +151,35 @@ impl MessageProperties {
         }
     }
 
+    /// Returns immutable wire text that retries and request headers can share.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation error associated with an unencodable legacy property collection.
+    pub fn freeze(&mut self) -> Result<cheetah_string::CheetahText, PropertyError> {
+        match &mut self.storage {
+            Storage::Indexed(properties) => Ok(properties.freeze()),
+            Storage::Unrepresentable(invalid) => Err(invalid.reason),
+        }
+    }
+
+    /// Writes borrowed wire fields without allocating an intermediate key and value.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying property error for invalid fields or an unencodable collection.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), PropertyError> {
+        if let Storage::Indexed(properties) = &mut self.storage {
+            properties.set(key, value)?;
+            if key == RAW_TEXT_KEY {
+                self.raw_text = None;
+            }
+            self.snapshot.take();
+            return Ok(());
+        }
+        self.try_put(CheetahString::from_slice(key), CheetahString::from_slice(value))
+    }
+
     /// Exposes the original frame text through the historical `propertiesString` reader.
     #[doc(hidden)]
     pub fn set_decoded_raw_text(&mut self, text: CheetahString) {

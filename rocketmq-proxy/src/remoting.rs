@@ -2374,7 +2374,7 @@ fn build_send_message_request(
     let properties = header
         .properties
         .clone()
-        .map(rocketmq_model::message::Properties::from_text)
+        .map(rocketmq_model::message::Properties::from_frame)
         .transpose()
         .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?
         .unwrap_or_default();
@@ -4078,7 +4078,7 @@ mod tests {
                 sys_flag: 0,
                 born_timestamp: 1,
                 flag: 0,
-                properties: Some(properties),
+                properties: Some(properties.into()),
                 reconsume_times: None,
                 unit_mode: Some(false),
                 batch: Some(false),

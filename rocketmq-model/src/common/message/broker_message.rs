@@ -21,7 +21,7 @@ use cheetah_string::CheetahString;
 
 use crate::common::hasher::string_hasher::JavaStringHasher;
 use crate::common::message::message_envelope::MessageEnvelope;
-use crate::common::message::MessageTrait;
+
 use crate::common::message::MessageVersion;
 use crate::common::mix_all;
 use crate::MessageUtils;
@@ -251,104 +251,6 @@ impl Default for BrokerMessage {
 }
 
 // Delegate common trait implementations to envelope
-impl MessageTrait for BrokerMessage {
-    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
-        self.envelope.message().message_properties()
-    }
-
-    fn try_put_property(
-        &mut self,
-        key: CheetahString,
-        value: CheetahString,
-    ) -> std::result::Result<(), crate::message::PropertyError> {
-        self.envelope.message_mut().try_put_property(key, value)?;
-        self.properties_string = Self::serialize_properties(self.envelope.properties());
-        Ok(())
-    }
-
-    fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.envelope.message_mut().put_property(key, value);
-        // Update properties_string
-        self.properties_string = Self::serialize_properties(self.envelope.properties());
-    }
-
-    fn clear_property(&mut self, name: &str) {
-        self.delete_property(name);
-    }
-
-    fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.envelope.message().properties().get_owned(name)
-    }
-
-    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
-        self.message_properties().get_str(name)
-    }
-
-    fn topic(&self) -> &CheetahString {
-        self.envelope.topic()
-    }
-
-    fn set_topic(&mut self, topic: CheetahString) {
-        self.envelope.message_mut().set_topic(topic);
-    }
-
-    fn get_flag(&self) -> i32 {
-        self.envelope.flag()
-    }
-
-    fn set_flag(&mut self, flag: i32) {
-        self.envelope.message_mut().set_flag(flag);
-    }
-
-    fn get_body(&self) -> Option<&bytes::Bytes> {
-        self.envelope.message().get_body()
-    }
-
-    fn set_body(&mut self, body: bytes::Bytes) {
-        self.envelope.message_mut().set_body(Some(body));
-    }
-
-    fn get_properties(&self) -> &std::collections::HashMap<CheetahString, CheetahString> {
-        self.envelope.properties()
-    }
-
-    fn set_properties(&mut self, properties: std::collections::HashMap<CheetahString, CheetahString>) {
-        self.envelope.message_mut().set_properties(properties.clone());
-        self.properties_string = Self::serialize_properties(&properties);
-    }
-
-    fn transaction_id(&self) -> Option<&CheetahString> {
-        MessageTrait::transaction_id(self.envelope.message())
-    }
-
-    fn set_transaction_id(&mut self, transaction_id: CheetahString) {
-        self.envelope.message_mut().set_transaction_id(transaction_id);
-    }
-
-    fn get_compressed_body_mut(&mut self) -> Option<&mut bytes::Bytes> {
-        self.envelope.message_mut().get_compressed_body_mut()
-    }
-
-    fn get_compressed_body(&self) -> Option<&bytes::Bytes> {
-        self.envelope.message().get_compressed_body()
-    }
-
-    fn set_compressed_body_mut(&mut self, compressed_body: bytes::Bytes) {
-        self.envelope.message_mut().set_compressed_body_mut(compressed_body);
-    }
-
-    fn take_body(&mut self) -> Option<bytes::Bytes> {
-        self.envelope.message_mut().take_body()
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
-    }
-}
 
 #[cfg(test)]
 mod tests {

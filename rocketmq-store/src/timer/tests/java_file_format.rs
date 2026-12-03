@@ -28,7 +28,6 @@ use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::TimerFileFormat;
 use rocketmq_store_local::timer::java_format::java_timer_wheel_len;

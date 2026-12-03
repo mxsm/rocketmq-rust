@@ -16,7 +16,6 @@ use cheetah_string::CheetahString;
 use rocketmq_filter::utils::bits_array::BitsArray;
 
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -487,7 +486,6 @@ mod tests {
     use rocketmq_error::ViewValueRef;
     use rocketmq_model::common::config::TopicConfig;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::body::query_consume_queue_response_body::QueryConsumeQueueResponseBody;

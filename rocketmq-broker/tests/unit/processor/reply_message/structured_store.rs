@@ -22,7 +22,6 @@ use rocketmq_error::PublicErrorView;
 use rocketmq_error::RPC_RESPONSE_FAILED;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode as ProtocolResponseCode;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
@@ -441,7 +440,7 @@ async fn structured_reply_store_leaf_preserves_push_hook_metadata_and_error_visi
 async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session() {
     let mut port = ProbePushPort::new(PushBehavior::Success, State::new());
     let mut message = push_message();
-    let padding = usize::from(u16::MAX) - message.message_properties().as_wire().unwrap().encoded_len() - 5;
+    let padding = usize::from(u16::MAX) - message.properties().as_wire().unwrap().encoded_len() - 5;
     message.put_property("pad".into(), "x".repeat(padding).into());
     let result = push_reply_message(
         &mut port,
@@ -454,7 +453,7 @@ async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session()
     assert!(matches!(result, Err(rocketmq_model::message::PropertyError::TooLong)));
     assert!(port.calls.lock().is_empty());
     assert_eq!(
-        message.message_properties().as_wire().unwrap().encoded_len(),
+        message.properties().as_wire().unwrap().encoded_len(),
         usize::from(u16::MAX)
     );
 }
@@ -567,9 +566,7 @@ async fn reply_push_capability_covers_success_missing_channel_non_success_and_ca
         if matches!(behavior, PushBehavior::MissingChannel) {
             assert!(calls.is_empty());
             assert!(
-                message
-                    .property(&CheetahString::from_static_str(MessageConst::PROPERTY_PUSH_REPLY_TIME))
-                    .is_none(),
+                message.property(MessageConst::PROPERTY_PUSH_REPLY_TIME).is_none(),
                 "missing-channel compatibility must not mutate the message before optional storage"
             );
             continue;

@@ -37,7 +37,7 @@ struct SelectMessageQueueByHashCached;
 
 impl<M, A> MessageQueueSelector<M, A> for SelectMessageQueueByHashCached
 where
-    M: rocketmq_model::common::message::MessageTrait,
+    M: rocketmq_model::message::MessageView,
     A: Hash,
 {
     #[inline]

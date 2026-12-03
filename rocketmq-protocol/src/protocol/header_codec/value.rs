@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use bytes::BytesMut;
-use cheetah_string::CheetahString;
+use cheetah_string::{CheetahString, CheetahText};
 use rocketmq_model::boundary_type::BoundaryType;
 
 use super::private::Sealed;
@@ -240,6 +240,31 @@ impl HeaderValue for CheetahString {
     #[inline]
     fn decode(raw: &str, _context: HeaderFieldContext) -> Result<Self, ProtocolContractViolation> {
         Ok(CheetahString::from_slice(raw))
+    }
+}
+
+impl Sealed for CheetahText {}
+
+impl HeaderValue for CheetahText {
+    const KIND: HeaderValueKind = HeaderValueKind::String;
+
+    fn to_map_value(&self) -> CheetahString {
+        self.to_cheetah_string()
+    }
+    fn encoded_len(&self) -> usize {
+        self.len()
+    }
+    fn write_ascii(&self, out: &mut BytesMut) {
+        out.extend_from_slice(self.as_bytes());
+    }
+    fn write_json_string(&self, out: &mut BytesMut) {
+        write_json_string(out, self.as_str());
+    }
+    fn write_binary_pair(&self, out: &mut BytesMut, key_prefix: &[u8]) -> bool {
+        put_binary_pair(out, key_prefix, self.as_bytes())
+    }
+    fn decode(raw: &str, _context: HeaderFieldContext) -> Result<Self, ProtocolContractViolation> {
+        Ok(Self::copy_from_str(raw))
     }
 }
 

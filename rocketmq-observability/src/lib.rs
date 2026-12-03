@@ -138,6 +138,8 @@ pub use propagation::record_span_parent_assignment_error;
 pub use propagation::set_span_parent_from_properties_with_handle;
 #[cfg(feature = "otel-traces")]
 pub use propagation::SpanParentError;
+#[cfg(feature = "otel-traces")]
+pub use propagation::MAX_TRACE_CONTEXT_PROPERTY_BYTES;
 pub use propagation::TRACEPARENT;
 pub use propagation::TRACESTATE;
 pub use resolver::normalize_and_validate;

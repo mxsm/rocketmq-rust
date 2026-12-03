@@ -30,7 +30,6 @@ use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::message::Properties;
 use rocketmq_protocol::common::message::message_decoder;
 use rocketmq_protocol::message::frame::decode_batch_with_policy;
@@ -62,7 +61,7 @@ fn outgoing(body: Bytes, user_properties: &[(&str, &str)]) -> Message {
         builder = builder.raw_property(key, value).unwrap();
     }
     let mut message = builder.build().unwrap();
-    MessageClientIDSetter::set_uniq_id(&mut message);
+    message.ensure_client_id().unwrap();
     message
 }
 
@@ -72,14 +71,12 @@ fn producer(c: &mut Criterion) {
     for user_count in [0, 4] {
         group.bench_function(BenchmarkId::new("producer_build_encode", 4 + user_count), |b| {
             b.iter(|| {
-                let message = outgoing(body.clone(), &USER_PROPERTIES[..user_count]);
+                let mut message = outgoing(body.clone(), &USER_PROPERTIES[..user_count]);
                 let transaction = message
-                    .property_ref(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_TRANSACTION_PREPARED,
-                    ))
+                    .property(MessageConst::PROPERTY_TRANSACTION_PREPARED)
                     .and_then(|value| value.parse::<bool>().ok())
                     .unwrap_or(false);
-                let encoded = message.properties().as_wire().unwrap().to_wire_string();
+                let encoded = message.properties_mut().freeze().unwrap();
                 black_box((transaction, encoded, message));
             });
         });
@@ -98,7 +95,7 @@ fn producer(c: &mut Criterion) {
         });
     });
     group.bench_function(BenchmarkId::new("uniq_id", "generate"), |b| {
-        b.iter(MessageClientIDSetter::create_uniq_id_cheetah);
+        b.iter(rocketmq_model::message::UniqIdGenerator::next_id);
     });
 }
 

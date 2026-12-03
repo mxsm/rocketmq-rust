@@ -544,7 +544,7 @@ mod tests {
     use rocketmq_model::common::message::message_queue::MessageQueue;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
+
     use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
     use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;

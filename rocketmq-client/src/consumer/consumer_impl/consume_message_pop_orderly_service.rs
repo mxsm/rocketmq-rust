@@ -408,7 +408,7 @@ impl ConsumeMessagePopOrderlyService {
 
         if let Some(impl_) = self.consumer_impl() {
             if let Some(client_factory) = impl_.get_mq_client_factory() {
-                match client_factory.send_with_default_producer_impl(&mut new_msg).await {
+                match client_factory.send_with_default_producer_impl(new_msg).await {
                     Ok(_) => true,
                     Err(e) => {
                         error!("sendMessageBack failed: {:?}, msg: {:?}", e, msg);

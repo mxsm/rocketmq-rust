@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **refactor(client)!:** Producers accept `Message` and `MessageBatch` through `Outgoing`. Queue selectors and local transaction listeners receive `&Message`. A retried send keeps its original message IDs, encoded properties and compressed body. Enabling automatic batching now starts the accumulator and preserves a separate send receipt for each member ([#13470](https://github.com/mxsm/rocketmq-rust/issues/13470)).
+
 - **refactor(proxy)!:** Proxy message property accessors now expose `Properties`. Use `get` or `iter` to read properties and handle errors from `put_property` when writing. Remoting and gRPC adapters retain the encoded properties across Broker handoffs ([#13471](https://github.com/mxsm/rocketmq-rust/issues/13471)).
 
 - **refactor(client)!** Consumer listeners now receive `&[&StoredMessage]`. Pull, POP, transaction checks and Admin reads expose the same message type. Read the body and properties by reference, use `client_msg_id()` or `offset_msg_id()` for the appropriate ID, and obtain the Broker name from the listener's message queue ([#13465](https://github.com/mxsm/rocketmq-rust/issues/13465)).

@@ -1614,7 +1614,7 @@ async fn send_message_entry_inner(
     control: &RequestControl,
 ) -> ProxyResult<SendResult> {
     attach_transaction_producer_group(&mut entry.message, target.producer_group)?;
-    let request = build_send_message_request(target.broker_name, target.producer_group, &entry)?;
+    let request = build_send_message_request(target.broker_name, target.producer_group, &mut entry)?;
     let response = facade_client_embedded_response(
         target.facade,
         request,
@@ -2178,7 +2178,7 @@ async fn query_offset_via_broker(
 fn build_send_message_request(
     broker_name: &CheetahString,
     producer_group: &str,
-    entry: &SendMessageEntry,
+    entry: &mut SendMessageEntry,
 ) -> ProxyResult<RemotingCommand> {
     let header = SendMessageRequestHeader {
         producer_group: CheetahString::from(producer_group),
@@ -2189,7 +2189,7 @@ fn build_send_message_request(
         sys_flag: send_message_sys_flag(&entry.message),
         born_timestamp: current_millis() as i64,
         flag: entry.message.flag(),
-        properties: Some(entry.message.properties().to_wire_string()),
+        properties: Some(entry.message.properties_mut().freeze()),
         reconsume_times: None,
         unit_mode: Some(false),
         batch: Some(false),
@@ -3369,7 +3369,7 @@ mod tests {
         message.set_body(Some(vec![1, 2, 3]));
         message.set_flag(7);
         message.put_property("key", "value").unwrap();
-        let entry = SendMessageEntry {
+        let mut entry = SendMessageEntry {
             topic: ResourceIdentity::new("", "TopicA"),
             client_message_id: "client-message-id".to_owned(),
             message,
@@ -3377,7 +3377,7 @@ mod tests {
             broker_name: None,
         };
 
-        let command = build_send_message_request(&CheetahString::from("broker-a"), "producer-a", &entry)
+        let command = build_send_message_request(&CheetahString::from("broker-a"), "producer-a", &mut entry)
             .expect("build local send request");
         let header = command
             .decode_command_custom_header::<SendMessageRequestHeader>()
@@ -4158,13 +4158,13 @@ mod tests {
 
         // A raw command the Remoting ingress forwards carries its client too.
         let forwarded_client: SocketAddr = "198.51.100.41:51002".parse().expect("client address parses");
-        let entry = send_request(TOPIC, vec![ProxyMessage::new(TOPIC, b"forwarded".to_vec())])
+        let mut entry = send_request(TOPIC, vec![ProxyMessage::new(TOPIC, b"forwarded".to_vec())])
             .messages
             .remove(0);
         let command = build_send_message_request(
             &CheetahString::from(broker.client.broker_name()),
             "forwarded-group",
-            &entry,
+            &mut entry,
         )
         .expect("send command builds");
         let EmbeddedDispatchResult::Reply(response) = LocalBrokerRemotingAdapter::new(broker.client.clone())

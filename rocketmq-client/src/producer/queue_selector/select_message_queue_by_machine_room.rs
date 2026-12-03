@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::MessageView;
 
 use crate::producer::message_queue_selector::MessageQueueSelector;
 
@@ -50,7 +50,7 @@ impl SelectMessageQueueByMachineRoom {
 
 impl<M, A> MessageQueueSelector<M, A> for SelectMessageQueueByMachineRoom
 where
-    M: MessageTrait,
+    M: MessageView,
 {
     fn select(&self, mqs: &[MessageQueue], _msg: &M, _arg: &A) -> Option<MessageQueue> {
         if self.consumer_idcs.is_empty() {

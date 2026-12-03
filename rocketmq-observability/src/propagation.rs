@@ -19,11 +19,16 @@ const MAX_TRACEPARENT_BYTES: usize = 128;
 #[cfg(feature = "otel-traces")]
 const MAX_TRACESTATE_BYTES: usize = 512;
 
+/// Maximum wire growth when adding both bounded context fields to a terminated property block.
+#[cfg(feature = "otel-traces")]
+pub const MAX_TRACE_CONTEXT_PROPERTY_BYTES: usize =
+    TRACEPARENT.len() + MAX_TRACEPARENT_BYTES + TRACESTATE.len() + MAX_TRACESTATE_BYTES + 4;
+
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
 #[cfg(feature = "otel-traces")]
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
 
 #[cfg(feature = "otel-traces")]
 pub(crate) fn install_trace_context_propagators() {
@@ -150,18 +155,18 @@ where
 /// In that case both fields keep their original values.
 pub fn inject_current_context_into_message(
     handle: &crate::TelemetryHandle,
-    message: &mut impl MessageTrait,
+    message: &mut Message,
 ) -> Result<(), rocketmq_model::message::PropertyError> {
     let mut fields = [(TRACEPARENT, None), (TRACESTATE, None)];
     inject_current_context(handle, |key, value| {
-        if message.message_properties().get_str(key).unwrap_or_default() != value {
+        if message.properties().get_str(key).unwrap_or_default() != value {
             if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| *name == key) {
                 *slot = Some(value);
             }
         }
     });
     if let [(_, Some(parent)), (_, Some(state))] = &fields {
-        let original = message.message_properties().as_wire()?;
+        let original = message.properties().as_wire()?;
         // Both writes are atomic individually. If their combined growth (including a missing
         // trailing separator) can cross the wire limit, validate the pair before the first write.
         let growth = TRACEPARENT.len() + parent.len() + TRACESTATE.len() + state.len() + 5;

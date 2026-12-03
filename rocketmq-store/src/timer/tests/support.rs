@@ -29,7 +29,6 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 
 use crate::base::message_store_engine::MessageStoreEngine;
 use crate::base::message_store_reader::MessageStoreReader;
@@ -142,9 +141,7 @@ pub(super) async fn process_until_idle(timer_store: &TimerMessageStore) {
 }
 
 fn property(message: &MessageExt, name: &'static str) -> Option<String> {
-    message
-        .property(&CheetahString::from_static_str(name))
-        .map(|value| value.as_str().to_owned())
+    message.property(name).map(str::to_owned)
 }
 
 /// Unique keys and delivery tokens of the messages delivered so far, in queue order. Each
