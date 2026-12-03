@@ -57,6 +57,12 @@ Invoke-RestMethod 'http://127.0.0.1:8082/api/health/ready'
 
 `/api/health/live` reports process liveness; `/api/health/ready` includes storage readiness, and `/api/health` is a readiness alias. None proves that every RocketMQ endpoint is reachable. In the UI, confirm the selected NameServer, refresh cluster/Broker data, then locate the tutorial topic and consumer group. Inspect an explicit query error before interpreting an empty table as an empty cluster.
 
+## Change the interface language
+
+On the sign-in page, use the language selector in the upper-right corner to choose **English** or **简体中文**. In the workspace, the same selector is in the top bar, just to the left of the **Refresh configuration** button.
+
+The interface switches immediately. If your browser allows site storage, the Dashboard remembers your choice when you reload the page. English is the default.
+
 ## Choose exactly one storage backend
 
 | Backend | Configuration | Ownership and deployment |
