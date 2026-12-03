@@ -227,8 +227,10 @@ impl ClientRemotingProcessor {
             }
         };
 
-        let mut msg = StoredMessage::default();
-        msg.topic = request_header.topic.clone();
+        let mut msg = StoredMessage {
+            topic: request_header.topic.clone(),
+            ..Default::default()
+        };
         msg.meta.queue_id = request_header.queue_id;
         msg.meta.store_timestamp = request_header.store_timestamp;
         if !request_header.born_host.is_empty() {

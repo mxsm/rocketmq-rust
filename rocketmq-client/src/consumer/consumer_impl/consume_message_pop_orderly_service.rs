@@ -835,7 +835,7 @@ impl ConsumeRequest {
         // A receipt may expire while queued or waiting for the queue lock.
         for msg in msgs.iter() {
             let extra = msg.property(MessageConst::PROPERTY_POP_CK)?;
-            let parts = rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil::split(&extra);
+            let parts = rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil::split(extra);
             use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
             let (Ok(pop_time), Ok(invisible)) = (
                 ExtraInfoUtil::get_pop_time(&parts),
@@ -1150,8 +1150,10 @@ mod tests {
         let mut client_config = ClientConfig::default();
         client_config.set_namespace(CheetahString::from_static_str("ns"));
         let service = new_service_with_client_config(client_config);
-        let mut msg = StoredMessage::default();
-        msg.topic = CheetahString::from_static_str("ns%topic-a");
+        let msg = StoredMessage {
+            topic: CheetahString::from_static_str("ns%topic-a"),
+            ..Default::default()
+        };
         let mut msgs = vec![Arc::new(msg)];
 
         service.reset_namespace(msgs.as_mut_slice());

@@ -939,9 +939,11 @@ mod tests {
 
     #[test]
     fn topic_free_metadata_projection_ignores_body_properties_and_hosts() {
-        let mut message = StoredMessage::default();
-        message.topic = "actual-topic".into();
-        message.body = Some(Bytes::from_static(b"must-not-be-read"));
+        let mut message = StoredMessage {
+            topic: "actual-topic".into(),
+            body: Some(Bytes::from_static(b"must-not-be-read")),
+            ..Default::default()
+        };
         message
             .properties
             .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "must-not-be-read")

@@ -610,8 +610,10 @@ fn split_lite_dispatch_value_drops_empty_segments_like_java_string_utils_split()
 
 #[test]
 fn build_queue_offset_sorted_map_preserves_java_long_offsets() {
-    let mut message = StoredMessage::default();
-    message.topic = CheetahString::from_static_str("TopicA");
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
     message.meta.queue_id = 3;
     message.meta.queue_offset = -7;
 
@@ -626,8 +628,10 @@ fn build_queue_offset_sorted_map_preserves_java_long_offsets() {
 #[test]
 fn build_queue_offset_sorted_map_preserves_lmq_java_long_offsets() {
     const TOPIC: &str = "%LMQ%TopicA";
-    let mut message = StoredMessage::default();
-    message.topic = CheetahString::from_static_str(TOPIC);
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str(TOPIC),
+        ..Default::default()
+    };
     message.meta.queue_id = 0;
     message.meta.reconsume_times = 0;
     message
@@ -676,8 +680,10 @@ fn pop_msg_queue_offset_lookup_preserves_negative_java_long_offsets() {
 
 #[test]
 fn admin_query_filter_matches_java_unique_key_rules() {
-    let mut message = StoredMessage::default();
-    message.topic = CheetahString::from_static_str("TopicA");
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
     message
         .properties
         .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "UNIQ-MSG-1")
@@ -702,8 +708,10 @@ fn admin_query_filter_matches_java_unique_key_rules() {
         true
     ));
 
-    let mut fallback_message = StoredMessage::default();
-    fallback_message.topic = CheetahString::from_static_str("TopicA");
+    let fallback_message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
     assert!(admin_message_matches_query(
         &CheetahString::from_static_str("TopicA"),
         &CheetahString::from_slice(fallback_message.offset_msg_id().as_str()),
@@ -714,8 +722,10 @@ fn admin_query_filter_matches_java_unique_key_rules() {
 
 #[test]
 fn admin_query_filter_matches_java_key_separator_rules() {
-    let mut message = StoredMessage::default();
-    message.topic = CheetahString::from_static_str("TopicA");
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
     message.properties.set("KEYS", "KeyA KeyB").unwrap();
 
     assert!(admin_message_matches_query(

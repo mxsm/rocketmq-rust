@@ -914,8 +914,10 @@ mod tests {
 
     #[test]
     fn message_matches_query_uses_java_unique_message_property() {
-        let mut message = StoredMessage::default();
-        message.topic = CheetahString::from_static_str("TopicA");
+        let mut message = StoredMessage {
+            topic: CheetahString::from_static_str("TopicA"),
+            ..Default::default()
+        };
         message
             .properties
             .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "UNIQ-MSG-ID")

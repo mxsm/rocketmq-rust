@@ -180,7 +180,7 @@ fn bounded_trace_records(messages: &[StoredMessage], topic: &str, message_limit:
             break;
         }
         remaining -= body.len();
-        let Ok(text) = std::str::from_utf8(&body) else { continue };
+        let Ok(text) = std::str::from_utf8(body) else { continue };
         for record in rocketmq_protocol::trace::decode_records(text) {
             if page.records.len() == MAX_RECORDS {
                 page.limit_reached = true;
@@ -317,9 +317,11 @@ mod tests {
     #[test]
     fn trace_wire_preview_preserves_missing_fields_and_reports_real_preview_limits() {
         let wire = "SubAfter\u{1}request\u{1}UNIQ-A\u{1}5\u{1}false\u{1}key\u{2}";
-        let mut message = StoredMessage::default();
-        message.topic = "trace".into();
-        message.body = Some(bytes::Bytes::copy_from_slice(wire.as_bytes()));
+        let mut message = StoredMessage {
+            topic: "trace".into(),
+            body: Some(bytes::Bytes::copy_from_slice(wire.as_bytes())),
+            ..Default::default()
+        };
         let page = bounded_trace_records(&[message.clone()], "trace", 64);
         assert_eq!(page.records.len(), 1);
         assert_eq!(

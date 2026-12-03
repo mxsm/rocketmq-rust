@@ -2914,8 +2914,10 @@ mod tests {
             ("%RETRY%PushGroup+", "%RETRY%PushGroup+"),
             ("TopicA", "TopicA"),
         ] {
-            let mut message = StoredMessage::default();
-            message.topic = CheetahString::from_static_str(topic);
+            let message = StoredMessage {
+                topic: CheetahString::from_static_str(topic),
+                ..Default::default()
+            };
             let queued_message = Arc::new(message);
             let mut messages = [queued_message.clone()];
 

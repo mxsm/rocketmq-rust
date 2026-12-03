@@ -532,8 +532,8 @@ impl ConsumeRequest {
         let mut invisible_time = 0u64;
 
         if let Some(first) = msgs.first() {
-            if let Some(extra_info) = first.property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK)) {
-                let extra_info_strs = ExtraInfoUtil::split(&extra_info);
+            if let Some(extra_info) = first.property(MessageConst::PROPERTY_POP_CK) {
+                let extra_info_strs = ExtraInfoUtil::split(extra_info);
                 if let Ok(pt) = ExtraInfoUtil::get_pop_time(&extra_info_strs) {
                     pop_time = pt as u64;
                 }
