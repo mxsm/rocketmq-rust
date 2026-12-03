@@ -112,7 +112,8 @@ fn iteration_keeps_distinct_colliding_keys_at_their_last_positions() {
 
 #[test]
 fn index_spill_and_duplicate_masks_keep_last_occurrences_in_order() {
-    for count in [12, 13, 64, 65, 128] {
+    // The final duplicate makes the wire count one greater than the number of unique keys.
+    for count in [11, 12, 13, 63, 64, 65, 128] {
         let text: String = (0..count).map(|i| format!("key{i}\u{1}v{i}\u{2}")).collect();
         let mut props = Properties::from_frame(CheetahText::from(format!("{text}key0\u{1}last"))).unwrap();
         props.detach();
