@@ -192,21 +192,27 @@ impl TopicMessageType {
         V: AsRef<str>,
         S: std::hash::BuildHasher,
     {
-        if properties
-            .get("TRAN_MSG")
-            .is_some_and(|value| value.as_ref().eq_ignore_ascii_case("true"))
-        {
+        Self::classify(|key| properties.get(key).map(AsRef::as_ref))
+    }
+
+    /// Classifies the visible properties of a received or outgoing message.
+    pub fn from_properties(properties: &crate::message::Properties) -> Self {
+        Self::classify(|key| properties.get(key))
+    }
+
+    fn classify<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Self {
+        if get("TRAN_MSG").is_some_and(|value| value.eq_ignore_ascii_case("true")) {
             Self::Transaction
         } else if ["DELAY", "TIMER_DELIVER_MS", "TIMER_DELAY_SEC", "TIMER_DELAY_MS"]
             .iter()
-            .any(|key| properties.contains_key(*key))
+            .any(|key| get(key).is_some())
         {
             Self::Delay
-        } else if properties.contains_key("__SHARDINGKEY") {
+        } else if get("__SHARDINGKEY").is_some() {
             Self::Fifo
-        } else if properties.contains_key("_SYS_MSG_PRIORITY_") {
+        } else if get("_SYS_MSG_PRIORITY_").is_some() {
             Self::Priority
-        } else if properties.contains_key("__LITE_TOPIC") {
+        } else if get("__LITE_TOPIC").is_some() {
             Self::Lite
         } else {
             Self::Normal

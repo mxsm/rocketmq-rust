@@ -209,7 +209,7 @@ impl ConsumerService for StreamingConsumerService {
     ) -> ProxyServiceFuture<'a, ReceiveMessagePlan> {
         Box::pin(async move {
             let mut payload = ProxyMessage::new(request.target.topic.to_string(), b"integration-body".to_vec());
-            payload.put_property("POP_CK", "integration-receipt-handle");
+            payload.put_property("POP_CK", "integration-receipt-handle").unwrap();
             let message = ProxyMessageExt {
                 message: payload,
                 queue_id: request.target.queue_id,

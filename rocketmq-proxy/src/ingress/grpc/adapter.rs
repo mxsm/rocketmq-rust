@@ -1027,6 +1027,7 @@ fn build_send_message_entry(config: &GrpcConfig, message: &v2::Message, now_ms: 
     let effective_type = infer_message_type(system)?;
     let mut rocketmq_message = build_rocketmq_message(&topic, message, system, &client_message_id)?;
     apply_message_type(config, &mut rocketmq_message, system, effective_type, now_ms)?;
+    rocketmq_message.properties_mut().freeze();
 
     Ok(SendMessageEntry {
         topic,
@@ -1142,23 +1143,23 @@ fn build_rocketmq_message(
     }
 
     let mut rocketmq_message = ProxyMessage::new(topic.to_string(), message.body.clone());
-    rocketmq_message.put_property(PROPERTY_UNIQ_CLIENT_MESSAGE_ID, client_message_id);
+    rocketmq_message.put_property(PROPERTY_UNIQ_CLIENT_MESSAGE_ID, client_message_id)?;
 
     if let Some(tag) = system.tag.as_deref() {
         let tag = tag.trim();
         if !tag.is_empty() {
-            rocketmq_message.put_property(PROPERTY_TAGS, tag);
+            rocketmq_message.put_property(PROPERTY_TAGS, tag)?;
         }
     }
 
     if !system.keys.is_empty() {
-        rocketmq_message.put_property(PROPERTY_KEYS, system.keys.join(KEY_SEPARATOR));
+        rocketmq_message.put_property(PROPERTY_KEYS, system.keys.join(KEY_SEPARATOR))?;
     }
 
     if let Some(trace_context) = system.trace_context.as_deref() {
         let trace_context = trace_context.trim();
         if !trace_context.is_empty() {
-            rocketmq_message.put_property(PROPERTY_TRACE_CONTEXT, trace_context);
+            rocketmq_message.put_property(PROPERTY_TRACE_CONTEXT, trace_context)?;
         }
     }
 
@@ -1168,7 +1169,8 @@ fn build_rocketmq_message(
                 "message user property '{key}' is reserved by the system"
             )));
         }
-        rocketmq_message.put_property(key, value);
+        let key = rocketmq_model::message::UserKey::new(key.as_str())?;
+        rocketmq_message.properties_mut().set_user(&key, value)?;
     }
 
     Ok(rocketmq_message)
@@ -1192,7 +1194,7 @@ fn apply_message_type(
                 .ok_or_else(|| {
                     ProxyError::illegal_message_group("FIFO message requires systemProperties.messageGroup")
                 })?;
-            message.put_property(PROPERTY_SHARDING_KEY, message_group);
+            message.put_property(PROPERTY_SHARDING_KEY, message_group)?;
             Ok(())
         }
         ProxyTopicMessageType::Delay => {
@@ -1209,11 +1211,11 @@ fn apply_message_type(
             let deliver_time = deliver_time_ms.to_string();
             normalize_timer_request_fields(None, None, Some(deliver_time.as_str()), now_ms, policy)
                 .map_err(|error| ProxyError::from(canonical::delivery_time_invalid_with_source(error)))?;
-            message.put_property(PROPERTY_TIMER_DELIVER_MS, deliver_time_ms.to_string());
+            message.put_property(PROPERTY_TIMER_DELIVER_MS, deliver_time_ms.to_string())?;
             Ok(())
         }
         ProxyTopicMessageType::Transaction => {
-            message.put_property(PROPERTY_TRANSACTION_PREPARED, "true");
+            message.put_property(PROPERTY_TRANSACTION_PREPARED, "true")?;
             Ok(())
         }
         ProxyTopicMessageType::Mixed => Ok(()),
@@ -1226,7 +1228,7 @@ fn apply_message_type(
                 .ok_or_else(|| {
                     ProxyError::message_property_conflict("lite message requires systemProperties.liteTopic")
                 })?;
-            message.put_property(PROPERTY_LITE_TOPIC, lite_topic);
+            message.put_property(PROPERTY_LITE_TOPIC, lite_topic)?;
             Ok(())
         }
         ProxyTopicMessageType::Priority => {
@@ -1235,7 +1237,7 @@ fn apply_message_type(
                     "priority message requires a non-negative systemProperties.priority",
                 )
             })?;
-            message.put_property(PROPERTY_PRIORITY, priority.to_string());
+            message.put_property(PROPERTY_PRIORITY, priority.to_string())?;
             Ok(())
         }
         ProxyTopicMessageType::Unspecified => Ok(()),
@@ -1373,7 +1375,7 @@ fn build_user_properties(message: &ProxyMessageExt) -> HashMap<String, String> {
     message
         .properties()
         .iter()
-        .filter(|(key, _)| !is_reserved_message_property(key.as_str()))
+        .filter(|(key, _)| !is_reserved_message_property(key))
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .collect()
 }
@@ -1867,6 +1869,20 @@ mod tests {
     }
 
     #[test]
+    fn grpc_send_rejects_unrepresentable_user_properties_before_dispatch() {
+        for (key, value) in [
+            ("invalid\x01name", "value".to_owned()),
+            ("invalid", "value\x01another".to_owned()),
+            ("invalid", "value\x02another".to_owned()),
+            ("overflow", "x".repeat(u16::MAX as usize)),
+        ] {
+            let request = send_request(HashMap::from([(key.to_owned(), value)]));
+            let error = build_send_message_request(&grpc_context(), &request).unwrap_err();
+            assert!(matches!(error, ProxyError::Canonical(_)));
+        }
+    }
+
+    #[test]
     fn received_message_keeps_the_send_result_client_identity_when_broker_offset_id_differs() {
         let wire = send_request(HashMap::new());
         let mapped = build_send_message_request(&grpc_context(), &wire).expect("typed send request");
@@ -1910,7 +1926,10 @@ mod tests {
                 ..Default::default()
             };
             if let Some(value) = unique_id {
-                message.message.put_property(PROPERTY_UNIQ_CLIENT_MESSAGE_ID, value);
+                message
+                    .message
+                    .put_property(PROPERTY_UNIQ_CLIENT_MESSAGE_ID, value)
+                    .unwrap();
             }
             assert_eq!(received_public_message_id(&message), "legacy-broker-identity");
         }
@@ -2011,8 +2030,8 @@ mod tests {
     #[test]
     fn outbound_message_hides_system_properties() {
         let mut message = ProxyMessage::new("TopicA", b"hello".to_vec());
-        message.put_property(PROPERTY_POP_CK, "receipt");
-        message.put_property("custom", "value");
+        message.put_property(PROPERTY_POP_CK, "receipt").unwrap();
+        message.put_property("custom", "value").unwrap();
         let message_ext = ProxyMessageExt {
             message,
             msg_id: "msg-1".to_owned(),

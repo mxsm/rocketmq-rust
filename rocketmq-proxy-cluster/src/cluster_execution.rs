@@ -300,8 +300,8 @@ fn send_keeps_lane_order(request: &SendMessageRequest) -> bool {
     request.messages.is_empty()
         || request.messages.iter().any(|entry| {
             let properties = entry.message.properties();
-            properties.contains_key(MessageConst::PROPERTY_SHARDING_KEY)
-                || properties.contains_key(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+            properties.get(MessageConst::PROPERTY_SHARDING_KEY).is_some()
+                || properties.get(MessageConst::PROPERTY_TRANSACTION_PREPARED).is_some()
         })
 }
 

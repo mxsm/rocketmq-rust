@@ -12,34 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
-
-use cheetah_string::CheetahString;
 use rocketmq_error::Error as CanonicalError;
 use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_proxy_core::error::canonical;
 use rocketmq_proxy_core::ProxyMessage;
 
-pub(crate) fn message_properties_from_core(message: &ProxyMessage) -> HashMap<CheetahString, CheetahString> {
-    message.properties().clone()
-}
-
-pub(crate) fn message_from_core(message: &ProxyMessage) -> Result<Message, CanonicalError> {
-    let body = message.body_bytes().cloned().ok_or_else(|| {
-        canonical::request_body_invalid(
+pub(crate) fn message_from_core(message: ProxyMessage) -> Result<Message, CanonicalError> {
+    if message.body_bytes().is_none() {
+        return Err(canonical::request_body_invalid(
             "sendMessage",
             format!("message body is missing for topic '{}'", message.topic()),
-        )
-    })?;
-    let mut model = Message::builder()
-        .topic(message.topic().clone())
-        .body(body)
-        .flag_bits(message.flag())
-        .build()?;
-    model.set_properties(message_properties_from_core(message));
-    if let Some(transaction_id) = message.transaction_id() {
-        model.set_transaction_id(CheetahString::from(transaction_id));
+        ));
     }
-    Ok(model)
+    Ok(message.into_message())
 }
