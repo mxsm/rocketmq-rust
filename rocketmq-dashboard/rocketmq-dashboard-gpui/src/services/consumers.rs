@@ -647,7 +647,7 @@ mod tests {
     use rocketmq_dashboard_common::{
         ConnectionScope, ConsumerAclClassification, ConsumerCapabilities, ConsumerConfigEntries,
         ConsumerConfigIdentity, ConsumerConfigPatch, ConsumerConfigSnapshot, ConsumerFailureCode, ConsumerFailureStage,
-        ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerTargetIdentity, ConsumerTargetOutcome,
+        ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerTargetIdentity, ConsumerTargetMutationReport,
     };
 
     use super::{
@@ -684,7 +684,7 @@ mod tests {
             group: group(),
             kind,
             guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
-            targets: vec![ConsumerTargetOutcome {
+            targets: vec![ConsumerTargetMutationReport {
                 target: "cluster-a/broker-a/10.0.0.1:10911".into(),
                 stage: ConsumerFailureStage::Mutation,
                 applied: true,
