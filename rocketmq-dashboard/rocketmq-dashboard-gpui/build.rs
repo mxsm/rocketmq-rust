@@ -13,6 +13,7 @@
 // limitations under the License.
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=locales");
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=resources/windows/app.rc");

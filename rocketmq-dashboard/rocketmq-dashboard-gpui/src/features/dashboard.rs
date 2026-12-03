@@ -14,6 +14,7 @@
 
 //! Real five-resource Dashboard page.
 
+use crate::i18n::{tr, tr_format};
 use std::time::SystemTime;
 
 use gpui::{
@@ -368,17 +369,17 @@ impl DashboardView {
             DashboardLayout::Compact { .. } => px(300.),
         };
         let Some(load) = self.store.overview.state.value() else {
-            return resource_message("Overview", &self.store.overview.state, theme.muted_foreground);
+            return resource_message(tr("Overview"), &self.store.overview.state, theme.muted_foreground);
         };
         let status = retained_resource_status(
-            "Overview",
+            tr("Overview"),
             &self.store.overview,
             "dashboard-overview-refreshing",
             "dashboard-overview-error",
             "dashboard-overview-last-updated",
             "retry-dashboard-overview",
             Button::new("retry-dashboard-overview")
-                .label("Retry")
+                .label(tr("Retry"))
                 .outline()
                 .on_click(cx.listener(|view, _, _, cx| view.refresh_overview(cx))),
             theme.muted_foreground,
@@ -396,7 +397,7 @@ impl DashboardView {
                     .gap_3()
                     .child(
                         metric_card::render(
-                            "Brokers",
+                            tr("Brokers"),
                             observed_u64(overview.broker_count),
                             theme.foreground,
                             theme.muted_foreground,
@@ -406,7 +407,7 @@ impl DashboardView {
                     )
                     .child(
                         metric_card::render(
-                            "Topics",
+                            tr("Topics"),
                             observed_u64(overview.topic_count),
                             theme.foreground,
                             theme.muted_foreground,
@@ -416,7 +417,7 @@ impl DashboardView {
                     )
                     .child(
                         metric_card::render(
-                            "Consumers",
+                            tr("Consumers"),
                             observed_u64(overview.consumer_group_count),
                             theme.foreground,
                             theme.muted_foreground,
@@ -426,7 +427,7 @@ impl DashboardView {
                     )
                     .child(
                         metric_card::render(
-                            "Backlog",
+                            tr("Backlog"),
                             observed_i64(overview.consumer_backlog),
                             theme.foreground,
                             theme.muted_foreground,
@@ -436,9 +437,9 @@ impl DashboardView {
                     ),
             )
             .when(load.has_warning(), |this| {
-                this.child(div().text_sm().text_color(theme.warning).child(format!(
-                    "Partial data — {} overview observations are unavailable.",
-                    load.failed_resources
+                this.child(div().text_sm().text_color(theme.warning).child(tr_format!(
+                    "Partial data — %{count} overview observations are unavailable.",
+                    count = load.failed_resources
                 )))
             })
             .children(status)
@@ -452,8 +453,8 @@ impl DashboardView {
                             .enumerate()
                             .map(|(index, action)| {
                                 let label = match action {
-                                    DashboardAction::OpenOperations => "Open Operations",
-                                    DashboardAction::OpenBrokers => "Open Brokers",
+                                    DashboardAction::OpenOperations => tr("Open Operations"),
+                                    DashboardAction::OpenBrokers => tr("Open Brokers"),
                                 };
                                 Button::new(("dashboard-action", index))
                                     .label(label)
@@ -469,28 +470,28 @@ impl DashboardView {
         let topics = self.store.topic_current.state.value();
         let brokers = self.store.broker_current.state.value();
         let topic_status = retained_resource_status(
-            "Topic Current",
+            tr("Topic Current"),
             &self.store.topic_current,
             "dashboard-topic-current-refreshing",
             "dashboard-topic-current-error",
             "dashboard-topic-current-last-updated",
             "retry-dashboard-topic-current",
             Button::new("retry-dashboard-topic-current")
-                .label("Retry")
+                .label(tr("Retry"))
                 .outline()
                 .on_click(cx.listener(|view, _, _, cx| view.refresh_topic_current(cx))),
             theme.muted_foreground,
             theme.danger,
         );
         let broker_status = retained_resource_status(
-            "Broker Current",
+            tr("Broker Current"),
             &self.store.broker_current,
             "dashboard-broker-current-refreshing",
             "dashboard-broker-current-error",
             "dashboard-broker-current-last-updated",
             "retry-dashboard-broker-current",
             Button::new("retry-dashboard-broker-current")
-                .label("Retry")
+                .label(tr("Retry"))
                 .outline()
                 .on_click(cx.listener(|view, _, _, cx| view.refresh_broker_current(cx))),
             theme.muted_foreground,
@@ -508,7 +509,7 @@ impl DashboardView {
                     .rounded_lg()
                     .border_1()
                     .border_color(theme.border)
-                    .child(div().font_semibold().child("Topic Current"))
+                    .child(div().font_semibold().child(tr("Topic Current")))
                     .children(topics.into_iter().flat_map(|load| load.items.iter()).map(|item| {
                         div()
                             .py_2()
@@ -516,31 +517,33 @@ impl DashboardView {
                             .justify_between()
                             .child(item.topic.clone())
                             .child(div().flex().flex_col().items_end()
-                                .child(format!("{} messages", observed_u64(item.total_messages)))
+                                .child(tr_format!("%{count} messages", count = observed_u64(item.total_messages)))
                                 .child(div().text_xs().text_color(theme.muted_foreground)
-                                    .child(format!("In: {} · Out: {}", observed_f64(item.produce_tps), observed_f64(item.consume_tps))))
+                                    .child(tr_format!("In: %{incoming} · Out: %{outgoing}", incoming = observed_f64(item.produce_tps), outgoing = observed_f64(item.consume_tps))))
                                 .children(topics.into_iter().flat_map(|load| load.failures.iter())
                                     .filter(|failure| failure.topic == item.topic).map(|failure| {
                                         let stage = match failure.stage {
-                                            rocketmq_dashboard_common::TopicCurrentStage::Rates => "Rates",
-                                            rocketmq_dashboard_common::TopicCurrentStage::Offsets => "Offsets",
+                                            rocketmq_dashboard_common::TopicCurrentStage::Rates => tr("Rates"),
+                                            rocketmq_dashboard_common::TopicCurrentStage::Offsets => tr("Offsets"),
                                         };
                                         div().text_xs().text_color(theme.warning)
-                                            .child(format!("{stage}: {} target observations unavailable", failure.failed_targets))
+                                            .child(tr_format!("%{stage}: %{count} target observations unavailable", stage = stage, count = failure.failed_targets))
                                     })))
                     }))
                     .children(topics.filter(|load| load.failed_topics > 0 || load.omitted_topics > 0).map(|load|
-                        div().text_sm().text_color(theme.warning).child(format!(
-                            "Partial ranking: {} candidate Topics incomplete; {} application Topics outside the 200-candidate window. Up to 20 are sampled.",
-                            load.failed_topics, load.omitted_topics))))
+                        div().text_sm().text_color(theme.warning).child(tr_format!(
+                            "Partial ranking: %{incomplete} candidate Topics incomplete; %{outside} application Topics outside the 200-candidate window. Up to 20 are sampled.",
+                            incomplete = load.failed_topics,
+                            outside = load.omitted_topics,
+                        ))))
                     .children(topic_status)
                     .when(topics.is_some_and(|load| load.items.is_empty()), |this| {
                         this.child(div().text_sm().text_color(theme.muted_foreground)
-                            .child("No application Topics are registered."))
+                            .child(tr("No application Topics are registered.")))
                     })
                     .when(topics.is_none(), |this| {
                         this.child(resource_message(
-                            "Topic Current",
+                            tr("Topic Current"),
                             &self.store.topic_current.state,
                             theme.muted_foreground,
                         ))
@@ -554,7 +557,7 @@ impl DashboardView {
                     .rounded_lg()
                     .border_1()
                     .border_color(theme.border)
-                    .child(div().font_semibold().child("Broker Current"))
+                    .child(div().font_semibold().child(tr("Broker Current")))
                     .children(brokers.into_iter().flat_map(|items| items.iter().take(8)).map(|item| {
                         div()
                             .py_2()
@@ -566,7 +569,7 @@ impl DashboardView {
                     .children(broker_status)
                     .when(brokers.is_none(), |this| {
                         this.child(resource_message(
-                            "Broker Current",
+                            tr("Broker Current"),
                             &self.store.broker_current.state,
                             theme.muted_foreground,
                         ))
@@ -588,7 +591,7 @@ impl Render for DashboardView {
             .child(
                 div().flex().justify_end().child(
                     Button::new("refresh-dashboard")
-                        .label("Refresh")
+                        .label(tr("Refresh"))
                         .outline()
                         .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                 ),
@@ -609,17 +612,17 @@ impl Render for DashboardView {
 
 fn resource_message<T>(title: &str, state: &Loadable<T>, color: gpui::Hsla) -> gpui::Div {
     let message = match state {
-        Loadable::Idle | Loadable::InitialLoading => "Loading…".to_owned(),
-        Loadable::Refreshing(_) => "Refreshing…".to_owned(),
-        Loadable::Empty => "No data returned.".to_owned(),
-        Loadable::Failed { error, .. } => error.summary().to_owned(),
+        Loadable::Idle | Loadable::InitialLoading => tr("Loading…").to_owned(),
+        Loadable::Refreshing(_) => tr("Refreshing…").to_owned(),
+        Loadable::Empty => tr("No data returned.").to_owned(),
+        Loadable::Failed { error, .. } => error.localized_summary().to_owned(),
         Loadable::Ready(_) => String::new(),
     };
     div()
         .p_4()
         .text_sm()
         .text_color(color)
-        .child(format!("{title}: {message}"))
+        .child(tr_format!("%{title}: %{message}", title = title, message = message))
 }
 
 #[allow(
@@ -648,7 +651,7 @@ fn retained_resource_status<T>(
                     .gap_2()
                     .text_sm()
                     .text_color(muted)
-                    .child(format!("{title}: Refreshing…"))
+                    .child(tr_format!("%{title}: Refreshing…", title = title))
                     .children(slot.last_updated_epoch_ms().map(|updated| {
                         div()
                             .debug_selector(|| last_updated_id.to_owned())
@@ -671,7 +674,11 @@ fn retained_resource_status<T>(
                     .gap_2()
                     .text_sm()
                     .text_color(danger)
-                    .child(format!("{title}: {}", error.summary()))
+                    .child(tr_format!(
+                        "%{title}: %{error}",
+                        title = title,
+                        error = error.localized_summary()
+                    ))
                     .children(slot.last_updated_epoch_ms().map(|updated| {
                         div()
                             .debug_selector(|| last_updated_id.to_owned())
@@ -697,30 +704,30 @@ fn format_last_updated(epoch_ms: u64) -> String {
         .map(|now| now.saturating_sub(epoch_ms) / 1_000)
         .unwrap_or_default();
     match elapsed_seconds {
-        0..=59 => "Last updated: just now".into(),
-        60..=3_599 => format!("Last updated: {}m ago", elapsed_seconds / 60),
-        _ => format!("Last updated: {}h ago", elapsed_seconds / 3_600),
+        0..=59 => tr("Last updated: just now").into(),
+        60..=3_599 => tr_format!("Last updated: %{minutes}m ago", minutes = elapsed_seconds / 60),
+        _ => tr_format!("Last updated: %{hours}h ago", hours = elapsed_seconds / 3_600),
     }
 }
 
 fn observed_u64(value: Observed<u64>) -> String {
     match value {
         Observed::Observed(value) => value.to_string(),
-        Observed::Unknown => "Unknown".into(),
+        Observed::Unknown => tr("Unknown").into(),
     }
 }
 
 fn observed_i64(value: Observed<i64>) -> String {
     match value {
         Observed::Observed(value) => value.to_string(),
-        Observed::Unknown => "Unknown".into(),
+        Observed::Unknown => tr("Unknown").into(),
     }
 }
 
 fn observed_f64(value: Observed<f64>) -> String {
     match value {
         Observed::Observed(value) => format!("{value:.2} TPS"),
-        Observed::Unknown => "Unknown".into(),
+        Observed::Unknown => tr("Unknown").into(),
     }
 }
 

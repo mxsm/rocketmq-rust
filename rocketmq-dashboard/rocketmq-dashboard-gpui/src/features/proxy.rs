@@ -28,6 +28,7 @@ use rocketmq_dashboard_common::ConnectionScope;
 
 use crate::{
     components::{dialog, states, status_badge, toast},
+    i18n::{Message, tr, tr_format},
     infrastructure::config_store::DesktopConfig,
     services::{AppServices, ConfigMutation, ConfigUpdated},
     state::UiError,
@@ -102,12 +103,16 @@ impl ProxyView {
 
     fn request_switch(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
         let old = if self.config.scope == ConnectionScope::Proxy {
-            self.config.current_proxy.as_deref().unwrap_or("Not configured")
+            self.config
+                .current_proxy
+                .clone()
+                .map_or_else(|| Message::text("Not configured"), Message::raw)
         } else {
-            "NameServer scope"
+            Message::text("NameServer scope")
         };
-        let impact = format!(
-            "Switch consumer scope from {old} to Proxy {address}. Old reads become stale; no mutation is replayed."
+        let impact = Message::with_messages(
+            "Switch consumer scope from %{old} to Proxy %{address}. Old reads become stale; no mutation is replayed.",
+            [("old", old), ("address", Message::raw(address.clone()))],
         );
         let view = cx.entity().downgrade();
         dialog::open_confirm(
@@ -146,11 +151,17 @@ impl ProxyView {
             return;
         }
         let impact = if fallback_to_nameserver {
-            format!("Delete active Proxy {address} and explicitly fall back to NameServer scope.")
+            Message::formatted(
+                "Delete active Proxy %{address} and explicitly fall back to NameServer scope.",
+                [("address", address.clone())],
+            )
         } else if let Some(replacement) = replacement.as_deref() {
-            format!("Delete active Proxy {address} and explicitly replace it with {replacement}.")
+            Message::formatted(
+                "Delete active Proxy %{address} and explicitly replace it with %{replacement}.",
+                [("address", address.clone()), ("replacement", replacement.to_owned())],
+            )
         } else {
-            format!("Delete Proxy {address}.")
+            Message::formatted("Delete Proxy %{address}.", [("address", address.clone())])
         };
         let view = cx.entity().downgrade();
         dialog::open_confirm(
@@ -259,9 +270,9 @@ impl Render for ProxyView {
                 .child(states::loading_state(theme.foreground, theme.muted_foreground));
         }
         let current = if self.config.scope == ConnectionScope::Proxy {
-            self.config.current_proxy.as_deref().unwrap_or("Not configured")
+            self.config.current_proxy.as_deref().unwrap_or(tr("Not configured"))
         } else {
-            "NameServer scope"
+            tr("NameServer scope")
         };
         let rows = self
             .config
@@ -285,13 +296,17 @@ impl Render for ProxyView {
                     .border_color(theme.border)
                     .child(div().flex_1().min_w_0().child(address.clone()))
                     .when(active, |row| {
-                        row.child(status_badge::render("Current", theme.primary, theme.primary_foreground))
+                        row.child(status_badge::render(
+                            tr("Current"),
+                            theme.primary,
+                            theme.primary_foreground,
+                        ))
                     })
-                    .child(status_badge::render("Unknown", theme.muted, theme.muted_foreground))
+                    .child(status_badge::render(tr("Unknown"), theme.muted, theme.muted_foreground))
                     .when(!active, |row| {
                         row.child(
                             Button::new(("switch-proxy", row_id))
-                                .label("Set current")
+                                .label(tr("Set current"))
                                 .ghost()
                                 .disabled(self.busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -314,7 +329,7 @@ impl Render for ProxyView {
                             Button::new(gpui::SharedString::from(format!(
                                 "replace-delete-proxy-{row_id}-{replacement_id}"
                             )))
-                            .label(format!("Use {replacement} & delete"))
+                            .label(tr_format!("Use %{replacement} & delete", replacement = replacement))
                             .danger()
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -330,7 +345,7 @@ impl Render for ProxyView {
                     }
                     row = row.child(
                         Button::new(("fallback-delete-proxy", row_id))
-                            .label("Fallback & delete")
+                            .label(tr("Fallback & delete"))
                             .danger()
                             .disabled(self.busy || self.config.current_nameserver.is_none())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -340,7 +355,7 @@ impl Render for ProxyView {
                 } else {
                     row = row.child(
                         Button::new(("delete-proxy", row_id))
-                            .label("Delete")
+                            .label(tr("Delete"))
                             .danger()
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -367,8 +382,8 @@ impl Render for ProxyView {
                         .border_color(theme.border)
                         .flex()
                         .gap_6()
-                        .child(div().child(format!("Current endpoint: {current}")))
-                        .child(div().child(format!("Configured: {}", self.config.proxies.len()))),
+                        .child(div().child(tr_format!("Current endpoint: %{current}", current = current)))
+                        .child(div().child(tr_format!("Configured: %{count}", count = self.config.proxies.len()))),
                 )
                 .child(
                     div()
@@ -377,22 +392,22 @@ impl Render for ProxyView {
                         .child(div().flex_1().child(Input::new(&self.endpoint_input)))
                         .child(
                             Button::new("add-proxy")
-                                .label("Add Proxy")
+                                .label(tr("Add Proxy"))
                                 .primary()
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| this.add_proxy(window, cx))),
                         )
                         .child(
                             Button::new("reload-proxy")
-                                .label("Retry / Reload")
+                                .label(tr("Retry / Reload"))
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
                         ),
                 )
                 .when_some(self.error.as_ref(), |view, error| {
                     view.child(states::error_state(
-                        "Proxy operation needs attention",
-                        error.summary(),
+                        tr("Proxy operation needs attention"),
+                        error.localized_summary(),
                         theme.foreground,
                         theme.muted_foreground,
                         error
@@ -403,8 +418,8 @@ impl Render for ProxyView {
                 })
                 .when(self.config.proxies.is_empty(), |view| {
                     view.child(states::empty_state(
-                        "No Proxy configured",
-                        "Add a host:port endpoint. Availability remains Unknown until a later Proxy probe exists.",
+                        tr("No Proxy configured"),
+                        tr("Add a host:port endpoint. Availability remains Unknown until a later Proxy probe exists."),
                         theme.foreground,
                         theme.muted_foreground,
                     ))

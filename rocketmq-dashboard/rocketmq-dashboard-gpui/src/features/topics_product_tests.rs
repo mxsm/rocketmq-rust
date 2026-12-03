@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{Root, WindowExt as _};
 use rocketmq_dashboard_common::{
-    TopicCategory, TopicCompleteness, TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView,
+    TopicCategory, TopicCompleteness, TopicConfigEditReport, TopicConfigFieldsPatch, TopicConfigTargetView,
     TopicConfigView, TopicConsumerView, TopicConsumersView, TopicFailureCode, TopicFailureStage, TopicIdentity,
     TopicInventory, TopicInventoryItem, TopicMessageType, TopicMutationGuarantee, TopicMutationKind,
     TopicMutationReport, TopicPermission, TopicRouteView, TopicStatsView, TopicTargetFailure, TopicTargetIdentity,
@@ -234,6 +234,79 @@ fn create_dialog_uses_official_controls_and_submits_every_explicit_option(cx: &m
 }
 
 #[gpui::test]
+fn create_topic_keeps_its_draft_when_switching_dialog_languages(cx: &mut gpui::TestAppContext) {
+    // gpui-component shares a process-wide locale with other tests rendering English labels.
+    const ISOLATED: &str = "ROCKETMQ_TEST_DIALOG_LOCALE";
+    if std::env::var_os(ISOLATED).is_none() {
+        let test_thread = std::thread::current();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_thread.name().unwrap(), "--nocapture"])
+            .env(ISOLATED, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    cx.update(gpui_component::init);
+    cx.update(crate::i18n::bind_dialog_language_keys);
+    let fake = Arc::new(FakeTopicBackend::default());
+    fake.queue_inventory(Ok(inventory(8, 8)));
+    let services = AppServices::default().with_topic_backend(fake.clone());
+    let (root, cx) = cx.add_window_view(move |window, cx| {
+        let topics = cx.new(|cx| TopicsView::new(window, services, 7, cx));
+        topics.update(cx, |topics, cx| topics.ensure_loaded(window, cx));
+        let harness = cx.new(|_| TopicsHarness { topics });
+        Root::new(harness, window, cx)
+    });
+    let topics = cx.read(|app| {
+        root.read(app)
+            .view()
+            .clone()
+            .downcast::<TopicsHarness>()
+            .unwrap()
+            .read(app)
+            .topics
+            .clone()
+    });
+    draw(&root, cx);
+    click_debug(cx, "topic-create");
+    draw(&root, cx);
+    let form = cx.read(|app| topics.read(app).dialog_form_for_test().unwrap());
+    cx.update(|_, app| {
+        form.update(app, |form, cx| {
+            form.set_create_options(&[], 7, TopicMessageType::Fifo, true, cx)
+        })
+    });
+    click_debug(cx, "topic-create-target-1");
+    click_debug(cx, "topic-create-name");
+    cx.simulate_input("draft-orders");
+    assert!(
+        cx.debug_bounds("dialog-language-zh-CN").is_some(),
+        "Create Topic must expose its own language control"
+    );
+    let assert_draft = |cx: &mut gpui::VisualTestContext, title| {
+        draw(&root, cx);
+        assert!(cx.debug_bounds(title).is_some(), "missing rendered title: {title}");
+        cx.update(|window, app| {
+            assert!(window.has_active_dialog(app));
+            assert_eq!(topics.read(app).dialog_form_for_test().as_ref(), Some(&form));
+            let super::topic_dialogs::PreparedTopicCommand::Create(command) = form.read(app).prepare(app).unwrap()
+            else {
+                panic!("expected create draft");
+            };
+            assert_eq!(command.topic.as_str(), "draft-orders");
+            assert_eq!(command.targets, [target("cluster-b", "broker-b", 20911)]);
+            assert!(fake.calls().create.is_empty());
+        });
+    };
+    // The last language choice precedes the topic-name input in the modal's tab order.
+    cx.simulate_keystrokes("shift-tab enter");
+    assert_draft(cx, "dialog-title-创建主题");
+    click_debug(cx, "dialog-language-en");
+    assert_draft(cx, "dialog-title-Create Topic");
+}
+
+#[gpui::test]
 fn visible_detail_buttons_open_and_submit_the_six_exact_mutation_intents(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
     let fake = Arc::new(FakeTopicBackend::default());
@@ -303,7 +376,7 @@ fn visible_detail_buttons_open_and_submit_the_six_exact_mutation_intents(cx: &mu
         ));
         edit_form.update(app, |form, cx| form.set_edit_queue_counts(10, 11, window, cx));
     });
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));
@@ -429,7 +502,7 @@ fn remaining_six_dialogs_render_and_reach_the_coordinator_with_exact_commands(cx
     cx.run_until_parked();
     let broker_target = target("cluster-a", "broker-a", 10911);
 
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));
@@ -897,7 +970,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
     cx.update(gpui_component::init);
     let fake = Arc::new(FakeTopicBackend::default());
     fake.queue_inventory(Ok(inventory(8, 8)));
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: TopicMutationReport {
             topic: topic(),
             kind: TopicMutationKind::Edit,
@@ -953,7 +1026,7 @@ fn edit_conflict_keeps_the_submitted_draft_until_the_user_resolves_it_in_the_off
         form.update(app, |form, cx| form.keep_submitted_after_conflict(window, cx));
     });
 
-    fake.queue_fields(Ok(TopicConfigEditOutcome {
+    fake.queue_fields(Ok(TopicConfigEditReport {
         outcome: outcome(TopicMutationKind::Edit, false),
         conflicts: Vec::new(),
     }));

@@ -17,6 +17,8 @@
 use gpui::{App, AppContext as _, Entity, Window};
 use gpui_component::select::{SearchableVec, Select, SelectState};
 
+use crate::i18n::tr;
+
 pub(crate) type TopicPickerState = SelectState<SearchableVec<String>>;
 pub(crate) fn state(window: &mut Window, cx: &mut App) -> Entity<TopicPickerState> {
     cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx).searchable(true))
@@ -35,5 +37,7 @@ pub(crate) fn set_topics(
     });
 }
 pub(crate) fn render(state: &Entity<TopicPickerState>) -> Select<SearchableVec<String>> {
-    Select::new(state).placeholder("Choose a discovered Topic")
+    Select::new(state)
+        .search_placeholder(tr("Search..."))
+        .placeholder(tr("Choose a discovered Topic"))
 }

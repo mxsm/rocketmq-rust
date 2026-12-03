@@ -1,0 +1,71 @@
+_version: 2
+"Access Control": {zh-CN: "访问控制"}
+"Admin: Closed": {zh-CN: "管理连接：已关闭"}
+"Admin: Connecting": {zh-CN: "管理连接：正在连接"}
+"Admin: Failed": {zh-CN: "管理连接：失败"}
+"Admin: Not configured": {zh-CN: "管理连接：未配置"}
+"Admin: Ready": {zh-CN: "管理连接：就绪"}
+"Audit": {zh-CN: "审计"}
+"Auth off": {zh-CN: "认证已关闭"}
+"Choose a discovered Topic": {zh-CN: "选择已发现的主题"}
+"Configure persisted consumer-group thresholds. Evaluation and notifications are not implemented.": {zh-CN: "配置并保存消费组阈值。当前尚不支持规则评估和通知。"}
+"Confirm a Broker scope before reading or managing ACL users and structured policy entries.": {zh-CN: "确认 Broker 范围后，即可查看或管理 ACL 用户和策略条目。"}
+"DLQ Messages": {zh-CN: "死信消息"}
+"Dashboard": {zh-CN: "仪表盘"}
+"Dashboard startup needs attention": {zh-CN: "控制台启动遇到问题"}
+"Disable Auth": {zh-CN: "禁用身份验证"}
+"Discard & close": {zh-CN: "放弃并关闭"}
+"Enter fullscreen": {zh-CN: "进入全屏"}
+"Exit fullscreen": {zh-CN: "退出全屏"}
+"Filter real Broker inventory and inspect runtime or generation-aware configuration.": {zh-CN: "筛选 Broker 列表，查看运行状态或对应版本的配置。"}
+"Filter real Consumer observations and inspect independently loaded group resources.": {zh-CN: "筛选观测到的消费者，查看按需加载的消费组资源。"}
+"Filter real Topic inventory and inspect independently loaded lifecycle resources.": {zh-CN: "筛选主题列表，查看按需加载的主题资源。"}
+"Forward": {zh-CN: "前进"}
+"Health unknown": {zh-CN: "健康状态未知"}
+"Inspect cluster metrics and collected history for the active connection.": {zh-CN: "查看当前连接的集群指标和已采集的历史数据。"}
+"Inspect dead-letter pages, review recovery outcomes, and export one applied page.": {zh-CN: "分页查看死信消息，检查恢复结果，并导出当前查询结果页。"}
+"Inspect discovered Producer groups and apply an explicit Topic + Group client query.": {zh-CN: "查看已发现的生产者组，指定主题和组以查询客户端。"}
+"Language": {zh-CN: "语言"}
+"Loading local dashboard settings…": {zh-CN: "正在加载本地控制台设置…"}
+"Manage NameServers, transport security, sessions, and local storage.": {zh-CN: "管理 NameServer、传输安全、会话和本地存储。"}
+"Manage Proxy endpoints and the active consumer query scope.": {zh-CN: "管理 Proxy 端点和当前消费者查询范围。"}
+"Manage persistent operator sessions in the selected desktop storage.": {zh-CN: "管理当前桌面存储中保存的操作员会话。"}
+"Messages": {zh-CN: "消息"}
+"Messaging": {zh-CN: "消息管理"}
+"Monitor rules": {zh-CN: "监控规则"}
+"Navigation": {zh-CN: "导航"}
+"Open configuration": {zh-CN: "打开配置"}
+"Open navigation": {zh-CN: "打开导航"}
+"Operations": {zh-CN: "运维"}
+"Operations Settings": {zh-CN: "运维设置"}
+"Operations settings": {zh-CN: "运维设置"}
+"Producers": {zh-CN: "生产者"}
+"Proxy": {zh-CN: "Proxy"}
+"Proxy: %{proxy}": {zh-CN: "Proxy：%{proxy}"}
+"Read independently observed topology layers and replication evidence in the selected environment.": {zh-CN: "查看所选环境中独立观测的各层拓扑及复制状态。"}
+"Read real client-reported Trace records for a selected message.": {zh-CN: "查看客户端为所选消息上报的消息轨迹。"}
+"Refresh configuration": {zh-CN: "刷新配置"}
+"Retry audit write": {zh-CN: "重试写入审计记录"}
+"Rev %{revision}": {zh-CN: "修订版 %{revision}"}
+"Rev %{revision} · %{admin} · %{health}": {zh-CN: "修订版 %{revision} · %{admin} · %{health}"}
+"Review environment-backed authentication without entering the protected shell.": {zh-CN: "可以在登录前检查由环境变量配置的身份验证设置。"}
+"RocketMQ Dashboard": {zh-CN: "RocketMQ 控制台"}
+"Scope: NameServer": {zh-CN: "范围：NameServer"}
+"Scope: Proxy not configured": {zh-CN: "范围：未配置 Proxy"}
+"Search native operation records retained by the selected desktop storage.": {zh-CN: "搜索当前桌面存储中保存的操作记录。"}
+"Search real messages, inspect bounded details, and confirm a direct-consume attempt.": {zh-CN: "查询消息，查看返回范围内的详情，并确认是否发起直接消费。"}
+"Search...": {zh-CN: "搜索..."}
+"Security recovery": {zh-CN: "安全设置恢复"}
+"Security settings": {zh-CN: "安全设置"}
+"Sessions": {zh-CN: "会话"}
+"Sign in to continue.": {zh-CN: "请登录以继续。"}
+"Signed in": {zh-CN: "已登录"}
+"Signed out": {zh-CN: "已退出登录"}
+"Some earlier desktop operations have no confirmed outcome. Verify their server state before submitting another change.": {zh-CN: "部分先前的桌面操作结果尚未确认。请先核对服务端状态，再提交更改。"}
+"Starting RocketMQ Dashboard": {zh-CN: "正在启动 RocketMQ 控制台"}
+"TLS/VIP changes have not been saved. Discard them and close the dashboard?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并关闭控制台吗？"}
+"TLS/VIP changes have not been saved. Discard them before leaving Operations Settings?": {zh-CN: "TLS/VIP 更改尚未保存。要放弃更改并离开运维设置吗？"}
+"The operation result is preserved, but its local audit write failed. Retrying the audit will only save that result.": {zh-CN: "操作结果已保留，但本地审计记录写入失败。重试只会保存这次结果。"}
+"This clears the current session and all local sensitive dashboard state.": {zh-CN: "这将清除当前会话和控制台在本地保存的所有敏感状态。"}
+"Topology": {zh-CN: "拓扑"}
+"Use the configured local authentication service.": {zh-CN: "使用已配置的本地身份验证服务登录。"}

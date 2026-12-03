@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use rocketmq_dashboard_common::{
-    AuditTopicField, TopicCompleteness, TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView,
+    AuditTopicField, TopicCompleteness, TopicConfigEditReport, TopicConfigFieldsPatch, TopicConfigTargetView,
     TopicConfigView, TopicInventory, TopicMessageType, TopicPermission, TopicTargetIdentity,
 };
 
@@ -41,8 +41,8 @@ fn command(patch: TopicConfigFieldsPatch) -> TopicFieldsPatchCommand {
     }
 }
 
-fn edited(states: &[(bool, Option<TopicFailureCode>)]) -> TopicConfigEditOutcome {
-    TopicConfigEditOutcome {
+fn edited(states: &[(bool, Option<TopicFailureCode>)]) -> TopicConfigEditReport {
+    TopicConfigEditReport {
         outcome: TopicMutationReport {
             topic: TopicIdentity::parse("orders").unwrap(),
             kind: TopicMutationKind::Edit,

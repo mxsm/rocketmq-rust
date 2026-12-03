@@ -30,9 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **refactor(client)!** Consumer listeners now receive `&[&StoredMessage]`. Pull, POP, transaction checks and Admin reads expose the same message type. Read the body and properties by reference, use `client_msg_id()` or `offset_msg_id()` for the appropriate ID, and obtain the Broker name from the listener's message queue ([#13465](https://github.com/mxsm/rocketmq-rust/issues/13465)).
 
+- **refactor(admin)!:** Rename `TopicConfigFieldsTargetOutcome` to `TopicConfigFieldsTargetReport` for the per-broker entries of `TopicConfigFieldsPatchReport` ([#13453](https://github.com/mxsm/rocketmq-rust/issues/13453)).
 - **refactor(broker)!:** Remove the writable `MessageExtBrokerInner::properties_string` and its refresh method. Broker-generated messages and CommitLog frames now encode the message's properties directly, including CRC-enabled batches ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
 - **refactor(model)!:** Property accessors such as `property_ref` now borrow `&str`. Use key updates in place of mutable map access. The protocol batch encoders `encode_message`, `encode_messages`, and `encode_message_into` now return `Result` for invalid properties or frames that exceed the wire size limits ([#13461](https://github.com/mxsm/rocketmq-rust/issues/13461)).
 - **refactor(sre)!:** Rename `DriverDispatchOutcome` to `DriverActionReport` for the sanitized report shared by action dispatch and compensation ([#13437](https://github.com/mxsm/rocketmq-rust/issues/13437)).
+- **refactor(proxy):** Rename the benchmark `Outcome` struct to `ConnectionSendStats` in the gRPC send benchmark example ([#13454](https://github.com/mxsm/rocketmq-rust/issues/13454)).
 - **refactor(client):** Use the same checked Java `long` conversions for Admin timestamps and Broker response fields throughout the Rust client ([#13321](https://github.com/mxsm/rocketmq-rust/issues/13321)).
 - **refactor(client):** Share the timestamp-based consumer offset reset between the full and mutation Admin APIs ([#13291](https://github.com/mxsm/rocketmq-rust/issues/13291)).
 - Advance the shared Cargo workspace and its internal dependency requirements to `1.2.0` for development.

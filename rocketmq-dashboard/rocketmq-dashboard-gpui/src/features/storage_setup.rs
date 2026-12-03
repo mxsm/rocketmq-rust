@@ -24,12 +24,26 @@ use rocketmq_dashboard_storage::StorageEngine;
 
 use crate::{
     components::dialog,
+    i18n::{Message, tr},
     services::{
         AppServices,
         storage_setup::{SelectionSource, StorageSetupSnapshot, WorkspaceSetupAction},
     },
     state::{UiError, UiErrorCode},
 };
+
+pub(super) fn engine_label(engine: StorageEngine) -> &'static str {
+    tr(engine_key(engine))
+}
+
+fn engine_key(engine: StorageEngine) -> &'static str {
+    match engine {
+        StorageEngine::File => "File",
+        StorageEngine::Sqlite => "SQLite",
+        StorageEngine::MySql => "MySQL",
+        StorageEngine::Postgres => "PostgreSQL",
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StorageSetupMode {
@@ -180,9 +194,9 @@ impl StorageSetupView {
         let owner = cx.entity().downgrade();
         dialog::open_confirm(
             "Save engine for next launch?",
-            format!(
-                "Use {} after restarting Dashboard. The current authority and its data stay active for this run. This replaces the local engine-choice file only.",
-                presentation::engine_label(engine)
+            Message::with_messages(
+                "Use %{engine} after restarting Dashboard. The current authority and its data stay active for this run. This replaces the local engine-choice file only.",
+                [("engine", Message::text(engine_key(engine)))],
             ),
             "Save choice",
             move |_, _, cx| {
@@ -223,8 +237,21 @@ impl StorageSetupView {
             return;
         }
         let (title, message, button) = match &action {
-            WorkspaceSetupAction::Initialize => ("Initialize workspace?", "Create empty native Dashboard records in the connected database. No existing workspace will be overwritten. PostgreSQL and MySQL databases must already exist; this action does not provision a database.".to_owned(), "Initialize workspace"),
-            WorkspaceSetupAction::ImportLegacy { config_path } => ("Import legacy workspace?", format!("Import configuration, environments, Monitor, Audit, History and Sessions from {} and its sibling history.json / sessions.json into the connected empty workspace. Source files remain unchanged. Close any Dashboard instance using the source directory first.", config_path.display()), "Import workspace"),
+            WorkspaceSetupAction::Initialize => (
+                "Initialize workspace?",
+                Message::text(
+                    "Create empty native Dashboard records in the connected database. No existing workspace will be overwritten. PostgreSQL and MySQL databases must already exist; this action does not provision a database.",
+                ),
+                "Initialize workspace",
+            ),
+            WorkspaceSetupAction::ImportLegacy { config_path } => (
+                "Import legacy workspace?",
+                Message::formatted(
+                    "Import configuration, environments, Monitor, Audit, History and Sessions from %{path} and its sibling history.json / sessions.json into the connected empty workspace. Source files remain unchanged. Close any Dashboard instance using the source directory first.",
+                    [("path", config_path.display().to_string())],
+                ),
+                "Import workspace",
+            ),
         };
         let owner = cx.entity().downgrade();
         dialog::open_confirm(
@@ -274,7 +301,7 @@ impl StorageSetupView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose legacy Dashboard configuration".into()),
+            prompt: Some(tr("Choose legacy Dashboard configuration").into()),
         });
         self.chooser_task = Some(cx.spawn(async move |this, cx| {
             let selected = chooser.await;

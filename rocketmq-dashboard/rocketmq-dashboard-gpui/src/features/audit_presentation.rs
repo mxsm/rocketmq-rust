@@ -18,6 +18,8 @@ use rocketmq_dashboard_common::{
     AuditAction, AuditConsumerField, AuditOutcome, AuditTopicField, OperationActor, OperationResource,
 };
 
+use crate::i18n::{tr, tr_format};
+
 pub(super) const ACTIONS: [AuditAction; 25] = [
     AuditAction::ConfigurationSaved,
     AuditAction::MonitorSaved,
@@ -54,7 +56,7 @@ pub(super) const OUTCOMES: [AuditOutcome; 5] = [
     AuditOutcome::Unknown,
 ];
 
-pub(super) fn action_label(action: AuditAction) -> &'static str {
+pub(super) fn action_key(action: AuditAction) -> &'static str {
     match action {
         AuditAction::ConfigurationSaved => "Settings saved",
         AuditAction::MonitorSaved => "Monitor rule saved",
@@ -84,7 +86,7 @@ pub(super) fn action_label(action: AuditAction) -> &'static str {
     }
 }
 
-pub(super) fn outcome_label(outcome: AuditOutcome) -> &'static str {
+pub(super) fn outcome_key(outcome: AuditOutcome) -> &'static str {
     match outcome {
         AuditOutcome::Succeeded => "Succeeded",
         AuditOutcome::Rejected => "Rejected",
@@ -96,47 +98,49 @@ pub(super) fn outcome_label(outcome: AuditOutcome) -> &'static str {
 
 pub(super) fn actor_label(actor: &OperationActor) -> String {
     match actor {
-        OperationActor::LocalOperator { username } => format!("Local operator: {username}"),
-        OperationActor::LocalDesktop => "Local desktop".into(),
-        OperationActor::System => "System".into(),
+        OperationActor::LocalOperator { username } => tr_format!("Local operator: %{username}", username = username),
+        OperationActor::LocalDesktop => tr("Local desktop").into(),
+        OperationActor::System => tr("System").into(),
     }
 }
 
 pub(super) fn resource_label(resource: &OperationResource) -> String {
     match resource {
-        OperationResource::Configuration => "Local settings".into(),
-        OperationResource::LocalSession => "Local session".into(),
-        OperationResource::SessionUser(username) => format!("Sessions for username: {username}"),
-        OperationResource::Monitor(id) => format!("Monitor rule: {id}"),
-        OperationResource::Topic(id) => format!("Topic: {id}"),
-        OperationResource::ConsumerGroup(id) => format!("Consumer group: {id}"),
-        OperationResource::Broker(id) => format!("Broker: {id}"),
-        OperationResource::Message(id) => format!("Message: {id}"),
-        OperationResource::AclSubject(id) => format!("ACL subject: {id}"),
+        OperationResource::Configuration => tr("Local settings").into(),
+        OperationResource::LocalSession => tr("Local session").into(),
+        OperationResource::SessionUser(username) => {
+            tr_format!("Sessions for username: %{username}", username = username)
+        }
+        OperationResource::Monitor(id) => tr_format!("Monitor rule: %{id}", id = id),
+        OperationResource::Topic(id) => tr_format!("Topic: %{id}", id = id),
+        OperationResource::ConsumerGroup(id) => tr_format!("Consumer group: %{id}", id = id),
+        OperationResource::Broker(id) => tr_format!("Broker: %{id}", id = id),
+        OperationResource::Message(id) => tr_format!("Message: %{id}", id = id),
+        OperationResource::AclSubject(id) => tr_format!("ACL subject: %{id}", id = id),
     }
 }
 
 pub(super) fn topic_field_label(field: AuditTopicField) -> &'static str {
     match field {
-        AuditTopicField::ReadQueueCount => "Read queue count",
-        AuditTopicField::WriteQueueCount => "Write queue count",
-        AuditTopicField::Permission => "Permission",
-        AuditTopicField::Ordered => "Ordered",
-        AuditTopicField::MessageType => "Message type",
+        AuditTopicField::ReadQueueCount => tr("Read queue count"),
+        AuditTopicField::WriteQueueCount => tr("Write queue count"),
+        AuditTopicField::Permission => tr("Permission"),
+        AuditTopicField::Ordered => tr("Ordered"),
+        AuditTopicField::MessageType => tr("Message type"),
     }
 }
 
 pub(super) fn consumer_field_label(field: AuditConsumerField) -> &'static str {
     match field {
-        AuditConsumerField::RetryMaxTimes => "Maximum retries",
-        AuditConsumerField::RetryQueueNums => "Retry queue count",
-        AuditConsumerField::ConsumeTimeoutMinutes => "Consume timeout (minutes)",
-        AuditConsumerField::ConsumeEnable => "Consume enabled",
-        AuditConsumerField::ConsumeFromMinEnable => "Consume from minimum",
-        AuditConsumerField::ConsumeBroadcastEnable => "Broadcast consume",
-        AuditConsumerField::ConsumeMessageOrderly => "Orderly consume",
+        AuditConsumerField::RetryMaxTimes => tr("Maximum retries"),
+        AuditConsumerField::RetryQueueNums => tr("Retry queue count"),
+        AuditConsumerField::ConsumeTimeoutMinutes => tr("Consume timeout (minutes)"),
+        AuditConsumerField::ConsumeEnable => tr("Consume enabled"),
+        AuditConsumerField::ConsumeFromMinEnable => tr("Consume from minimum"),
+        AuditConsumerField::ConsumeBroadcastEnable => tr("Broadcast consume"),
+        AuditConsumerField::ConsumeMessageOrderly => tr("Orderly consume"),
         AuditConsumerField::BrokerId => "Broker ID",
-        AuditConsumerField::WhichBrokerWhenConsumeSlowly => "Slow consumer Broker ID",
+        AuditConsumerField::WhichBrokerWhenConsumeSlowly => tr("Slow consumer Broker ID"),
     }
 }
 
@@ -145,5 +149,5 @@ pub(super) fn timestamp(value: u64) -> String {
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|time| time.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string())
-        .unwrap_or_else(|| "Unknown time".into())
+        .unwrap_or_else(|| tr("Unknown time").into())
 }

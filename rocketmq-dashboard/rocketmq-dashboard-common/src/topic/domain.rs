@@ -598,7 +598,7 @@ impl TopicConfigFieldsPatch {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct TopicConfigEditOutcome {
+pub struct TopicConfigEditReport {
     pub outcome: TopicMutationReport,
     /// Only version-conflicted targets with a complete new state can be
     /// explicitly rebased. Applied or unknown targets cannot be replayed.

@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::features::topology_store::node_name;
+use crate::i18n::tr;
 use gpui::{
     Hsla, InteractiveElement as _, ParentElement as _, PathBuilder, Styled as _, canvas, div, point, px, relative,
 };
-use rocketmq_dashboard_common::{PlacedTopologyNode, TopologyLayout};
+use rocketmq_dashboard_common::{PlacedTopologyNode, TopologyContext, TopologyLayout};
 
 /// Labels fit the existing node rectangle; the button tooltip/details retain the full identity.
-pub(crate) fn node_label(placed: &PlacedTopologyNode, index: usize) -> gpui::Div {
+pub(crate) fn node_label(placed: &PlacedTopologyNode, index: usize, context: Option<&TopologyContext>) -> gpui::Div {
     div()
         .debug_selector(move || format!("topology-node-label-{index}"))
         // Button padding and borders remain inside the smallest existing map scale.
@@ -32,10 +34,15 @@ pub(crate) fn node_label(placed: &PlacedTopologyNode, index: usize) -> gpui::Div
         .line_height(relative(1.25))
         .child(div().w_full().truncate().child(format!(
             "{}{}",
-            placed.node.id.kind_label(),
-            if placed.stale { " · cached" } else { "" }
+            tr(placed.node.id.kind_label()),
+            if placed.stale { tr(" · cached") } else { "" }
         )))
-        .child(div().w_full().truncate().child(placed.node.label.clone()))
+        .child(
+            div()
+                .w_full()
+                .truncate()
+                .child(node_name(&placed.node.id, &placed.node.label, context).into_owned()),
+        )
 }
 
 /// Painting consumes positions prepared by the Store. No topology aggregation runs in Render.

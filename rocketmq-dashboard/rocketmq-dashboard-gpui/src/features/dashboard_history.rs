@@ -14,6 +14,7 @@
 
 //! UTC day, metric and Topic controls plus collection quality and real point pages.
 
+use crate::i18n::{tr, tr_format};
 use gpui_component::select::SelectItem;
 use rocketmq_dashboard_common::HistoryPoint;
 
@@ -26,7 +27,7 @@ pub(super) struct TopicHistoryOption(pub Option<String>);
 impl SelectItem for TopicHistoryOption {
     type Value = Option<String>;
     fn title(&self) -> gpui::SharedString {
-        self.0.clone().unwrap_or_else(|| "All topics".into()).into()
+        self.0.clone().unwrap_or_else(|| tr("All topics").into()).into()
     }
     fn value(&self) -> &Self::Value {
         &self.0
@@ -154,62 +155,66 @@ impl DashboardView {
         let quality = health
             .map(|health| {
                 let status = match health.status(now) {
-                    CollectionStatus::Disabled => "Collection disabled",
-                    CollectionStatus::Standby => "Waiting for collection ownership",
-                    CollectionStatus::Warming => "Warming up",
-                    CollectionStatus::Normal => "Collecting normally",
-                    CollectionStatus::Stale => "Stale collection",
-                    CollectionStatus::Partial => "Partial collection",
+                    CollectionStatus::Disabled => tr("Collection disabled"),
+                    CollectionStatus::Standby => tr("Waiting for collection ownership"),
+                    CollectionStatus::Warming => tr("Warming up"),
+                    CollectionStatus::Normal => tr("Collecting normally"),
+                    CollectionStatus::Stale => tr("Stale collection"),
+                    CollectionStatus::Partial => tr("Partial collection"),
                 };
                 let latest = health
                     .latest_success()
                     .map(format_timestamp)
-                    .unwrap_or_else(|| "None this session".into());
-                format!("{status} · Latest successful collection: {latest}")
+                    .unwrap_or_else(|| tr("None this session").into());
+                tr_format!(
+                    "%{status} · Latest successful collection: %{latest}",
+                    status = status,
+                    latest = latest
+                )
             })
-            .unwrap_or_else(|| "Collection status unavailable".into());
+            .unwrap_or_else(|| tr("Collection status unavailable").into());
         div().flex().flex_col().gap_3()
             .child(div().text_sm().text_color(theme.muted_foreground).child(quality))
             .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(div().text_sm().child("UTC day (00:00–23:59:59.999)"))
+                .child(div().text_sm().child(tr("UTC day (00:00–23:59:59.999)")))
                 .child(div().id("dashboard-history-date").debug_selector(|| "dashboard-history-date".into())
                     .w(px(180.)).child(DatePicker::new(&self.date_picker)))
                 .child(div().debug_selector(|| "dashboard-history-previous-day".into()).child(
-                    Button::new("dashboard-history-previous-day").label("Previous day").outline()
+                    Button::new("dashboard-history-previous-day").label(tr("Previous day")).outline()
                     .on_click(cx.listener(|view, _, window, cx| view.change_day(-1, window, cx)))))
                 .child(div().debug_selector(|| "dashboard-history-next-day".into()).child(
-                    Button::new("dashboard-history-next-day").label("Next day").outline()
+                    Button::new("dashboard-history-next-day").label(tr("Next day")).outline()
                     .on_click(cx.listener(|view, _, window, cx| view.change_day(1, window, cx)))))
                 .child(div().id("dashboard-history-topic").debug_selector(|| "dashboard-history-topic".into())
-                    .w(px(240.)).child(Select::new(&self.topic_picker))))
+                    .w(px(240.)).child(Select::new(&self.topic_picker).search_placeholder(tr("Search...")))))
             .child(div().text_xs().text_color(theme.muted_foreground)
-                .child("History contains real observations only, up to the latest 1,440 points per query. Collection status describes this session."))
+                .child(tr("History contains real observations only, up to the latest 1,440 points per query. Collection status describes this session.")))
             .child(div().w_full().grid().grid_cols(2).gap_4()
                 .child(div().debug_selector(|| "dashboard-topic-history-card".into()).min_w_0().flex().flex_col().gap_2()
-                    .child(div().font_semibold().child(if self.selected_topic.is_some() { "Stored Topic messages · messages" } else { "All Topics · topics" }))
+                    .child(div().font_semibold().child(if self.selected_topic.is_some() { tr("Stored Topic messages · messages") } else { tr("All Topics · topics") }))
                     .child(history_body("topic", &self.store.topic_history, self.topic_point_page, theme.foreground, theme.muted_foreground, theme.border))
                     .child(self.point_controls(true, cx))
                     .child(div().debug_selector(|| "retry-topic-history".into()).child(
-                        Button::new("retry-topic-history").label("Refresh Topic history").outline()
+                        Button::new("retry-topic-history").label(tr("Refresh Topic history")).outline()
                         .on_click(cx.listener(|view, _, _, cx| view.refresh_topic_history(cx))))))
                 .child(div().debug_selector(|| "dashboard-broker-history-card".into()).min_w_0().flex().flex_col().gap_2()
-                    .child(div().font_semibold().child(format!("{} · {}", self.broker_metric.label(), self.broker_metric.unit())))
+                    .child(div().font_semibold().child(format!("{} · {}", tr(self.broker_metric.label()), tr(self.broker_metric.unit()))))
                     .child(div().flex().flex_wrap().gap_2().children([
-                        ("dashboard-history-broker-count", "Count", HistoryMetricKind::BrokerCount),
-                        ("dashboard-history-broker-produce", "Produce TPS", HistoryMetricKind::BrokerProduceTps),
-                        ("dashboard-history-broker-consume", "Consume TPS", HistoryMetricKind::BrokerConsumeTps),
+                        ("dashboard-history-broker-count", tr("Count"), HistoryMetricKind::BrokerCount),
+                        ("dashboard-history-broker-produce", tr("Produce TPS"), HistoryMetricKind::BrokerProduceTps),
+                        ("dashboard-history-broker-consume", tr("Consume TPS"), HistoryMetricKind::BrokerConsumeTps),
                     ].into_iter().map(|(id, label, metric)| div().debug_selector(move || id.into()).child(
                         Button::new(id).label(label).outline().disabled(self.broker_metric == metric)
                         .on_click(cx.listener(move |view, _, _, cx| view.select_broker_metric(metric, cx))))))
                     .when(self.broker_metric != HistoryMetricKind::BrokerCount, |this| this.child(
                         Button::new("dashboard-history-broker").label(self.selected_broker.as_ref()
                             .map(|broker| format!("{} / {} / {}", broker.cluster, broker.broker_name, broker.broker_id))
-                            .unwrap_or_else(|| "No Broker available".into())).outline().disabled(self.selected_broker.is_none())
+                            .unwrap_or_else(|| tr("No Broker available").into())).outline().disabled(self.selected_broker.is_none())
                             .on_click(cx.listener(|view, _, _, cx| view.select_next_broker(cx)))))
                     .child(history_body("broker", &self.store.broker_history, self.broker_point_page, theme.foreground, theme.muted_foreground, theme.border))
                     .child(self.point_controls(false, cx))
                     .child(div().debug_selector(|| "retry-broker-history".into()).child(
-                        Button::new("retry-broker-history").label("Refresh Broker history").outline()
+                        Button::new("retry-broker-history").label(tr("Refresh Broker history")).outline()
                         .on_click(cx.listener(|view, _, _, cx| view.refresh_broker_history(cx))))))))
     }
 
@@ -238,7 +243,7 @@ impl DashboardView {
             .gap_2()
             .child(
                 Button::new(("dashboard-points-newer", usize::from(topic)))
-                    .label("Newer points")
+                    .label(tr("Newer points"))
                     .outline()
                     .disabled(page == 0)
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -253,7 +258,7 @@ impl DashboardView {
             )
             .child(
                 Button::new(("dashboard-points-older", usize::from(topic)))
-                    .label("Older points")
+                    .label(tr("Older points"))
                     .outline()
                     .disabled((page + 1) * 24 >= count)
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -266,7 +271,11 @@ impl DashboardView {
                         cx.notify();
                     })),
             )
-            .child(div().text_xs().child(format!("{} observed points", count)))
+            .child(
+                div()
+                    .text_xs()
+                    .child(tr_format!("%{count} observed points", count = count)),
+            )
     }
 }
 
@@ -275,7 +284,7 @@ fn format_timestamp(epoch_ms: u64) -> String {
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| "Unknown time".into())
+        .unwrap_or_else(|| tr("Unknown time").into())
 }
 
 fn history_body(
@@ -325,22 +334,23 @@ fn history_body(
                                     .flex_shrink_0()
                                     .whitespace_nowrap()
                                     .text_right()
-                                    .child(format!("{} {}", point.value, point.metric.unit())),
+                                    .child(format!("{} {}", point.value, tr(point.metric.unit()))),
                             )
                     }),
             );
     }
     match &slot.state {
-        Loadable::Idle | Loadable::InitialLoading => body.child("Loading…"),
-        Loadable::Empty => body.child("No observations for this UTC day and selection."),
-        Loadable::Refreshing(_) => body.child("Refreshing…"),
+        Loadable::Idle | Loadable::InitialLoading => body.child(tr("Loading…")),
+        Loadable::Empty => body.child(tr("No observations for this UTC day and selection.")),
+        Loadable::Refreshing(_) => body.child(tr("Refreshing…")),
         Loadable::Ready(_) => body,
         Loadable::Failed { error, .. } => {
-            body.child(div().text_sm().child(error.summary().to_owned()))
+            body.child(div().text_sm().child(error.localized_summary()))
                 .children(slot.last_updated_epoch_ms().map(|time| {
-                    div()
-                        .text_xs()
-                        .child(format!("Last successful page load: {}", format_timestamp(time)))
+                    div().text_xs().child(tr_format!(
+                        "Last successful page load: %{time}",
+                        time = format_timestamp(time)
+                    ))
                 }))
         }
     }

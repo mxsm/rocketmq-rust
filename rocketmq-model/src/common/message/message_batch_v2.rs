@@ -18,8 +18,8 @@ use std::fmt::Display;
 use cheetah_string::CheetahString;
 use rocketmq_error::Result;
 
+use crate::common::message::message_batch::validate_batch_message;
 use crate::common::message::message_single::Message;
-use crate::common::mix_all;
 
 /// Batch message metadata
 #[derive(Clone, Debug)]
@@ -72,14 +72,6 @@ pub struct MessageBatchV2 {
 }
 
 impl MessageBatchV2 {
-    #[inline]
-    fn has_delay_property(message: &Message) -> bool {
-        message.delay_time_level() > 0
-            || message.properties().delay_time_ms().unwrap_or(0) > 0
-            || message.properties().delay_time_sec().unwrap_or(0) > 0
-            || message.properties().deliver_time_ms().unwrap_or(0) > 0
-    }
-
     /// Creates a batch message
     ///
     /// # Errors
@@ -109,19 +101,7 @@ impl MessageBatchV2 {
     /// Validates batch message consistency
     fn validate_batch_messages(messages: &[Message], first: &Message) -> Result<()> {
         for message in messages {
-            // Delayed messages not supported
-            if Self::has_delay_property(message) {
-                return Err(crate::error::invalid_argument(
-                    "Delayed messages are not supported for batching",
-                ));
-            }
-
-            // Retry topics not supported
-            if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-                return Err(crate::error::invalid_argument(
-                    "Retry group topic is not supported for batching",
-                ));
-            }
+            validate_batch_message(message)?;
 
             // Topics must be consistent
             if first.topic() != message.topic() {

@@ -26,6 +26,7 @@ use gpui_component::{
     input::{Input, InputState},
 };
 
+use crate::i18n::{placeholder, tr};
 use crate::state::UiError;
 
 /// Credentials held only for the duration of an authentication call.
@@ -90,17 +91,21 @@ pub struct LoginForm {
 }
 
 impl LoginForm {
-    fn password_state(window: &mut Window, cx: &mut Context<InputState>) -> InputState {
+    fn password_state(label: &'static str, window: &mut Window, cx: &mut Context<InputState>) -> InputState {
         InputState::new(window, cx)
             .multi_line(false)
-            .placeholder("Password")
+            .placeholder(label)
             .masked(true)
     }
 
     /// Creates the two input entities once per Login route entry.
     pub fn new<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Self {
-        let username = cx.new(|cx| InputState::new(window, cx).multi_line(false).placeholder("Username"));
-        let password = cx.new(|cx| Self::password_state(window, cx));
+        let username = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(false)
+                .placeholder(placeholder("Username", window, cx))
+        });
+        let password = cx.new(|cx| Self::password_state(placeholder("Password", window, cx), window, cx));
 
         Self {
             username,
@@ -127,7 +132,7 @@ impl LoginForm {
             if plan.clear_password {
                 // Replacing the editor also drops its undo/redo history. set_value alone leaves
                 // previous password edits recoverable through the widget's Undo action.
-                *password = Self::password_state(window, cx);
+                *password = Self::password_state(tr("Password"), window, cx);
             }
             if plan.focus_password {
                 password.focus(window, cx);
@@ -140,14 +145,16 @@ impl LoginForm {
 
     /// Removes the password when the user leaves the Login route or signs out.
     pub fn clear_submitted_password<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) {
-        self.password
-            .update(cx, |password, cx| *password = Self::password_state(window, cx));
+        self.password.update(cx, |password, cx| {
+            *password = Self::password_state(tr("Password"), window, cx)
+        });
     }
 
     /// Removes the password editor history and visible submission state.
     pub fn clear_sensitive<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) {
-        self.password
-            .update(cx, |password, cx| *password = Self::password_state(window, cx));
+        self.password.update(cx, |password, cx| {
+            *password = Self::password_state(tr("Password"), window, cx)
+        });
         self.error = None;
         self.submitting = false;
         cx.notify();
@@ -176,8 +183,9 @@ impl LoginForm {
 
     /// Cancels visible submission state after the configuration supersedes a request.
     pub fn cancel_submission<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) {
-        self.password
-            .update(cx, |password, cx| *password = Self::password_state(window, cx));
+        self.password.update(cx, |password, cx| {
+            *password = Self::password_state(tr("Password"), window, cx)
+        });
         self.submitting = false;
         cx.notify();
     }
@@ -249,7 +257,7 @@ impl LoginForm {
                             .gap_1()
                             .text_sm()
                             .font_medium()
-                            .child("Username")
+                            .child(tr("Username"))
                             .child(div().text_color(error_color).child("*")),
                     )
                     .child(
@@ -276,7 +284,7 @@ impl LoginForm {
                             .gap_1()
                             .text_sm()
                             .font_medium()
-                            .child("Password")
+                            .child(tr("Password"))
                             .child(div().text_color(error_color).child("*")),
                     )
                     .child(
@@ -297,16 +305,16 @@ impl LoginForm {
                         .whitespace_normal()
                         .text_sm()
                         .text_color(error_color)
-                        .child(error.summary().to_owned()),
+                        .child(error.localized_summary()),
                 )
             })
             .child(
                 Button::new("login-submit")
                     .debug_selector(|| "login-submit".to_owned())
                     .label(if self.is_submitting() {
-                        "Signing in…"
+                        tr("Signing in…")
                     } else {
-                        "Sign in"
+                        tr("Sign in")
                     })
                     .primary()
                     .w_full()

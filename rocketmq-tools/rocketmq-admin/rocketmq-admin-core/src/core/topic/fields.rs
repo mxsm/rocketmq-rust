@@ -159,7 +159,7 @@ pub struct TopicConfigFieldsState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TopicConfigFieldsTargetOutcome {
+pub struct TopicConfigFieldsTargetReport {
     pub target: TopicConfigFieldsTarget,
     pub applied: bool,
     pub failure: Option<MutationFailureCode>,
@@ -170,7 +170,7 @@ pub struct TopicConfigFieldsTargetOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopicConfigFieldsPatchReport {
-    pub targets: Vec<TopicConfigFieldsTargetOutcome>,
+    pub targets: Vec<TopicConfigFieldsTargetReport>,
     /// NameServer order configuration has a preflight comparison, not a CAS.
     /// `None` means this edit did not require an order-map write.
     pub order_reconciled: Option<bool>,
@@ -238,7 +238,7 @@ pub(crate) async fn execute_fields_patch(
     let mut targets = Vec::new();
     let mut replacements = Vec::new();
     for target in request.targets() {
-        let mut outcome = TopicConfigFieldsTargetOutcome {
+        let mut outcome = TopicConfigFieldsTargetReport {
             target: target.clone(),
             applied: false,
             failure: None,

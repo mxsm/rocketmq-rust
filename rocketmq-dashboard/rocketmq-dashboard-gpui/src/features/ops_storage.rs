@@ -20,6 +20,7 @@ use rocketmq_dashboard_common::{ConnectionScope, HistoryRetention};
 
 use super::*;
 use crate::{
+    i18n::{tr, tr_format},
     infrastructure::{
         config_store::{HISTORY_MAX_POINTS_CAP, HISTORY_MAX_SERIES_CAP, HISTORY_MAX_TOTAL_POINTS_CAP},
         history_health::{CollectionAttempt, CollectionSideHealth, CollectionStatus},
@@ -217,20 +218,18 @@ impl OpsView {
 
     pub(super) fn render_storage(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme();
-        let mut status = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child("Storage authority, collection ownership and persistence evidence are reported separately.");
+        let mut status = div().flex().flex_col().gap_3().child(tr(
+            "Storage authority, collection ownership and persistence evidence are reported separately.",
+        ));
         if self.storage.loading {
-            status = status.child("Checking current storage and collection status…");
+            status = status.child(tr("Checking current storage and collection status…"));
         }
         if let Some(error) = &self.storage.status_error {
             status = status.child(
                 div()
                     .debug_selector(|| "ops-storage-status-error".into())
                     .text_color(theme.danger)
-                    .child(error.summary().to_owned()),
+                    .child(error.localized_summary()),
             );
         }
         if let Some(snapshot) = &self.storage.status {
@@ -238,110 +237,126 @@ impl OpsView {
                 div()
                     .debug_selector(|| "ops-local-runtime-status".into())
                     .child(key_values(
-                        [
-                            ("Environment", snapshot.environment_id.as_str().into()),
-                            ("Loaded revision", snapshot.configuration_revision.to_string()),
-                            (
-                                "Configured scope",
-                                match snapshot.scope {
-                                    ConnectionScope::NameServer => "NameServer Direct",
-                                    ConnectionScope::Proxy => "Proxy",
-                                }
+                    [
+                        ("Environment", snapshot.environment_id.as_str().into()),
+                        ("Loaded revision", snapshot.configuration_revision.to_string()),
+                        (
+                            "Configured scope",
+                            match snapshot.scope {
+                                ConnectionScope::NameServer => tr("NameServer Direct"),
+                                ConnectionScope::Proxy => "Proxy",
+                            }
+                            .into(),
+                        ),
+                        (
+                            "Owned History collector",
+                            if snapshot.collector_running {
+                                tr("Running")
+                            } else {
+                                tr("Stopped")
+                            }
+                            .into(),
+                        ),
+                        (
+                            "Effective History settings",
+                            history_collection_label(FoundationFlags {
+                                history_enabled: snapshot.collection.enabled,
+                                history_interval_seconds: snapshot.collection.interval_seconds,
+                                ..self.config.foundations
+                            }),
+                        ),
+                        (
+                            "Latest stored sample (this session)",
+                            time_label(snapshot.collection.latest_success()),
+                        ),
+                        ("Topic collection", collection_label(snapshot.collection.topics)),
+                        ("Broker collection", collection_label(snapshot.collection.brokers)),
+                        (
+                            "Collection health",
+                            match snapshot.collection_status {
+                                Some(CollectionStatus::Disabled) => tr("Disabled"),
+                                Some(CollectionStatus::Standby) => tr("Standby — waiting for collection ownership"),
+                                Some(CollectionStatus::Warming) => tr("Warming up"),
+                                Some(CollectionStatus::Normal) => tr("Collecting normally"),
+                                Some(CollectionStatus::Stale) => tr("Stale collection"),
+                                Some(CollectionStatus::Partial) => tr("Partial collection"),
+                                None => tr("Unknown — clock unavailable"),
+                            }
+                            .into(),
+                        ),
+                        (
+                            "Monitor",
+                            tr("Rules use the selected authority; evaluation and notifications are not implemented")
                                 .into(),
-                            ),
-                            (
-                                "Owned History collector",
-                                if snapshot.collector_running {
-                                    "Running"
-                                } else {
-                                    "Stopped"
-                                }
-                                .into(),
-                            ),
-                            (
-                                "Effective History settings",
-                                history_collection_label(FoundationFlags {
-                                    history_enabled: snapshot.collection.enabled,
-                                    history_interval_seconds: snapshot.collection.interval_seconds,
-                                    ..self.config.foundations
-                                }),
-                            ),
-                            (
-                                "Latest stored sample (this session)",
-                                time_label(snapshot.collection.latest_success()),
-                            ),
-                            ("Topic collection", collection_label(snapshot.collection.topics)),
-                            ("Broker collection", collection_label(snapshot.collection.brokers)),
-                            (
-                                "Collection health",
-                                match snapshot.collection_status {
-                                    Some(CollectionStatus::Disabled) => "Disabled",
-                                    Some(CollectionStatus::Standby) => "Standby — waiting for collection ownership",
-                                    Some(CollectionStatus::Warming) => "Warming up",
-                                    Some(CollectionStatus::Normal) => "Collecting normally",
-                                    Some(CollectionStatus::Stale) => "Stale collection",
-                                    Some(CollectionStatus::Partial) => "Partial collection",
-                                    None => "Unknown — clock unavailable",
-                                }
-                                .into(),
-                            ),
-                            (
-                                "Monitor",
-                                "Rules use the selected authority; evaluation and notifications are not implemented"
-                                    .into(),
-                            ),
-                        ],
-                        theme.border,
-                        theme.muted_foreground,
-                    )),
+                        ),
+                    ],
+                    theme.border,
+                    theme.muted_foreground,
+                )),
             );
         } else if !self.storage.loading {
-            status = status.child("Runtime status has not been read.");
+            status = status.child(tr("Runtime status has not been read."));
         }
         let fields = [
             (
                 "ops-history-interval",
-                "Interval seconds (0 disables collection)",
-                "Supported clock range; 0 disables",
+                tr("Interval seconds (0 disables collection)"),
+                tr("Supported clock range; 0 disables"),
                 &self.storage.inputs[0],
             ),
             (
                 "ops-history-points",
-                "Points per series",
-                "0 keeps no points",
+                tr("Points per series"),
+                tr("0 keeps no points"),
                 &self.storage.inputs[1],
             ),
             (
                 "ops-history-series",
-                "Maximum series",
-                "0 keeps no series",
+                tr("Maximum series"),
+                tr("0 keeps no series"),
                 &self.storage.inputs[2],
             ),
             (
                 "ops-history-total",
-                "Total points",
-                "0 keeps no points",
+                tr("Total points"),
+                tr("0 keeps no points"),
                 &self.storage.inputs[3],
             ),
         ];
         div().debug_selector(|| "ops-storage-page".into()).w_full().min_w_0().h_auto().flex_shrink_0().flex().flex_col().gap_4()
             .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("refresh-storage-status").debug_selector(|| "refresh-storage-status".into()).label("Refresh status").disabled(self.storage.loading || self.busy).on_click(cx.listener(|view, _, window, cx| view.refresh_storage(window, cx))))
-                .child(Button::new("reload-storage").debug_selector(|| "reload-storage".into()).label("Reload configuration").outline().disabled(self.busy).on_click(cx.listener(|view, _, window, cx| view.reload(window, cx))))
-                .child(Button::new("ops-open-config-directory").debug_selector(|| "ops-open-config-directory".into()).label("Open config directory").outline().disabled(self.busy).on_click(cx.listener(|view, _, window, cx| view.open_config_directory(window, cx)))))
+                .child(Button::new("refresh-storage-status").debug_selector(|| "refresh-storage-status".into()).label(tr("Refresh status")).disabled(self.storage.loading || self.busy).on_click(cx.listener(|view, _, window, cx| view.refresh_storage(window, cx))))
+                .child(Button::new("reload-storage").debug_selector(|| "reload-storage".into()).label(tr("Reload configuration")).outline().disabled(self.busy).on_click(cx.listener(|view, _, window, cx| view.reload(window, cx))))
+                .child(Button::new("ops-open-config-directory").debug_selector(|| "ops-open-config-directory".into()).label(tr("Open config directory")).outline().disabled(self.busy).on_click(cx.listener(|view, _, window, cx| view.open_config_directory(window, cx)))))
             .child(status)
             .child(div().w_full().min_w_0().flex_shrink_0().flex().flex_col().child(self.native_storage.clone()))
-            .child(div().debug_selector(|| "ops-history-heading".into()).font_semibold().child("History collection settings"))
-            .child("These settings use the selected authority and are shared by desktops connected to the same database. Samples keep their environment identity. Proxy scope can limit sampling capabilities; the collection results above report actual attempts.")
-            .child(Checkbox::new("ops-history-enabled").debug_selector(|| "ops-history-enabled".into()).label("Enable History collection").checked(self.storage.enabled).disabled(self.busy).on_click(cx.listener(|view, enabled, _, cx| { view.storage.enabled = *enabled; view.storage.dirty = view.storage.read(cx) != Ok(view.storage.original); cx.notify(); })))
+            .child(div().debug_selector(|| "ops-history-heading".into()).font_semibold().child(tr("History collection settings")))
+            .child(tr("These settings use the selected authority and are shared by desktops connected to the same database. Samples keep their environment identity. Proxy scope can limit sampling capabilities; the collection results above report actual attempts."))
+            .child(Checkbox::new("ops-history-enabled").debug_selector(|| "ops-history-enabled".into()).label(tr("Enable History collection")).checked(self.storage.enabled).disabled(self.busy).on_click(cx.listener(|view, enabled, _, cx| { view.storage.enabled = *enabled; view.storage.dirty = view.storage.read(cx) != Ok(view.storage.original); cx.notify(); })))
             .child(div().flex().flex_wrap().gap_3().children(fields.into_iter().map(|(id, label, hint, input)| div().flex_1().min_w(px(240.)).child(label).child(div().debug_selector(move || id.into()).child(Input::new(input).disabled(self.busy))).child(div().text_xs().text_color(theme.muted_foreground).child(hint)))))
-            .child(div().text_sm().child(format!("Retention limits: up to {HISTORY_MAX_POINTS_CAP} points per series, {HISTORY_MAX_SERIES_CAP} series and {HISTORY_MAX_TOTAL_POINTS_CAP} total points.")))
-            .child(div().text_sm().child("Retention takes effect on the next successful sample persistence."))
-            .when(self.storage.dirty, |body| body.child(format!("Unsaved History draft based on revision {}. Current revision: {}. A stale draft cannot overwrite a newer configuration.", self.storage.revision, self.config.revision)))
+            .child(div().text_sm().child(tr_format!(
+                "Retention limits: up to %{max_points} points per series, %{max_series} series and %{max_total} total points.",
+                max_points = HISTORY_MAX_POINTS_CAP,
+                max_series = HISTORY_MAX_SERIES_CAP,
+                max_total = HISTORY_MAX_TOTAL_POINTS_CAP,
+            )))
+            .child(div().text_sm().child(tr("Retention takes effect on the next successful sample persistence.")))
+            .when(self.storage.dirty, |body| body.child(tr_format!(
+                "Unsaved History draft based on revision %{draft}. Current revision: %{current}. A stale draft cannot overwrite a newer configuration.",
+                draft = self.storage.revision,
+                current = self.config.revision,
+            )))
             .when(self.storage.dirty && self.storage.revision != self.config.revision, |body| {
                 let saved = HistorySettings::from(self.config.foundations);
-                body.child(format!("Current saved History settings: enabled {}, interval {} seconds, {} points per series, {} series, {} total points.", saved.enabled, saved.interval_seconds, saved.retention.max_points_per_series, saved.retention.max_series, saved.retention.max_total_points))
-                    .child(Button::new("ops-history-use-current-revision").debug_selector(|| "ops-history-use-current-revision".into()).label("Keep draft and use current revision").outline().disabled(self.busy).on_click(cx.listener(|view, _, _, cx| {
+                body.child(tr_format!(
+                    "Current saved History settings: enabled %{enabled}, interval %{interval} seconds, %{points} points per series, %{series} series, %{total} total points.",
+                    enabled = tr(if saved.enabled { "true" } else { "false" }),
+                    interval = saved.interval_seconds,
+                    points = saved.retention.max_points_per_series,
+                    series = saved.retention.max_series,
+                    total = saved.retention.max_total_points,
+                ))
+                    .child(Button::new("ops-history-use-current-revision").debug_selector(|| "ops-history-use-current-revision".into()).label(tr("Keep draft and use current revision")).outline().disabled(self.busy).on_click(cx.listener(|view, _, _, cx| {
                         view.storage.revision = view.config.revision;
                         view.storage.original = HistorySettings::from(view.config.foundations);
                         view.storage.dirty = view.storage.read(cx) != Ok(view.storage.original);
@@ -349,29 +364,29 @@ impl OpsView {
                         cx.notify();
                     })))
             })
-            .children(self.storage.validation.as_ref().map(|error| div().text_color(theme.danger).child(error.summary().to_owned())))
+            .children(self.storage.validation.as_ref().map(|error| div().text_color(theme.danger).child(error.localized_summary())))
             .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("ops-save-history").debug_selector(|| "ops-save-history".into()).label("Save History settings").disabled(self.busy || !self.storage.dirty).on_click(cx.listener(|view, _, window, cx| view.save_history_settings(window, cx))))
-                .child(Button::new("ops-discard-history").debug_selector(|| "ops-discard-history".into()).label("Discard History draft").outline().disabled(self.busy || !self.storage.dirty).on_click(cx.listener(|view, _, window, cx| { view.storage.reset(&view.config, window, cx); view.error = None; cx.notify(); }))))
+                .child(Button::new("ops-save-history").debug_selector(|| "ops-save-history".into()).label(tr("Save History settings")).disabled(self.busy || !self.storage.dirty).on_click(cx.listener(|view, _, window, cx| view.save_history_settings(window, cx))))
+                .child(Button::new("ops-discard-history").debug_selector(|| "ops-discard-history".into()).label(tr("Discard History draft")).outline().disabled(self.busy || !self.storage.dirty).on_click(cx.listener(|view, _, window, cx| { view.storage.reset(&view.config, window, cx); view.error = None; cx.notify(); }))))
             .children(self.storage.status.as_ref().filter(|snapshot| snapshot.native_storage.current_engine == Some(rocketmq_dashboard_storage::StorageEngine::File)).map(|snapshot| div().flex().flex_col().gap_4()
-                .child("File mode uses one directory writer. Read health and process-observed persistence below are independent; file dates do not prove a successful write.")
-                .child(render_file("Configuration / Monitor / Audit", &snapshot.configuration, cx))
-                .child(render_file("History observations", &snapshot.history, cx))))
+                .child(tr("File mode uses one directory writer. Read health and process-observed persistence below are independent; file dates do not prove a successful write."))
+                .child(render_file(tr("Configuration / Monitor / Audit"), &snapshot.configuration, cx))
+                .child(render_file(tr("History observations"), &snapshot.history, cx))))
     }
 }
 
 fn render_file(title: &str, file: &LocalFileStatus, cx: &gpui::App) -> gpui::Div {
     let read = match file.evidence.read {
-        FileReadState::Unknown => "Unknown / not validated",
-        FileReadState::Readable => "Read and validation succeeded",
-        FileReadState::Missing => "File is not present",
-        FileReadState::MigrationRequired => "Older schema detected; reload to validate and migrate",
-        FileReadState::Failed => "Current read or validation failed",
+        FileReadState::Unknown => tr("Unknown / not validated"),
+        FileReadState::Readable => tr("Read and validation succeeded"),
+        FileReadState::Missing => tr("File is not present"),
+        FileReadState::MigrationRequired => tr("Older schema detected; reload to validate and migrate"),
+        FileReadState::Failed => tr("Current read or validation failed"),
     };
     let write = match file.evidence.last_write {
-        FileWriteState::NotObserved => "No write observed in this process",
-        FileWriteState::Succeeded => "Last persistence attempt succeeded",
-        FileWriteState::Failed => "Last persistence attempt failed",
+        FileWriteState::NotObserved => tr("No write observed in this process"),
+        FileWriteState::Succeeded => tr("Last persistence attempt succeeded"),
+        FileWriteState::Failed => tr("Last persistence attempt failed"),
     };
     div()
         .flex()
@@ -384,9 +399,9 @@ fn render_file(title: &str, file: &LocalFileStatus, cx: &gpui::App) -> gpui::Div
                 (
                     "Directory writer",
                     if file.writer_owned {
-                        "Owned by this process"
+                        tr("Owned by this process")
                     } else {
-                        "Not owned"
+                        tr("Not owned")
                     }
                     .into(),
                 ),
@@ -399,13 +414,13 @@ fn render_file(title: &str, file: &LocalFileStatus, cx: &gpui::App) -> gpui::Div
                     "Observed schema",
                     file.evidence
                         .schema_version
-                        .map_or_else(|| "Unknown".into(), |value| value.to_string()),
+                        .map_or_else(|| tr("Unknown").into(), |value| value.to_string()),
                 ),
                 (
                     "Observed file revision",
                     file.evidence
                         .file_revision
-                        .map_or_else(|| "Not available".into(), |value| value.to_string()),
+                        .map_or_else(|| tr("Not available").into(), |value| value.to_string()),
                 ),
                 ("Persistence", write.into()),
                 (
@@ -423,23 +438,24 @@ fn time_label(value: Option<u64>) -> String {
         .and_then(|value| i64::try_from(value).ok())
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| "Not observed in this process".into())
+        .unwrap_or_else(|| tr("Not observed in this process").into())
 }
 
 fn collection_label(side: CollectionSideHealth) -> String {
     let state = match side.last_attempt {
-        None => "No attempt observed",
-        Some(CollectionAttempt::OwnershipUnavailable) => "Waiting for collection ownership",
-        Some(CollectionAttempt::NoObservations) => "No observations returned",
-        Some(CollectionAttempt::NotRetained) => "No submitted observations retained",
-        Some(CollectionAttempt::SamplingFailed) => "Sampling failed",
-        Some(CollectionAttempt::PersistenceFailed) => "History persistence failed",
-        Some(CollectionAttempt::Persisted) => "Sample persisted",
+        None => tr("No attempt observed"),
+        Some(CollectionAttempt::OwnershipUnavailable) => tr("Waiting for collection ownership"),
+        Some(CollectionAttempt::NoObservations) => tr("No observations returned"),
+        Some(CollectionAttempt::NotRetained) => tr("No submitted observations retained"),
+        Some(CollectionAttempt::SamplingFailed) => tr("Sampling failed"),
+        Some(CollectionAttempt::PersistenceFailed) => tr("History persistence failed"),
+        Some(CollectionAttempt::Persisted) => tr("Sample persisted"),
     };
-    format!(
-        "{state} · {} unavailable/omitted resources · last attempt: {}",
-        side.failed_resources,
-        time_label(side.last_attempt_epoch_ms)
+    tr_format!(
+        "%{state} · %{count} unavailable/omitted resources · last attempt: %{time}",
+        state = state,
+        count = side.failed_resources,
+        time = time_label(side.last_attempt_epoch_ms)
     )
 }
 

@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::node_name;
+use crate::i18n::tr;
 use std::sync::Arc;
 
-use rocketmq_dashboard_common::{TopologyLayout, TopologyNodeId, topology::sphere::*};
+use rocketmq_dashboard_common::{TopologyContext, TopologyLayout, TopologyNodeId, topology::sphere::*};
 
 /// Geometry changes only on data, selection, viewport or explicit camera events.
 /// This presentation owns no clock, background task, data source or separate selection.
@@ -24,6 +26,7 @@ pub(crate) struct TopologySphereStore {
     pub viewport: SphereViewport,
     pub projection: Result<Arc<SphereProjection>, SphereUnavailable>,
     selected: Option<TopologyNodeId>,
+    context: Option<TopologyContext>,
 }
 impl Default for TopologySphereStore {
     fn default() -> Self {
@@ -33,11 +36,13 @@ impl Default for TopologySphereStore {
             viewport: SphereViewport::default(),
             projection: Err(SphereUnavailable::InvalidViewport),
             selected: None,
+            context: None,
         }
     }
 }
 impl TopologySphereStore {
-    pub fn rebuild(&mut self, layout: &TopologyLayout, selected: Option<&TopologyNodeId>) {
+    pub fn rebuild(&mut self, layout: &TopologyLayout, selected: Option<&TopologyNodeId>, context: TopologyContext) {
+        self.context = Some(context);
         self.scene = sphere_scene(layout);
         self.selected = selected.cloned();
         self.project();
@@ -73,7 +78,29 @@ impl TopologySphereStore {
         self.camera = SphereCamera::default();
         self.project();
     }
+    pub(super) fn refresh_labels(&mut self) {
+        let Ok(projection) = &mut self.projection else { return };
+        let projection = Arc::make_mut(projection);
+        for label in &mut projection.labels {
+            let Some(node) = projection.nodes.iter().find(|point| point.placed.node.id == label.id) else {
+                continue;
+            };
+            let name = node_name(&label.id, &node.placed.node.label, self.context.as_ref());
+            let mut chars = name.chars();
+            let prefix = chars.by_ref().take(28).collect::<String>();
+            label.text = format!(
+                "{} · {}{}{}",
+                tr(label.id.kind_label()),
+                prefix,
+                if chars.next().is_some() { "…" } else { "" },
+                if node.placed.stale { tr(" · cached") } else { "" }
+            );
+        }
+    }
     fn project(&mut self) {
         self.projection = project_sphere(&self.scene, self.camera, self.viewport, self.selected.as_ref()).map(Arc::new);
+        if crate::i18n::Language::current() != crate::i18n::Language::English {
+            self.refresh_labels();
+        }
     }
 }
