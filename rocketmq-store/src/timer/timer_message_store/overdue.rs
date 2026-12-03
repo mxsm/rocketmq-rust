@@ -25,10 +25,10 @@
 
 use std::sync::atomic::Ordering;
 
+use crate::append::AppendMessage;
 use futures_util::stream::FuturesOrdered;
 use futures_util::StreamExt;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_local::timer::service::is_due_not_before;
 
@@ -91,7 +91,7 @@ pub(super) struct OverdueTimer {
     original_deliver_ms: i64,
     deliver_time_ms: i64,
     born_timestamp: i64,
-    message: MessageExtBrokerInner,
+    message: AppendMessage,
 }
 
 /// The time a Source batch takes overdue timers against.
@@ -157,10 +157,18 @@ impl TimerMessageStore {
             return SourceFrame::Index(frame);
         };
         match frame {
-            TimerSourceRead::Frame { message, .. } => {
+            TimerSourceRead::Frame {
+                bytes,
+                mut message,
+                body,
+            } => {
                 let generation = timer_generation(&message);
-                let born_timestamp = message.born_timestamp();
-                let mut converted = Self::timer_write(message, slot.target);
+                let born_timestamp = message.meta.born_timestamp;
+                // The metadata scan validated this range; only an overdue write retains its body.
+                message.body = Some(bytes.slice(body));
+                let Some(mut converted) = Self::timer_write(&message, slot.target) else {
+                    return SourceFrame::Index(TimerSourceRead::Undecodable);
+                };
                 Self::ensure_delivery_token(&mut converted, source_offset, generation);
                 SourceFrame::Overdue(OverdueTimer {
                     source_offset,
@@ -175,7 +183,7 @@ impl TimerMessageStore {
         }
     }
 
-    fn overdue_slot(&self, message: &MessageExt, bound: OverdueBound) -> Option<OverdueSlot> {
+    fn overdue_slot(&self, message: &StoredMessage, bound: OverdueBound) -> Option<OverdueSlot> {
         if validate_timer_source_route(message).is_err() || is_delete_timer_message(message) {
             return None;
         }

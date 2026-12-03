@@ -24,12 +24,12 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::FlushBacklog;
@@ -327,7 +327,7 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     ///
     /// # Returns
     /// Result of store operation
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult;
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult;
 
     /// Store a batch of messages.
     ///
@@ -336,7 +336,7 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     ///
     /// # Returns
     /// Result of storing batch messages
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult;
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult;
 
     /// Cancels one Extended Timer through its durable state-machine lookup.
     fn recall_extended_timer(&self, _request: &TimerRecallRequest) -> Result<TimerRecallStatus, StoreError> {
@@ -540,7 +540,7 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
     /// Will be triggered when a new message is appended to commit log.
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     );
@@ -624,11 +624,11 @@ pub trait MessageStoreEngine: MessageStoreReader + Send + Sync + 'static {
 
     /// Assign a message to queue offset. If there is a race condition, you need to lock/unlock this
     /// method yourself.
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError>;
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError>;
 
     /// Increase queue offset in memory table. If there is a race condition, you need to lock/unlock
     /// this method
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16);
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16);
 
     /// Get master broker message store in process in broker container
     fn get_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(&self) -> Option<Arc<M>>;

@@ -18,12 +18,13 @@ use std::future::Future;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use crate::append::AppendMessage;
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 
 use super::super::delivery::NativeCommitLogRead;
@@ -62,7 +63,7 @@ fn message(cq_offset: i64, generation: u64) -> MessageExt {
 /// A CommitLog holding the records of timers, at the offsets [`timer`] gives them.
 #[derive(Default)]
 struct CommitLog {
-    messages: HashMap<i64, MessageExt>,
+    messages: HashMap<i64, StoredMessage>,
     /// Records below this are deleted.
     cleaned_below: i64,
 }
@@ -77,7 +78,11 @@ impl CommitLog {
     }
 
     fn put(&mut self, message: MessageExt) {
-        self.messages.insert(message.commit_log_offset(), message);
+        let frame = MessageDecoder::encode(&message, false).unwrap();
+        self.messages.insert(
+            message.commit_log_offset(),
+            crate::timer::source::decode_timer_frame(&frame, true).unwrap(),
+        );
     }
 }
 
@@ -96,7 +101,7 @@ impl NativeCommitLogReader for CommitLog {
 /// Records the writes it is given; a write of a unique key in `stays` stays.
 #[derive(Default)]
 struct Writer {
-    written: Mutex<Vec<MessageExtBrokerInner>>,
+    written: Mutex<Vec<AppendMessage>>,
     stays: Mutex<HashSet<String>>,
     in_flight: AtomicUsize,
     most_in_flight: AtomicUsize,
@@ -111,7 +116,7 @@ impl Writer {
 impl NativeTimerWriter for Writer {
     fn write(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
         _epoch: u64,
         _due_ms: i64,
     ) -> impl Future<Output = NativeTimerWriteDisposition> + Send {
@@ -130,11 +135,10 @@ impl NativeTimerWriter for Writer {
     }
 }
 
-fn unique_key(message: &MessageExtBrokerInner) -> String {
+fn unique_key(message: &AppendMessage) -> String {
     message
-        .property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ))
+        .message()
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .map(|key| key.to_string())
         .unwrap_or_default()
 }
@@ -178,12 +182,14 @@ async fn due_timers_are_written_to_their_real_topic_in_lane_order() {
 
     let written = writer.written.lock();
     let first = &written[0];
-    assert_eq!(first.get_topic().as_str(), TOPIC);
-    assert_eq!(first.get_body().map(|body| body.to_vec()), Some(b"body-2".to_vec()));
+    assert_eq!(first.topic().as_str(), TOPIC);
+    assert_eq!(
+        first.message().get_body().map(|body| body.to_vec()),
+        Some(b"body-2".to_vec())
+    );
     assert!(first
-        .property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN
-        ))
+        .message()
+        .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
         .is_some());
     assert_eq!(
         watermark(&engine, H0 + 2_000),
@@ -241,7 +247,7 @@ async fn a_copied_timer_is_delivered_from_its_copy() {
     assert_eq!(report.written, 1);
     let written = writer.written.lock();
     assert_eq!(
-        written[0].get_body().map(|body| body.to_vec()),
+        written[0].message().get_body().map(|body| body.to_vec()),
         Some(b"body-1".to_vec())
     );
 }

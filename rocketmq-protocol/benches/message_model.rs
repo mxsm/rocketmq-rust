@@ -24,9 +24,9 @@ use criterion::criterion_group;
 use criterion::criterion_main;
 use criterion::BenchmarkId;
 use criterion::Criterion;
+use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
@@ -300,9 +300,9 @@ fn properties_v2(c: &mut Criterion) {
                 let transaction = properties
                     .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
                     .is_some_and(|s| s.parse().unwrap_or(false));
-                let tags_code = MessageExtBrokerInner::tags_string_to_tags_code(
+                let tags_code = i64::from(JavaStringHasher::hash_str(
                     properties.get(MessageConst::PROPERTY_TAGS).unwrap_or_default(),
-                );
+                ));
                 properties
                     .set(MessageConst::PROPERTY_CLUSTER, "DefaultCluster")
                     .unwrap();

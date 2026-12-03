@@ -22,9 +22,8 @@ use std::sync::Arc;
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_store_api::PersistedTimerRoute;
 use rocketmq_store_api::TimerEngineEpoch;
 use rocketmq_store_api::TimerEngineId;
@@ -449,7 +448,7 @@ impl ShadowTimelineMaterializer {
         let mut prepared = Vec::with_capacity(selected.len());
         for (source, frame) in selected.into_iter().zip(frames) {
             let (raw_frame, message) = match frame {
-                TimerSourceRead::Frame { bytes, message } => (bytes.to_vec(), message),
+                TimerSourceRead::Frame { bytes, message, .. } => (bytes.to_vec(), message),
                 TimerSourceRead::Undecodable => return Err(TimelineMaterializerError::InvalidCommitLogFrame),
                 TimerSourceRead::InvalidLocator => return Err(TimelineMaterializerError::InvalidSourceSize),
                 TimerSourceRead::Missing | TimerSourceRead::ShortRead => {
@@ -779,7 +778,7 @@ impl DecodedSource {
 fn decode_source(
     source: SourceIdentity,
     frame: Vec<u8>,
-    message: &MessageExt,
+    message: &StoredMessage,
     lane_count: usize,
     mode: TimelineMaterializationMode,
     fallback_policy_fingerprint: u64,
@@ -841,7 +840,7 @@ fn decode_source(
 }
 
 fn decode_route(
-    message: &MessageExt,
+    message: &StoredMessage,
     mode: TimelineMaterializationMode,
     source: SourceIdentity,
     generation: TimerGeneration,
@@ -906,22 +905,20 @@ pub(crate) struct ExtendedTimelineShadowMetrics {
     pub(crate) reconciliation: ShadowReconciliationSnapshot,
 }
 
-fn property(message: &MessageExt, name: &'static str) -> Option<String> {
-    message
-        .property(&CheetahString::from_static_str(name))
-        .map(|value| value.to_string())
+fn property(message: &StoredMessage, name: &'static str) -> Option<String> {
+    message.properties.get(name).map(|value| value.to_string())
 }
 
-fn parse_i64_property(message: &MessageExt, name: &'static str) -> Option<i64> {
-    property(message, name)?.parse().ok()
+fn parse_i64_property(message: &StoredMessage, name: &'static str) -> Option<i64> {
+    message.properties.get(name)?.parse().ok()
 }
 
-fn parse_i32_property(message: &MessageExt, name: &'static str) -> Option<i32> {
-    property(message, name)?.parse().ok()
+fn parse_i32_property(message: &StoredMessage, name: &'static str) -> Option<i32> {
+    message.properties.get(name)?.parse().ok()
 }
 
-fn parse_u64_property(message: &MessageExt, name: &'static str) -> Option<u64> {
-    property(message, name)?.parse().ok()
+fn parse_u64_property(message: &StoredMessage, name: &'static str) -> Option<u64> {
+    message.properties.get(name)?.parse().ok()
 }
 
 fn validate_existing_source(

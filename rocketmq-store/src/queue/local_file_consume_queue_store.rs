@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::Weak;
 use std::time::Instant;
 
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use bytes::BufMut;
 use bytes::Bytes;
@@ -35,7 +36,6 @@ use parking_lot::RwLock;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
@@ -598,8 +598,8 @@ impl ConsumeQueueStore {
 
     /// Assigns `msg` the next offset of the queue that `handle` was resolved for.
     #[inline]
-    pub(crate) fn assign_resolved_queue_offset(&self, handle: &mut QueueOffsetHandle, msg: &mut MessageExtBrokerInner) {
-        msg.message_ext_inner.queue_offset = handle.live_slot(&self.inner.queue_offset_operator).next_offset();
+    pub(crate) fn assign_resolved_queue_offset(&self, handle: &mut QueueOffsetHandle, msg: &mut AppendMessage) {
+        msg.set_queue_offset(handle.live_slot(&self.inner.queue_offset_operator).next_offset());
     }
 
     /// Moves the queue that `handle` was resolved for past `message_num` appended messages.
@@ -1238,15 +1238,15 @@ impl ConsumeQueueStoreTrait for ConsumeQueueStore {
         self.inner.consume_queue_table.clone()
     }
 
-    fn assign_queue_offset(&self, msg: &mut MessageExtBrokerInner) {
-        let consume_queue = self.find_or_create_consume_queue(msg.get_topic(), msg.queue_id());
+    fn assign_queue_offset(&self, msg: &mut AppendMessage) {
+        let consume_queue = self.find_or_create_consume_queue(msg.topic(), msg.queue_id());
         consume_queue
             .read()
             .assign_queue_offset(&self.inner.queue_offset_operator, msg);
     }
 
-    fn increase_queue_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
-        let consume_queue = self.find_or_create_consume_queue(msg.get_topic(), msg.queue_id());
+    fn increase_queue_offset(&self, msg: &AppendMessage, message_num: i16) {
+        let consume_queue = self.find_or_create_consume_queue(msg.topic(), msg.queue_id());
         consume_queue
             .read()
             .increase_queue_offset(&self.inner.queue_offset_operator, msg, message_num);
@@ -1908,11 +1908,11 @@ mod tests {
         store.recover_topic_queue_table();
 
         for (queue_id, next) in [(0, 4), (1, 1), (2, 0)] {
-            let mut next_message = MessageExtBrokerInner::default();
-            next_message.set_topic(topic.clone());
-            next_message.message_ext_inner.queue_id = queue_id;
+            let mut next_message = crate::append::test_message();
+            next_message.message_mut().set_topic(topic.clone());
+            next_message.metadata_mut().queue_id = queue_id;
             store.assign_offset(&mut next_message).unwrap();
-            assert_eq!(next_message.message_ext_inner.queue_offset, next);
+            assert_eq!(next_message.queue_offset(), next);
             assert!(!queues
                 .get_topic_queue_table()
                 .contains_key(&topic_queue_key(&topic, queue_id)));
@@ -2181,12 +2181,12 @@ mod tests {
 
         fn put_message_position_info_wrapper(&mut self, _request: &DispatchRequest) {}
 
-        fn assign_queue_offset(&self, _queue_offset_assigner: &QueueOffsetOperator, _msg: &mut MessageExtBrokerInner) {}
+        fn assign_queue_offset(&self, _queue_offset_assigner: &QueueOffsetOperator, _msg: &mut AppendMessage) {}
 
         fn increase_queue_offset(
             &self,
             _queue_offset_assigner: &QueueOffsetOperator,
-            _msg: &MessageExtBrokerInner,
+            _msg: &AppendMessage,
             _message_num: i16,
         ) {
         }

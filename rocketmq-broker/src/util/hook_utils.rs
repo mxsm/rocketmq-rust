@@ -20,9 +20,7 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::timer_request::normalize_timer_request;
+use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
@@ -32,6 +30,7 @@ use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessagePreflight;
 use rocketmq_store::PutMessageResult;
@@ -53,7 +52,7 @@ impl HookUtils {
     pub fn check_before_put_message(
         preflight: &PutMessagePreflight,
         message_store_config: &Arc<MessageStoreConfig>,
-        msg: &mut dyn MessageTrait,
+        msg: &AppendMessage,
     ) -> Option<PutMessageResult> {
         if preflight.is_shutdown() {
             warn!("message store has shutdown, so putMessage is forbidden");
@@ -102,7 +101,7 @@ impl HookUtils {
             return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
         }
 
-        if msg.get_body().is_none() {
+        if msg.message().get_body().is_none() {
             warn!("putMessage message topic[{}], but message body is null", msg.topic());
             return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
         }
@@ -115,10 +114,13 @@ impl HookUtils {
 
     pub fn check_inner_batch(
         topic_config_table: &Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
-        msg: &MessageExt,
+        msg: &AppendMessage,
     ) -> Option<PutMessageResult> {
-        if msg.properties().contains_key(MessageConst::PROPERTY_INNER_NUM)
-            && !MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG)
+        if msg
+            .message()
+            .properties()
+            .contains_key(MessageConst::PROPERTY_INNER_NUM)
+            && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
                 "[BUG]The message had property {} but is not an inner batch",
@@ -127,7 +129,7 @@ impl HookUtils {
             return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
         }
 
-        if MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG) {
+        if MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG) {
             let topic_config_ref = topic_config_table.get(msg.topic());
             let topic_config = topic_config_ref.as_deref().map(Arc::as_ref);
             if !QueueTypeUtils::is_batch_cq(topic_config) {
@@ -143,9 +145,9 @@ impl HookUtils {
         message_store_config: &MessageStoreConfig,
         timer_message_store: Option<&TimerMessageStore>,
         max_delay_level: i32,
-        msg: &mut MessageExtBrokerInner,
+        msg: &mut AppendMessage,
     ) -> Option<PutMessageResult> {
-        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag());
+        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag().bits());
         if tran_type == MessageSysFlag::TRANSACTION_NOT_TYPE || tran_type == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
             if !Self::is_rolled_timer_message(msg) && Self::check_if_timer_message(msg) {
                 // The Extended Timeline admits timers without the file timer wheel, which does not
@@ -167,76 +169,41 @@ impl HookUtils {
                 }
             }
             // Delay Delivery
-            if msg.message_ext_inner.message.delay_time_level() > 0 {
+            if msg.message().delay_time_level() > 0 {
                 Self::transform_delay_level_message(max_delay_level, msg);
             }
         }
         None
     }
 
-    fn is_rolled_timer_message(msg: &MessageExtBrokerInner) -> bool {
+    fn is_rolled_timer_message(msg: &AppendMessage) -> bool {
         TIMER_TOPIC == msg.topic()
     }
 
-    pub fn check_if_timer_message(msg: &mut MessageExtBrokerInner) -> bool {
-        if msg.message_ext_inner.message.delay_time_level() > 0 {
-            if msg
-                .message_ext_inner
-                .properties()
-                .contains_key(MessageConst::PROPERTY_TIMER_DELIVER_MS)
-            {
-                msg.message_ext_inner
-                    .message
-                    .properties_mut()
-                    .remove(MessageConst::PROPERTY_TIMER_DELIVER_MS);
-            }
-            if msg
-                .message_ext_inner
-                .properties()
-                .contains_key(MessageConst::PROPERTY_TIMER_DELAY_SEC)
-            {
-                msg.message_ext_inner
-                    .message
-                    .properties_mut()
-                    .remove(MessageConst::PROPERTY_TIMER_DELAY_SEC);
-            }
-            if msg
-                .message_ext_inner
-                .properties()
-                .contains_key(MessageConst::PROPERTY_TIMER_DELAY_MS)
-            {
-                msg.message_ext_inner
-                    .message
-                    .properties_mut()
-                    .remove(MessageConst::PROPERTY_TIMER_DELAY_MS);
-            }
+    pub fn check_if_timer_message(msg: &mut AppendMessage) -> bool {
+        if msg.message().delay_time_level() > 0 {
+            let properties = msg.message_mut().properties_mut();
+            properties.remove(MessageConst::PROPERTY_TIMER_DELIVER_MS);
+            properties.remove(MessageConst::PROPERTY_TIMER_DELAY_SEC);
+            properties.remove(MessageConst::PROPERTY_TIMER_DELAY_MS);
             return false;
         }
-        if TIMER_TOPIC == msg.topic()
-            || msg
-                .message_ext_inner
-                .properties()
-                .contains_key(MessageConst::PROPERTY_TIMER_OUT_MS)
-        {
-            return false;
-        }
-        msg.message_ext_inner
-            .properties()
-            .contains_key(MessageConst::PROPERTY_TIMER_DELIVER_MS)
-            || msg
-                .message_ext_inner
-                .properties()
-                .contains_key(MessageConst::PROPERTY_TIMER_DELAY_MS)
-            || msg
-                .message_ext_inner
-                .properties()
-                .contains_key(MessageConst::PROPERTY_TIMER_DELAY_SEC)
+        let properties = msg.message().properties();
+        msg.topic() != TIMER_TOPIC
+            && !properties.contains_key(MessageConst::PROPERTY_TIMER_OUT_MS)
+            && [
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                MessageConst::PROPERTY_TIMER_DELAY_MS,
+                MessageConst::PROPERTY_TIMER_DELAY_SEC,
+            ]
+            .iter()
+            .any(|key| properties.contains_key(key))
     }
 
     fn transform_timer_message(
         timer_message_store: Option<&TimerMessageStore>,
         message_store_config: &MessageStoreConfig,
-        msg: &mut MessageExtBrokerInner,
+        msg: &mut AppendMessage,
     ) -> Option<PutMessageResult> {
         for property in [
             MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
@@ -249,7 +216,7 @@ impl HookUtils {
             MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
             MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT,
         ] {
-            msg.message_ext_inner.message.properties_mut().remove(property);
+            msg.message_mut().properties_mut().remove(property);
         }
 
         let route = message_store_config.timer_admission_route();
@@ -268,14 +235,19 @@ impl HookUtils {
             }
         };
         let now_ms = current_millis();
-        let normalized =
-            match normalize_timer_request(msg.message_ext_inner.message.properties().as_map(), now_ms, policy) {
-                Ok(normalized) => normalized,
-                Err(error) => {
-                    warn!("reject invalid timer message: {error}");
-                    return Some(PutMessageResult::new_default(PutMessageStatus::WheelTimerMsgIllegal));
-                }
-            };
+        let normalized = match normalize_timer_request_fields(
+            msg.message().property(MessageConst::PROPERTY_TIMER_DELAY_SEC),
+            msg.message().property(MessageConst::PROPERTY_TIMER_DELAY_MS),
+            msg.message().property(MessageConst::PROPERTY_TIMER_DELIVER_MS),
+            now_ms,
+            policy,
+        ) {
+            Ok(normalized) => normalized,
+            Err(error) => {
+                warn!("reject invalid timer message: {error}");
+                return Some(PutMessageResult::new_default(PutMessageStatus::WheelTimerMsgIllegal));
+            }
+        };
 
         if route.rejects_congested_slots
             && timer_message_store.is_some_and(|store| store.is_reject(normalized.timer_out_ms))
@@ -283,19 +255,18 @@ impl HookUtils {
             return Some(PutMessageResult::new_default(PutMessageStatus::WheelTimerFlowControl));
         }
 
-        msg.message_ext_inner.message.properties_mut().put(
+        msg.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
             cheetah_from_integer(normalized.timer_out_ms),
         );
-        msg.message_ext_inner.message.properties_mut().put(
+        msg.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS),
             cheetah_from_integer(normalized.original_deliver_ms),
         );
         let generation = 0u64;
         let source_identity = msg
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-            ))
+            .message()
+            .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
             .map(|value| value.to_string())
             .unwrap_or_else(|| {
                 format!(
@@ -332,24 +303,22 @@ impl HookUtils {
                 CheetahString::from_string(delivery_token),
             ),
         ] {
-            msg.message_ext_inner
-                .message
+            msg.message_mut()
                 .properties_mut()
                 .put(CheetahString::from_static_str(key), value);
         }
         let topic_value = msg.topic().clone();
-        msg.message_ext_inner.message.properties_mut().put(
+        let queue_id = msg.queue_id();
+        msg.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
             topic_value,
         );
-        msg.message_ext_inner.message.properties_mut().put(
+        msg.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            cheetah_from_integer(msg.message_ext_inner.queue_id),
+            cheetah_from_integer(queue_id),
         );
-        msg.message_ext_inner
-            .message
-            .set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-        msg.message_ext_inner.queue_id = 0;
+        msg.message_mut().set_topic(CheetahString::from_static_str(TIMER_TOPIC));
+        msg.metadata_mut().queue_id = 0;
         None
     }
 
@@ -365,26 +334,26 @@ impl HookUtils {
     ///
     /// * `max_delay_level` - Current maximum delay level from the schedule message service
     /// * `msg` - Mutable reference to the message to be transformed
-    pub fn transform_delay_level_message(max_delay_level: i32, msg: &mut MessageExtBrokerInner) {
-        if msg.message_ext_inner.message.delay_time_level() > max_delay_level {
-            msg.message_ext_inner.message.set_delay_time_level(max_delay_level);
+    pub fn transform_delay_level_message(max_delay_level: i32, msg: &mut AppendMessage) {
+        if msg.message().delay_time_level() > max_delay_level {
+            msg.message_mut().set_delay_time_level(max_delay_level);
         }
 
         // Backup real topic, queueId
         let topic_value = msg.topic().clone();
-        msg.message_ext_inner.message.properties_mut().put(
+        let queue_id = msg.queue_id();
+        msg.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC), // real topic: %RETRY% + consumerGroup
             topic_value,
         );
-        msg.message_ext_inner.message.properties_mut().put(
+        msg.message_mut().properties_mut().put(
             CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            cheetah_from_integer(msg.message_ext_inner.queue_id),
+            cheetah_from_integer(queue_id),
         );
 
-        msg.message_ext_inner
-            .message
+        msg.message_mut()
             .set_topic(CheetahString::from_static_str(TopicValidator::RMQ_SYS_SCHEDULE_TOPIC));
-        msg.message_ext_inner.queue_id = delay_level_to_queue_id(msg.message_ext_inner.message.delay_time_level());
+        msg.metadata_mut().queue_id = delay_level_to_queue_id(msg.message().delay_time_level());
     }
 }
 
@@ -393,15 +362,20 @@ mod tests {
     use std::sync::Arc;
 
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext::MessageExt;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
     use rocketmq_model::common::message::MessageTrait;
+    use rocketmq_store::append::AppendMessage;
     use rocketmq_store::MessageStoreConfig;
     use rocketmq_store::PutMessageStatus;
     use rocketmq_store::TIMER_TOPIC;
     use rocketmq_store_api::TimerEngineId;
 
     use super::*;
+
+    fn test_append() -> AppendMessage {
+        let mut message = rocketmq_model::common::message::message_single::Message::default();
+        message.set_topic("test".into());
+        AppendMessage::from_request(message, Default::default()).unwrap()
+    }
 
     #[test]
     fn check_inner_batch_returns_message_illegal_when_inner_batch_flag_is_set_but_cq_type_is_not_batch_cq() {
@@ -411,9 +385,9 @@ mod tests {
             Arc::new(TopicConfig::default()),
         );
         let topic_config_table = Arc::new(topic_config_table);
-        let mut msg = MessageExt::default();
-        msg.message.set_topic("test_topic".into());
-        msg.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG);
+        let mut msg = test_append();
+        msg.message_mut().set_topic("test_topic".into());
+        msg.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG);
 
         let result = HookUtils::check_inner_batch(&topic_config_table, &msg);
 
@@ -424,11 +398,11 @@ mod tests {
     fn transform_timer_message_accepts_future_delivery_by_default_and_rewrites_topic() {
         let timer_message_store = TimerMessageStore::new_empty(crate::test_service_context("timer-store"));
         let message_store_config = MessageStoreConfig::default();
-        let mut msg = MessageExtBrokerInner::default();
+        let mut msg = test_append();
         let original = CheetahString::from_slice("customer-orders-delayed-delivery");
-        msg.set_topic(original.clone());
-        msg.message_ext_inner.queue_id = 3;
-        msg.put_property(
+        msg.message_mut().set_topic(original.clone());
+        msg.metadata_mut().queue_id = 3;
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
             CheetahString::from_string((current_millis() + 60_000).to_string()),
         );
@@ -440,51 +414,35 @@ mod tests {
             "future timer message should be accepted under default config"
         );
         assert_eq!(msg.topic().as_str(), TIMER_TOPIC);
-        assert_eq!(msg.message_ext_inner.queue_id, 0);
-        let real_topic = msg
-            .property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-            .unwrap();
+        assert_eq!(msg.queue_id(), 0);
+        let real_topic = msg.message().property(MessageConst::PROPERTY_REAL_TOPIC).unwrap();
         assert_eq!(real_topic, original.as_str());
-        let stored = msg.message_properties().as_wire().unwrap();
+        let stored = msg.message().properties().as_wire().unwrap();
         assert!(std::ptr::eq(
             real_topic,
             stored.get(MessageConst::PROPERTY_REAL_TOPIC).unwrap()
         ));
-        assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-                .as_ref()
-                .map(CheetahString::as_str),
-            Some("3")
-        );
+        assert_eq!(msg.message().property(MessageConst::PROPERTY_REAL_QUEUE_ID), Some("3"));
+        assert!(msg.message().property(MessageConst::PROPERTY_TIMER_OUT_MS).is_some());
         assert!(msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS))
-            .is_some());
-        assert!(msg
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
-            ))
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS)
             .is_some());
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::TIMER_ENGINE_TYPE))
-                .as_deref(),
+            msg.message().property(MessageConst::TIMER_ENGINE_TYPE),
             Some(MessageConst::TIMER_ENGINE_FILE_TIME_WHEEL)
         );
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
-            ))
-            .as_deref(),
+            msg.message().property(MessageConst::PROPERTY_TIMER_FORMAT_VERSION),
             Some("1")
         );
         assert!(msg
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT,
-            ))
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT)
             .is_some());
         assert!(msg
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            ))
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
             .is_some());
     }
 
@@ -492,10 +450,11 @@ mod tests {
     fn transform_timer_message_accepts_timer_delay_ms_and_preserves_real_queue_id() {
         let timer_message_store = TimerMessageStore::new_empty(crate::test_service_context("timer-store"));
         let message_store_config = MessageStoreConfig::default();
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("delay_ms_topic"));
-        msg.message_ext_inner.queue_id = 7;
-        msg.put_property(
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("delay_ms_topic"));
+        msg.metadata_mut().queue_id = 7;
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("1500"),
         );
@@ -504,22 +463,13 @@ mod tests {
 
         assert!(result.is_none());
         assert_eq!(msg.topic().as_str(), TIMER_TOPIC);
-        assert_eq!(msg.message_ext_inner.queue_id, 0);
+        assert_eq!(msg.queue_id(), 0);
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-                .as_ref()
-                .map(CheetahString::as_str),
+            msg.message().property(MessageConst::PROPERTY_REAL_TOPIC),
             Some("delay_ms_topic")
         );
-        assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-                .as_ref()
-                .map(CheetahString::as_str),
-            Some("7")
-        );
-        assert!(msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS))
-            .is_some());
+        assert_eq!(msg.message().property(MessageConst::PROPERTY_REAL_QUEUE_ID), Some("7"));
+        assert!(msg.message().property(MessageConst::PROPERTY_TIMER_OUT_MS).is_some());
     }
 
     #[test]
@@ -529,10 +479,11 @@ mod tests {
             timer_max_delay_sec: 10,
             ..MessageStoreConfig::default()
         };
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("delay_sec_topic"));
-        msg.message_ext_inner.queue_id = 2;
-        msg.put_property(
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("delay_sec_topic"));
+        msg.metadata_mut().queue_id = 2;
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
             CheetahString::from_static_str("1"),
         );
@@ -541,15 +492,8 @@ mod tests {
 
         assert!(result.is_none());
         assert_eq!(msg.topic().as_str(), TIMER_TOPIC);
-        assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-                .as_ref()
-                .map(CheetahString::as_str),
-            Some("2")
-        );
-        assert!(msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS))
-            .is_some());
+        assert_eq!(msg.message().property(MessageConst::PROPERTY_REAL_QUEUE_ID), Some("2"));
+        assert!(msg.message().property(MessageConst::PROPERTY_TIMER_OUT_MS).is_some());
     }
 
     #[test]
@@ -559,9 +503,10 @@ mod tests {
             timer_max_delay_sec: 1,
             ..MessageStoreConfig::default()
         };
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("too_far_topic"));
-        msg.put_property(
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("too_far_topic"));
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("2000"),
         );
@@ -578,9 +523,11 @@ mod tests {
     #[test]
     fn transform_timer_message_rejects_invalid_input_and_zero_precision_without_panicking() {
         let timer_message_store = TimerMessageStore::new_empty(crate::test_service_context("timer-store"));
-        let mut invalid_value = MessageExtBrokerInner::default();
-        invalid_value.set_topic(CheetahString::from_static_str("invalid-timer"));
-        invalid_value.put_property(
+        let mut invalid_value = test_append();
+        invalid_value
+            .message_mut()
+            .set_topic(CheetahString::from_static_str("invalid-timer"));
+        invalid_value.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
             CheetahString::from_static_str("not-a-number"),
         );
@@ -595,9 +542,11 @@ mod tests {
             PutMessageStatus::WheelTimerMsgIllegal
         );
 
-        let mut zero_precision = MessageExtBrokerInner::default();
-        zero_precision.set_topic(CheetahString::from_static_str("zero-precision"));
-        zero_precision.put_property(
+        let mut zero_precision = test_append();
+        zero_precision
+            .message_mut()
+            .set_topic(CheetahString::from_static_str("zero-precision"));
+        zero_precision.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("1000"),
         );
@@ -615,18 +564,19 @@ mod tests {
 
     #[test]
     fn check_if_timer_message_prefers_fixed_delay_and_strips_timer_properties() {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("fixed_delay_topic"));
-        msg.set_delay_time_level(3);
-        msg.put_property(
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("fixed_delay_topic"));
+        msg.message_mut().set_delay_time_level(3);
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("1000"),
         );
-        msg.put_property(
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
             CheetahString::from_static_str("1"),
         );
-        msg.put_property(
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
             CheetahString::from_string((current_millis() + 5_000).to_string()),
         );
@@ -634,24 +584,22 @@ mod tests {
         let is_timer = HookUtils::check_if_timer_message(&mut msg);
 
         assert!(!is_timer);
-        assert_eq!(msg.delay_time_level(), 3);
+        assert_eq!(msg.message().delay_time_level(), 3);
+        assert!(msg.message().property(MessageConst::PROPERTY_TIMER_DELAY_MS).is_none());
+        assert!(msg.message().property(MessageConst::PROPERTY_TIMER_DELAY_SEC).is_none());
         assert!(msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
-            .is_none());
-        assert!(msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
-            .is_none());
-        assert!(msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_DELIVER_MS)
             .is_none());
     }
 
     #[test]
     fn handle_schedule_message_rejects_timer_message_when_timer_wheel_is_disabled() {
         let message_store_config = MessageStoreConfig::default();
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("timer_topic"));
-        msg.put_property(
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("timer_topic"));
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("1000"),
         );
@@ -673,10 +621,11 @@ mod tests {
         }
     }
 
-    fn timer_message_due_in(delay_ms: u64) -> MessageExtBrokerInner {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("test_topic"));
-        msg.put_property(
+    fn timer_message_due_in(delay_ms: u64) -> AppendMessage {
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("test_topic"));
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
             CheetahString::from_string((current_millis() + delay_ms).to_string()),
         );
@@ -694,14 +643,12 @@ mod tests {
 
         assert!(result.is_none());
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::TIMER_ENGINE_TYPE))
-                .as_deref(),
+            msg.message().property(MessageConst::TIMER_ENGINE_TYPE),
             Some(MessageConst::TIMER_ENGINE_ROCKSDB_TIMELINE)
         );
         assert!(msg
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            ))
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
             .is_some_and(|token| token.starts_with("R:1:")));
 
         let mut beyond_horizon = timer_message_due_in(31 * 86_400_000);
@@ -730,14 +677,12 @@ mod tests {
 
         assert!(result.is_none());
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::TIMER_ENGINE_TYPE))
-                .as_deref(),
+            msg.message().property(MessageConst::TIMER_ENGINE_TYPE),
             Some(TimerEngineId::Native.as_str())
         );
         assert!(msg
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            ))
+            .message()
+            .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
             .is_some_and(|token| token.starts_with("N:1:")));
 
         let mut beyond_horizon = timer_message_due_in(401 * 86_400_000);
@@ -776,9 +721,7 @@ mod tests {
         assert!(result.is_none(), "the timer is admitted");
         assert_eq!(msg.topic().as_str(), TIMER_TOPIC);
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::TIMER_ENGINE_TYPE))
-                .as_ref()
-                .map(CheetahString::as_str),
+            msg.message().property(MessageConst::TIMER_ENGINE_TYPE),
             Some(TimerEngineId::ExtendedTimeline.as_str())
         );
     }
@@ -789,9 +732,10 @@ mod tests {
             timer_wheel_enable: true,
             ..MessageStoreConfig::default()
         };
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("timer_topic"));
-        msg.put_property(
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("timer_topic"));
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
             CheetahString::from_static_str("1000"),
         );
@@ -807,28 +751,22 @@ mod tests {
     #[test]
     fn handle_schedule_message_uses_current_max_delay_level_and_rewrites_destination() {
         let message_store_config = MessageStoreConfig::default();
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(CheetahString::from_static_str("delay_topic"));
-        msg.message_ext_inner.queue_id = 4;
-        msg.set_delay_time_level(12);
+        let mut msg = test_append();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("delay_topic"));
+        msg.metadata_mut().queue_id = 4;
+        msg.message_mut().set_delay_time_level(12);
 
         let result = HookUtils::handle_schedule_message(&message_store_config, None, 3, &mut msg);
 
         assert!(result.is_none());
-        assert_eq!(msg.delay_time_level(), 3);
+        assert_eq!(msg.message().delay_time_level(), 3);
         assert_eq!(msg.topic().as_str(), TopicValidator::RMQ_SYS_SCHEDULE_TOPIC);
-        assert_eq!(msg.message_ext_inner.queue_id, delay_level_to_queue_id(3));
+        assert_eq!(msg.queue_id(), delay_level_to_queue_id(3));
         assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-                .as_ref()
-                .map(CheetahString::as_str),
+            msg.message().property(MessageConst::PROPERTY_REAL_TOPIC),
             Some("delay_topic")
         );
-        assert_eq!(
-            msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-                .as_ref()
-                .map(CheetahString::as_str),
-            Some("4")
-        );
+        assert_eq!(msg.message().property(MessageConst::PROPERTY_REAL_QUEUE_ID), Some("4"));
     }
 }

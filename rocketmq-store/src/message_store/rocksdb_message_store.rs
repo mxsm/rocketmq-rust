@@ -21,6 +21,8 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::config::timer_store_config::ValidatedTimerStoreConfig;
 use bytes::Bytes;
@@ -30,9 +32,7 @@ use dashmap::DashMap;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
 use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_store_api::GetStatus as ApiGetStatus;
@@ -657,11 +657,11 @@ impl MessageStoreEngine for RocksDBMessageStore {
         self.close_rocksdb();
     }
 
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult {
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
         self.local_file_store.put_message(msg).await
     }
 
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
         self.local_file_store.put_messages(message_ext_batch).await
     }
 
@@ -856,7 +856,7 @@ impl MessageStoreEngine for RocksDBMessageStore {
 
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     ) {
@@ -966,11 +966,11 @@ impl MessageStoreEngine for RocksDBMessageStore {
         self.local_file_store.is_sync_master()
     }
 
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError> {
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
         self.local_file_store.assign_offset(msg)
     }
 
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
         self.local_file_store.increase_offset(msg, message_num);
     }
 

@@ -112,12 +112,12 @@ impl NativeDeliveryFeed {
     }
 
     /// Takes `token` when a message it names was dispatched.
-    pub(crate) fn take(&self, token: &CheetahString) -> bool {
+    pub(crate) fn take(&self, token: &str) -> bool {
         self.take_seen(token).is_some()
     }
 
     /// Takes `token` like [`Self::take`], and says when the first message it names was stored.
-    pub(crate) fn take_seen(&self, token: &CheetahString) -> Option<i64> {
+    pub(crate) fn take_seen(&self, token: &str) -> Option<i64> {
         let mut tokens = self.tokens.lock();
         let kept = tokens.get_mut(token)?;
         let seen_ms = kept.seen_ms;

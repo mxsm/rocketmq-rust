@@ -17,7 +17,7 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use crate::append::AppendMessage;
 use rocketmq_runtime::BudgetClass;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_runtime::TaskGroup;
@@ -327,14 +327,10 @@ impl FlushManager for DefaultFlushManager {
         }
     }
 
-    async fn handle_disk_flush(
-        &self,
-        result: &AppendMessageResult,
-        message_ext: &MessageExtBrokerInner,
-    ) -> PutMessageStatus {
+    async fn handle_disk_flush(&self, result: &AppendMessageResult, message_ext: &AppendMessage) -> PutMessageStatus {
         match self.message_store_config.flush_disk_type {
             FlushDiskType::SyncFlush => {
-                if message_ext.is_wait_store_msg_ok() {
+                if message_ext.waits_for_store() {
                     let (commit_request, flush_ok_receiver) = GroupCommitRequest::new(
                         result.wrote_offset + result.wrote_bytes as i64,
                         self.message_store_config.sync_flush_timeout,
@@ -994,7 +990,7 @@ mod tests {
             }
 
             let result = AppendMessageResult::default();
-            let message_ext = MessageExtBrokerInner::default();
+            let message_ext = crate::append::test_message();
             let manager = assert_send(manager);
             let flush = manager.handle_disk_flush(&result, &message_ext);
             assert_send(flush).await
@@ -1021,7 +1017,7 @@ mod tests {
         manager.group_commit_service = None;
 
         let status = manager
-            .handle_disk_flush(&AppendMessageResult::default(), &MessageExtBrokerInner::default())
+            .handle_disk_flush(&AppendMessageResult::default(), &crate::append::test_message())
             .await;
 
         assert_eq!(status, PutMessageStatus::FlushDiskTimeout);
@@ -1044,7 +1040,7 @@ mod tests {
         manager.flush_real_time_service = None;
 
         let status = manager
-            .handle_disk_flush(&AppendMessageResult::default(), &MessageExtBrokerInner::default())
+            .handle_disk_flush(&AppendMessageResult::default(), &crate::append::test_message())
             .await;
 
         assert_eq!(status, PutMessageStatus::FlushDiskTimeout);

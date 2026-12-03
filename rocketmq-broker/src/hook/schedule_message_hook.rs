@@ -14,14 +14,12 @@
 
 use std::sync::Arc;
 
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerWriteStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageHook;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::TimerMessageStore;
-use tracing::warn;
 
 use crate::schedule::schedule_message_service::ScheduleMessageService;
 use crate::util::hook_utils::HookUtils;
@@ -51,24 +49,13 @@ impl<MS: BrokerWriteStore> PutMessageHook for ScheduleMessageHook<MS> {
         "ScheduleMessageHook"
     }
 
-    fn execute_before_put_message(&self, msg: &mut dyn MessageTrait) -> Option<PutMessageResult> {
-        // Attempt to downcast the generic MessageTrait to MessageExtBrokerInner.
-        // This is necessary because the schedule message handling logic requires
-        // specific fields and methods available only in MessageExtBrokerInner.
-        // If the downcast fails, it means the message is not of the expected type,
-        // so we log a warning and return None to indicate that no further processing
-        // can be performed for this message.
-        if let Some(msg) = msg.as_any_mut().downcast_mut::<MessageExtBrokerInner>() {
-            HookUtils::handle_schedule_message(
-                self.message_store_config.as_ref(),
-                self.timer_message_store.as_deref(),
-                self.schedule_message_service.get_max_delay_level(),
-                msg,
-            )
-        } else {
-            warn!("Message is not of type MessageExtBrokerInner");
-            None
-        }
+    fn execute_before_put_message(&self, msg: &mut AppendMessage) -> Option<PutMessageResult> {
+        HookUtils::handle_schedule_message(
+            self.message_store_config.as_ref(),
+            self.timer_message_store.as_deref(),
+            self.schedule_message_service.get_max_delay_level(),
+            msg,
+        )
     }
 }
 

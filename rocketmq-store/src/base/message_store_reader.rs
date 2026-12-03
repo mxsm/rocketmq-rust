@@ -124,6 +124,33 @@ pub trait MessageStoreReader: Send + Sync + 'static {
     /// Look up the message by given commit log offset and size.
     fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt>;
 
+    /// Reads one persisted frame without decompressing or replacing its body.
+    fn look_stored_message_by_offset(&self, commit_log_offset: i64) -> Option<rocketmq_model::message::StoredMessage> {
+        if commit_log_offset < 0 {
+            return None;
+        }
+        let prefix = self.select_one_message_by_offset_with_size(commit_log_offset, 4)?;
+        let size = i32::from_be_bytes(prefix.try_get_buffer().ok()?.try_into().ok()?);
+        self.look_stored_message_by_offset_with_size(commit_log_offset, size)
+    }
+
+    /// Reads precisely the selected record. Corrupt framing or a size from a different
+    /// record yields no message, including when the requested interval covers two frames.
+    fn look_stored_message_by_offset_with_size(
+        &self,
+        commit_log_offset: i64,
+        size: i32,
+    ) -> Option<rocketmq_model::message::StoredMessage> {
+        use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
+        if commit_log_offset < 0 || size <= 0 {
+            return None;
+        }
+        commit_log_offset.checked_add(i64::from(size))?;
+        let selection = self.select_one_message_by_offset_with_size(commit_log_offset, size)?;
+        let bytes = selection.try_into_owner_bytes().ok()?;
+        FrameView::parse(&bytes).ok()?.materialize(ReadPolicy::default()).ok()
+    }
+
     /// Get one message from the specified commit log offset.
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult>;
 

@@ -16,10 +16,10 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 
 use crate::base::dispatch_request::DispatchRequest;
 use crate::queue::consume_queue::ConsumeQueueTrait;
@@ -248,14 +248,14 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     ///
     /// # Returns
     /// Result indicating success or failure
-    fn assign_queue_offset(&self, msg: &mut MessageExtBrokerInner);
+    fn assign_queue_offset(&self, msg: &mut AppendMessage);
 
     /// Increase queue offset
     ///
     /// # Parameters
     /// * `msg` - The message
     /// * `message_num` - Number of messages
-    fn increase_queue_offset(&self, msg: &MessageExtBrokerInner, message_num: i16);
+    fn increase_queue_offset(&self, msg: &AppendMessage, message_num: i16);
 
     /// Increase light message queue offset
     ///

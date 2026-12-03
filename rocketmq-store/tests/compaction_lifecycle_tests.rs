@@ -22,12 +22,13 @@ use dashmap::DashMap;
 use rocketmq_model::common::attribute::cleanup_policy::CleanupPolicy;
 use rocketmq_model::common::attribute::Attribute;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::TopicAttributes::TopicAttributes;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_store::BrokerWriteStore;
@@ -64,13 +65,13 @@ fn delete_topic(name: &str) -> TopicConfig {
     TopicConfig::new(name)
 }
 
-fn message(topic: &CheetahString, key: Option<&str>, body: &'static [u8]) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(topic.clone());
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(body));
+fn message(topic: &CheetahString, key: Option<&str>, body: &'static [u8]) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(Bytes::from_static(body)));
+    let mut message = AppendMessage::from_request(logical, Default::default()).unwrap();
     if let Some(key) = key {
-        message.put_property(
+        message.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_KEYS),
             CheetahString::from_string(key.to_owned()),
         );
@@ -149,7 +150,7 @@ async fn tombstone_is_durable_and_cleanup_policy_selects_exactly_one_read_path()
     let mut store = new_store(temp.path(), topics.clone());
     start(&mut store).await;
     for body in [b"old".as_slice(), b"new".as_slice()] {
-        let result = store.put_message(message(&topic, Some("a b"), body)).await;
+        let result = store.append_message(message(&topic, Some("a b"), body)).await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
     }
     wait_for_status(&store, &group, &topic, 1, GetMessageStatus::Found).await;
@@ -158,7 +159,7 @@ async fn tombstone_is_durable_and_cleanup_policy_selects_exactly_one_read_path()
     wait_for_status(&store, &group, &topic, 0, GetMessageStatus::Found).await;
     topics.insert(topic.clone(), Arc::new(compaction_topic(topic.as_str())));
 
-    let tombstone = store.put_message(message(&topic, Some("a b"), b"")).await;
+    let tombstone = store.append_message(message(&topic, Some("a b"), b"")).await;
     assert_eq!(tombstone.put_message_status(), PutMessageStatus::PutOk);
     wait_for_status(&store, &group, &topic, 0, GetMessageStatus::NoMatchedLogicQueue).await;
     let current = temp.path().join("compaction").join("CURRENT");
@@ -190,7 +191,7 @@ async fn missing_key_keeps_main_commit_log_ack_but_has_no_compaction_projection(
     let mut store = new_store(temp.path(), topics);
     start(&mut store).await;
 
-    let result = store.put_message(message(&topic, None, b"main-log-value")).await;
+    let result = store.append_message(message(&topic, None, b"main-log-value")).await;
     assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
     wait_for_status(&store, &group, &topic, 0, GetMessageStatus::NoMatchedLogicQueue).await;
     assert!(

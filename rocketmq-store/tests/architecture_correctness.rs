@@ -32,11 +32,11 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::get_abort_file;
 use rocketmq_store::get_store_checkpoint;
 use rocketmq_store::get_store_path_consume_queue;
@@ -106,12 +106,11 @@ async fn start_store(store: &mut LocalFileMessageStore) {
     store.start().await.expect("start architecture correctness store");
 }
 
-fn message(topic: &CheetahString, sequence: usize) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(topic.clone());
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(expected_body(sequence));
-    message
+fn message(topic: &CheetahString, sequence: usize) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(expected_body(sequence)));
+    AppendMessage::from_request(logical, Default::default()).unwrap()
 }
 
 fn expected_body(sequence: usize) -> Bytes {
@@ -125,7 +124,7 @@ async fn disk_full_state_rejects_new_writes_without_losing_acknowledged_data() {
     let mut store = new_store(temp_dir.path(), FlushDiskType::SyncFlush);
     start_store(&mut store).await;
 
-    let acknowledged = store.put_message(message(&topic, 0)).await;
+    let acknowledged = store.append_message(message(&topic, 0)).await;
     assert_eq!(acknowledged.put_message_status(), PutMessageStatus::PutOk);
     let acknowledged_offset = acknowledged
         .append_message_result()
@@ -133,7 +132,7 @@ async fn disk_full_state_rejects_new_writes_without_losing_acknowledged_data() {
         .wrote_offset;
 
     assert!(store.get_running_flags().get_and_make_disk_full());
-    let rejected = store.put_message(message(&topic, 1)).await;
+    let rejected = store.append_message(message(&topic, 1)).await;
     assert_eq!(rejected.put_message_status(), PutMessageStatus::ServiceNotAvailable);
     assert!(
         store.look_message_by_offset(acknowledged_offset).is_some(),
@@ -141,7 +140,7 @@ async fn disk_full_state_rejects_new_writes_without_losing_acknowledged_data() {
     );
 
     assert!(!store.get_running_flags().get_and_make_disk_ok());
-    let recovered = store.put_message(message(&topic, 1)).await;
+    let recovered = store.append_message(message(&topic, 1)).await;
     assert_eq!(recovered.put_message_status(), PutMessageStatus::PutOk);
     store.shutdown().await;
 }
@@ -159,7 +158,7 @@ async fn sync_flush_crash_writer_helper() {
     start_store(&mut store).await;
 
     for sequence in 0..message_count {
-        let result = store.put_message(message(&topic, sequence)).await;
+        let result = store.append_message(message(&topic, sequence)).await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         let append = result.append_message_result().expect("SyncFlush append result");
         println!("{ACK_PREFIX} {sequence} {} {}", append.wrote_offset, append.wrote_bytes);
@@ -267,7 +266,7 @@ async fn derived_replay_no_holes() {
     start_store(&mut writer).await;
     let mut physical_offsets = Vec::with_capacity(REPLAY_MESSAGES);
     for sequence in 0..REPLAY_MESSAGES {
-        let result = writer.put_message(message(&topic, sequence)).await;
+        let result = writer.append_message(message(&topic, sequence)).await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         physical_offsets.push(
             result

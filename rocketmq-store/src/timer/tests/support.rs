@@ -21,12 +21,13 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 
@@ -101,11 +102,10 @@ pub(super) async fn open_store(
 }
 
 /// A timer message for queue 0 of `REAL_TOPIC`, identified by its unique key.
-pub(super) fn timer_message(deliver_ms: i64, unique_key: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+pub(super) fn timer_message(deliver_ms: i64, unique_key: &str) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"timer-test-body"));
+    message.set_body(Some(Bytes::from_static(b"timer-test-body")));
     for (key, value) in [
         (MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC.to_owned()),
         (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
@@ -117,23 +117,19 @@ pub(super) fn timer_message(deliver_ms: i64, unique_key: &str) -> MessageExtBrok
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 /// Sets one property of a timer message.
-pub(super) fn with_property(
-    mut message: MessageExtBrokerInner,
-    key: &'static str,
-    value: impl Into<String>,
-) -> MessageExtBrokerInner {
-    message.put_property(
+pub(super) fn with_property(mut message: AppendMessage, key: &'static str, value: impl Into<String>) -> AppendMessage {
+    message.message_mut().put_property(
         CheetahString::from_static_str(key),
         CheetahString::from_string(value.into()),
     );
     message
 }
 
-pub(super) async fn put_all(store: &mut LocalFileMessageStore, messages: Vec<MessageExtBrokerInner>) {
+pub(super) async fn put_all(store: &mut LocalFileMessageStore, messages: Vec<AppendMessage>) {
     for message in messages {
         assert!(store.put_message(message).await.is_ok());
     }

@@ -234,10 +234,14 @@ impl PutMessageHook for TimerFieldsRecorder {
         "pop-retirement-timer-field-recorder"
     }
 
-    fn execute_before_put_message(&self, message: &mut dyn MessageTrait) -> Option<PutMessageResult> {
-        self.0
-            .lock()
-            .push((message.get_deliver_time_ms(), message.get_delay_time_ms()));
+    fn execute_before_put_message(
+        &self,
+        message: &mut rocketmq_store::append::AppendMessage,
+    ) -> Option<PutMessageResult> {
+        self.0.lock().push((
+            message.message().get_deliver_time_ms(),
+            message.message().get_delay_time_ms(),
+        ));
         None
     }
 }

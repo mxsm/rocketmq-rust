@@ -34,12 +34,13 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::get_abort_file;
 use rocketmq_store::get_store_path_consume_queue;
 use rocketmq_store::BrokerReadStore;
@@ -129,12 +130,18 @@ fn phase6_store_config() -> MessageStoreConfig {
     }
 }
 
-fn build_test_message(topic: &CheetahString, queue_id: i32, body: &'static [u8]) -> MessageExtBrokerInner {
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(topic.clone());
-    msg.message_ext_inner.set_queue_id(queue_id);
-    msg.set_body(Bytes::from_static(body));
-    msg
+fn build_test_message(topic: &CheetahString, queue_id: i32, body: &'static [u8]) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(Bytes::from_static(body)));
+    AppendMessage::from_request(
+        logical,
+        AppendMetadata {
+            queue_id,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 fn first_commitlog_file(root: &Path) -> PathBuf {
@@ -198,11 +205,11 @@ async fn two_segment_fixture(shape: FirstSegmentShape) -> TwoSegmentFixture {
     writer.init().await.expect("init recovery fixture writer");
 
     let mut first_message = build_test_message(&topic, 0, &FIRST_RECOVERY_BODY);
-    first_message.put_property(
+    first_message.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::DUP_INFO),
         CheetahString::from_static_str("0_0"),
     );
-    let first = writer.put_message(first_message).await;
+    let first = writer.append_message(first_message).await;
     assert_eq!(first.put_message_status(), PutMessageStatus::PutOk);
     let first_append = first.append_message_result().expect("first append result");
     let first_end = first_append.wrote_offset + i64::from(first_append.wrote_bytes);
@@ -643,8 +650,8 @@ async fn collect_restart_snapshot(store_type: StoreType, topic: &CheetahString) 
 
     for body in [b"phase6-parity-first".as_slice(), b"phase6-parity-second".as_slice()] {
         let mut msg = build_test_message(topic, 0, body);
-        msg.set_keys(key.clone());
-        let put_result = writer.put_message(msg).await;
+        msg.message_mut().set_keys(key.clone());
+        let put_result = writer.append_message(msg).await;
         assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     }
 
@@ -756,7 +763,7 @@ async fn normal_recovery_truncates_dirty_tail_and_keeps_dispatched_message() {
     writer.init().await.expect("init writer");
 
     let put_result = writer
-        .put_message(build_test_message(&topic, 0, b"phase6-normal-body"))
+        .append_message(build_test_message(&topic, 0, b"phase6-normal-body"))
         .await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
 
@@ -798,7 +805,7 @@ async fn abnormal_recovery_truncates_dirty_tail_and_keeps_dispatched_message() {
     writer.init().await.expect("init writer");
 
     let put_result = writer
-        .put_message(build_test_message(&topic, 0, b"phase6-abnormal-body"))
+        .append_message(build_test_message(&topic, 0, b"phase6-abnormal-body"))
         .await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
 
@@ -844,7 +851,7 @@ async fn load_clears_stale_consume_queue_when_commitlog_is_missing() {
     writer.init().await.expect("init writer");
 
     let put_result = writer
-        .put_message(build_test_message(&topic, 0, b"phase6-stale-cq-body"))
+        .append_message(build_test_message(&topic, 0, b"phase6-stale-cq-body"))
         .await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
 
@@ -904,7 +911,7 @@ async fn multipath_commitlog_recovers_one_global_offset_sequence() {
     assert!(writer.load().await, "load writer");
     for _ in 0..8 {
         let result = writer
-            .put_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
+            .append_message(build_test_message(&topic, 0, &FIRST_RECOVERY_BODY))
             .await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
     }
