@@ -168,14 +168,14 @@ impl AuditAccess {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Outcome {
+pub(crate) enum AuditedActionStatus {
     Success,
     Rejected,
     Failed,
     Partial,
     Unknown,
 }
-impl Outcome {
+impl AuditedActionStatus {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Success => "success",
@@ -202,18 +202,18 @@ pub(crate) struct AuditDetail {
 
 #[derive(Debug)]
 pub(crate) struct Summary {
-    pub(crate) outcome: Outcome,
+    pub(crate) outcome: AuditedActionStatus,
     pub(crate) detail: AuditDetail,
 }
 impl Summary {
     pub(crate) fn count(success: usize, failure: usize) -> Self {
         Self {
             outcome: if failure == 0 {
-                Outcome::Success
+                AuditedActionStatus::Success
             } else if success == 0 {
-                Outcome::Failed
+                AuditedActionStatus::Failed
             } else {
-                Outcome::Partial
+                AuditedActionStatus::Partial
             },
             detail: AuditDetail {
                 result_unknown: false,
@@ -225,14 +225,14 @@ impl Summary {
     }
     pub(crate) fn error(error: &CommandError, remote: bool) -> Self {
         let outcome = match error.category {
-            CommandErrorCategory::Authentication | CommandErrorCategory::Validation => Outcome::Rejected,
-            _ if remote => Outcome::Unknown,
-            _ => Outcome::Failed,
+            CommandErrorCategory::Authentication | CommandErrorCategory::Validation => AuditedActionStatus::Rejected,
+            _ if remote => AuditedActionStatus::Unknown,
+            _ => AuditedActionStatus::Failed,
         };
         Self {
             outcome,
             detail: AuditDetail {
-                result_unknown: outcome == Outcome::Unknown,
+                result_unknown: outcome == AuditedActionStatus::Unknown,
                 error_code: Some(error.code.into()),
                 success_count: None,
                 failure_count: None,
@@ -315,7 +315,7 @@ pub(crate) struct AuditQuery {
     pub(crate) to_ms: Option<i64>,
     pub(crate) actor: Option<String>,
     pub(crate) action: Option<String>,
-    pub(crate) outcome: Option<Outcome>,
+    pub(crate) outcome: Option<AuditedActionStatus>,
     pub(crate) environment_id: Option<String>,
     pub(crate) limit: Option<usize>,
     pub(crate) cursor: Option<String>,

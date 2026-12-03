@@ -224,7 +224,10 @@ mod tests {
                 }
             );
             assert_eq!(*admin.calls.borrow(), ["brokers", "write", "read"]);
-            assert_eq!(result.summary().outcome, crate::audit::types::Outcome::Success);
+            assert_eq!(
+                result.summary().outcome,
+                crate::audit::types::AuditedActionStatus::Success
+            );
         }
     }
     #[tokio::test]

@@ -265,7 +265,7 @@ fn query_filters_and_cursor_do_not_duplicate_rows_with_equal_timestamps() {
                     to_ms: Some(1000),
                     actor: Some("admin".into()),
                     action: Some("topic.delete".into()),
-                    outcome: Some(Outcome::Success),
+                    outcome: Some(AuditedActionStatus::Success),
                     limit: Some(2),
                     cursor,
                     ..Default::default()
@@ -339,7 +339,7 @@ fn account_mutations_commit_their_audit_once_and_rollback_if_recording_fails() {
         let rejected = fixture
             .audit
             .query(AuditQuery {
-                outcome: Some(Outcome::Rejected),
+                outcome: Some(AuditedActionStatus::Rejected),
                 ..Default::default()
             })
             .await
