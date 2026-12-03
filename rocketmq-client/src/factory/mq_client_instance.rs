@@ -661,14 +661,14 @@ impl MQClientInstance {
 
     pub(crate) async fn send_with_default_producer_impl(
         &self,
-        message: &mut Message,
+        message: Message,
     ) -> crate::ClientResult<Option<SendResult>> {
         let producer_impl = {
             let default_producer = self.default_producer.lock().await;
             default_producer.default_mqproducer_impl.as_ref().cloned()
         }
         .ok_or_else(|| crate::ClientError::not_initialized("DefaultMQProducerImpl"))?;
-        producer_impl.send(message).await
+        producer_impl.send(message.into()).await
     }
 
     pub async fn on_channel_active(&self, remote_addr: &str) {

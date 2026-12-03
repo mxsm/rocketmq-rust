@@ -13,17 +13,12 @@
 // limitations under the License.
 
 use super::*;
-#[allow(unused_must_use)]
-#[allow(unused_assignments)]
 impl DefaultMQProducerImpl {
-    pub async fn send_message_in_transaction<M>(
+    pub async fn send_message_in_transaction(
         &self,
-        mut msg: M,
+        mut msg: Message,
         arg: Option<Box<dyn Any + Send + Sync>>,
-    ) -> crate::ClientResult<TransactionSendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<TransactionSendResult> {
         let deadline =
             RequestDeadline::from_timeout_millis(self.runtime_snapshot().producer_config.send_msg_timeout() as u64);
         let runtime = self.runtime_snapshot();
@@ -37,25 +32,25 @@ impl DefaultMQProducerImpl {
         // Ensure transactional messages do not support delayed delivery
         self.ensure_not_delayed_for_transactional(&msg)?;
 
-        // ignore DelayTimeLevel parameter
-        if msg.delay_time_level() != 0 {
-            MessageAccessor::clear_property(&mut msg, MessageConst::PROPERTY_DELAY_TIME_LEVEL);
-        }
-        Validators::check_message(Some(&msg), runtime.producer_config.as_ref())?;
-        MessageAccessor::put_property(
-            &mut msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED),
-            CheetahString::from_static_str("true"),
-        );
-        MessageAccessor::put_property(
-            &mut msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
-            runtime.producer_config.producer_group().to_owned(),
-        );
+        Validators::check_message(&msg, runtime.producer_config.as_ref())?;
+        let properties = msg.properties_mut();
+        properties
+            .set(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+            .and_then(|_| {
+                properties.set(
+                    MessageConst::PROPERTY_PRODUCER_GROUP,
+                    runtime.producer_config.producer_group().as_str(),
+                )
+            })
+            .map_err(Validators::invalid_properties)?;
+        let mut outgoing = Outgoing::Single(msg);
         let send_result = self
-            .send_default_impl_with_runtime(&mut msg, CommunicationMode::Sync, None, deadline, &runtime)
+            .send_default_impl_with_runtime(&mut outgoing, CommunicationMode::Sync, None, deadline, &runtime)
             .await?
             .ok_or_else(|| mq_client_err!("send result is none"))?;
+        let Outgoing::Single(mut msg) = outgoing else {
+            return Err(mq_client_err!("transaction send changed the message into a batch"));
+        };
 
         if send_result.send_status == SendStatus::SendOk {
             Self::apply_transaction_response_ids(&mut msg, send_result.transaction_id.as_deref())?;
@@ -71,16 +66,8 @@ impl DefaultMQProducerImpl {
                 (LocalTransactionState::RollbackMessage, None)
             }
         };
-        let transaction_topic = msg.topic().clone();
-        let transaction_message = msg.as_any().downcast_ref::<Message>().cloned();
         if let Err(e) = self
-            .end_transaction_owned(
-                transaction_topic,
-                transaction_message,
-                &send_result,
-                local_transaction_state,
-                local_exception,
-            )
+            .end_transaction(&msg, &send_result, local_transaction_state, local_exception)
             .await
         {
             warn!(
@@ -97,36 +84,29 @@ impl DefaultMQProducerImpl {
     }
 
     pub(super) fn apply_transaction_response_ids(
-        msg: &mut impl MessageTrait,
+        msg: &mut Message,
         broker_id: Option<&str>,
     ) -> crate::ClientResult<()> {
         if let Some(id) = broker_id {
             if id.is_empty() {
                 return Err(ClientError::invalid_property("Broker returned an empty transaction ID"));
             }
-            msg.try_put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_ID),
-                CheetahString::from_slice(id),
-            )
-            .map_err(|error| ClientError::invalid_property(error.to_string()))?;
+            msg.properties_mut()
+                .set(MessageConst::PROPERTY_TRANSACTION_ID, id)
+                .map_err(|error| ClientError::invalid_property(error.to_string()))?;
         }
-        if let Some(client_id) = msg.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        )) {
-            msg.set_transaction_id(client_id);
+        if let Some(client_id) = msg.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
+            *msg.transaction_id_mut() = Some(CheetahString::from_slice(client_id));
         }
         Ok(())
     }
 
-    pub(super) async fn execute_local_transaction_listener<M>(
+    pub(super) async fn execute_local_transaction_listener(
         &self,
         transaction_listener: ArcTransactionListener,
-        msg: Arc<M>,
+        msg: Arc<Message>,
         arg: Option<Box<dyn Any + Send + Sync>>,
-    ) -> (LocalTransactionState, Option<CheetahString>)
-    where
-        M: MessageTrait + Send + Sync + 'static,
-    {
+    ) -> (LocalTransactionState, Option<CheetahString>) {
         let task = move || Self::execute_local_transaction_branch(&transaction_listener, msg.as_ref(), arg.as_deref());
 
         match spawn_client_blocking_io_with_context(&self.service_context, "client.transaction.execute", task).await {
@@ -145,7 +125,7 @@ impl DefaultMQProducerImpl {
 
     pub(super) fn execute_local_transaction_branch(
         transaction_listener: &ArcTransactionListener,
-        msg: &dyn MessageTrait,
+        msg: &Message,
         arg: Option<&(dyn Any + Send + Sync)>,
     ) -> (LocalTransactionState, Option<CheetahString>) {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -192,21 +172,7 @@ impl DefaultMQProducerImpl {
 
     pub async fn end_transaction(
         &self,
-        msg: &dyn MessageTrait,
-        send_result: &SendResult,
-        local_transaction_state: LocalTransactionState,
-        local_exception: Option<CheetahString>,
-    ) -> crate::ClientResult<()> {
-        let topic = msg.topic().clone();
-        let message = msg.as_any().downcast_ref::<Message>().cloned();
-        self.end_transaction_owned(topic, message, send_result, local_transaction_state, local_exception)
-            .await
-    }
-
-    pub(super) async fn end_transaction_owned(
-        &self,
-        topic: CheetahString,
-        message: Option<Message>,
+        msg: &Message,
         send_result: &SendResult,
         local_transaction_state: LocalTransactionState,
         local_exception: Option<CheetahString>,
@@ -233,7 +199,7 @@ impl DefaultMQProducerImpl {
             .find_broker_address_in_publish(dest_broker_name.as_ref())
             .ok_or_else(|| mq_client_err!(format!("broker address not found for {}", dest_broker_name)))?;
         let request_header = EndTransactionRequestHeader {
-            topic,
+            topic: msg.topic().clone(),
             producer_group: runtime.producer_config.producer_group().clone(),
             tran_state_table_offset: Self::u64_to_java_long_field(
                 "endTransaction",
@@ -254,15 +220,13 @@ impl DefaultMQProducerImpl {
                 ..Default::default()
             },
         };
-        if let Some(message) = message.as_ref() {
-            self.do_execute_end_transaction_hook(
-                crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(message),
-                &request_header.msg_id,
-                &broker_addr,
-                local_transaction_state,
-                false,
-            );
-        }
+        self.do_execute_end_transaction_hook(
+            crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(msg),
+            &request_header.msg_id,
+            &broker_addr,
+            local_transaction_state,
+            false,
+        );
         client_instance
             .mq_client_api_impl
             .load_full()
@@ -273,8 +237,7 @@ impl DefaultMQProducerImpl {
                 local_exception.unwrap_or_default(),
                 runtime.producer_config.send_msg_timeout() as u64,
             )
-            .await;
-        Ok(())
+            .await
     }
 
     pub fn do_execute_end_transaction_hook(
@@ -302,7 +265,7 @@ impl DefaultMQProducerImpl {
         .unwrap_or_default();
         let end_transaction_context = EndTransactionContext {
             producer_group: self.runtime_snapshot().producer_config.producer_group().clone(),
-            message: msg,
+            message: msg.as_view(),
             msg_id: msg_id.clone(),
             transaction_id,
             broker_addr: broker_addr.clone(),
@@ -358,26 +321,17 @@ impl DefaultMQProducerImpl {
     }
 }
 
-#[allow(unused_must_use)]
-#[allow(unused_assignments)]
 impl DefaultMQProducerImpl {
     /// Ensure transactional messages do not support delayed delivery
-    pub(super) fn ensure_not_delayed_for_transactional<M>(&self, msg: &M) -> crate::ClientResult<()>
-    where
-        M: MessageTrait,
-    {
-        if msg
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL))
-            .is_some()
-            || msg
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
-                .is_some()
-            || msg
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
-                .is_some()
-            || msg
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
-                .is_some()
+    pub(super) fn ensure_not_delayed_for_transactional(&self, msg: &Message) -> crate::ClientResult<()> {
+        if [
+            MessageConst::PROPERTY_DELAY_TIME_LEVEL,
+            MessageConst::PROPERTY_TIMER_DELAY_MS,
+            MessageConst::PROPERTY_TIMER_DELAY_SEC,
+            MessageConst::PROPERTY_TIMER_DELIVER_MS,
+        ]
+        .iter()
+        .any(|key| msg.property(key).is_some())
         {
             return Err(mq_client_err!("Transactional messages do not support delayed delivery"));
         }

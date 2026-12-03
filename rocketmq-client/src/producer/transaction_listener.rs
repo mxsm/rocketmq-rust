@@ -15,7 +15,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
 use rocketmq_model::message::StoredMessage;
 
 use crate::producer::local_transaction_state::LocalTransactionState;
@@ -34,7 +34,7 @@ use crate::producer::local_transaction_state::LocalTransactionState;
 /// ```ignore
 /// use rocketmq_client_rust::TransactionListener;
 /// use rocketmq_client_rust::LocalTransactionState;
-/// use rocketmq_model::common::message::MessageTrait;
+/// use rocketmq_model::message::Message;
 /// use rocketmq_model::message::StoredMessage;
 /// use std::any::Any;
 ///
@@ -43,7 +43,7 @@ use crate::producer::local_transaction_state::LocalTransactionState;
 /// impl TransactionListener for OrderTransactionListener {
 ///     fn execute_local_transaction(
 ///         &self,
-///         msg: &dyn MessageTrait,
+///         msg: &Message,
 ///         arg: Option<&(dyn Any + Send + Sync)>,
 ///     ) -> LocalTransactionState {
 ///         // Execute local database transaction
@@ -82,11 +82,7 @@ pub trait TransactionListener: Send + Sync + 'static {
     /// - `CommitMessage` - Commit the transaction and make the message visible to consumers
     /// - `RollbackMessage` - Roll back the transaction and discard the message
     /// - `Unknown` - Transaction state is uncertain, broker will check later
-    fn execute_local_transaction(
-        &self,
-        msg: &dyn MessageTrait,
-        arg: Option<&(dyn Any + Send + Sync)>,
-    ) -> LocalTransactionState;
+    fn execute_local_transaction(&self, msg: &Message, arg: Option<&(dyn Any + Send + Sync)>) -> LocalTransactionState;
 
     /// Checks the status of a previously executed local transaction.
     ///

@@ -23,7 +23,8 @@ use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
+use rocketmq_model::message::Outgoing;
 use rocketmq_model::message::StoredMessage;
 
 use super::message_producer::MessageProducer;
@@ -53,7 +54,10 @@ pub enum SendMode {
     Oneway,
 }
 
-/// One message send with destination, completion mode, and deadline policy.
+/// A send with destination, completion mode, and deadline policy.
+///
+/// A [`Message`] uses the single-message path and a [`rocketmq_model::message::MessageBatch`]
+/// retains its batch request type. Both can also be passed as [`Outgoing`].
 pub struct SendRequest<M> {
     pub message: M,
     pub destination: SendDestination,
@@ -62,9 +66,9 @@ pub struct SendRequest<M> {
     pub timeout_millis: Option<u64>,
 }
 
-/// Batch send with destination and deadline policy.
-pub struct BatchSendRequest<M> {
-    pub messages: Vec<M>,
+/// Ordered batch members with destination and deadline policy.
+pub struct BatchSendRequest {
+    pub messages: Vec<Message>,
     pub destination: SendDestination,
     /// Timeout in milliseconds, or the configured producer default.
     pub timeout_millis: Option<u64>,
@@ -97,8 +101,8 @@ pub struct SelectedSendCallbackRequest<M, S, T> {
 }
 
 /// Callback-based batch send with an optional explicit queue.
-pub struct BatchSendCallbackRequest<M> {
-    pub messages: Vec<M>,
+pub struct BatchSendCallbackRequest {
+    pub messages: Vec<Message>,
     pub destination: SendDestination,
     pub timeout_millis: Option<u64>,
     pub callback: ArcSendCallback,
@@ -111,31 +115,31 @@ pub struct RecallRequest {
 }
 
 /// Request/reply invocation with an optional explicit queue.
-pub struct RequestReplyRequest<M> {
-    pub message: M,
+pub struct RequestReplyRequest {
+    pub message: Message,
     pub destination: SendDestination,
     pub timeout_millis: u64,
 }
 
 /// Callback-based request/reply invocation.
-pub struct RequestReplyCallbackRequest<M> {
-    pub message: M,
+pub struct RequestReplyCallbackRequest {
+    pub message: Message,
     pub destination: SendDestination,
     pub timeout_millis: u64,
     pub callback: RequestCallbackFn,
 }
 
 /// Selector-based request/reply invocation.
-pub struct SelectedRequestReplyRequest<M, S, T> {
-    pub message: M,
+pub struct SelectedRequestReplyRequest<S, T> {
+    pub message: Message,
     pub selector: S,
     pub argument: T,
     pub timeout_millis: u64,
 }
 
 /// Callback-based selector request/reply invocation.
-pub struct SelectedRequestReplyCallbackRequest<M, S, T> {
-    pub message: M,
+pub struct SelectedRequestReplyCallbackRequest<S, T> {
+    pub message: Message,
     pub selector: S,
     pub argument: T,
     pub timeout_millis: u64,
@@ -143,8 +147,8 @@ pub struct SelectedRequestReplyCallbackRequest<M, S, T> {
 }
 
 /// Transactional send input.
-pub struct TransactionSendRequest<M, T> {
-    pub message: M,
+pub struct TransactionSendRequest<T> {
+    pub message: Message,
     pub argument: Option<T>,
 }
 
@@ -221,16 +225,14 @@ pub trait MessageSend {
     /// Preserves the error returned by the corresponding legacy operation.
     async fn send_message<M>(&mut self, request: SendRequest<M>) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a batch using a closed request contract.
     ///
     /// # Errors
     ///
     /// Preserves the error returned by the corresponding legacy operation.
-    async fn send_message_batch<M>(&mut self, request: BatchSendRequest<M>) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn send_message_batch(&mut self, request: BatchSendRequest) -> crate::ClientResult<SendResult>;
 
     /// Sends one message and reports completion through the supplied callback.
     ///
@@ -239,7 +241,7 @@ pub trait MessageSend {
     /// Preserves the corresponding legacy validation and submission errors.
     async fn send_message_with_callback<M>(&mut self, request: SendCallbackRequest<M>) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends one message using a queue selector.
     ///
@@ -251,8 +253,8 @@ pub trait MessageSend {
         request: SelectedSendRequest<M, S, T>,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static;
 
     /// Sends one selected message and reports completion through a callback.
@@ -265,8 +267,8 @@ pub trait MessageSend {
         request: SelectedSendCallbackRequest<M, S, T>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static;
 
     /// Sends a batch and reports completion through a callback.
@@ -274,12 +276,7 @@ pub trait MessageSend {
     /// # Errors
     ///
     /// Preserves the corresponding legacy validation and submission errors.
-    async fn send_message_batch_with_callback<M>(
-        &mut self,
-        request: BatchSendCallbackRequest<M>,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn send_message_batch_with_callback(&mut self, request: BatchSendCallbackRequest) -> crate::ClientResult<()>;
 }
 
 /// Message recall capability.
@@ -301,12 +298,11 @@ pub trait TransactionSend {
     /// # Errors
     ///
     /// Returns the existing transaction listener, send, or end-transaction error.
-    async fn send_transaction<M, T>(
+    async fn send_transaction<T>(
         &mut self,
-        request: TransactionSendRequest<M, T>,
+        request: TransactionSendRequest<T>,
     ) -> crate::ClientResult<TransactionSendResult>
     where
-        M: MessageTrait + Send + Sync,
         T: Any + Send + Sync;
 }
 
@@ -318,34 +314,26 @@ pub trait RequestReply {
     /// # Errors
     ///
     /// Preserves the existing timeout, routing, and remoting errors.
-    async fn request_reply<M>(&mut self, request: RequestReplyRequest<M>) -> crate::ClientResult<Box<StoredMessage>>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn request_reply(&mut self, request: RequestReplyRequest) -> crate::ClientResult<Box<StoredMessage>>;
 
     /// Sends a request and reports its correlated reply through a callback.
     ///
     /// # Errors
     ///
     /// Preserves timeout, routing, and submission errors.
-    async fn request_reply_with_callback<M>(
-        &mut self,
-        request: RequestReplyCallbackRequest<M>,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn request_reply_with_callback(&mut self, request: RequestReplyCallbackRequest) -> crate::ClientResult<()>;
 
     /// Sends a selector-routed request and waits for its reply.
     ///
     /// # Errors
     ///
     /// Preserves selector, timeout, routing, and remoting errors.
-    async fn request_reply_selected<M, S, T>(
+    async fn request_reply_selected<S, T>(
         &mut self,
-        request: SelectedRequestReplyRequest<M, S, T>,
+        request: SelectedRequestReplyRequest<S, T>,
     ) -> crate::ClientResult<Box<StoredMessage>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static;
 
     /// Sends a selector-routed request and reports its reply through a callback.
@@ -353,13 +341,12 @@ pub trait RequestReply {
     /// # Errors
     ///
     /// Preserves selector, timeout, routing, and submission errors.
-    async fn request_reply_selected_with_callback<M, S, T>(
+    async fn request_reply_selected_with_callback<S, T>(
         &mut self,
-        request: SelectedRequestReplyCallbackRequest<M, S, T>,
+        request: SelectedRequestReplyCallbackRequest<S, T>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static;
 }
 
@@ -398,7 +385,7 @@ impl ProducerLifecycle for DefaultMQProducer {
 impl MessageSend for DefaultMQProducer {
     async fn send_message<M>(&mut self, request: SendRequest<M>) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         match (request.destination, request.mode, request.timeout_millis) {
             (SendDestination::Automatic, SendMode::AwaitResult, None) => {
@@ -424,10 +411,7 @@ impl MessageSend for DefaultMQProducer {
         }
     }
 
-    async fn send_message_batch<M>(&mut self, request: BatchSendRequest<M>) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_message_batch(&mut self, request: BatchSendRequest) -> crate::ClientResult<SendResult> {
         match (request.destination, request.timeout_millis) {
             (SendDestination::Automatic, None) => <Self as MessageProducer>::send_batch(self, request.messages).await,
             (SendDestination::Automatic, Some(timeout)) => {
@@ -445,7 +429,7 @@ impl MessageSend for DefaultMQProducer {
 
     async fn send_message_with_callback<M>(&mut self, request: SendCallbackRequest<M>) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         let callback = request.callback;
         let callback_fn = move |result: Option<&SendResult>, error: Option<&crate::ClientError>| {
@@ -483,8 +467,8 @@ impl MessageSend for DefaultMQProducer {
         request: SelectedSendRequest<M, S, T>,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         match (request.mode, request.timeout_millis) {
@@ -520,8 +504,8 @@ impl MessageSend for DefaultMQProducer {
         request: SelectedSendCallbackRequest<M, S, T>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         match request.timeout_millis {
@@ -549,13 +533,7 @@ impl MessageSend for DefaultMQProducer {
         }
     }
 
-    async fn send_message_batch_with_callback<M>(
-        &mut self,
-        request: BatchSendCallbackRequest<M>,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_message_batch_with_callback(&mut self, request: BatchSendCallbackRequest) -> crate::ClientResult<()> {
         let callback = request.callback;
         let callback_fn = move |result: Option<&SendResult>, error: Option<&crate::ClientError>| {
             if let Some(result) = result {
@@ -602,10 +580,7 @@ impl MessageRecall for DefaultMQProducer {
 }
 
 impl RequestReply for DefaultMQProducer {
-    async fn request_reply<M>(&mut self, request: RequestReplyRequest<M>) -> crate::ClientResult<Box<StoredMessage>>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn request_reply(&mut self, request: RequestReplyRequest) -> crate::ClientResult<Box<StoredMessage>> {
         match request.destination {
             SendDestination::Automatic => {
                 <Self as MessageProducer>::request(self, request.message, request.timeout_millis).await
@@ -616,13 +591,7 @@ impl RequestReply for DefaultMQProducer {
         }
     }
 
-    async fn request_reply_with_callback<M>(
-        &mut self,
-        request: RequestReplyCallbackRequest<M>,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn request_reply_with_callback(&mut self, request: RequestReplyCallbackRequest) -> crate::ClientResult<()> {
         let callback = request.callback;
         let callback_fn = move |response: Option<&StoredMessage>, error: Option<&crate::ClientError>| {
             callback(response, error);
@@ -650,13 +619,12 @@ impl RequestReply for DefaultMQProducer {
         }
     }
 
-    async fn request_reply_selected<M, S, T>(
+    async fn request_reply_selected<S, T>(
         &mut self,
-        request: SelectedRequestReplyRequest<M, S, T>,
+        request: SelectedRequestReplyRequest<S, T>,
     ) -> crate::ClientResult<Box<StoredMessage>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         <Self as MessageProducer>::request_with_selector(
@@ -669,13 +637,12 @@ impl RequestReply for DefaultMQProducer {
         .await
     }
 
-    async fn request_reply_selected_with_callback<M, S, T>(
+    async fn request_reply_selected_with_callback<S, T>(
         &mut self,
-        request: SelectedRequestReplyCallbackRequest<M, S, T>,
+        request: SelectedRequestReplyCallbackRequest<S, T>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         let callback = request.callback;
@@ -768,21 +735,18 @@ impl ProducerLifecycle for TransactionMQProducer {
 impl MessageSend for TransactionMQProducer {
     async fn send_message<M>(&mut self, request: SendRequest<M>) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer_mut().send_message(request).await
     }
 
-    async fn send_message_batch<M>(&mut self, request: BatchSendRequest<M>) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_message_batch(&mut self, request: BatchSendRequest) -> crate::ClientResult<SendResult> {
         self.default_producer_mut().send_message_batch(request).await
     }
 
     async fn send_message_with_callback<M>(&mut self, request: SendCallbackRequest<M>) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer_mut().send_message_with_callback(request).await
     }
@@ -792,8 +756,8 @@ impl MessageSend for TransactionMQProducer {
         request: SelectedSendRequest<M, S, T>,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         self.default_producer_mut().send_selected(request).await
@@ -804,20 +768,14 @@ impl MessageSend for TransactionMQProducer {
         request: SelectedSendCallbackRequest<M, S, T>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         self.default_producer_mut().send_selected_with_callback(request).await
     }
 
-    async fn send_message_batch_with_callback<M>(
-        &mut self,
-        request: BatchSendCallbackRequest<M>,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_message_batch_with_callback(&mut self, request: BatchSendCallbackRequest) -> crate::ClientResult<()> {
         self.default_producer_mut()
             .send_message_batch_with_callback(request)
             .await
@@ -831,42 +789,31 @@ impl MessageRecall for TransactionMQProducer {
 }
 
 impl RequestReply for TransactionMQProducer {
-    async fn request_reply<M>(&mut self, request: RequestReplyRequest<M>) -> crate::ClientResult<Box<StoredMessage>>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn request_reply(&mut self, request: RequestReplyRequest) -> crate::ClientResult<Box<StoredMessage>> {
         self.default_producer_mut().request_reply(request).await
     }
 
-    async fn request_reply_with_callback<M>(
-        &mut self,
-        request: RequestReplyCallbackRequest<M>,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn request_reply_with_callback(&mut self, request: RequestReplyCallbackRequest) -> crate::ClientResult<()> {
         self.default_producer_mut().request_reply_with_callback(request).await
     }
 
-    async fn request_reply_selected<M, S, T>(
+    async fn request_reply_selected<S, T>(
         &mut self,
-        request: SelectedRequestReplyRequest<M, S, T>,
+        request: SelectedRequestReplyRequest<S, T>,
     ) -> crate::ClientResult<Box<StoredMessage>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         self.default_producer_mut().request_reply_selected(request).await
     }
 
-    async fn request_reply_selected_with_callback<M, S, T>(
+    async fn request_reply_selected_with_callback<S, T>(
         &mut self,
-        request: SelectedRequestReplyCallbackRequest<M, S, T>,
+        request: SelectedRequestReplyCallbackRequest<S, T>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         self.default_producer_mut()
@@ -888,12 +835,11 @@ impl ProducerTopicAdmin for TransactionMQProducer {
 }
 
 impl TransactionSend for TransactionMQProducer {
-    async fn send_transaction<M, T>(
+    async fn send_transaction<T>(
         &mut self,
-        request: TransactionSendRequest<M, T>,
+        request: TransactionSendRequest<T>,
     ) -> crate::ClientResult<TransactionSendResult>
     where
-        M: MessageTrait + Send + Sync,
         T: Any + Send + Sync,
     {
         <Self as MessageProducer>::send_message_in_transaction(self, request.message, request.argument).await

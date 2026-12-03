@@ -659,7 +659,6 @@ mod tests {
     use rocketmq_model::common::message::message_property::MessageProperties;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_store_api::TimerEngineId;
     use rocketmq_store_api::TimerStoreMode;
 

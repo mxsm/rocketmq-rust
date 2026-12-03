@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::{Message, MessageView, StoredMessage};
 
 use crate::producer::local_transaction_state::LocalTransactionState;
 
@@ -21,21 +21,14 @@ use crate::producer::local_transaction_state::LocalTransactionState;
 #[derive(Clone, Copy)]
 pub enum EndTransactionMessage<'a> {
     Outgoing(&'a Message),
-    Stored(&'a rocketmq_model::message::StoredMessage),
+    Stored(&'a StoredMessage),
 }
 
 impl<'a> EndTransactionMessage<'a> {
-    pub fn topic(self) -> &'a CheetahString {
+    pub(crate) fn as_view(self) -> &'a (dyn MessageView + Send + Sync) {
         match self {
-            Self::Outgoing(msg) => msg.topic(),
-            Self::Stored(msg) => &msg.topic,
-        }
-    }
-
-    pub fn property(self, key: &str) -> Option<&'a str> {
-        match self {
-            Self::Outgoing(msg) => msg.properties().get_str(key),
-            Self::Stored(msg) => msg.properties.get(key),
+            Self::Outgoing(message) => message,
+            Self::Stored(message) => message,
         }
     }
 }
@@ -43,7 +36,7 @@ impl<'a> EndTransactionMessage<'a> {
 pub struct EndTransactionContext<'a> {
     pub producer_group: CheetahString,
     pub broker_addr: CheetahString,
-    pub message: EndTransactionMessage<'a>,
+    pub message: &'a (dyn MessageView + Send + Sync),
     pub msg_id: CheetahString,
     pub transaction_id: CheetahString,
     pub transaction_state: LocalTransactionState,

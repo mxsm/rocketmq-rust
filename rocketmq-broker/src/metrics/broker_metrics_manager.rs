@@ -102,7 +102,6 @@ impl BrokerMetricsManager {
 
 #[cfg(test)]
 mod tests {
-    use cheetah_string::CheetahString;
     use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
     use rocketmq_protocol::common::message::message_decoder::NAME_VALUE_SEPARATOR;
     use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
@@ -119,7 +118,7 @@ mod tests {
             encoded.push(PROPERTY_SEPARATOR);
         }
         SendMessageRequestHeader {
-            properties: Some(CheetahString::from_string(encoded)),
+            properties: Some(encoded.into()),
             ..Default::default()
         }
     }

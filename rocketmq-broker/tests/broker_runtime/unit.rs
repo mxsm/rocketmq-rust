@@ -66,7 +66,6 @@ use rocketmq_model::common::entity::ClientGroup;
 use rocketmq_model::common::lite::to_lmq_name;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::MASTER_ID;
 use rocketmq_model::common::topic::TopicValidator;
@@ -6090,19 +6089,11 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
         .expect("seeded parent message should be readable");
     assert_eq!(seeded.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
-        seeded
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH
-            ))
-            .as_deref(),
+        seeded.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(expected_lmq_name.as_str())
     );
     assert_eq!(
-        seeded
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET
-            ))
-            .as_deref(),
+        seeded.property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
         Some("0")
     );
     assert_eq!(
@@ -6169,11 +6160,7 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
         MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode pop lite response message");
     assert_eq!(message.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
-        message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH
-            ))
-            .as_deref(),
+        message.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(lmq_name.as_str())
     );
     assert_eq!(message.body(), Some(Bytes::from_static(b"lite-body")));

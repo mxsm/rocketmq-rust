@@ -18,7 +18,6 @@ use std::sync::Arc;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_runtime::common::time_utils::current_millis;

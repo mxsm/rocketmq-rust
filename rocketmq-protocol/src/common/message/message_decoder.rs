@@ -36,7 +36,6 @@ use rocketmq_model::common::message::message_id::MessageId;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::message::Properties;
 use rocketmq_model::utils::message_utils::build_message_id_cheetah;
@@ -253,11 +252,34 @@ pub fn validated_inner_batch_count(mut body: &[u8]) -> Option<i16> {
 
 /// Encodes producer batch members in their original order.
 pub fn encode_messages(messages: &[Message]) -> rocketmq_error::Result<Bytes> {
-    let mut bytes = BytesMut::new();
+    encode_batch_into(messages, BytesMut::new())
+}
+
+fn encode_batch_into(messages: &[Message], mut bytes: BytesMut) -> rocketmq_error::Result<Bytes> {
     for message in messages {
         encode_message_into(message, &mut bytes)?;
     }
     Ok(bytes.freeze())
+}
+
+/// Encodes a producer batch within its complete wire-body limit.
+///
+/// Returns `Ok(None)` when the valid records exceed the limit. The encoder checks sizes before
+/// allocating the aggregate buffer and copies each body and property block once.
+///
+/// # Errors
+///
+/// Returns the same error as [`encode_messages`] for a member that cannot be encoded.
+pub fn encode_messages_bounded(messages: &[Message], max_len: usize) -> rocketmq_error::Result<Option<Bytes>> {
+    let mut total = Some(0usize);
+    for message in messages {
+        let size = encoded_message_len(message)?;
+        total = total.and_then(|n| n.checked_add(size));
+    }
+    let Some(total) = total.filter(|&n| n <= max_len && n <= isize::MAX as usize) else {
+        return Ok(None);
+    };
+    encode_batch_into(messages, BytesMut::with_capacity(total)).map(Some)
 }
 
 pub fn encode_message(message: &Message) -> rocketmq_error::Result<Bytes> {
@@ -274,6 +296,22 @@ fn frame_properties(message: &Message) -> rocketmq_error::Result<(&Properties, i
     Ok((props, len))
 }
 
+/// Returns the size of a compact producer batch record, including both length prefixes.
+///
+/// # Errors
+///
+/// Returns an error when the properties are unencodable or a signed member field would overflow.
+pub fn encoded_message_len(message: &Message) -> rocketmq_error::Result<usize> {
+    let (_, property_len) = frame_properties(message)?;
+    batch_record_len(message.body_slice().len(), property_len).map(|length| length as usize)
+}
+
+fn batch_record_len(body_len: usize, property_len: i16) -> rocketmq_error::Result<i32> {
+    // Five i32 fields, the body, and an i16-prefixed property block.
+    i32::try_from(22u64 + body_len as u64 + property_len as u64)
+        .map_err(|_| crate::error::invalid_argument("producer batch record exceeds the signed frame length"))
+}
+
 /// Appends one producer message to an aggregate buffer using the Java batch format.
 ///
 /// # Errors
@@ -282,10 +320,8 @@ fn frame_properties(message: &Message) -> rocketmq_error::Result<(&Properties, i
 /// their length exceeds 32,767 bytes, or the record size does not fit the wire header.
 pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) -> rocketmq_error::Result<()> {
     let (properties, property_len) = frame_properties(message)?;
-    let body = message.get_body().map_or(&[][..], Bytes::as_ref);
-    // Five i32 header fields followed by the body and an i16-prefixed property block.
-    let store_size = i32::try_from(22u64 + body.len() as u64 + property_len as u64)
-        .map_err(|_| crate::error::invalid_argument("producer batch record exceeds the signed frame length"))?;
+    let body = message.body_slice();
+    let store_size = batch_record_len(body.len(), property_len)?;
     bytes.reserve(store_size as usize);
     bytes.put_i32(store_size);
     bytes.put_i32(0);
@@ -299,30 +335,41 @@ pub fn encode_message_into(message: &Message, bytes: &mut BytesMut) -> rocketmq_
 }
 
 pub fn decodes_batch(byte_buffer: &mut Bytes, read_body: bool, decompress_body: bool) -> Vec<MessageExt> {
-    decode_batch(byte_buffer, read_body, decompress_body, false, std::convert::identity)
+    decode_batch(
+        byte_buffer,
+        read_body,
+        decompress_body,
+        false,
+        std::convert::identity,
+        MessageExt::topic,
+    )
 }
 
 /// Decodes client Pull or POP messages. Only a body kept as a slice of the reply
 /// permits its properties to share the frame. Broker reads stay detached; see
 /// [`decodes_batch_with_metadata_filter`] for tag-filtered Pull replies.
 pub fn decode_client_batch(byte_buffer: &mut Bytes, read_body: bool, decompress_body: bool) -> Vec<MessageExt> {
-    decode_batch(byte_buffer, read_body, decompress_body, true, std::convert::identity)
+    decode_batch(
+        byte_buffer,
+        read_body,
+        decompress_body,
+        true,
+        std::convert::identity,
+        MessageExt::topic,
+    )
 }
 
-fn decode_batch<M: MessageTrait>(
+fn decode_batch<M>(
     byte_buffer: &mut Bytes,
     read_body: bool,
     decompress_body: bool,
     is_client: bool,
     wrap: impl Fn(MessageExt) -> M,
+    topic: impl Fn(&M) -> &CheetahString,
 ) -> Vec<M> {
     let mut messages = Vec::new();
     while byte_buffer.has_remaining() {
-        let previous_topic = if is_client {
-            messages.last().map(MessageTrait::topic)
-        } else {
-            None
-        };
+        let previous_topic = if is_client { messages.last().map(&topic) } else { None };
         if let Some(msg_ext) = decode_with_previous_topic(
             byte_buffer,
             read_body,
@@ -401,7 +448,7 @@ where
         // Decode each frame once. The filter still sees the message without its body; only an
         // accepted message gets its body back and, when asked, decompressed.
         let mut frame = frame;
-        let previous_topic = messages.last().map(MessageTrait::topic);
+        let previous_topic = messages.last().map(MessageExt::topic);
         let Some(mut msg_ext) =
             decode_with_previous_topic(&mut frame, read_body, false, true, false, false, previous_topic)
         else {
@@ -446,7 +493,14 @@ fn decompress_message_body(msg_ext: &mut MessageExt) -> bool {
 }
 
 pub fn decodes_batch_client(byte_buffer: &mut Bytes, read_body: bool, decompress_body: bool) -> Vec<MessageClientExt> {
-    decode_batch(byte_buffer, read_body, decompress_body, true, MessageClientExt::new)
+    decode_batch(
+        byte_buffer,
+        read_body,
+        decompress_body,
+        true,
+        MessageClientExt::new,
+        |message| message.message_ext_inner.topic(),
+    )
 }
 
 pub fn decode_messages_from(mut message_ext: MessageExt, vec_: &mut Vec<MessageExt>) {
@@ -888,7 +942,13 @@ mod tests {
             expected.put_slice(&encode_message(message).unwrap());
         }
 
-        assert_eq!(encode_messages(&messages).unwrap(), expected.freeze());
+        let expected = expected.freeze();
+        assert_eq!(encode_messages(&messages).unwrap(), expected);
+        assert_eq!(
+            encode_messages_bounded(&messages, expected.len()).unwrap(),
+            Some(expected.clone())
+        );
+        assert_eq!(encode_messages_bounded(&messages, expected.len() - 1).unwrap(), None);
     }
 
     #[test]
@@ -906,7 +966,9 @@ mod tests {
         message.put_property(key, CheetahString::from_string("v".repeat(i16::MAX as usize - 2)));
         assert!(encode_message_into(&message, &mut out).is_err());
         assert_eq!(out, before);
-        assert!(encode_messages(&[Message::default(), message]).is_err());
+        let members = [Message::default(), message];
+        assert!(encode_messages(&members).is_err());
+        assert!(encode_messages_bounded(&members, 0).is_err());
     }
 
     #[test]
@@ -934,7 +996,7 @@ mod tests {
                 unpacked.iter().map(MessageExt::queue_offset).collect::<Vec<_>>(),
                 offsets
             );
-            assert_eq!(unpacked.iter().map(MessageTrait::get_flag).collect::<Vec<_>>(), flags);
+            assert_eq!(unpacked.iter().map(MessageExt::flag).collect::<Vec<_>>(), flags);
         }
     }
 
@@ -1016,8 +1078,12 @@ mod tests {
         let mut inspected = Vec::new();
 
         let messages = decodes_batch_with_metadata_filter(&mut payload, true, false, |metadata| {
-            inspected.push((metadata.queue_offset, metadata.get_body().is_some(), metadata.tags()));
-            metadata.tags().as_deref() == Some("Keep")
+            inspected.push((
+                metadata.queue_offset,
+                metadata.get_body().is_some(),
+                metadata.get_tags(),
+            ));
+            metadata.tags() == Some("Keep")
         });
 
         assert_eq!(messages.len(), 1);
@@ -1053,7 +1119,7 @@ mod tests {
                 metadata.sys_flag(),
                 MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZSTD_TYPE
             );
-            metadata.tags().as_deref() == Some("Keep")
+            metadata.tags() == Some("Keep")
         });
         let expected = decodes_batch(&mut accepted_wire, true, true);
 
@@ -1068,7 +1134,7 @@ mod tests {
                 "the accepted body is decompressed"
             );
             assert_eq!(decoded.msg_id(), reference.msg_id());
-            assert_eq!(decoded.get_properties(), reference.get_properties());
+            assert_eq!(decoded.properties(), reference.properties());
             assert_eq!(decoded.sys_flag(), reference.sys_flag());
             assert_eq!(decoded.sys_flag(), MessageSysFlag::COMPRESSION_ZSTD_TYPE);
         }
@@ -1092,7 +1158,7 @@ mod tests {
 
         let messages = decodes_batch_with_metadata_filter(&mut input, true, false, |metadata| {
             assert!(metadata.get_body().is_none(), "the filter sees metadata only");
-            metadata.tags().as_deref() == Some("Keep")
+            metadata.tags() == Some("Keep")
         });
         drop(input);
 

@@ -22,7 +22,6 @@ use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;

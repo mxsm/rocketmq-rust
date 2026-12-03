@@ -17,18 +17,16 @@ use super::*;
 #[allow(unused_assignments)]
 impl DefaultMQProducerImpl {
     /// Core: send with retry logic
-    pub(super) async fn send_with_retry<T>(
+    pub(super) async fn send_with_retry(
         &self,
-        msg: &mut T,
+        msg: &mut Outgoing,
         topic: &CheetahString,
         topic_publish_info: &TopicPublishInfoSnapshot,
         send_callback: Option<ArcSendCallback>,
         ctx: SendContext,
         runtime: &ProducerRuntimeSnapshot,
-    ) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<Option<SendResult>> {
+        let plan = self.prepare_plan(msg, runtime)?;
         let max_attempts = Self::get_retry_times(runtime, ctx.communication_mode);
         let mut retry_state = RetryState::new(max_attempts);
         let mut last_broker_name: Option<CheetahString> = None;
@@ -76,11 +74,6 @@ impl DefaultMQProducerImpl {
             retry_state.record_broker(attempt_index as usize, mq.broker_name());
             last_broker_name = Some(mq.broker_name().clone());
 
-            // Prepare message for retry
-            if attempt_index > 0 {
-                Self::prepare_message_for_retry(runtime, msg, topic);
-            }
-
             if ctx.deadline.is_expired() {
                 return Err(retry_state
                     .take_last_error()
@@ -91,8 +84,9 @@ impl DefaultMQProducerImpl {
             let attempt_deadline = Self::send_deadline_for_attempt(runtime, ctx.deadline, attempt, max_attempts);
             let send_start = Instant::now();
             let result = self
-                .send_kernel_impl_with_runtime(
+                .send_prepared_attempt(
                     msg,
+                    &plan,
                     &mq,
                     ctx.communication_mode,
                     send_callback.clone(),
@@ -217,15 +211,5 @@ impl DefaultMQProducerImpl {
             }
         }
         deadline
-    }
-
-    /// Prepare message for retry (reset topic with namespace)
-    pub(super) fn prepare_message_for_retry<T: MessageTrait>(
-        runtime: &ProducerRuntimeSnapshot,
-        msg: &mut T,
-        topic: &CheetahString,
-    ) {
-        let namespace = runtime.client_config.resolved_namespace().unwrap_or_default();
-        msg.set_topic(NamespaceUtil::wrap_namespace(namespace, topic));
     }
 }

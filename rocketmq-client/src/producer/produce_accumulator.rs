@@ -33,11 +33,12 @@ use std::time::Instant;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
-use rocketmq_model::common::message::message_batch::MessageBatch;
+use parking_lot::Mutex;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
+use rocketmq_model::message::MessageBatch;
+use rocketmq_model::message::Outgoing;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::BudgetLimit;
 use rocketmq_runtime::BudgetedItem;
@@ -48,7 +49,9 @@ use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ResourcePermit;
 use serde::Serialize;
 use tokio::sync::watch;
-use tokio::sync::Mutex;
+
+mod flush;
+use flush::{BatchFlushService, BatchMode};
 
 use crate::producer::default_mq_producer::DefaultMQProducer;
 use crate::producer::send_callback::ArcSendCallback;
@@ -129,6 +132,7 @@ pub struct ProduceAccumulator {
     hold_ms: AtomicU32,
     lifecycle: StdMutex<AccumulatorLifecycleState>,
     message_budget: ResourceBudget,
+    flushes: Arc<BatchFlushService>,
     guard_thread_for_sync_send: GuardForSyncSendService,
     guard_thread_for_async_send: GuardForAsyncSendService,
     currently_hold_size: Arc<AtomicU64>,
@@ -196,12 +200,18 @@ impl ProduceAccumulator {
                     .with_max_age(Duration::from_secs(60)),
             )
             .expect("clamped accumulated-message limits fit the client resource root");
+        let currently_hold_size = Arc::new(AtomicU64::new(0));
+        let flushes = Arc::new(BatchFlushService::new(
+            service_context.clone(),
+            currently_hold_size.clone(),
+        ));
         Self {
             total_hold_size: AtomicUsize::new(1024 * 1024 * 32),
             hold_size: AtomicUsize::new(1024 * 32),
             hold_ms: AtomicU32::new(10),
             lifecycle: StdMutex::new(AccumulatorLifecycleState::default()),
             message_budget,
+            flushes,
             guard_thread_for_async_send: GuardForAsyncSendService::new(
                 service_context.component("async-batch-guard"),
                 instance_name,
@@ -212,7 +222,7 @@ impl ProduceAccumulator {
                 instance_name,
                 resource_budget,
             ),
-            currently_hold_size: Arc::new(AtomicU64::new(0)),
+            currently_hold_size,
             sync_send_batchs: Arc::new(DashMap::new()),
             async_send_batchs: Arc::new(DashMap::new()),
         }
@@ -275,21 +285,33 @@ impl ProduceAccumulator {
 
         let hold_ms = self.batch_max_delay_ms();
         let hold_size = self.batch_max_bytes();
-        self.guard_thread_for_sync_send
-            .start(self.sync_send_batchs.clone(), hold_ms)?;
+        self.flushes.start()?;
+        if let Err(error) = self.guard_thread_for_sync_send.start(
+            self.sync_send_batchs.clone(),
+            self.flushes.clone(),
+            hold_size,
+            hold_ms,
+        ) {
+            self.flushes.shutdown();
+            return Err(error);
+        }
         if let Err(error) = self.guard_thread_for_async_send.start(
             self.async_send_batchs.clone(),
-            self.currently_hold_size.clone(),
+            self.flushes.clone(),
             hold_size,
             hold_ms,
         ) {
             self.guard_thread_for_sync_send.shutdown();
+            self.flushes.shutdown();
             return Err(error);
         }
         lifecycle.started = self.guard_task_count() == 2;
         if lifecycle.started {
             Ok(())
         } else {
+            self.guard_thread_for_sync_send.shutdown();
+            self.guard_thread_for_async_send.shutdown();
+            self.flushes.shutdown();
             Err(crate::mq_client_err!(
                 "ProduceAccumulator guard services failed to start"
             ))
@@ -311,6 +333,7 @@ impl ProduceAccumulator {
         self.guard_thread_for_sync_send.shutdown();
         self.guard_thread_for_async_send.shutdown();
         self.release_pending_batches_on_shutdown();
+        self.flushes.shutdown();
     }
 
     pub async fn shutdown_async(&self) {
@@ -328,7 +351,8 @@ impl ProduceAccumulator {
 
         self.guard_thread_for_sync_send.shutdown_async().await;
         self.guard_thread_for_async_send.shutdown_async().await;
-        self.release_pending_batches_on_shutdown_async().await;
+        self.release_pending_batches_on_shutdown();
+        self.flushes.shutdown_async().await;
     }
 
     fn guard_task_count(&self) -> usize {
@@ -342,8 +366,8 @@ impl ProduceAccumulator {
         }
     }
 
-    pub(crate) fn try_add_message<T: MessageTrait>(&self, message: &T) -> bool {
-        let body_size = message.get_body().map_or(0, |body| body.len()) as u64;
+    pub(crate) fn try_add_message(&self, message: &Message) -> bool {
+        let body_size = message.body_slice().len() as u64;
         if body_size == 0 {
             return true;
         }
@@ -360,73 +384,25 @@ impl ProduceAccumulator {
     }
 
     fn release_pending_batches_on_shutdown(&self) {
-        let error_message = "ProduceAccumulator is shutdown";
-        let sync_batches = self
-            .sync_send_batchs
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect::<Vec<_>>();
-        self.sync_send_batchs.clear();
-        for batch in sync_batches {
-            match batch.try_lock() {
-                Ok(mut batch_guard) => {
-                    close_pending_batch(&mut batch_guard, &self.currently_hold_size, error_message, false);
-                }
-                Err(_) => tracing::warn!("skip locked sync batch during ProduceAccumulator shutdown"),
-            }
-        }
-
-        let async_batches = self
-            .async_send_batchs
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect::<Vec<_>>();
-        self.async_send_batchs.clear();
-        for batch in async_batches {
-            match batch.try_lock() {
-                Ok(mut batch_guard) => {
-                    close_pending_batch(&mut batch_guard, &self.currently_hold_size, error_message, true);
-                }
-                Err(_) => tracing::warn!("skip locked async batch during ProduceAccumulator shutdown"),
+        for batches in [&self.sync_send_batchs, &self.async_send_batchs] {
+            let pending = batches.iter().map(|entry| entry.value().clone()).collect::<Vec<_>>();
+            batches.clear();
+            for batch in pending {
+                self.flushes.cancel_pending(batch);
             }
         }
     }
 
-    async fn release_pending_batches_on_shutdown_async(&self) {
-        let error_message = "ProduceAccumulator is shutdown";
-        let sync_batches = self
-            .sync_send_batchs
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect::<Vec<_>>();
-        self.sync_send_batchs.clear();
-        for batch in sync_batches {
-            let mut batch_guard = batch.lock().await;
-            close_pending_batch(&mut batch_guard, &self.currently_hold_size, error_message, false);
-        }
-
-        let async_batches = self
-            .async_send_batchs
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect::<Vec<_>>();
-        self.async_send_batchs.clear();
-        for batch in async_batches {
-            let mut batch_guard = batch.lock().await;
-            close_pending_batch(&mut batch_guard, &self.currently_hold_size, error_message, true);
-        }
-    }
-
-    pub(crate) async fn send<M: MessageTrait + Send + Sync + 'static>(
+    pub(crate) async fn send(
         &self,
-        message: M,
+        message: Message,
         mq: Option<MessageQueue>,
         default_mq_producer: DefaultMQProducer,
     ) -> crate::ClientResult<Option<SendResult>> {
         let partition_key = AggregateKey::new_from_message_queue(&message, mq);
         let hold_size = self.batch_max_bytes();
         let hold_ms = self.batch_max_delay_ms();
-        let reserved_size = message.get_body().map_or(0, |body| body.len()) as u64;
+        let reserved_size = message.body_slice().len() as u64;
         let resource_permit = match self
             .message_budget
             .try_acquire_data(estimated_message_retained_bytes(&message))
@@ -451,7 +427,7 @@ impl ProduceAccumulator {
 
         // Lock the batch for exclusive access and add message
         let add_result = {
-            let mut batch_guard = batch.lock().await;
+            let mut batch_guard = batch.lock();
             batch_guard.add_with_resource_permit(message, None, hold_size, hold_ms as u64, resource_permit)
         };
         let append_receipt = match add_result {
@@ -475,70 +451,44 @@ impl ProduceAccumulator {
         if append_receipt.should_flush {
             let batch_to_send = remove_batch_if_same(&self.sync_send_batchs, &partition_key, &batch);
             if let Some(batch_arc) = batch_to_send {
-                self.send_batch_sync(batch_arc).await?;
+                self.flushes.submit(batch_arc, BatchMode::Sync)?;
             }
         }
 
-        // Wait for batch to be ready and sent
+        // Register first: a deadline or completed send may notify every waiter
+        // between the state check and the next await.
         loop {
-            // Check if batch is closed (sent)
-            let (state, should_send) = {
-                let batch_guard = batch.lock().await;
-                let state = batch_guard.state();
-                let should_send = batch_guard.ready_to_send(hold_size, hold_ms as u64);
-                (state, should_send)
-            };
-
-            if state == BatchState::Closed {
-                // Batch has been sent, get result
-                let (error, result) = {
-                    let batch_guard = batch.lock().await;
-                    (
-                        batch_guard.send_error.clone(),
-                        batch_guard
-                            .send_results
-                            .as_ref()
-                            .and_then(|results| results.get(msg_index).cloned()),
-                    )
-                };
-
-                if let Some(error) = error {
-                    return Err(error);
-                }
-                return Ok(result);
-            }
-
-            if state == BatchState::Open && should_send {
-                // Try to remove and send the batch
-                let batch_to_send = remove_batch_if_same(&self.sync_send_batchs, &partition_key, &batch);
-
-                if let Some(batch_arc) = batch_to_send {
-                    // Send the batch (without holding the lock)
-                    self.send_batch_sync(batch_arc).await?;
-                    // Continue to wait loop to get result
-                    continue;
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let batch_guard = batch.lock();
+                if batch_guard.state() == BatchState::Closed {
+                    if let Some(error) = &batch_guard.send_error {
+                        return Err(error.clone());
+                    }
+                    return Ok(batch_guard
+                        .send_results
+                        .as_ref()
+                        .and_then(|r| r.get(msg_index))
+                        .cloned());
                 }
             }
-
-            // Wait for notification instead of polling
-            notify.notified().await;
+            notified.await;
         }
     }
 
-    pub(crate) async fn send_callback<M>(
+    pub(crate) async fn send_callback(
         &self,
-        message: M,
+        message: Message,
         mq: Option<MessageQueue>,
         send_callback: Option<ArcSendCallback>,
         default_mq_producer: DefaultMQProducer,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync + 'static,
-    {
+    ) -> crate::ClientResult<()> {
         let partition_key = AggregateKey::new_from_message_queue(&message, mq);
         let hold_size = self.batch_max_bytes();
         let hold_ms = self.batch_max_delay_ms();
-        let reserved_size = message.get_body().map_or(0, |body| body.len()) as u64;
+        let reserved_size = message.body_slice().len() as u64;
         let resource_permit = match self
             .message_budget
             .try_acquire_data(estimated_message_retained_bytes(&message))
@@ -563,7 +513,7 @@ impl ProduceAccumulator {
 
         // Lock the batch for exclusive access
         let add_result = {
-            let mut batch_guard = batch.lock().await;
+            let mut batch_guard = batch.lock();
             batch_guard.add_with_resource_permit(message, send_callback, hold_size, hold_ms as u64, resource_permit)
         };
         let append_receipt = match add_result {
@@ -584,7 +534,7 @@ impl ProduceAccumulator {
 
                     if let Some(batch_arc) = batch_to_send {
                         // Send the batch (without holding the lock)
-                        self.send_batch_async(batch_arc).await?;
+                        self.flushes.submit(batch_arc, BatchMode::Async)?;
                     }
                 }
                 Ok(())
@@ -675,212 +625,6 @@ impl ProduceAccumulator {
             }
         }
     }
-
-    /// Send a batch synchronously (extracted to avoid holding lock across await)
-    async fn send_batch_sync(&self, batch: Arc<Mutex<MessageAccumulation>>) -> crate::ClientResult<()> {
-        // Extract all data from the batch without holding the lock across await
-        let (messages, resource_permits, mq, producer, total_size, count, notify, aggregate_key, keys) = {
-            let mut batch_guard = batch.lock().await;
-            if !batch_guard.try_mark_closing() {
-                return Ok(());
-            }
-            let notify = batch_guard.completion_notify.clone();
-
-            if batch_guard.messages.is_empty() {
-                let error = crate::mq_client_err!("No messages to send");
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                return Err(error);
-            }
-
-            let total_size = batch_guard.messages_size.load(Ordering::Acquire) as u64;
-            let messages = std::mem::take(&mut batch_guard.messages);
-            let resource_permits = std::mem::take(&mut batch_guard.resource_permits);
-            let mq = batch_guard.aggregate_key.mq.clone();
-            let producer = batch_guard.default_mq_producer.clone();
-            let count = batch_guard.count;
-            let aggregate_key = batch_guard.aggregate_key.clone();
-            let keys = batch_guard.keys.clone();
-
-            (
-                messages,
-                resource_permits,
-                mq,
-                producer,
-                total_size,
-                count,
-                notify,
-                aggregate_key,
-                keys,
-            )
-        }; // Lock released here
-        let _resource_permits = resource_permits;
-
-        let batch_msg = match build_message_batch(messages, &aggregate_key, &keys) {
-            Ok(batch_msg) => batch_msg,
-            Err(error) => {
-                self.release_hold_size(total_size);
-                let mut batch_guard = batch.lock().await;
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                return Err(error);
-            }
-        };
-
-        // Send without holding any locks
-        let send_result = match producer.send_direct(batch_msg, mq, None).await {
-            Ok(result) => result,
-            Err(error) => {
-                self.release_hold_size(total_size);
-                let mut batch_guard = batch.lock().await;
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                return Err(error);
-            }
-        };
-
-        // Decrement currently_hold_size
-        self.release_hold_size(total_size);
-
-        // Store results in batch for waiting threads to retrieve
-        if let Some(result) = send_result {
-            let send_results = match split_send_results(&result, count) {
-                Ok(results) => results,
-                Err(error) => {
-                    let mut batch_guard = batch.lock().await;
-                    batch_guard.send_error = Some(error.clone());
-                    batch_guard.mark_closed();
-                    notify.notify_waiters();
-                    return Err(error);
-                }
-            };
-            let mut batch_guard = batch.lock().await;
-            batch_guard.send_results = Some(send_results);
-            batch_guard.mark_closed();
-        } else {
-            let batch_guard = batch.lock().await;
-            batch_guard.mark_closed();
-        }
-
-        // Notify all waiting threads
-        notify.notify_waiters();
-
-        Ok(())
-    }
-
-    /// Send a batch asynchronously (extracted to avoid holding lock across await)
-    async fn send_batch_async(&self, batch: Arc<Mutex<MessageAccumulation>>) -> crate::ClientResult<()> {
-        // Extract all data from the batch without holding the lock across await
-        let (messages, resource_permits, mq, producer, total_size, callbacks, aggregate_key, keys, notify) = {
-            let mut batch_guard = batch.lock().await;
-            if !batch_guard.try_mark_closing() {
-                return Ok(());
-            }
-            let notify = batch_guard.completion_notify.clone();
-
-            if batch_guard.messages.is_empty() {
-                let error = crate::mq_client_err!("No messages to send");
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                return Err(error);
-            }
-
-            let total_size = batch_guard.messages_size.load(Ordering::Acquire) as u64;
-            let messages = std::mem::take(&mut batch_guard.messages);
-            let resource_permits = std::mem::take(&mut batch_guard.resource_permits);
-            let callbacks = std::mem::take(&mut batch_guard.send_callbacks);
-            let mq = batch_guard.aggregate_key.mq.clone();
-            let producer = batch_guard.default_mq_producer.clone();
-            let aggregate_key = batch_guard.aggregate_key.clone();
-            let keys = batch_guard.keys.clone();
-
-            (
-                messages,
-                resource_permits,
-                mq,
-                producer,
-                total_size,
-                callbacks,
-                aggregate_key,
-                keys,
-                notify,
-            )
-        }; // Lock released here
-
-        let batch_msg = match build_message_batch(messages, &aggregate_key, &keys) {
-            Ok(batch_msg) => batch_msg,
-            Err(error) => {
-                self.release_hold_size(total_size);
-                let mut batch_guard = batch.lock().await;
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                for callback in &callbacks {
-                    callback.on_exception(&error);
-                }
-                return Err(error);
-            }
-        };
-
-        let currently_hold_size = self.currently_hold_size.clone();
-        let callback_currently_hold_size = currently_hold_size.clone();
-        let callbacks = Arc::new(callbacks);
-        let callbacks_for_send_error = callbacks.clone();
-        let permit_owner = Arc::new(StdMutex::new(Some(resource_permits)));
-        let callback_permit_owner = Arc::clone(&permit_owner);
-
-        // Create combined callback
-        let combined_callback = move |result: Option<&SendResult>, error: Option<&ClientError>| {
-            release_resource_permits(&callback_permit_owner);
-            release_hold_size(&callback_currently_hold_size, total_size);
-            // Invoke all registered callbacks
-            if let Some(result) = result {
-                match split_send_results(result, callbacks.len()) {
-                    Ok(send_results) => {
-                        for (callback, result) in callbacks.iter().zip(send_results.iter()) {
-                            callback.on_success(result);
-                        }
-                    }
-                    Err(error) => {
-                        for callback in callbacks.iter() {
-                            callback.on_exception(&error);
-                        }
-                    }
-                }
-            } else if let Some(error) = error {
-                for callback in callbacks.iter() {
-                    callback.on_exception(error);
-                }
-            }
-        };
-
-        // Send without holding any locks
-        let send_result = producer
-            .send_direct(batch_msg, mq, Some(Arc::new(combined_callback)))
-            .await;
-
-        if let Err(error) = &send_result {
-            release_resource_permits(&permit_owner);
-            release_hold_size(&currently_hold_size, total_size);
-            let mut batch_guard = batch.lock().await;
-            batch_guard.send_error = Some(error.clone());
-            batch_guard.mark_closed();
-            notify.notify_waiters();
-            for callback in callbacks_for_send_error.iter() {
-                callback.on_exception(error);
-            }
-        } else {
-            let batch_guard = batch.lock().await;
-            batch_guard.mark_closed();
-            notify.notify_waiters();
-        }
-
-        send_result.map(|_| ())
-    }
 }
 
 fn release_hold_size(currently_hold_size: &AtomicU64, size: u64) {
@@ -892,19 +636,8 @@ fn release_hold_size(currently_hold_size: &AtomicU64, size: u64) {
     });
 }
 
-fn release_resource_permits(permit_owner: &StdMutex<Option<Vec<ResourcePermit>>>) {
-    match permit_owner.lock() {
-        Ok(mut permits) => {
-            permits.take();
-        }
-        Err(poisoned) => {
-            poisoned.into_inner().take();
-        }
-    }
-}
-
-fn estimated_message_retained_bytes(message: &impl MessageTrait) -> usize {
-    let property_bytes = message.message_properties().iter().fold(0usize, |total, (key, value)| {
+fn estimated_message_retained_bytes(message: &Message) -> usize {
+    let property_bytes = message.properties().iter().fold(0usize, |total, (key, value)| {
         total
             .saturating_add(std::mem::size_of::<(CheetahString, CheetahString)>())
             .saturating_add(key.len())
@@ -912,35 +645,10 @@ fn estimated_message_retained_bytes(message: &impl MessageTrait) -> usize {
     });
     std::mem::size_of_val(message)
         .saturating_add(message.topic().len())
-        .saturating_add(message.get_body().map_or(0, bytes::Bytes::len))
-        .saturating_add(message.get_compressed_body().map_or(0, bytes::Bytes::len))
-        .saturating_add(message.transaction_id().map_or(0, CheetahString::len))
+        .saturating_add(message.body_slice().len())
+        .saturating_add(message.compressed_body().map_or(0, bytes::Bytes::len))
+        .saturating_add(message.transaction_id().map_or(0, str::len))
         .saturating_add(property_bytes)
-}
-
-fn close_pending_batch(
-    batch: &mut MessageAccumulation,
-    currently_hold_size: &AtomicU64,
-    error_message: &str,
-    notify_callbacks: bool,
-) {
-    if !batch.try_mark_closing() {
-        return;
-    }
-
-    let total_size = batch.messages_size.load(Ordering::Acquire) as u64;
-    release_hold_size(currently_hold_size, total_size);
-    batch.resource_permits.clear();
-    let error = crate::mq_client_err!(error_message.to_string());
-    batch.send_error = Some(error.clone());
-    batch.mark_closed();
-    batch.completion_notify.notify_waiters();
-
-    if notify_callbacks {
-        for callback in &batch.send_callbacks {
-            callback.on_exception(&error);
-        }
-    }
 }
 
 fn split_send_results(send_result: &SendResult, count: usize) -> crate::ClientResult<Vec<SendResult>> {
@@ -977,21 +685,20 @@ fn build_message_batch(
     messages: Vec<Message>,
     aggregate_key: &AggregateKey,
     keys: &HashSet<String>,
-) -> crate::ClientResult<MessageBatch> {
-    let mut batch = MessageBatch::generate_from_messages(messages)?;
-    batch.set_topic(aggregate_key.topic.clone());
-    batch.set_wait_store_msg_ok(aggregate_key.wait_store_msg_ok);
+) -> crate::ClientResult<Outgoing> {
+    let mut batch = MessageBatch::try_from(messages)?;
+    batch.final_message.set_topic(aggregate_key.topic.clone());
     if let Some(tag) = aggregate_key.tag.as_ref() {
-        batch.set_tags(tag.clone());
+        batch.final_message.set_tags(tag.clone());
     }
     if !keys.is_empty() {
         let mut sorted_keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
         sorted_keys.sort_unstable();
-        batch.set_keys(CheetahString::from_string(
+        batch.final_message.set_keys(CheetahString::from_string(
             sorted_keys.join(MessageConst::KEY_SEPARATOR),
         ));
     }
-    Ok(batch)
+    Ok(Outgoing::Batch(batch))
 }
 
 #[doc(hidden)]
@@ -1282,16 +989,12 @@ mod tests {
         assert!(accumulation.add(message, None, usize::MAX, 30_000).unwrap().is_some());
         assert!(accumulation.try_mark_closing());
 
-        let currently_hold_size = AtomicU64::new(5);
-        close_pending_batch(
-            &mut accumulation,
-            &currently_hold_size,
-            "ProduceAccumulator is shutdown",
-            false,
-        );
-
-        assert_eq!(accumulation.state(), BatchState::Closing);
-        assert_eq!(currently_hold_size.load(Ordering::Acquire), 5);
+        let accumulator = ProduceAccumulator::new(test_context(), "already-claimed");
+        accumulator.currently_hold_size.store(5, Ordering::Release);
+        let batch = Arc::new(Mutex::new(accumulation));
+        accumulator.flushes.cancel_pending(batch.clone());
+        assert_eq!(batch.lock().state(), BatchState::Closing);
+        assert_eq!(accumulator.currently_hold_size.load(Ordering::Acquire), 5);
     }
 
     #[test]
@@ -1321,12 +1024,22 @@ mod tests {
         assert!(accumulation.add(second, None, usize::MAX, 30_000).unwrap().is_some());
 
         let messages = std::mem::take(&mut accumulation.messages);
-        let batch = build_message_batch(messages, &accumulation.aggregate_key, &accumulation.keys).unwrap();
+        let Outgoing::Batch(batch) =
+            build_message_batch(messages, &accumulation.aggregate_key, &accumulation.keys).unwrap()
+        else {
+            panic!("the accumulator must flush using a batch request");
+        };
+        assert_eq!(batch.messages.len(), 2);
+        assert_eq!(batch.messages[0].body_slice(), b"hello");
+        assert_eq!(batch.messages[1].body_slice(), b"world");
 
-        assert_eq!(batch.topic().as_str(), "test-topic");
-        assert!(batch.is_wait_store_msg_ok());
-        assert_eq!(batch.tags().as_deref(), Some("TagA"));
-        assert_eq!(batch.get_keys().as_deref(), Some("key-a key-b key-c"));
+        assert_eq!(batch.final_message.topic().as_str(), "test-topic");
+        assert!(batch.final_message.is_wait_store_msg_ok());
+        assert_eq!(batch.final_message.tags(), Some("TagA"));
+        assert_eq!(
+            batch.final_message.property(MessageConst::PROPERTY_KEYS),
+            Some("key-a key-b key-c")
+        );
     }
 
     #[test]
@@ -1431,11 +1144,56 @@ mod tests {
             .async_send_batchs
             .insert(aggregate_key, Arc::new(Mutex::new(accumulation)));
 
-        accumulator.release_pending_batches_on_shutdown_async().await;
+        accumulator.release_pending_batches_on_shutdown();
 
         assert_eq!(accumulator.currently_hold_size.load(Ordering::Acquire), 0);
         assert!(callback_invoked.load(Ordering::Acquire));
         assert!(accumulator.async_send_batchs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelled_auto_batch_waiter_does_not_orphan_its_accepted_member() {
+        let accumulator = ProduceAccumulator::new(test_context(), "cancelled-auto-batch-test");
+        accumulator.set_batch_max_delay_ms(1000).unwrap();
+        accumulator.start().unwrap();
+        let message = Message::builder()
+            .topic("orders")
+            .body_slice(b"order")
+            .build_unchecked();
+        let key = AggregateKey::new_from_message(&message);
+        assert!(accumulator.try_add_message(&message));
+        let mut send = Box::pin(accumulator.send(message, None, DefaultMQProducer::unbound()));
+        assert!(futures::poll!(send.as_mut()).is_pending());
+        let batch = accumulator.sync_send_batchs.get(&key).unwrap().value().clone();
+        drop(send);
+
+        // Force this specific accepted batch's deadline, independent of machine scheduling.
+        let notify = {
+            let mut batch = batch.lock();
+            batch.create_time = 0;
+            batch.completion_notify.clone()
+        };
+        let wait = async {
+            loop {
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if batch.lock().state() == BatchState::Closed {
+                    break;
+                }
+                notified.await;
+            }
+        };
+        accumulator
+            .guard_thread_for_sync_send
+            .schedule_batch(key, 0, 0)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("accepted member must finish even after its caller is gone");
+        assert!(batch.lock().send_error.is_some(), "unbound producer fails the send");
+        assert_eq!(accumulator.currently_hold_size.load(Ordering::Acquire), 0);
+        accumulator.shutdown_async().await;
     }
 
     #[tokio::test]
@@ -1450,7 +1208,7 @@ mod tests {
             .await
             .expect("schedule sync batch");
         let notify = {
-            let mut batch_guard = batch.lock().await;
+            let mut batch_guard = batch.lock();
             let message = Message::builder()
                 .topic("test-topic")
                 .body_slice(b"hello")
@@ -1482,7 +1240,7 @@ mod tests {
             .await
             .expect("schedule sync batch");
         {
-            let mut batch_guard = batch.lock().await;
+            let mut batch_guard = batch.lock();
             let message = Message::builder()
                 .topic("test-topic")
                 .body_slice(b"hello")
@@ -1686,21 +1444,21 @@ pub struct AggregateKey {
 }
 
 impl AggregateKey {
-    pub fn new_from_message<M: MessageTrait>(message: &M) -> Self {
+    pub fn new_from_message(message: &Message) -> Self {
         Self {
             topic: message.topic().clone(),
             mq: None,
             wait_store_msg_ok: message.is_wait_store_msg_ok(),
-            tag: message.tags(),
+            tag: message.tags().map(CheetahString::from_slice),
         }
     }
 
-    pub fn new_from_message_queue<M: MessageTrait>(message: &M, mq: Option<MessageQueue>) -> Self {
+    pub fn new_from_message_queue(message: &Message, mq: Option<MessageQueue>) -> Self {
         Self {
             topic: message.topic().clone(),
             mq,
             wait_store_msg_ok: message.is_wait_store_msg_ok(),
-            tag: message.tags(),
+            tag: message.tags().map(CheetahString::from_slice),
         }
     }
 
@@ -1885,7 +1643,7 @@ impl MessageAccumulation {
         }
 
         // Condition 2: Time threshold
-        let elapsed = current_millis() - self.create_time;
+        let elapsed = current_millis().saturating_sub(self.create_time);
         if elapsed >= hold_ms {
             return true;
         }
@@ -1893,9 +1651,9 @@ impl MessageAccumulation {
         false
     }
 
-    pub fn add<M: MessageTrait + Send + Sync + 'static>(
+    pub fn add(
         &mut self,
-        msg: M,
+        msg: Message,
         send_callback: Option<ArcSendCallback>,
         hold_size: usize,
         hold_ms: u64,
@@ -1903,9 +1661,9 @@ impl MessageAccumulation {
         self.add_inner(msg, send_callback, hold_size, hold_ms, None)
     }
 
-    fn add_with_resource_permit<M: MessageTrait + Send + Sync + 'static>(
+    fn add_with_resource_permit(
         &mut self,
-        msg: M,
+        msg: Message,
         send_callback: Option<ArcSendCallback>,
         hold_size: usize,
         hold_ms: u64,
@@ -1914,9 +1672,9 @@ impl MessageAccumulation {
         self.add_inner(msg, send_callback, hold_size, hold_ms, Some(resource_permit))
     }
 
-    fn add_inner<M: MessageTrait + Send + Sync + 'static>(
+    fn add_inner(
         &mut self,
-        msg: M,
+        msg: Message,
         send_callback: Option<ArcSendCallback>,
         hold_size: usize,
         hold_ms: u64,
@@ -1928,8 +1686,8 @@ impl MessageAccumulation {
         }
 
         // Calculate message body size
-        let body_size = msg.get_body().map(|b| b.len()).unwrap_or(0) as i32;
-        if let Some(keys) = msg.get_keys_ref() {
+        let body_size = msg.body_slice().len() as i32;
+        if let Some(keys) = msg.property(MessageConst::PROPERTY_KEYS) {
             self.keys.extend(
                 keys.split(MessageConst::KEY_SEPARATOR)
                     .filter(|key| !key.is_empty())
@@ -1938,7 +1696,7 @@ impl MessageAccumulation {
         }
 
         // Add message to batch
-        self.messages.push(msg.into_message());
+        self.messages.push(msg);
         if let Some(resource_permit) = resource_permit {
             self.resource_permits.push(resource_permit);
         }
@@ -2169,101 +1927,44 @@ fn remove_batch_if_same(
         .map(|(_, batch)| batch)
 }
 
-async fn drain_due_sync_batches(
+fn drain_due_batches(
     deadlines: &mut BinaryHeap<GuardDeadline>,
-    batches: &DashMap<AggregateKey, Arc<Mutex<MessageAccumulation>>>,
-    hold_ms: u64,
-    metrics: &BatchGuardMetrics,
-) {
-    let now = current_millis();
-    while deadlines.peek().is_some_and(|deadline| deadline.deadline_ms <= now) {
-        let deadline = deadlines.pop().expect("deadline should exist after peek");
-        let Some(batch) = batches.get(&deadline.aggregate_key).map(|entry| entry.value().clone()) else {
-            metrics.record_idle();
-            continue;
-        };
-
-        let mut remove_empty = false;
-        let mut notify = None;
-        {
-            let batch_guard = batch.lock().await;
-            if batch_guard.create_time != deadline.create_time || batch_guard.state() != BatchState::Open {
-                metrics.record_idle();
-                continue;
-            }
-
-            if batch_guard.messages_size.load(Ordering::Acquire) == 0 {
-                batch_guard.mark_closed();
-                remove_empty = true;
-            } else if batch_guard.deadline_ms(hold_ms) <= now {
-                notify = Some(batch_guard.completion_notify.clone());
-            } else {
-                metrics.record_idle();
-            }
-        }
-
-        if remove_empty {
-            remove_batch_if_same(batches, &deadline.aggregate_key, &batch);
-            metrics.record_idle();
-        } else if let Some(notify) = notify {
-            metrics.record_flush();
-            notify.notify_waiters();
-        }
-    }
-}
-
-async fn drain_due_async_batches(
-    deadlines: &mut BinaryHeap<GuardDeadline>,
-    batches: &DashMap<AggregateKey, Arc<Mutex<MessageAccumulation>>>,
-    currently_hold_size: &Arc<AtomicU64>,
+    batches: &BatchMap,
+    flushes: &BatchFlushService,
+    mode: BatchMode,
     hold_size: usize,
     hold_ms: u64,
     metrics: &BatchGuardMetrics,
 ) {
     let now = current_millis();
     while deadlines.peek().is_some_and(|deadline| deadline.deadline_ms <= now) {
-        let deadline = deadlines.pop().expect("deadline should exist after peek");
+        let deadline = deadlines.pop().expect("deadline exists after peek");
         let Some(batch) = batches.get(&deadline.aggregate_key).map(|entry| entry.value().clone()) else {
             metrics.record_idle();
             continue;
         };
-
-        let mut remove_empty = false;
-        let mut should_send = false;
-        {
-            let batch_guard = batch.lock().await;
-            if batch_guard.create_time != deadline.create_time || batch_guard.state() != BatchState::Open {
+        let has_members = {
+            let batch = batch.lock();
+            if batch.create_time != deadline.create_time
+                || batch.state() != BatchState::Open
+                || !batch.ready_to_send(hold_size, hold_ms)
+            {
                 metrics.record_idle();
                 continue;
             }
-
-            if batch_guard.messages_size.load(Ordering::Acquire) == 0 {
-                batch_guard.mark_closed();
-                remove_empty = true;
-            } else if batch_guard.ready_to_send(hold_size, hold_ms) {
-                should_send = true;
-            } else {
-                metrics.record_idle();
-            }
-        }
-
-        if remove_empty {
-            remove_batch_if_same(batches, &deadline.aggregate_key, &batch);
-            metrics.record_idle();
-            continue;
-        }
-
-        if should_send {
-            if let Some(batch) = remove_batch_if_same(batches, &deadline.aggregate_key, &batch) {
+            batch.count != 0
+        };
+        if let Some(batch) = remove_batch_if_same(batches, &deadline.aggregate_key, &batch) {
+            if has_members {
                 metrics.record_flush();
-                if let Err(error) =
-                    GuardForAsyncSendService::send_batch_async_internal(batch, currently_hold_size.clone()).await
-                {
-                    tracing::error!("Failed to send batch via guard thread: {:?}", error);
-                }
             } else {
                 metrics.record_idle();
             }
+            if let Err(error) = flushes.submit(batch, mode) {
+                tracing::warn!(%error, "Batch flush service stopped");
+            }
+        } else {
+            metrics.record_idle();
         }
     }
 }
@@ -2290,7 +1991,13 @@ impl GuardForSyncSendService {
         }
     }
 
-    pub fn start(&self, batches: BatchMap, hold_ms: u32) -> crate::ClientResult<()> {
+    fn start(
+        &self,
+        batches: BatchMap,
+        flushes: Arc<BatchFlushService>,
+        hold_size: usize,
+        hold_ms: u32,
+    ) -> crate::ClientResult<()> {
         let mut state = self.state();
         if state.stopping {
             return Err(crate::mq_client_err!("sync batch guard is stopping"));
@@ -2332,7 +2039,15 @@ impl GuardForSyncSendService {
                         }
                         GuardWakeEvent::Deadline => {
                             metrics.record_wakeup();
-                            drain_due_sync_batches(&mut deadlines, &batches, hold_ms as u64, &metrics).await;
+                            drain_due_batches(
+                                &mut deadlines,
+                                &batches,
+                                &flushes,
+                                BatchMode::Sync,
+                                hold_size,
+                                hold_ms as u64,
+                                &metrics,
+                            );
                         }
                         GuardWakeEvent::Shutdown => break,
                     }
@@ -2471,10 +2186,10 @@ impl GuardForAsyncSendService {
         }
     }
 
-    pub fn start(
+    fn start(
         &self,
         batches: BatchMap,
-        currently_hold_size: Arc<AtomicU64>,
+        flushes: Arc<BatchFlushService>,
         hold_size: usize,
         hold_ms: u32,
     ) -> crate::ClientResult<()> {
@@ -2519,15 +2234,15 @@ impl GuardForAsyncSendService {
                         }
                         GuardWakeEvent::Deadline => {
                             metrics.record_wakeup();
-                            drain_due_async_batches(
+                            drain_due_batches(
                                 &mut deadlines,
                                 &batches,
-                                &currently_hold_size,
+                                &flushes,
+                                BatchMode::Async,
                                 hold_size,
                                 hold_ms as u64,
                                 &metrics,
-                            )
-                            .await;
+                            );
                         }
                         GuardWakeEvent::Shutdown => break,
                     }
@@ -2573,117 +2288,6 @@ impl GuardForAsyncSendService {
     }
 
     /// Internal method to send batch (used by guard thread)
-    async fn send_batch_async_internal(
-        batch: Arc<Mutex<MessageAccumulation>>,
-        currently_hold_size: Arc<AtomicU64>,
-    ) -> crate::ClientResult<()> {
-        // Extract all data from the batch without holding the lock across await
-        let (messages, resource_permits, mq, producer, total_size, callbacks, aggregate_key, keys, notify) = {
-            let mut batch_guard = batch.lock().await;
-            if !batch_guard.try_mark_closing() {
-                return Ok(());
-            }
-            let notify = batch_guard.completion_notify.clone();
-
-            if batch_guard.messages.is_empty() {
-                let error = crate::mq_client_err!("No messages to send");
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                return Err(error);
-            }
-
-            let total_size = batch_guard.messages_size.load(Ordering::Acquire) as u64;
-            let messages = std::mem::take(&mut batch_guard.messages);
-            let resource_permits = std::mem::take(&mut batch_guard.resource_permits);
-            let callbacks = std::mem::take(&mut batch_guard.send_callbacks);
-            let mq = batch_guard.aggregate_key.mq.clone();
-            let producer = batch_guard.default_mq_producer.clone();
-            let aggregate_key = batch_guard.aggregate_key.clone();
-            let keys = batch_guard.keys.clone();
-
-            (
-                messages,
-                resource_permits,
-                mq,
-                producer,
-                total_size,
-                callbacks,
-                aggregate_key,
-                keys,
-                notify,
-            )
-        }; // Lock released here
-
-        let batch_msg = match build_message_batch(messages, &aggregate_key, &keys) {
-            Ok(batch_msg) => batch_msg,
-            Err(error) => {
-                release_hold_size(&currently_hold_size, total_size);
-                let mut batch_guard = batch.lock().await;
-                batch_guard.send_error = Some(error.clone());
-                batch_guard.mark_closed();
-                notify.notify_waiters();
-                for callback in &callbacks {
-                    callback.on_exception(&error);
-                }
-                return Err(error);
-            }
-        };
-
-        let callback_currently_hold_size = currently_hold_size.clone();
-        let callbacks = Arc::new(callbacks);
-        let callbacks_for_send_error = callbacks.clone();
-        let permit_owner = Arc::new(StdMutex::new(Some(resource_permits)));
-        let callback_permit_owner = Arc::clone(&permit_owner);
-
-        // Create combined callback
-        let combined_callback = move |result: Option<&SendResult>, error: Option<&ClientError>| {
-            release_resource_permits(&callback_permit_owner);
-            release_hold_size(&callback_currently_hold_size, total_size);
-            if let Some(result) = result {
-                match split_send_results(result, callbacks.len()) {
-                    Ok(send_results) => {
-                        for (callback, result) in callbacks.iter().zip(send_results.iter()) {
-                            callback.on_success(result);
-                        }
-                    }
-                    Err(error) => {
-                        for callback in callbacks.iter() {
-                            callback.on_exception(&error);
-                        }
-                    }
-                }
-            } else if let Some(error) = error {
-                for callback in callbacks.iter() {
-                    callback.on_exception(error);
-                }
-            }
-        };
-
-        // Send without holding any locks
-        let send_result = producer
-            .send_direct(batch_msg, mq, Some(Arc::new(combined_callback)))
-            .await;
-
-        if let Err(error) = &send_result {
-            release_resource_permits(&permit_owner);
-            release_hold_size(&currently_hold_size, total_size);
-            let mut batch_guard = batch.lock().await;
-            batch_guard.send_error = Some(error.clone());
-            batch_guard.mark_closed();
-            notify.notify_waiters();
-            for callback in callbacks_for_send_error.iter() {
-                callback.on_exception(error);
-            }
-        } else {
-            let batch_guard = batch.lock().await;
-            batch_guard.mark_closed();
-            notify.notify_waiters();
-        }
-
-        send_result.map(|_| ())
-    }
-
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
         let handle = {

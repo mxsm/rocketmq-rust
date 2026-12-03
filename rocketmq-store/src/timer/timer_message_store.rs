@@ -3768,7 +3768,6 @@ mod tests {
     use rocketmq_model::common::message::message_ext::MessageExt;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_model::message::StoredMessage;
     use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
@@ -4423,19 +4422,11 @@ mod tests {
             .unwrap();
         assert_eq!(delivered.topic(), &real_topic);
         assert_eq!(delivered.body().unwrap(), Bytes::from_static(b"phase3-body"));
+        assert!(delivered.property(MessageConst::PROPERTY_TIMER_OUT_MS).is_none());
+        assert!(delivered.property(MessageConst::PROPERTY_TIMER_ENQUEUE_MS).is_none());
+        assert!(delivered.property(MessageConst::PROPERTY_TIMER_DEQUEUE_MS).is_none());
         assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            ))
+            .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
             .is_some());
     }
 
@@ -4487,25 +4478,13 @@ mod tests {
             .unwrap();
         assert_eq!(delivered.topic(), &real_topic);
         assert_eq!(delivered.queue_id(), 3);
+        assert!(delivered.property(MessageConst::PROPERTY_REAL_TOPIC).is_none());
+        assert!(delivered.property(MessageConst::PROPERTY_REAL_QUEUE_ID).is_none());
+        assert!(delivered.property(MessageConst::PROPERTY_TIMER_OUT_MS).is_none());
+        assert!(delivered.property(MessageConst::PROPERTY_TIMER_ENQUEUE_MS).is_none());
+        assert!(delivered.property(MessageConst::PROPERTY_TIMER_DEQUEUE_MS).is_none());
         assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS))
-            .is_none());
-        assert!(delivered
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            ))
+            .property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN)
             .is_some());
     }
 
@@ -5463,17 +5442,14 @@ mod tests {
             .unwrap();
         assert_eq!(rolled_message.topic().as_str(), TIMER_TOPIC);
         assert_eq!(
-            rolled_message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ROLL_TIMES))
-                .as_ref()
-                .map(CheetahString::as_str),
+            rolled_message.property(MessageConst::PROPERTY_TIMER_ROLL_TIMES),
             Some("1")
         );
         assert!(rolled_message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS))
+            .property(MessageConst::PROPERTY_TIMER_ENQUEUE_MS)
             .is_some());
         assert!(rolled_message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS))
+            .property(MessageConst::PROPERTY_TIMER_DEQUEUE_MS)
             .is_some());
     }
 
@@ -5788,7 +5764,7 @@ mod tests {
             &MessageDecoder::string_to_message_properties(Some(
                 &message.message().properties().as_wire().unwrap().to_wire_string()
             )),
-            message.message().get_properties()
+            message.message().properties().as_map()
         );
     }
 
@@ -5804,9 +5780,9 @@ mod tests {
         );
         let mut keys = message
             .message()
-            .get_properties()
-            .keys()
-            .map(|key| key.as_str().to_owned())
+            .properties()
+            .iter()
+            .map(|(key, _)| key.to_owned())
             .collect::<Vec<_>>();
         keys.sort();
         assert_eq!(

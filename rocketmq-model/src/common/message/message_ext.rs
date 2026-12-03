@@ -12,16 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 
-use bytes::Bytes;
 use cheetah_string::CheetahString;
 
 use crate::common::message::message_single::Message;
-use crate::common::message::MessageTrait;
+
 use crate::common::sys_flag::message_sys_flag::MessageSysFlag;
 use crate::utils::message_utils::socket_address_to_vec;
 
@@ -284,100 +282,6 @@ impl fmt::Debug for MessageExt {
             .finish()
     }
 }
-impl MessageTrait for MessageExt {
-    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
-        self.message.message_properties()
-    }
-
-    fn try_put_property(
-        &mut self,
-        key: CheetahString,
-        value: CheetahString,
-    ) -> std::result::Result<(), crate::message::PropertyError> {
-        self.message.try_put_property(key, value)
-    }
-
-    fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.message.put_property(key, value);
-    }
-
-    fn clear_property(&mut self, name: &str) {
-        self.message.clear_property(name);
-    }
-
-    fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.message.get_property(name)
-    }
-
-    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
-        self.message_properties().get_str(name)
-    }
-
-    fn topic(&self) -> &CheetahString {
-        self.message.topic()
-    }
-
-    fn set_topic(&mut self, topic: CheetahString) {
-        self.message.set_topic(topic);
-    }
-
-    fn get_flag(&self) -> i32 {
-        self.message.get_flag()
-    }
-
-    fn set_flag(&mut self, flag: i32) {
-        self.message.set_flag(flag);
-    }
-
-    fn get_body(&self) -> Option<&Bytes> {
-        self.message.get_body()
-    }
-
-    fn set_body(&mut self, body: Bytes) {
-        self.message.set_body(Some(body));
-    }
-
-    fn get_properties(&self) -> &HashMap<CheetahString, CheetahString> {
-        self.message.get_properties()
-    }
-
-    fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        self.message.set_properties(properties);
-    }
-
-    #[inline]
-    fn transaction_id(&self) -> Option<&CheetahString> {
-        MessageTrait::transaction_id(&self.message)
-    }
-
-    fn set_transaction_id(&mut self, transaction_id: CheetahString) {
-        self.message.set_transaction_id(transaction_id);
-    }
-
-    fn get_compressed_body_mut(&mut self) -> Option<&mut Bytes> {
-        self.message.get_compressed_body_mut()
-    }
-
-    fn get_compressed_body(&self) -> Option<&Bytes> {
-        self.message.get_compressed_body()
-    }
-
-    fn set_compressed_body_mut(&mut self, compressed_body: Bytes) {
-        self.message.set_compressed_body_mut(compressed_body);
-    }
-    #[inline]
-    fn take_body(&mut self) -> Option<Bytes> {
-        self.message.take_body()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
 
 // Automatic deref to Message for convenient access
 impl std::ops::Deref for MessageExt {
@@ -450,17 +354,17 @@ impl From<crate::common::message::message_envelope::MessageEnvelope> for Message
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
     use cheetah_string::CheetahString;
 
     use super::*;
-    use crate::common::message::MessageTrait;
 
     #[test]
-    fn message_ext_message_trait_transaction_id_returns_cheetah_string_ref() {
+    fn message_ext_exposes_the_inner_transaction_id() {
         let mut message_ext = MessageExt::default();
         message_ext.set_transaction_id(CheetahString::from_static_str("tx-123"));
 
-        let transaction_id = <MessageExt as MessageTrait>::transaction_id(&message_ext);
+        let transaction_id = message_ext.get_transaction_id();
 
         assert_eq!(transaction_id, Some(&CheetahString::from_static_str("tx-123")));
     }

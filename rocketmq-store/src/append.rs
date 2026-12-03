@@ -17,7 +17,7 @@
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageVersion;
-use rocketmq_model::message::{HostAddr, PropertyError, StoredMessage, SysFlag};
+use rocketmq_model::message::{HostAddr, MessageFlag, MessageView, PropertyError, StoredMessage, SysFlag};
 use thiserror::Error;
 
 /// Selects whether to honor the stored WAIT property when acknowledging this append.
@@ -72,6 +72,24 @@ pub struct AppendMessage {
     queue_offset: i64,
     store_timestamp: i64,
     body_crc: u32,
+}
+
+impl MessageView for AppendMessage {
+    fn topic(&self) -> &str {
+        self.message.topic()
+    }
+
+    fn flag(&self) -> MessageFlag {
+        self.message.message_flag()
+    }
+
+    fn body(&self) -> &[u8] {
+        self.message.body_slice()
+    }
+
+    fn property(&self, key: &str) -> Option<&str> {
+        self.message.property(key)
+    }
 }
 
 impl AppendMessage {

@@ -24,7 +24,6 @@ use crate::common::message::message_client_id_setter::MessageClientIDSetter;
 use crate::common::message::message_single::Message;
 use crate::common::message::routing_context::RoutingContext;
 use crate::common::message::storage_metadata::StorageMetadata;
-use crate::common::message::MessageTrait;
 
 /// Complete message envelope (stored message)
 ///
@@ -233,7 +232,7 @@ impl MessageEnvelope {
     ///
     /// This is the client-side message ID, preferring UNIQ_ID (globally unique)
     pub fn client_msg_id(&self) -> CheetahString {
-        MessageClientIDSetter::get_uniq_id(self).unwrap_or_else(|| self.msg_id.clone())
+        MessageClientIDSetter::get_uniq_id(self.message()).unwrap_or_else(|| self.msg_id.clone())
     }
 
     /// Gets the message body CRC
@@ -282,101 +281,6 @@ impl Display for MessageEnvelope {
             self.msg_id,
             self.reconsume_times
         )
-    }
-}
-
-// Implement MessageTrait for MessageEnvelope
-impl crate::common::message::MessageTrait for MessageEnvelope {
-    fn message_properties(&self) -> &crate::common::message::message_property::MessageProperties {
-        self.message.message_properties()
-    }
-
-    fn try_put_property(
-        &mut self,
-        key: CheetahString,
-        value: CheetahString,
-    ) -> std::result::Result<(), crate::message::PropertyError> {
-        self.message.try_put_property(key, value)
-    }
-
-    fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.message.put_property(key, value);
-    }
-
-    fn clear_property(&mut self, name: &str) {
-        self.message.clear_property(name);
-    }
-
-    fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.message.get_property(name)
-    }
-
-    fn property_ref(&self, name: &CheetahString) -> Option<&str> {
-        self.message_properties().get_str(name)
-    }
-
-    fn topic(&self) -> &CheetahString {
-        self.topic()
-    }
-
-    fn set_topic(&mut self, topic: CheetahString) {
-        self.message.set_topic(topic);
-    }
-
-    fn get_flag(&self) -> i32 {
-        self.flag()
-    }
-
-    fn set_flag(&mut self, flag: i32) {
-        self.message.set_flag(flag);
-    }
-
-    fn get_body(&self) -> Option<&Bytes> {
-        self.message.get_body()
-    }
-
-    fn set_body(&mut self, body: Bytes) {
-        self.message.set_body(Some(body));
-    }
-
-    fn get_properties(&self) -> &HashMap<CheetahString, CheetahString> {
-        self.properties()
-    }
-
-    fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        self.message.set_properties(properties);
-    }
-
-    fn transaction_id(&self) -> Option<&CheetahString> {
-        MessageTrait::transaction_id(&self.message)
-    }
-
-    fn set_transaction_id(&mut self, transaction_id: CheetahString) {
-        self.message.set_transaction_id(transaction_id);
-    }
-
-    fn get_compressed_body_mut(&mut self) -> Option<&mut Bytes> {
-        self.message.get_compressed_body_mut()
-    }
-
-    fn get_compressed_body(&self) -> Option<&Bytes> {
-        self.message.get_compressed_body()
-    }
-
-    fn set_compressed_body_mut(&mut self, compressed_body: Bytes) {
-        self.message.set_compressed_body_mut(compressed_body);
-    }
-
-    fn take_body(&mut self) -> Option<Bytes> {
-        self.message.take_body()
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }
 

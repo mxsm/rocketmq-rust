@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
+use rocketmq_model::message::Outgoing;
 use rocketmq_model::message::StoredMessage;
 
 use crate::base::query_result::QueryResult;
@@ -124,10 +125,6 @@ pub(crate) trait MessageProducer {
 
     /// Sends a message.
     ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Send`, and `Sync`.
-    ///
     /// # Arguments
     ///
     /// * `msg` - The message to be sent.
@@ -138,7 +135,7 @@ pub(crate) trait MessageProducer {
     ///   send result or an error.
     async fn send<M>(&self, msg: M) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message with a timeout.
     ///
@@ -153,13 +150,12 @@ pub(crate) trait MessageProducer {
     ///   error.
     async fn send_with_timeout<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message with a callback.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `F` - A function type for the callback.
     ///
     /// # Arguments
@@ -172,7 +168,7 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
     async fn send_with_callback<M, F>(&self, msg: M, send_callback: F) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a message with a callback and a timeout.
@@ -193,13 +189,9 @@ pub(crate) trait MessageProducer {
     async fn send_with_callback_timeout<F, M>(&self, msg: M, send_callback: F, timeout: u64) -> crate::ClientResult<()>
     where
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message without waiting for a response.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -210,13 +202,9 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
     async fn send_oneway<M>(&self, msg: M) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message to a specific message queue.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -230,13 +218,9 @@ pub(crate) trait MessageProducer {
     ///   is delivered asynchronously via a callback.
     async fn send_to_queue<M>(&self, msg: M, mq: MessageQueue) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message to a specific message queue with a timeout.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -255,13 +239,12 @@ pub(crate) trait MessageProducer {
         timeout: u64,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message to a specific message queue with a callback.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `F` - A function type for the callback.
     ///
     /// # Arguments
@@ -280,14 +263,13 @@ pub(crate) trait MessageProducer {
         send_callback: F,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a message to a specific message queue with a callback and a timeout.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `F` - A function type for the callback.
     ///
     /// # Arguments
@@ -308,14 +290,10 @@ pub(crate) trait MessageProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a message to a specific message queue without waiting for a response.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -327,13 +305,12 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
     async fn send_oneway_to_queue<M>(&self, msg: M, mq: MessageQueue) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync;
+        M: Into<Outgoing> + Send + Sync;
 
     /// Sends a message with a selector function to choose the message queue.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     ///
@@ -349,15 +326,14 @@ pub(crate) trait MessageProducer {
     ///   or an error.
     async fn send_with_selector<M, S, T>(&self, msg: M, selector: S, arg: T) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync;
 
     /// Sends a message with a selector function to choose the message queue and a timeout.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     ///
@@ -380,15 +356,14 @@ pub(crate) trait MessageProducer {
         timeout: u64,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync;
 
     /// Sends a message with a selector function to choose the message queue and a callback.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     ///
@@ -410,8 +385,8 @@ pub(crate) trait MessageProducer {
         send_callback: Option<ArcSendCallback>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync;
 
     /// Sends a message with a selector function to choose the message queue, a callback, and a
@@ -419,7 +394,6 @@ pub(crate) trait MessageProducer {
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     ///
@@ -443,8 +417,8 @@ pub(crate) trait MessageProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static;
 
     /// Sends a message with a selector function to choose the message queue without waiting for a
@@ -452,7 +426,6 @@ pub(crate) trait MessageProducer {
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     ///
@@ -467,29 +440,28 @@ pub(crate) trait MessageProducer {
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
     async fn send_oneway_with_selector<M, S, T>(&self, msg: M, selector: S, arg: T) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static;
 
     /// Sends a message in a transaction.
     ///
     /// # Arguments
     ///
-    /// * `msg` - A reference to the message to be sent.
+    /// * `msg` - The outgoing message.
     /// * `arg` - A string slice that holds the argument for the transaction.
     ///
     /// # Returns
     ///
     /// * `crate::ClientResult<TransactionSendResult>` - A result containing the
     ///   transaction send result or an error.
-    async fn send_message_in_transaction<T, M>(
+    async fn send_message_in_transaction<T>(
         &self,
-        msg: M,
+        msg: Message,
         arg: Option<T>,
     ) -> crate::ClientResult<TransactionSendResult>
     where
-        T: std::any::Any + Sync + Send,
-        M: MessageTrait + Send + Sync;
+        T: std::any::Any + Sync + Send;
 
     /// Sends a batch of messages.
     ///
@@ -501,9 +473,7 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<SendResult>` - A result containing the send result or an
     ///   error.
-    async fn send_batch<M>(&self, msgs: Vec<M>) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn send_batch(&self, msgs: Vec<Message>) -> crate::ClientResult<SendResult>;
 
     /// Sends a batch of messages with a timeout.
     ///
@@ -516,9 +486,7 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<SendResult>` - A result containing the send result or an
     ///   error.
-    async fn send_batch_with_timeout<M>(&self, msgs: Vec<M>, timeout: u64) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn send_batch_with_timeout(&self, msgs: Vec<Message>, timeout: u64) -> crate::ClientResult<SendResult>;
 
     /// Sends a batch of messages to a specific message queue.
     ///
@@ -531,9 +499,7 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<SendResult>` - A result containing the send result or an
     ///   error.
-    async fn send_batch_to_queue<M>(&self, msgs: Vec<M>, mq: MessageQueue) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn send_batch_to_queue(&self, msgs: Vec<Message>, mq: MessageQueue) -> crate::ClientResult<SendResult>;
 
     /// Sends a batch of messages to a specific message queue with a timeout.
     ///
@@ -547,14 +513,12 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<SendResult>` - A result containing the send result or an
     ///   error.
-    async fn send_batch_to_queue_with_timeout<M>(
+    async fn send_batch_to_queue_with_timeout(
         &self,
-        msgs: Vec<M>,
+        msgs: Vec<Message>,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync;
+    ) -> crate::ClientResult<SendResult>;
 
     /// Sends a batch of messages with a callback.
     ///
@@ -566,9 +530,8 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn send_batch_with_callback<M, F>(&self, msgs: Vec<M>, f: F) -> crate::ClientResult<()>
+    async fn send_batch_with_callback<F>(&self, msgs: Vec<Message>, f: F) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a batch of messages with a callback and a timeout.
@@ -582,9 +545,13 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn send_batch_with_callback_timeout<M, F>(&self, msgs: Vec<M>, f: F, timeout: u64) -> crate::ClientResult<()>
+    async fn send_batch_with_callback_timeout<F>(
+        &self,
+        msgs: Vec<Message>,
+        f: F,
+        timeout: u64,
+    ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a batch of messages to a specific message queue with a callback.
@@ -598,14 +565,13 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn send_batch_to_queue_with_callback<M, F>(
+    async fn send_batch_to_queue_with_callback<F>(
         &self,
-        msgs: Vec<M>,
+        msgs: Vec<Message>,
         mq: MessageQueue,
         f: F,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a batch of messages to a specific message queue with a callback and a timeout.
@@ -620,22 +586,17 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn send_batch_to_queue_with_callback_timeout<M, F>(
+    async fn send_batch_to_queue_with_callback_timeout<F>(
         &self,
-        msgs: Vec<M>,
+        msgs: Vec<Message>,
         mq: MessageQueue,
         f: F,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static;
 
     /// Sends a request message.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -646,16 +607,13 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<Box<StoredMessage>>` - A result containing the
     ///   response message or an error.
-    async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>
-    where
-        M: MessageTrait + Send + Sync;
+    async fn request(&self, msg: Message, timeout: u64) -> crate::ClientResult<Box<StoredMessage>>;
 
     /// Sends a request message with a callback.
     ///
     /// # Type Parameters
     ///
     /// * `F` - A function type for the callback.
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -666,16 +624,19 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn request_with_callback<F, M>(&self, msg: M, request_callback: F, timeout: u64) -> crate::ClientResult<()>
+    async fn request_with_callback<F>(
+        &self,
+        msg: Message,
+        request_callback: F,
+        timeout: u64,
+    ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
-        M: MessageTrait + Send + Sync;
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static;
 
     /// Sends a request message with a selector function to choose the message queue.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     ///
@@ -690,23 +651,21 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<Box<StoredMessage>>` - A result containing the
     ///   response message or an error.
-    async fn request_with_selector<M, S, T>(
+    async fn request_with_selector<S, T>(
         &self,
-        msg: M,
+        msg: Message,
         selector: S,
         arg: T,
         timeout: u64,
     ) -> crate::ClientResult<Box<StoredMessage>>
     where
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
-        T: Send + Sync + 'static,
-        M: MessageTrait + Send + Sync;
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        T: Send + Sync + 'static;
 
     /// Sends a request message with a selector function to choose the message queue and a callback.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `S` - A function type for the selector.
     /// * `T` - A type for the argument passed to the selector.
     /// * `F` - A function type for the callback.
@@ -722,25 +681,20 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn request_with_selector_callback<M, S, T, F>(
+    async fn request_with_selector_callback<S, T, F>(
         &self,
-        msg: M,
+        msg: Message,
         selector: S,
         arg: T,
         request_callback: F,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
-        T: Send + Sync + 'static,
-        M: MessageTrait + Send + Sync;
+        T: Send + Sync + 'static;
 
     /// Sends a request message to a specific message queue.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     ///
     /// # Arguments
     ///
@@ -752,20 +706,17 @@ pub(crate) trait MessageProducer {
     ///
     /// * `crate::ClientResult<Box<StoredMessage>>` - A result containing the
     ///   response message or an error.
-    async fn request_to_queue<M>(
+    async fn request_to_queue(
         &self,
-        msg: M,
+        msg: Message,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<StoredMessage>>
-    where
-        M: MessageTrait + Send + Sync;
+    ) -> crate::ClientResult<Box<StoredMessage>>;
 
     /// Sends a request message to a specific message queue with a callback.
     ///
     /// # Type Parameters
     ///
-    /// * `M` - A type that implements `MessageTrait`, `Clone`, `Send`, and `Sync`.
     /// * `F` - A function type for the callback.
     ///
     /// # Arguments
@@ -778,16 +729,15 @@ pub(crate) trait MessageProducer {
     /// # Returns
     ///
     /// * `crate::ClientResult<()>` - An empty result indicating success or failure.
-    async fn request_to_queue_with_callback<M, F>(
+    async fn request_to_queue_with_callback<F>(
         &self,
-        msg: M,
+        msg: Message,
         mq: MessageQueue,
         request_callback: F,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
-        M: MessageTrait + Send + Sync;
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static;
 
     /// Returns a reference to the object as a trait object of type `Any`.
     ///

@@ -1761,7 +1761,7 @@ mod detailed_offset_tests {
     #[tokio::test]
     async fn physical_message_lookups_reuse_the_ipv6_broker_connection() {
         use crate::admin::{ConsumerAdmin, MQAdminMessageReadExt};
-        use rocketmq_model::common::message::MessageTrait as _;
+
         use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
         use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 
@@ -1840,7 +1840,6 @@ mod detailed_offset_tests {
     async fn assert_direct_consume_by_id(
         consume: impl AsyncFnOnce(&DefaultMQAdminExt, CheetahString) -> crate::ClientResult<ConsumeMessageDirectlyResult>,
     ) {
-        use rocketmq_model::common::message::MessageTrait as _;
         use rocketmq_model::utils::message_utils::build_message_id_cheetah;
         use rocketmq_protocol::protocol::body::cm_result::CMResult;
 

@@ -1825,7 +1825,6 @@ mod tests {
         use rocketmq_model::common::message::message_ext::MessageExt;
         use rocketmq_model::common::message::message_single::Message;
         use rocketmq_model::common::message::MessageConst;
-        use rocketmq_model::common::message::MessageTrait;
         use rocketmq_protocol::common::message::message_decoder;
 
         let root = tempdir().unwrap();

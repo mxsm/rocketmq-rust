@@ -31,7 +31,6 @@ use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::TimerEngineId;
 use rocketmq_store_api::TimerRecallRegistration;

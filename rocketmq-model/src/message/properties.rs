@@ -561,6 +561,18 @@ impl Properties {
         }
     }
 
+    /// Borrows the last valid value of a key from wire text without building an index.
+    /// This is intended for one-off field access on a borrowed frame.
+    pub fn get_from_text<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+        if key.is_empty() {
+            return None;
+        }
+        text.rsplit(PROPERTY_SEPARATOR).find_map(|pair| {
+            let (name, value) = pair.split_once(NAME_VALUE_SEPARATOR)?;
+            (name == key && !value.is_empty()).then_some(value)
+        })
+    }
+
     /// Decodes legacy unbounded map inputs, reserving capacity for subsequent insertions.
     #[doc(hidden)]
     pub fn decode_map(text: &str, additional: usize) -> HashMap<CheetahString, CheetahString> {

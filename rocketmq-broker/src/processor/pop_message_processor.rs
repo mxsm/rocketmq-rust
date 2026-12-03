@@ -37,7 +37,6 @@ use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::pop_retry_policy::PopRetryPolicy;
@@ -114,7 +113,10 @@ pub(crate) fn revive_append(
     message.set_topic(topic);
     message.set_body(Some(body));
     message.set_tags(CheetahString::from_static_str(tag));
-    message.set_deliver_time_ms(deliver_time_ms);
+    message.put_property(
+        MessageConst::PROPERTY_TIMER_DELIVER_MS.into(),
+        cheetah_from_integer(deliver_time_ms),
+    );
     message.put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
         unique_id,

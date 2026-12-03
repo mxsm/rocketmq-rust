@@ -197,8 +197,6 @@ impl Display for MessageBatchV2 {
 mod tests {
     use super::*;
 
-    use crate::common::message::MessageTrait;
-
     fn create_test_message(topic: &str) -> Message {
         Message::builder()
             .topic(topic)

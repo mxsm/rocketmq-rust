@@ -20,7 +20,6 @@ use std::time::Instant;
 use crate::append::AppendMessage;
 use parking_lot::Mutex;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_store_api::{StoreComponent, StoreError, StoreOperation, TimerEngineId};
 use rocketmq_store_rocksdb::timer::timeline_index::RocksDbTimelineIndex;
 

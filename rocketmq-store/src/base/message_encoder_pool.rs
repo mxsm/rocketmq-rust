@@ -207,7 +207,6 @@ mod tests {
     use super::*;
     use bytes::Bytes;
     use cheetah_string::CheetahString;
-    use rocketmq_model::common::message::MessageTrait;
 
     #[test]
     fn prepare_message_preserves_encoder_rejection_statuses_and_reuse() {

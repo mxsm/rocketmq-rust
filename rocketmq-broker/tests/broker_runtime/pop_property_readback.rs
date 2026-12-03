@@ -91,18 +91,19 @@ async fn pop_ack_and_visibility_change_persist_recovery_properties() {
             .look_message_by_offset(position)
             .expect("persisted POP record");
         assert_eq!(
-            stored
-                .property(&MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into())
-                .as_deref(),
+            stored.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             Some(id.as_str())
         );
-        assert_eq!(stored.get_deliver_time_ms(), delivery as u64);
+        assert_eq!(
+            stored.message.properties().deliver_time_ms().unwrap_or_default(),
+            delivery as u64
+        );
         let tag = if id == &ack_id {
             PopAckConstants::ACK_TAG
         } else {
             PopAckConstants::CK_TAG
         };
-        assert_eq!(stored.tags().as_deref(), Some(tag));
+        assert_eq!(stored.tags(), Some(tag));
         position += i64::from(stored.store_size());
     }
     assert_eq!(position, admin.message_store().unwrap().get_max_phy_offset());

@@ -366,30 +366,54 @@ impl DefaultMQProducerImpl {
     }
 
     #[inline]
-    pub(super) fn message_body_len_for_backpressure<T: MessageTrait>(msg: &T) -> usize {
-        msg.get_body().map_or(1, |body| body.len())
+    pub(super) fn message_body_len_for_backpressure(outgoing: &Outgoing) -> usize {
+        match outgoing {
+            Outgoing::Single(message) => message.body_slice().len().max(1),
+            Outgoing::Batch(batch) => {
+                // Admission precedes SendPlan preparation. Reserve room for each encoded member
+                // and the ID it will receive, without building the body or consuming an ID.
+                let id_key = MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX;
+                let members = batch.messages.iter().fold(0usize, |total, member| {
+                    let member_len = MessageDecoder::encoded_message_len(member).unwrap_or_else(|_| {
+                        // Invalid inputs are reported by the send callback. Charge their queued data
+                        // without creating a batch frame or converting the error into a permit timeout.
+                        member.body_slice().len().saturating_add(usize::from(u16::MAX))
+                    });
+                    let extra_id = if member.property(id_key).is_none_or(str::is_empty) {
+                        // A raw property block may need a separator before the generated ID.
+                        id_key.len() + rocketmq_model::message::MessageIdText::MAX_LEN + 3
+                    } else {
+                        0
+                    };
+                    total.saturating_add(member_len).saturating_add(extra_id)
+                });
+                members.max(batch.final_message.body_slice().len()).max(1)
+            }
+        }
     }
 
-    pub(super) fn select_message_queue_with_user_message<M, S, T>(
+    pub(super) fn select_message_queue_with_user_message<S, T>(
         client_config: &ClientConfig,
         message_queue_list: &[MessageQueue],
-        msg: &mut M,
+        msg: &Message,
         selector: &S,
         arg: &T,
     ) -> Option<MessageQueue>
     where
-        M: MessageTrait,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue>,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue>,
     {
-        let original_topic = msg.topic().clone();
-        let user_topic = NamespaceUtil::without_namespace_with_namespace(
-            original_topic.as_str(),
-            client_config.resolved_namespace().unwrap_or_default().as_str(),
-        );
-        msg.set_topic(CheetahString::from_string(user_topic));
-        let selected = selector(message_queue_list, msg, arg).map(|mq| client_config.queue_with_resolved_namespace(mq));
-        msg.set_topic(original_topic);
-        selected
+        let Some(namespace) = client_config.resolved_namespace().filter(|ns| !ns.is_empty()) else {
+            return selector(message_queue_list, msg, arg);
+        };
+        let user_topic = NamespaceUtil::without_namespace_with_namespace(msg.topic(), namespace.as_str());
+        let selected = if user_topic == msg.topic().as_str() {
+            selector(message_queue_list, msg, arg)
+        } else {
+            let mut user_message = msg.clone();
+            user_message.set_topic(CheetahString::from_string(user_topic));
+            selector(message_queue_list, &user_message, arg)
+        };
+        selected.map(|mq| client_config.queue_with_resolved_namespace(mq))
     }
 
     #[inline]

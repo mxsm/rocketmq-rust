@@ -49,7 +49,7 @@ use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+
 use rocketmq_model::common::mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX;
 use rocketmq_model::common::mix_all::MASTER_ID;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
@@ -3102,9 +3102,7 @@ fn attach_transaction_producer_group(message: &mut Message, producer_group: &str
 
 fn is_transaction_prepared(message: &Message) -> bool {
     message
-        .property_ref(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED,
-        ))
+        .property(MessageConst::PROPERTY_TRANSACTION_PREPARED)
         .and_then(|value| value.parse().ok())
         .unwrap_or(false)
 }

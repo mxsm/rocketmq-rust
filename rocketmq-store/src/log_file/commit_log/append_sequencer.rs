@@ -26,7 +26,6 @@ use crate::append::AppendMessage;
 use crate::StoreResult;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_runtime::resource_budget::QueueSnapshot;

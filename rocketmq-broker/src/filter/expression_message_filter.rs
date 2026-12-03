@@ -193,7 +193,6 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_protocol::protocol::filter::filter_api::FilterAPI;
     use rocketmq_store::append::AppendMessage;
     use rocketmq_store::BrokerReadStore;

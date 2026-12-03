@@ -264,6 +264,21 @@ pub struct FrameView<'a> {
     properties: CheetahText,
 }
 
+impl rocketmq_model::message::MessageView for FrameView<'_> {
+    fn topic(&self) -> &str {
+        self.topic()
+    }
+    fn flag(&self) -> rocketmq_model::message::MessageFlag {
+        rocketmq_model::message::MessageFlag::from_bits(self.meta().flag)
+    }
+    fn body(&self) -> &[u8] {
+        self.body()
+    }
+    fn property(&self, key: &str) -> Option<&str> {
+        Properties::get_from_text(self.properties(), key)
+    }
+}
+
 impl<'a> FrameView<'a> {
     /// Validates the envelope, both host layouts, V1/V2 lengths and UTF-8.
     ///

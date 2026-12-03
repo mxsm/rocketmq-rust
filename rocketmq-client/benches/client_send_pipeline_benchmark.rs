@@ -42,9 +42,8 @@ use rocketmq_client_rust::ArcSendCallback;
 use rocketmq_client_rust::ClientError;
 use rocketmq_client_rust::SendResult;
 use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
+
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
@@ -85,7 +84,7 @@ fn build_message_with_properties(body_size: usize, property_count: usize) -> Mes
     message
 }
 
-fn build_send_header(message: &Message) -> SendMessageRequestHeader {
+fn build_send_header(message: &mut Message) -> SendMessageRequestHeader {
     SendMessageRequestHeader {
         producer_group: CheetahString::from_static_str("benchmark-producer-group"),
         topic: message.topic().clone(),
@@ -94,8 +93,8 @@ fn build_send_header(message: &Message) -> SendMessageRequestHeader {
         queue_id: 0,
         sys_flag: 0,
         born_timestamp: current_millis() as i64,
-        flag: message.get_flag(),
-        properties: Some(message.properties().as_wire().unwrap().to_wire_string()),
+        flag: message.flag(),
+        properties: Some(message.properties_mut().freeze().unwrap()),
         reconsume_times: Some(0),
         unit_mode: Some(false),
         batch: Some(false),
@@ -104,8 +103,8 @@ fn build_send_header(message: &Message) -> SendMessageRequestHeader {
 }
 
 fn build_send_request(mut message: Message) -> RemotingCommand {
-    MessageClientIDSetter::set_uniq_id(&mut message);
-    let header = build_send_header(&message);
+    message.ensure_client_id().unwrap();
+    let header = build_send_header(&mut message);
     let body = message.get_body().cloned().unwrap_or_else(|| Bytes::from_static(b""));
     RemotingCommand::create_request_command(RequestCode::SendMessageV2, header).set_body(body)
 }
@@ -314,7 +313,14 @@ fn bench_send_header_construction(c: &mut Criterion) {
     for property_count in [0usize, 1, 4, 16] {
         let message = build_message_with_properties(128, property_count);
         group.bench_with_input(BenchmarkId::from_parameter(property_count), &message, |b, message| {
-            b.iter(|| black_box(build_send_header(black_box(message))));
+            // Each logical send freezes its own properties for the first time.
+            b.iter_batched_ref(
+                || message.clone(),
+                |message| {
+                    black_box(build_send_header(black_box(message)));
+                },
+                BatchSize::SmallInput,
+            );
         });
     }
 

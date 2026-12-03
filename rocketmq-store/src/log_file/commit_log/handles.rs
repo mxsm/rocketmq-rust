@@ -18,7 +18,6 @@ use std::sync::Arc;
 use crate::append::AppendMessage;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::utils::crc32_utils::crc32_bytes;
 use rocketmq_store_local::commit_log::runtime_state::CommitLogRuntimeState;
 use tracing::Instrument;

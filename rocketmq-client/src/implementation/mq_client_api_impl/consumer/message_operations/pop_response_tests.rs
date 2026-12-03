@@ -151,11 +151,19 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
         message.set_queue_id(queue_id);
         message.set_queue_offset(queue_offset);
         message.set_reconsume_times(retries);
-        message.put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), lmq.into());
-        message.put_property(
-            MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(),
-            dispatch_offset.into(),
-        );
+        message
+            .message
+            .properties_mut()
+            .try_put(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), lmq.into())
+            .unwrap();
+        message
+            .message
+            .properties_mut()
+            .try_put(
+                MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(),
+                dispatch_offset.into(),
+            )
+            .unwrap();
         message.message.set_body(Some(bytes::Bytes::from_static(b"body")));
         body.extend_from_slice(&MessageDecoder::encode(&message, false).unwrap());
     }

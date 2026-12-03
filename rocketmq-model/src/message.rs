@@ -12,8 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub mod batch;
+pub mod content;
 pub mod properties;
+pub mod view;
+pub use batch::{MessageBatch, Outgoing};
+pub use content::{Message, MessageBuilder, MessageFlag};
 pub use properties::{Properties, PropertyError, SystemKey, UserKey};
+pub use view::MessageView;
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -30,7 +36,7 @@ pub mod stored;
 mod sys_flag;
 
 pub use host::HostAddr;
-pub use id::{ClientMsgId, MessageIdText};
+pub use id::{ClientMsgId, MessageIdText, UniqIdGenerator};
 pub use stored::{StoreMeta, StoredBatchMember, StoredMessage};
 pub use sys_flag::CompressionType;
 pub use sys_flag::SysFlag;

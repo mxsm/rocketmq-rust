@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::{MessageConst, MessageTrait};
+use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
 use rocketmq_runtime::RuntimeContext;
@@ -164,9 +164,12 @@ impl Fixture {
         message
             .message_mut()
             .clear_property(MessageConst::PROPERTY_TIMER_DELAY_MS);
-        message
-            .message_mut()
-            .set_deliver_time_ms((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64);
+        message.message_mut().put_property(
+            MessageConst::PROPERTY_TIMER_DELIVER_MS.into(),
+            ((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64)
+                .to_string()
+                .into(),
+        );
         let result = self.merge.context.store.put_specific(message).await.unwrap();
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         wrapper.set_revive_queue_offset(result.append_message_result().unwrap().logics_offset);
@@ -253,8 +256,8 @@ impl PutMessageHook for TimerFieldsRecorder {
         message: &mut rocketmq_store::append::AppendMessage,
     ) -> Option<PutMessageResult> {
         self.0.lock().push((
-            message.message().get_deliver_time_ms(),
-            message.message().get_delay_time_ms(),
+            message.message().properties().deliver_time_ms().unwrap_or_default(),
+            message.message().properties().delay_time_ms().unwrap_or_default(),
         ));
         None
     }
@@ -728,8 +731,8 @@ async fn production_checkpoint_builder_appends_with_the_absolute_revive_deadline
     )
     .unwrap();
     let expected_deadline = (point.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64;
-    let actual_deadline = message.message().get_deliver_time_ms();
-    let relative_delay = message.message().get_delay_time_ms();
+    let actual_deadline = message.message().properties().deliver_time_ms().unwrap_or_default();
+    let relative_delay = message.message().properties().delay_time_ms().unwrap_or_default();
     let result = fixture.merge.context.store.put_specific(message).await.unwrap();
     let status = result.put_message_status();
     fixture.close().await;

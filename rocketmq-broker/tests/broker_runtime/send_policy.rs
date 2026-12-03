@@ -195,26 +195,20 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
             .look_message_by_offset(id.offset)
             .unwrap();
         assert_eq!(stored.store_host, old_host);
-        assert_eq!(stored.property(&"OrderId".into()).as_deref(), Some("A-17"));
+        assert_eq!(stored.property("OrderId"), Some("A-17"));
         if code == RequestCode::SendReplyMessage {
-            assert_eq!(stored.property(&MessageConst::PROPERTY_PUSH_REPLY_TIME.into()), None);
+            assert_eq!(stored.property(MessageConst::PROPERTY_PUSH_REPLY_TIME), None);
         }
         if code == RequestCode::SendMessage && !transactional {
-            assert_eq!(stored.property(&MessageConst::PROPERTY_POP_CK.into()), None);
-            assert_eq!(
-                stored.property(&MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS.into()),
-                None
-            );
+            assert_eq!(stored.property(MessageConst::PROPERTY_POP_CK), None);
+            assert_eq!(stored.property(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS), None);
         }
         assert_eq!(
-            stored.property(&MessageConst::PROPERTY_MSG_REGION.into()).as_deref(),
+            stored.property(MessageConst::PROPERTY_MSG_REGION),
             Some("before-region")
         );
         if code != RequestCode::SendReplyMessage {
-            assert_eq!(
-                stored.property(&MessageConst::PROPERTY_CLUSTER.into()).as_deref(),
-                Some("before-cluster")
-            );
+            assert_eq!(stored.property(MessageConst::PROPERTY_CLUSTER), Some("before-cluster"));
         }
 
         let next = process_broker_request(&processor, &mut request(code, "PolicyTopic", transactional)).await;
@@ -240,15 +234,9 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
                 .look_message_by_offset(id.offset)
                 .unwrap();
             assert_eq!(stored.store_host, new_host);
-            assert_eq!(
-                stored.property(&MessageConst::PROPERTY_MSG_REGION.into()).as_deref(),
-                Some("after-region")
-            );
+            assert_eq!(stored.property(MessageConst::PROPERTY_MSG_REGION), Some("after-region"));
             if code != RequestCode::SendReplyMessage {
-                assert_eq!(
-                    stored.property(&MessageConst::PROPERTY_CLUSTER.into()).as_deref(),
-                    Some("after-cluster")
-                );
+                assert_eq!(stored.property(MessageConst::PROPERTY_CLUSTER), Some("after-cluster"));
             }
         }
         {
@@ -305,7 +293,7 @@ async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
             (MessageConst::PROPERTY_REAL_TOPIC, "TxTopic"),
             (MessageConst::PROPERTY_REAL_QUEUE_ID, "0"),
         ] {
-            assert_eq!(half.property(&name.into()).as_deref(), Some(value));
+            assert_eq!(half.property(name), Some(value));
         }
         half_offsets.push(half.queue_offset());
         if action == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
@@ -343,17 +331,17 @@ async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
             let msg = store.look_message_by_offset(offset).unwrap();
             offset += i64::from(msg.store_size());
             if msg.topic().as_str() == "TxTopic" {
-                assert_eq!(msg.property(&"OrderId".into()).as_deref(), Some("A-17"));
+                assert_eq!(msg.property("OrderId"), Some("A-17"));
                 for cleared in [
                     MessageConst::PROPERTY_REAL_TOPIC,
                     MessageConst::PROPERTY_REAL_QUEUE_ID,
                     MessageConst::PROPERTY_TRANSACTION_PREPARED,
                 ] {
-                    assert_eq!(msg.property(&cleared.into()), None);
+                    assert_eq!(msg.property(cleared), None);
                 }
                 published.push(msg.prepared_transaction_offset());
             } else if msg.topic().as_str() == TransactionalMessageUtil::build_op_topic() {
-                assert_eq!(msg.tags().as_deref(), Some(TransactionalMessageUtil::REMOVE_TAG));
+                assert_eq!(msg.tags(), Some(TransactionalMessageUtil::REMOVE_TAG));
                 let body = std::str::from_utf8(msg.get_body().unwrap()).unwrap();
                 removed.extend(body.split_terminator(',').map(|value| value.parse::<i64>().unwrap()));
             }
@@ -431,15 +419,12 @@ async fn send_without_hooks_still_stores_broker_owned_properties() {
             .look_message_by_offset(id.offset)
             .unwrap();
         assert_eq!(
-            stored.property(&MessageConst::PROPERTY_MSG_REGION.into()).as_deref(),
+            stored.property(MessageConst::PROPERTY_MSG_REGION),
             Some("hookless-region")
         );
+        assert_eq!(stored.property(MessageConst::PROPERTY_TRACE_SWITCH), Some("true"));
         assert_eq!(
-            stored.property(&MessageConst::PROPERTY_TRACE_SWITCH.into()).as_deref(),
-            Some("true")
-        );
-        assert_eq!(
-            stored.property(&MessageConst::PROPERTY_CLUSTER.into()).as_deref(),
+            stored.property(MessageConst::PROPERTY_CLUSTER),
             Some("hookless-cluster")
         );
 

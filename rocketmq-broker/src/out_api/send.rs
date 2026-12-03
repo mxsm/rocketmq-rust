@@ -43,11 +43,10 @@ pub(super) fn build_send_message_request(
         born_timestamp: msg.born_timestamp(),
         flag: msg.message().flag(),
         properties: Some(
-            msg.message()
-                .properties()
-                .as_wire()
-                .map_err(crate::broker_error::invalid_argument_source)?
-                .to_wire_string(),
+            msg.message_mut()
+                .properties_mut()
+                .freeze()
+                .map_err(crate::broker_error::invalid_argument_source)?,
         ),
         reconsume_times: Some(msg.reconsume_times()),
         batch: Some(false),

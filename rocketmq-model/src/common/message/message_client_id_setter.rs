@@ -33,7 +33,7 @@ use crate::codec::bytes_to_string;
 use crate::codec::string_to_bytes;
 use crate::common::hasher::string_hasher::JavaStringHasher;
 use crate::common::message::MessageConst;
-use crate::common::message::MessageTrait;
+use crate::message::Message;
 use crate::time::current_millis;
 
 static COUNTER: LazyLock<AtomicI32> = LazyLock::new(|| AtomicI32::new(0));
@@ -110,15 +110,29 @@ fn decode_uniq_id_bytes(msg_id: &str) -> Result<Vec<u8>> {
     string_to_bytes(msg_id).ok_or_else(|| crate::error::invalid_argument("Invalid uniq id hex"))
 }
 
+pub(crate) fn next_producer_id() -> crate::message::MessageIdText {
+    let current = current_millis() as i64;
+    if current >= TIME_WINDOW.next_start_time.load(Ordering::Acquire) {
+        MessageClientIDSetter::set_start_time(current);
+    }
+
+    let mut diff = (current - TIME_WINDOW.start_time.load(Ordering::Acquire)) as i32;
+    if diff < 0 && diff > -1_000_000 {
+        // May cause by NTP
+        diff = 0;
+    }
+
+    // Only uniqueness of the increment is required; no message data is published through this counter.
+    let sequence = COUNTER.fetch_add(1, Ordering::Relaxed) as u16;
+    crate::message::MessageIdText::producer(&FIX_STRING, diff, sequence)
+}
+
 pub struct MessageClientIDSetter;
 
 impl MessageClientIDSetter {
     #[inline]
-    pub fn get_uniq_id<T>(message: &T) -> Option<CheetahString>
-    where
-        T: MessageTrait,
-    {
-        message.property(&CheetahString::from_static_str(
+    pub fn get_uniq_id(message: &Message) -> Option<CheetahString> {
+        message.get_property(&CheetahString::from_static_str(
             MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
         ))
     }
@@ -130,37 +144,12 @@ impl MessageClientIDSetter {
     }
 
     pub fn create_uniq_id() -> String {
-        Self::uniq_id_text(&mut [0; 56]).to_owned()
+        next_producer_id().as_str().to_owned()
     }
 
     /// Generates a producer message ID with the same Java-compatible layout as `create_uniq_id`.
     pub fn create_uniq_id_cheetah() -> CheetahString {
-        CheetahString::from_slice(Self::uniq_id_text(&mut [0; 56]))
-    }
-
-    fn uniq_id_text(text: &mut [u8; 56]) -> &str {
-        let current = current_millis() as i64;
-        if current >= TIME_WINDOW.next_start_time.load(Ordering::Acquire) {
-            Self::set_start_time(current);
-        }
-
-        let mut diff = (current - TIME_WINDOW.start_time.load(Ordering::Acquire)) as i32;
-        if diff < 0 && diff > -1_000_000 {
-            // May cause by NTP
-            diff = 0;
-        }
-
-        let counter = COUNTER.fetch_add(1, Ordering::SeqCst) as i16;
-        let prefix = FIX_STRING.as_bytes();
-        let (head, tail) = text[..prefix.len() + 12].split_at_mut(prefix.len());
-        head.copy_from_slice(prefix);
-        for (pair, byte) in tail
-            .chunks_exact_mut(2)
-            .zip(diff.to_be_bytes().into_iter().chain(counter.to_be_bytes()))
-        {
-            pair.copy_from_slice(&crate::codec::upper_hex_pair(byte));
-        }
-        std::str::from_utf8(&text[..prefix.len() + 12]).unwrap_or_default()
+        CheetahString::from_slice(next_producer_id().as_str())
     }
 
     pub fn get_nearly_time_from_id(msg_id: &str) -> Result<DateTime<Local>> {
@@ -217,12 +206,9 @@ impl MessageClientIDSetter {
         Ok(i32::from(pid))
     }
 
-    pub fn set_uniq_id<T>(message: &mut T)
-    where
-        T: MessageTrait,
-    {
+    pub fn set_uniq_id(message: &mut Message) {
         if message
-            .property_ref(&CheetahString::from_static_str(
+            .property(&CheetahString::from_static_str(
                 MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
             ))
             .is_none()

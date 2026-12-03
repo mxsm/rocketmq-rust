@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use tempfile::tempdir;
 use tempfile::TempDir;
 
@@ -122,13 +121,8 @@ async fn the_pipeline_source_stage_delivers_an_overdue_timer() {
     let queue_offset = store.store.get_commit_log_offset_in_queue(&REAL_TOPIC.into(), 0, 1);
     let stored = store.store.look_message_by_offset(queue_offset).unwrap();
     assert_eq!(stored.body().as_deref(), Some(&b"timer-test-body"[..]));
-    assert_eq!(stored.property(&"OrderId".into()).as_deref(), Some("A-17"));
-    assert_eq!(
-        stored
-            .property(&MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into())
-            .as_deref(),
-        Some("false")
-    );
+    assert_eq!(stored.property("OrderId"), Some("A-17"));
+    assert_eq!(stored.property(MessageConst::PROPERTY_WAIT_STORE_MSG_OK), Some("false"));
     store.store.shutdown().await;
 }
 

@@ -19,7 +19,17 @@ use std::fmt;
 use super::HostAddr;
 use crate::codec::upper_hex_pair;
 
-/// An uppercase hexadecimal physical message ID. IPv4 and IPv6 both fit inline.
+/// Generates Java-compatible producer IDs using the process IP, process ID, month and sequence.
+pub struct UniqIdGenerator;
+
+impl UniqIdGenerator {
+    /// Formats the next producer ID in a fixed-size inline buffer.
+    pub fn next_id() -> MessageIdText {
+        crate::common::message::message_client_id_setter::next_producer_id()
+    }
+}
+
+/// An uppercase hexadecimal producer or physical message ID. IPv4 and IPv6 both fit inline.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct MessageIdText {
     bytes: [u8; Self::MAX_LEN],
@@ -31,8 +41,27 @@ impl MessageIdText {
     pub const MAX_LEN: usize = (16 + 4 + 8) * 2;
 
     pub fn as_str(&self) -> &str {
-        // The only constructor writes pairs of ASCII hexadecimal digits.
-        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).expect("physical message ID contains only ASCII hex")
+        // Both constructors write only ASCII hexadecimal digits.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).expect("message ID contains only ASCII hex")
+    }
+
+    /// Generates the Java producer ID suffix after copying this process's preformatted prefix.
+    pub(crate) fn producer(prefix: &str, elapsed: i32, counter: u16) -> Self {
+        // The fixed IP, PID and class-loader prefix is 20 (IPv4) or 44 (IPv6) hex digits.
+        let len = prefix.len() + 12;
+        let mut id = Self {
+            bytes: [0; Self::MAX_LEN],
+            len: len as u8,
+        };
+        let (head, tail) = id.bytes[..len].split_at_mut(prefix.len());
+        head.copy_from_slice(prefix.as_bytes());
+        for (pair, byte) in tail
+            .chunks_exact_mut(2)
+            .zip(elapsed.to_be_bytes().into_iter().chain(counter.to_be_bytes()))
+        {
+            pair.copy_from_slice(&upper_hex_pair(byte));
+        }
+        id
     }
 
     /// Encodes a persisted host verbatim, including all four bytes of its wire port.

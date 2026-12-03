@@ -20,7 +20,7 @@ use std::hint::black_box;
 
 use bytes::BufMut;
 use bytes::BytesMut;
-use cheetah_string::CheetahString;
+use cheetah_string::{CheetahString, CheetahText};
 use criterion::criterion_group;
 use criterion::criterion_main;
 use criterion::BenchmarkId;
@@ -41,7 +41,7 @@ const USER_PROPERTIES: [(&str, &str); 4] = [
     ("region-hint", "cn-east"),
 ];
 
-fn request_header(user_properties: usize) -> CheetahString {
+fn request_header(user_properties: usize) -> CheetahText {
     let mut header = String::new();
     let mut add = |name: &str, value: &str| {
         header.push_str(name);
@@ -62,7 +62,7 @@ fn request_header(user_properties: usize) -> CheetahString {
     for index in USER_PROPERTIES.len()..user_properties {
         add(&format!("userKey{index:02}"), &format!("value-{index}"));
     }
-    CheetahString::from_string(header)
+    CheetahText::from(header)
 }
 
 fn is_broker_reserved_property(name: &str) -> bool {
@@ -81,8 +81,8 @@ fn is_broker_reserved_property(name: &str) -> bool {
     )
 }
 
-fn receive(header: &CheetahString, region: &CheetahString, cluster: &CheetahString, frame: &mut BytesMut) {
-    let mut wire = Properties::from_text(header.clone()).unwrap();
+fn receive(header: &CheetahText, region: &CheetahString, cluster: &CheetahString, frame: &mut BytesMut) {
+    let mut wire = Properties::from_frame(header.clone()).unwrap();
     wire.remove_base_where(is_broker_reserved_property);
     let mut properties = MessageProperties::from(wire);
     properties

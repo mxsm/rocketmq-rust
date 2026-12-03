@@ -19,7 +19,8 @@ use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_enum::MessageType;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::MessageView;
 
 use crate::implementation::communication_mode::CommunicationMode;
 use crate::producer::send_result::SendResult;
@@ -33,12 +34,18 @@ pub struct SendMessageTraceSnapshot {
 }
 
 impl SendMessageTraceSnapshot {
-    pub fn from_message(message: &(dyn MessageTrait + Send + Sync)) -> Self {
+    pub fn from_message(message: &(dyn MessageView + Send + Sync)) -> Self {
         Self {
-            topic: message.topic().clone(),
-            tags: message.tags().unwrap_or_default(),
-            keys: message.get_keys().unwrap_or_default(),
-            body_length: message.get_body().map_or(0, |body| body.len() as i32),
+            topic: CheetahString::from_slice(message.topic()),
+            tags: message
+                .property(MessageConst::PROPERTY_TAGS)
+                .map(CheetahString::from_slice)
+                .unwrap_or_default(),
+            keys: message
+                .property(MessageConst::PROPERTY_KEYS)
+                .map(CheetahString::from_slice)
+                .unwrap_or_default(),
+            body_length: message.body().len() as i32,
         }
     }
 }
@@ -46,7 +53,7 @@ impl SendMessageTraceSnapshot {
 #[derive(Default)]
 pub struct SendMessageContext<'a> {
     pub producer_group: Option<CheetahString>,
-    pub message: Option<&'a (dyn MessageTrait + Send + Sync)>,
+    pub message: Option<&'a (dyn MessageView + Send + Sync)>,
     pub message_trace_snapshot: Option<SendMessageTraceSnapshot>,
     pub mq: Option<&'a MessageQueue>,
     pub broker_addr: Option<CheetahString>,

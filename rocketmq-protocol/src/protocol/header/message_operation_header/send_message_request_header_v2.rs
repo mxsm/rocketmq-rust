@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use bytes::BytesMut;
-use cheetah_string::CheetahString;
+use cheetah_string::{CheetahString, CheetahText};
 use rocketmq_macros::RequestHeaderCodec;
 use serde::Deserialize;
 use serde::Serialize;
@@ -84,7 +84,7 @@ pub struct SendMessageRequestHeaderV2 {
     pub g: i64, // bornTimestamp
     #[header(required)]
     pub h: i32, // flag
-    pub i: Option<CheetahString>, // properties
+    pub i: Option<CheetahText>,   // properties
     pub j: Option<i32>,           // reconsumeTimes
     pub k: Option<bool>,          // unitMode
     pub l: Option<i32>,           // consumeRetryTimes
@@ -271,7 +271,7 @@ impl CommandCustomHeader for SendMessageRequestHeaderV2 {
         self.f = parse_required(slots.f, FIELD_F)?;
         self.g = parse_required(slots.g, FIELD_G)?;
         self.h = parse_required(slots.h, FIELD_H)?;
-        self.i = slots.i.cloned();
+        self.i = slots.i.map(CheetahText::from);
         self.j = parse_optional(slots.j, FIELD_J)?;
         self.k = parse_optional(slots.k, FIELD_K)?;
         self.l = parse_optional(slots.l, FIELD_L)?;
@@ -744,7 +744,7 @@ mod tests {
             f: 0,
             g: 1622547800000,
             h: 0,
-            i: Some(CheetahString::from_static_str("test_properties")),
+            i: Some("test_properties".into()),
             j: Some(3),
             k: Some(true),
             l: Some(5),
@@ -889,7 +889,7 @@ mod tests {
     #[test]
     fn moving_conversion_to_v1_matches_the_cloning_one() {
         let mut header = minimal_header_v2();
-        header.i = Some(CheetahString::from_static_str("KEYS\u{1}k\u{2}"));
+        header.i = Some("KEYS\u{1}k\u{2}".into());
         header.j = Some(2);
         header.k = Some(true);
         header.l = Some(5);
