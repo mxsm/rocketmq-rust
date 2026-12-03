@@ -49,6 +49,12 @@ flowchart TD
 
 The diagram compares application boundaries. It does not assert identical features or a shared desktop process.
 
+### Change the GPUI language
+
+Choose **English** or **简体中文** at the bottom of the left sidebar. In a narrow window or on the sign-in screen, the selector is at the top right beside the full-screen button. In editable dialogs such as **Create Topic**, use the language buttons beside the dialog title to switch while keeping your draft.
+
+GPUI defaults to English and switches languages immediately. If GPUI can save your preference beside the configuration file, your next session with that file uses the same language.
+
 ### GPUI configuration and identities
 
 Configuration defaults to `rocketmq-dashboard/gpui/config.json` beneath the OS user configuration directory. `ROCKETMQ_DASHBOARD_GPUI_CONFIG_PATH` overrides the complete file path. Use the application's connection settings to select the NameServer and transport options; configuration persists locally, while query results come from the selected cluster.
