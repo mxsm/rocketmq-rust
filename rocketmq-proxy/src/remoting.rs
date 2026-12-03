@@ -4063,10 +4063,10 @@ mod tests {
     #[tokio::test]
     async fn dispatch_send_message_returns_send_response_header() {
         let dispatcher = test_dispatcher();
-        let properties = MessageDecoder::message_properties_to_string(&HashMap::from([(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from("client-msg-id"),
-        )]));
+        let mut properties = rocketmq_model::message::Properties::default();
+        properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "client-msg-id")
+            .unwrap();
         let mut request = RemotingCommand::create_request_command(
             RequestCode::SendMessage,
             SendMessageRequestHeader {
@@ -4078,7 +4078,7 @@ mod tests {
                 sys_flag: 0,
                 born_timestamp: 1,
                 flag: 0,
-                properties: Some(properties.into()),
+                properties: Some(properties.freeze()),
                 reconsume_times: None,
                 unit_mode: Some(false),
                 batch: Some(false),
@@ -4102,15 +4102,15 @@ mod tests {
     #[tokio::test]
     async fn dispatch_send_batch_message_returns_first_batch_response_header() {
         let dispatcher = test_dispatcher();
-        let properties = MessageDecoder::message_properties_to_string(&HashMap::from([(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from("batch-msg-id-1"),
-        )]));
+        let mut properties = rocketmq_model::message::Properties::default();
+        properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "batch-msg-id-1")
+            .unwrap();
         let mut first = Message::builder()
             .topic("TopicA")
             .body_slice(b"hello-1")
             .build_unchecked();
-        first.set_properties(MessageDecoder::string_to_message_properties(Some(&properties)));
+        *first.properties_mut() = properties.clone().into();
         let second = Message::builder()
             .topic("TopicA")
             .body_slice(b"hello-2")
@@ -4595,15 +4595,13 @@ mod tests {
         assert_eq!(header.min_offset, 0);
         assert_eq!(header.max_offset, 1024);
 
-        let messages = MessageDecoder::decodes_batch(
-            &mut response.body().cloned().expect("pull response body should exist"),
-            true,
-            true,
-        );
+        let messages =
+            rocketmq_protocol::message::frame::decode_batch(response.body().expect("pull response body should exist"))
+                .expect("pull response should contain valid frames");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].topic().as_str(), "TopicA");
         assert_eq!(messages[0].queue_offset(), 7);
-        assert_eq!(messages[0].body().as_deref(), Some(&b"hello"[..]));
+        assert_eq!(messages[0].body.as_deref(), Some(&b"hello"[..]));
     }
 
     #[tokio::test]

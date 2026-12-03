@@ -89,14 +89,14 @@ use rocketmq_client_rust::{
     ClientResult, ClientRuntime, ConsumeConcurrentlyContext, ConsumeConcurrentlyStatus,
     DefaultMQPushConsumer, MessageListenerConcurrently, MQPushConsumer,
 };
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 struct Listener;
 
 impl MessageListenerConcurrently for Listener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         println!("received {} messages", messages.len());
@@ -128,7 +128,7 @@ async fn consume_until_interrupt(
 - Push Consumers support concurrent or orderly listeners and Tag/SQL92
   subscriptions. The Broker must support the selected filtering capability.
 - Lite Pull Consumers provide polling and offset management. Zero-copy polling
-  returns owned `Arc<MessageExt>` values that may outlive a poll call; the
+  returns owned `Arc<StoredMessage>` values that may outlive a poll call; the
   underlying data remains retained while those messages live. The ordinary
   polling path that returns independent message values clones messages.
 - Runnable transaction, request/reply and queue-selection examples live in

@@ -69,7 +69,6 @@ impl From<&DispatchRequest> for DispatchRequestProjection {
     fn from(request: &DispatchRequest) -> Self {
         let properties_map = request.properties_map.as_ref().map(|properties| {
             properties
-                .as_map()
                 .iter()
                 .map(|(name, value)| (name.to_string(), value.to_string()))
                 .collect()

@@ -487,17 +487,21 @@ impl LocalFileMessageStore {
             query_message_result.index_last_update_phyoffset = query_offset_result.get_index_last_update_phyoffset();
             let phy_offsets = query_offset_result.get_phy_offsets();
             for (m, offset) in phy_offsets.iter().copied().enumerate() {
-                if m == 0 {
-                    if let Some(msg) = self.look_message_by_offset(offset) {
-                        last_query_msg_time = msg.store_timestamp;
-                    } else {
-                        warn!("index query returned unreadable message offset {offset}");
-                    }
-                }
                 // An index offset identifies one message, not the remaining
                 // CommitLog segment. Returning the tail leaks adjacent Topics
                 // and duplicates records when multiple offsets share a segment.
                 let result = self.select_one_message_by_offset(offset);
+                if m == 0 {
+                    let timestamp = result
+                        .as_ref()
+                        .and_then(|record| record.try_get_buffer().ok())
+                        .and_then(|frame| rocketmq_protocol::message::frame::frame_store_timestamp(frame).ok());
+                    if let Some(timestamp) = timestamp {
+                        last_query_msg_time = timestamp;
+                    } else {
+                        warn!("index query returned unreadable message offset {offset}");
+                    }
+                }
                 if let Some(sbr) = result {
                     query_message_result.add_message(sbr);
                 }
@@ -718,36 +722,17 @@ impl MessageStoreReader for LocalFileMessageStore {
         Ok(self.get_offset_in_queue_by_time_with_boundary(topic, queue_id, timestamp, boundary_type))
     }
 
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        if let Some(sbr) = self.commit_log.get_message(commit_log_offset, 4) {
-            let size = sbr.get_buffer().get_i32();
-            self.look_message_by_offset_with_size(commit_log_offset, size)
-        } else {
-            None
-        }
-    }
-
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        let sbr = self.commit_log.get_message(commit_log_offset, size);
-        if let Some(sbr) = sbr {
-            if let Some(mut value) = sbr.get_bytes() {
-                MessageDecoder::decode(&mut value, true, false, false, false, false)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
-        let sbr = self.commit_log.get_message(commit_log_offset, 4);
-        if let Some(sbr) = sbr {
-            let size = sbr.get_buffer().get_i32();
-            self.commit_log.get_message(commit_log_offset, size)
-        } else {
-            None
+        if commit_log_offset < 0 {
+            return None;
         }
+        let prefix = self.commit_log.get_message(commit_log_offset, 4)?;
+        let size = i32::from_be_bytes(prefix.try_get_buffer().ok()?.try_into().ok()?);
+        if size <= 0 {
+            return None;
+        }
+        commit_log_offset.checked_add(i64::from(size))?;
+        self.commit_log.get_message(commit_log_offset, size)
     }
 
     fn select_one_message_by_offset_with_size(

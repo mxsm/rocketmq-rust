@@ -357,8 +357,6 @@ mod tests {
 
     #[test]
     fn hosts_are_written_as_the_message_codec_encodes_them() {
-        use rocketmq_model::common::message::message_ext::MessageExt;
-
         for address in [
             "10.1.2.3:10911".parse::<SocketAddr>().unwrap(),
             "[2001:db8::1]:65535".parse().unwrap(),
@@ -366,7 +364,12 @@ mod tests {
             let mut written = BytesMut::new();
             HostAddr::from(address).encode_into(&mut written);
             assert_eq!(SocketAddr::from(HostAddr::from(address)), address);
-            assert_eq!(written.freeze(), MessageExt::socket_address_2_byte_buffer(&address));
+            let mut expected = match address.ip() {
+                std::net::IpAddr::V4(ip) => ip.octets().to_vec(),
+                std::net::IpAddr::V6(ip) => ip.octets().to_vec(),
+            };
+            expected.extend_from_slice(&u32::from(address.port()).to_be_bytes());
+            assert_eq!(&written[..], expected);
         }
     }
 
@@ -386,55 +389,77 @@ mod tests {
         let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
         for born in born_hosts.map(|host| host.parse::<SocketAddr>().unwrap()) {
             for store in store_hosts.map(|host| host.parse::<SocketAddr>().unwrap()) {
-                let mut reference = rocketmq_model::common::message::message_ext::MessageExt::default();
-                reference.message.set_topic("TopicTest".into());
-                reference.message.set_body(Some(Bytes::from_static(&[0; 3])));
-                let message = &mut reference;
-                message.born_host = born;
-                message.store_host = store;
-                message.queue_id = 19;
-                message.queue_offset = 11;
-                message.prepared_transaction_offset = 99;
-                message.message.set_flag(7);
-                message.reconsume_times = 3;
-                message.born_timestamp = 0x0102_0304_0506_0708;
-                message.store_timestamp = 0x1112_1314_1516_1718;
-                message.body_crc = crc32(&[0; 3]);
                 let host_bits = (if born.is_ipv6() { 0x10 } else { 0 }) | (if store.is_ipv6() { 0x20 } else { 0 });
                 // Preserve both a non-host protocol bit and an unknown high bit.
                 let flags = 0x4000_0002 | host_bits;
-                message.sys_flag = flags;
-                let expected_single = MessageDecoder::encode(message, false).unwrap();
+                let mut message = rocketmq_model::message::StoredMessage {
+                    topic: "TopicTest".into(),
+                    body: Some(Bytes::from_static(&[0; 3])),
+                    meta: rocketmq_model::message::StoreMeta {
+                        born_host: born.into(),
+                        store_host: store.into(),
+                        queue_id: 19,
+                        queue_offset: 11,
+                        prepared_transaction_offset: 99,
+                        flag: 7,
+                        reconsume_times: 3,
+                        born_timestamp: 0x0102_0304_0506_0708,
+                        store_timestamp: 0x1112_1314_1516_1718,
+                        body_crc: crc32(&[0; 3]),
+                        sys_flag: rocketmq_model::message::SysFlag::from_bits(flags),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mut expected_single = BytesMut::new();
+                rocketmq_protocol::message::frame::encode_frame(&message, &mut expected_single).unwrap();
+                let outgoing = rocketmq_model::message::Message::builder()
+                    .topic(message.topic.clone())
+                    .body(message.body.clone().unwrap())
+                    .flag(rocketmq_model::message::MessageFlag::from_bits(message.flag()))
+                    .build_unchecked();
                 let mut inner = AppendMessage::from_request(
-                    message.message.clone(),
+                    outgoing.clone(),
                     crate::append::AppendMetadata {
                         born_host: born.into(),
                         store_host: store.into(),
                         sys_flag: rocketmq_model::message::SysFlag::from_bits(flags ^ 0x30),
-                        queue_id: message.queue_id,
-                        reconsume_times: message.reconsume_times,
-                        born_timestamp: message.born_timestamp,
-                        prepared_transaction_offset: message.prepared_transaction_offset,
+                        queue_id: message.meta.queue_id,
+                        reconsume_times: message.meta.reconsume_times,
+                        born_timestamp: message.meta.born_timestamp,
+                        prepared_transaction_offset: message.meta.prepared_transaction_offset,
                     },
                 )
                 .unwrap();
-                inner.set_queue_offset(message.queue_offset);
-                inner.set_store_timestamp(message.store_timestamp);
-                inner.set_body_crc(message.body_crc);
+                inner.set_queue_offset(message.meta.queue_offset);
+                inner.set_store_timestamp(message.meta.store_timestamp);
+                inner.set_body_crc(message.meta.body_crc);
                 assert!(encoder.encode(&inner).is_none());
-                let mut encoded = encoder.get_encoder_buffer();
+                let encoded = encoder.get_encoder_buffer();
                 assert_eq!(encoded, expected_single);
-                let decoded = MessageDecoder::decode(&mut encoded, true, false, false, false, true).unwrap();
+                let decoded = rocketmq_protocol::message::frame::FrameView::parse(&encoded)
+                    .and_then(|view| {
+                        view.materialize(rocketmq_protocol::message::frame::ReadPolicy {
+                            read_body: true,
+                            decompress_body: false,
+                            check_crc: true,
+                        })
+                    })
+                    .unwrap();
                 assert_eq!(
-                    (decoded.born_host, decoded.store_host, decoded.sys_flag),
+                    (
+                        SocketAddr::from(decoded.meta.born_host),
+                        SocketAddr::from(decoded.meta.store_host),
+                        decoded.meta.sys_flag.bits()
+                    ),
                     (born, store, flags)
                 );
 
-                message.sys_flag = flags;
-                message.queue_offset = 0;
-                message.prepared_transaction_offset = 0;
-                let expected_batch = MessageDecoder::encode(message, false).unwrap();
-                let packed = MessageDecoder::encode_message(&message.message).unwrap();
+                message.meta.queue_offset = 0;
+                message.meta.prepared_transaction_offset = 0;
+                let mut expected_batch = BytesMut::new();
+                rocketmq_protocol::message::frame::encode_frame(&message, &mut expected_batch).unwrap();
+                let packed = MessageDecoder::encode_message(&outgoing).unwrap();
                 inner.message_mut().set_body(Some(packed));
                 let batch = AppendBatch::new(inner);
                 let frame = encoder.encode_batch(&batch, &mut PutMessageContext::default()).unwrap();
@@ -482,21 +507,20 @@ mod tests {
     }
 
     #[test]
-    fn encoder_excludes_requested_decoder_metadata_from_legacy_property_snapshots() {
+    fn encoder_preserves_the_user_property_named_properties_string() {
         let mut message = message_with_body_size(1);
-        let text = "TAGS\u{1}events\u{2}";
-        let properties = message.message_mut().properties_mut();
-        *properties = rocketmq_model::common::message::message_property::MessageProperties::from_encoded(
-            Bytes::from_static(text.as_bytes()),
-        );
-        properties.set_decoded_raw_text(text.into());
+        let text = "TAGS\u{1}events\u{2}propertiesString\u{1}user data\u{2}";
+        *message.message_mut().properties_mut() =
+            rocketmq_model::common::message::message_property::MessageProperties::from_encoded(Bytes::from_static(
+                text.as_bytes(),
+            ));
         let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
         assert!(encoder.encode(&message).is_none());
         let record = encoder.get_encoder_buffer();
-        assert!(record.windows(text.len()).any(|window| window == text.as_bytes()));
-        assert!(!record
-            .windows("propertiesString".len())
-            .any(|window| window == b"propertiesString"));
+        let view = rocketmq_protocol::message::frame::FrameView::parse(&record).unwrap();
+        assert_eq!(view.properties(), text);
+        let stored = view.materialize(Default::default()).unwrap();
+        assert_eq!(stored.property("propertiesString"), Some("user data"));
     }
 
     #[test]

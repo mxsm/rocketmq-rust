@@ -26,7 +26,7 @@ use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::FrameView;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
@@ -189,8 +189,10 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
         .await
         .expect("final real-topic message");
     assert_eq!(result.message_count(), 1);
-    let mut bytes = result.message_mapped_list()[0].get_bytes().expect("final frame bytes");
-    let delivered = MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode final message");
+    let bytes = result.message_mapped_list()[0].get_bytes().expect("final frame bytes");
+    let delivered = FrameView::parse(&bytes)
+        .and_then(|view| view.materialize(Default::default()))
+        .expect("decode final message");
     assert_eq!(delivered.topic(), REAL_TOPIC);
     assert_eq!(delivered.property("OrderId"), Some("A-17"));
     for removed in [
@@ -201,8 +203,8 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
         assert_eq!(delivered.property(removed), None, "{removed}");
     }
     assert_eq!(
-        delivered.body(),
-        Some(Bytes::from_static(b"formal-long-horizon-payload"))
+        delivered.body.as_deref(),
+        Some(b"formal-long-horizon-payload".as_slice())
     );
     assert_eq!(
         delivered.property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),

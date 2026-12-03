@@ -25,8 +25,6 @@ use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::compression::compressor_factory::CompressorFactory;
-#[cfg(test)]
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::response::get_consumer_status_body::GetConsumerStatusBody;
 use rocketmq_protocol::protocol::body::response::reset_offset_body::ResetOffsetBody;
 use rocketmq_protocol::protocol::header::check_transaction_state_request_header::CheckTransactionStateRequestHeader;
@@ -616,7 +614,6 @@ impl ClientRemotingProcessor {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -853,12 +850,11 @@ mod tests {
 
     fn valid_reply_message_header(correlation_id: Option<CheetahString>, sys_flag: i32) -> ReplyMessageRequestHeader {
         let properties = correlation_id.map(|correlation_id| {
-            let mut properties = HashMap::new();
-            properties.insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID),
-                correlation_id,
-            );
-            MessageDecoder::message_properties_to_string(&properties)
+            let mut properties = rocketmq_model::message::Properties::default();
+            properties
+                .set(MessageConst::PROPERTY_CORRELATION_ID, &correlation_id)
+                .unwrap();
+            properties.to_wire_string()
         });
 
         ReplyMessageRequestHeader {

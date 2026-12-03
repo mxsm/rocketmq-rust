@@ -269,9 +269,8 @@ impl PropertyEqualsExpression {
 impl BooleanExpression for PropertyEqualsExpression {
     fn matches(&self, context: &dyn EvaluationContext) -> bool {
         context
-            .get(&self.property_name)
-            .map(|v| v.as_str() == self.expected_value.as_str())
-            .unwrap_or(false)
+            .get_str(&self.property_name)
+            .is_some_and(|v| v == self.expected_value.as_str())
     }
 }
 

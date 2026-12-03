@@ -28,7 +28,7 @@ use rocketmq_client_rust::MessageUtil;
 use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::Properties;
 use rocketmq_protocol::common::message::message_decoder::NAME_VALUE_SEPARATOR;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
 
@@ -303,7 +303,7 @@ fn bench_message_properties_to_string(c: &mut Criterion) {
             BenchmarkId::new("optimized", property_count),
             &properties,
             |b, properties| {
-                b.iter(|| black_box(MessageDecoder::message_properties_to_string(black_box(properties))));
+                b.iter(|| black_box(Properties::encode_map(black_box(properties))));
             },
         );
     }

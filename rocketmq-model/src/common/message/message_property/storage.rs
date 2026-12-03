@@ -14,25 +14,21 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::OnceLock;
 
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use cheetah_string::CheetahText;
 
-use super::MessagePropertyKey;
+use crate::message::SystemKey;
 use crate::message::{Properties, PropertyError};
 
 type Map = HashMap<CheetahString, CheetahString>;
-const RAW_TEXT_KEY: &str = "propertiesString";
 
 /// Indexed message properties. Legacy constructors and setters also retain inputs that cannot
 /// be represented as wire properties; callers that send or store them must check [`Self::as_wire`].
+#[derive(Clone)]
 pub struct MessageProperties {
     storage: Storage,
-    snapshot: OnceLock<Box<Map>>,
-    // Synthetic compatibility field requested by the frame decoder. It is never encoded.
-    raw_text: Option<Box<CheetahString>>,
 }
 
 #[derive(Clone)]
@@ -49,16 +45,6 @@ struct RejectedProperties {
     reason: PropertyError,
 }
 
-impl Clone for MessageProperties {
-    fn clone(&self) -> Self {
-        Self {
-            storage: self.storage.clone(),
-            snapshot: OnceLock::new(),
-            raw_text: self.raw_text.clone(),
-        }
-    }
-}
-
 impl Default for MessageProperties {
     fn default() -> Self {
         Self::indexed(Properties::new())
@@ -73,15 +59,9 @@ impl From<Properties> for MessageProperties {
 
 impl fmt::Debug for MessageProperties {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        struct Entries<'a>(&'a MessageProperties);
-        impl fmt::Debug for Entries<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_map().entries(self.0.iter()).finish()
-            }
-        }
         f.debug_struct("MessageProperties")
-            .field("inner", &Entries(self))
-            .finish()
+            .field("property_count", &self.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -93,8 +73,6 @@ impl MessageProperties {
     fn indexed(properties: Properties) -> Self {
         Self {
             storage: Storage::Indexed(properties),
-            snapshot: OnceLock::new(),
-            raw_text: None,
         }
     }
 
@@ -104,8 +82,6 @@ impl MessageProperties {
                 entries: map,
                 reason: error,
             })),
-            snapshot: OnceLock::new(),
-            raw_text: None,
         }
     }
 
@@ -139,7 +115,7 @@ impl MessageProperties {
         }
     }
 
-    /// Returns the properties suitable for sending or persistence, excluding raw decoder metadata.
+    /// Returns the properties suitable for sending or persistence.
     ///
     /// # Errors
     ///
@@ -170,33 +146,16 @@ impl MessageProperties {
     /// Returns the underlying property error for invalid fields or an unencodable collection.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), PropertyError> {
         if let Storage::Indexed(properties) = &mut self.storage {
-            properties.set(key, value)?;
-            if key == RAW_TEXT_KEY {
-                self.raw_text = None;
-            }
-            self.snapshot.take();
-            return Ok(());
+            return properties.set(key, value);
         }
         self.try_put(CheetahString::from_slice(key), CheetahString::from_slice(value))
     }
 
-    /// Exposes the original frame text through the historical `propertiesString` reader.
-    #[doc(hidden)]
-    pub fn set_decoded_raw_text(&mut self, text: CheetahString) {
-        self.snapshot.take();
-        self.raw_text = Some(Box::new(text));
-    }
-
-    pub fn get(&self, key: MessagePropertyKey) -> Option<&str> {
+    pub fn get(&self, key: SystemKey) -> Option<&str> {
         self.get_str(key.as_str())
     }
 
     pub fn get_str(&self, key: &str) -> Option<&str> {
-        if key == RAW_TEXT_KEY {
-            if let Some(text) = &self.raw_text {
-                return Some(text.as_str());
-            }
-        }
         match &self.storage {
             Storage::Indexed(properties) => properties.get(key),
             Storage::Unrepresentable(invalid) => invalid.entries.get(key).map(CheetahString::as_str),
@@ -204,9 +163,6 @@ impl MessageProperties {
     }
 
     pub fn get_owned(&self, key: &str) -> Option<CheetahString> {
-        if let Some(map) = self.snapshot.get() {
-            return map.get(key).cloned();
-        }
         self.get_str(key).map(CheetahString::from_slice)
     }
 
@@ -217,10 +173,8 @@ impl MessageProperties {
     /// Estimates the text retained by this collection without materializing a map.
     pub fn approximate_byte_len(&self) -> usize {
         match &self.storage {
-            Storage::Indexed(properties) if self.snapshot.get().is_none() => {
-                properties.encoded_len() + self.raw_text.as_ref().map_or(0, |s| s.len())
-            }
-            _ => self.iter().map(|(key, value)| key.len() + value.len()).sum(),
+            Storage::Indexed(properties) => properties.encoded_len(),
+            Storage::Unrepresentable(_) => self.iter().map(|(key, value)| key.len() + value.len()).sum(),
         }
     }
 
@@ -236,42 +190,32 @@ impl MessageProperties {
                 // Validate even an empty replacement before treating it as a removal.
                 Properties::new().set(key.as_str(), value.as_str())?;
                 let mut map = invalid.entries.clone();
-                Self::update_map(&mut map, key.clone(), value);
+                Self::update_map(&mut map, key, value);
                 self.storage = Storage::Indexed(Self::index_map(&map)?);
             }
         }
-        if key.as_str() == RAW_TEXT_KEY {
-            self.raw_text = None;
-        }
-        self.snapshot.take();
         Ok(())
     }
 
     /// Legacy infallible write. An unencodable update stays readable and rejects emission.
     pub fn put(&mut self, key: CheetahString, value: CheetahString) {
         let error = match &mut self.storage {
-            Storage::Indexed(properties) => properties.set(key.as_str(), value.as_str()).err(),
+            Storage::Indexed(properties) => match properties.set(key.as_str(), value.as_str()) {
+                Ok(()) => return,
+                Err(error) => error,
+            },
             Storage::Unrepresentable(invalid) => {
-                Self::update_map(&mut invalid.entries, key.clone(), value.clone());
+                Self::update_map(&mut invalid.entries, key, value);
                 match Self::index_map(&invalid.entries) {
                     Ok(properties) => self.storage = Storage::Indexed(properties),
                     Err(error) => invalid.reason = error,
                 }
-                None
+                return;
             }
         };
-        if let Some(error) = error {
-            let mut map: Map = self.wire_entries().map(|(k, v)| (k.into(), v.into())).collect();
-            Self::update_map(&mut map, key.clone(), value);
-            self.storage = Storage::Unrepresentable(Box::new(RejectedProperties {
-                entries: map,
-                reason: error,
-            }));
-        }
-        if key.as_str() == RAW_TEXT_KEY {
-            self.raw_text = None;
-        }
-        self.snapshot.take();
+        let mut entries: Map = self.iter().map(|(k, v)| (k.into(), v.into())).collect();
+        Self::update_map(&mut entries, key, value);
+        self.storage = Storage::Unrepresentable(Box::new(RejectedProperties { entries, reason: error }));
     }
 
     fn update_map(map: &mut Map, key: CheetahString, value: CheetahString) {
@@ -284,9 +228,6 @@ impl MessageProperties {
 
     pub fn remove(&mut self, key: &str) -> Option<CheetahString> {
         let previous = self.get_owned(key)?;
-        if key == RAW_TEXT_KEY {
-            self.raw_text = None;
-        }
         match &mut self.storage {
             Storage::Indexed(properties) => {
                 properties.remove(key);
@@ -299,15 +240,15 @@ impl MessageProperties {
                 }
             }
         }
-        self.snapshot.take();
         Some(previous)
     }
 
-    pub(crate) fn insert(&mut self, key: MessagePropertyKey, value: impl Into<CheetahString>) {
+    pub(crate) fn insert(&mut self, key: SystemKey, value: impl Into<CheetahString>) {
         self.put(key.to_cheetah_string(), value.into());
     }
 
-    fn wire_entries(&self) -> impl Iterator<Item = (&str, &str)> {
+    /// Borrows each visible property in wire order for representable collections.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         let (properties, map) = match &self.storage {
             Storage::Indexed(properties) => (Some(properties), None),
             Storage::Unrepresentable(invalid) => (None, Some(&invalid.entries)),
@@ -316,23 +257,6 @@ impl MessageProperties {
             .into_iter()
             .flat_map(Properties::iter)
             .chain(map.into_iter().flatten().map(|(k, v)| (k.as_str(), v.as_str())))
-    }
-
-    /// Borrows each visible property in indexed wire order. Includes decoder metadata if requested.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.wire_entries()
-            .filter(|(k, _)| self.raw_text.is_none() || *k != RAW_TEXT_KEY)
-            .chain(self.raw_text.iter().map(|s| (RAW_TEXT_KEY, s.as_str())))
-    }
-
-    pub fn as_map(&self) -> &Map {
-        if self.raw_text.is_none() {
-            if let Storage::Unrepresentable(invalid) = &self.storage {
-                return &invalid.entries;
-            }
-        }
-        self.snapshot
-            .get_or_init(|| Box::new(self.iter().map(|(k, v)| (k.into(), v.into())).collect()))
     }
 
     fn index_map(map: &Map) -> Result<Properties, PropertyError> {
@@ -346,21 +270,13 @@ impl MessageProperties {
     /// # Errors
     ///
     /// Returns an error if any name, value or the total encoded length is invalid.
-    pub fn try_from_map(mut map: Map) -> Result<Self, PropertyError> {
-        let mut result = Self::indexed(Self::index_map(&map)?);
-        map.retain(|_, value| !value.is_empty());
-        result.snapshot = OnceLock::from(Box::new(map));
-        Ok(result)
+    pub fn try_from_map(map: Map) -> Result<Self, PropertyError> {
+        Ok(Self::indexed(Self::index_map(&map)?))
     }
 
-    pub fn from_map(mut map: Map) -> Self {
+    pub fn from_map(map: Map) -> Self {
         match Self::index_map(&map) {
-            Ok(properties) => {
-                let mut result = Self::indexed(properties);
-                map.retain(|_, value| !value.is_empty());
-                result.snapshot = OnceLock::from(Box::new(map));
-                result
-            }
+            Ok(properties) => Self::indexed(properties),
             Err(error) => Self::unrepresentable(map, error),
         }
     }
@@ -371,10 +287,5 @@ impl MessageProperties {
 
     pub fn is_empty(&self) -> bool {
         self.iter().next().is_none()
-    }
-
-    #[cfg(test)]
-    pub(super) fn built(&self) -> Option<&Map> {
-        self.snapshot.get().map(Box::as_ref)
     }
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::BufMut;
@@ -22,15 +23,15 @@ use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_protocol::common::message::message_decoder;
+use rocketmq_protocol::common::message::message_decoder::{MESSAGE_MAGIC_CODE, MESSAGE_MAGIC_CODE_V2};
 use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
 use rocketmq_protocol::message::frame::{
     decode_batch, decode_batch_filtered, decode_batch_with_policy, encode_frame, FrameView, ReadPolicy,
 };
-use rocketmq_protocol::protocol::body::message_codec::{MESSAGE_MAGIC_CODE, MESSAGE_MAGIC_CODE_V2};
 
 const PROPERTIES: &[u8] = b"TAGS\x01stored-tag\x02UNIQ_KEY\x01client-chosen-id\x02";
 
-// Assemble Java's CommitLog layout independently of either Rust reader.
+// Assemble Java's CommitLog layout independently of the Rust reader.
 fn frame(topic: &[u8], body: &[u8], flags: i32, offset: i64) -> Bytes {
     let wide_topic = topic.len() > u8::MAX as usize;
     let mut frame = BytesMut::new();
@@ -95,31 +96,43 @@ fn batch_preserves_commitlog_fields_and_shares_the_receive_buffer() {
     let input = input.freeze();
     let batch = decode_batch(&input).unwrap();
     assert_eq!(batch.len(), 4);
-    let mut legacy = input.clone();
+    let mut remaining = input.as_ref();
     for (i, message) in batch.iter().enumerate() {
-        let old = message_decoder::decode(&mut legacy, true, false, false, false, true).unwrap();
         let meta = message.meta;
-        assert_eq!(message.topic, *old.topic());
-        assert_eq!(meta.store_size, old.store_size);
-        assert_eq!(meta.body_crc, old.body_crc);
+        let size = i32::from_be_bytes(*remaining.first_chunk().unwrap());
+        remaining = &remaining[size as usize..];
+        assert_eq!(message.topic.as_str(), if i == 3 { "short" } else { &long_topic });
+        assert_eq!(meta.store_size, size);
+        assert_eq!(meta.body_crc, crc32(&[i as u8; 31]));
         assert_eq!(meta.flag, 17);
         assert_eq!(meta.queue_id, 3);
         assert_eq!(meta.queue_offset, 200 + i as i64);
-        assert_eq!(meta.commit_log_offset, old.commit_log_offset);
-        assert_eq!(meta.born_timestamp, old.born_timestamp);
-        assert_eq!(meta.store_timestamp, old.store_timestamp);
-        assert_eq!(meta.born_host, old.born_host.into());
-        assert_eq!(meta.store_host, old.store_host.into());
         assert_eq!(meta.commit_log_offset, 0x1020 + 200 + i as i64);
         assert_eq!(meta.born_timestamp, 0x0102_0304_0506_0708);
         assert_eq!(meta.store_timestamp, 0x1112_1314_1516_1718);
-        assert_eq!(old.born_host.port(), 32_768);
-        assert_eq!(old.store_host.port(), 65_535);
-        assert_eq!(meta.born_host.is_ipv6(), i == 1 || i == 3);
-        assert_eq!(meta.store_host.is_ipv6(), i >= 2);
+        let born = if i % 2 == 1 {
+            "[2001:db8::1]:32768"
+        } else {
+            "192.0.2.1:32768"
+        };
+        let store = if i >= 2 {
+            "[2001:db8::9]:65535"
+        } else {
+            "192.0.2.9:65535"
+        };
+        assert_eq!(SocketAddr::from(meta.born_host), born.parse::<SocketAddr>().unwrap());
+        assert_eq!(SocketAddr::from(meta.store_host), store.parse::<SocketAddr>().unwrap());
         assert_eq!(meta.sys_flag.bits(), flags[i]);
         assert_eq!((meta.reconsume_times, meta.prepared_transaction_offset), (2, 113));
-        assert_eq!(message.offset_msg_id().as_str(), old.msg_id.as_str());
+        let store_wire = if i >= 2 {
+            "20010DB80000000000000000000000090000FFFF"
+        } else {
+            "C00002090000FFFF"
+        };
+        assert_eq!(
+            message.offset_msg_id().as_str(),
+            format!("{store_wire}{:016X}", 0x1020 + 200 + i)
+        );
         assert_eq!(message.client_msg_id().as_str(), "client-chosen-id");
         let tag = message.properties.get("TAGS").unwrap();
         assert_eq!(tag, "stored-tag");
@@ -128,7 +141,7 @@ fn batch_preserves_commitlog_fields_and_shares_the_receive_buffer() {
         assert_eq!(body, &[i as u8; 31]);
         assert!(input.as_ptr_range().contains(&body.as_ptr()));
     }
-    assert!(legacy.is_empty());
+    assert!(remaining.is_empty());
     assert_eq!(batch[0].topic.as_ptr(), batch[1].topic.as_ptr());
     assert_eq!(batch[1].topic.as_ptr(), batch[2].topic.as_ptr());
 }

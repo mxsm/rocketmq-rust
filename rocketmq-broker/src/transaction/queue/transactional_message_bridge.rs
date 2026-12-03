@@ -349,7 +349,6 @@ fn get_op_queue_by_half(queue_id: i32, broker_name: CheetahString) -> MessageQue
 
 #[cfg(test)]
 mod tests {
-    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_store::MessageStore;
 
     use super::*;
@@ -361,9 +360,10 @@ mod tests {
     }
 
     fn stored_properties(message: &AppendMessage) -> HashMap<CheetahString, CheetahString> {
-        MessageDecoder::string_to_message_properties(Some(
+        rocketmq_model::message::Properties::decode_map(
             &message.message().properties().as_wire().unwrap().to_wire_string(),
-        ))
+            0,
+        )
     }
 
     fn half_message_ext() -> StoredMessage {
@@ -405,7 +405,10 @@ mod tests {
         Bridge::parse_half_message_inner(&mut message);
 
         let stored = stored_properties(&message);
-        assert_eq!(&stored, message.message().properties().as_map());
+        assert_eq!(stored.len(), message.message().properties().iter().count());
+        assert!(stored
+            .iter()
+            .all(|(k, v)| message.message().property(k.as_str()) == Some(v.as_str())));
         assert_eq!(stored[TransactionalMessageUtil::TRANSACTION_ID], "uniq-1");
         assert_eq!(stored[MessageConst::PROPERTY_REAL_TOPIC], "orders");
         assert_eq!(stored[MessageConst::PROPERTY_REAL_QUEUE_ID], "3");
@@ -433,7 +436,10 @@ mod tests {
 
         let renewed = Bridge::renew_immunity_half_message_inner(&msg_ext).unwrap();
         let stored = stored_properties(&renewed);
-        assert_eq!(&stored, renewed.message().properties().as_map());
+        assert_eq!(stored.len(), renewed.message().properties().iter().count());
+        assert!(stored
+            .iter()
+            .all(|(k, v)| renewed.message().property(k.as_str()) == Some(v.as_str())));
         assert_eq!(stored[MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET], "42");
         assert_eq!(stored[MessageConst::PROPERTY_WAIT_STORE_MSG_OK], "false");
 

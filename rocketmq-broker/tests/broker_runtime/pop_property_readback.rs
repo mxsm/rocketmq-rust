@@ -88,14 +88,18 @@ async fn pop_ack_and_visibility_change_persist_recovery_properties() {
         let stored = admin
             .message_store()
             .unwrap()
-            .look_message_by_offset(position)
+            .look_stored_message_by_offset(position)
             .expect("persisted POP record");
         assert_eq!(
             stored.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             Some(id.as_str())
         );
         assert_eq!(
-            stored.message.properties().deliver_time_ms().unwrap_or_default(),
+            stored
+                .property(MessageConst::PROPERTY_TIMER_DELIVER_MS)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap(),
             delivery as u64
         );
         let tag = if id == &ack_id {

@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(cloned.topic(), source.topic());
         assert_eq!(cloned.get_body(), source.get_body());
         assert_eq!(cloned.flag(), source.flag());
-        assert_eq!(cloned.properties().as_map(), source.properties().as_map());
+        assert!(cloned.properties().iter().eq(source.properties().iter()));
 
         source.put_property("key".into(), "changed".into());
         assert_eq!(cloned.property("key"), Some("value"));
@@ -299,6 +299,6 @@ mod tests {
         let cloned = MessageAccessor::clone_message(&source);
         assert_eq!(cloned.get_body(), None);
         assert_eq!(cloned.topic(), source.topic());
-        assert_eq!(cloned.properties().as_map(), source.properties().as_map());
+        assert!(cloned.properties().iter().eq(source.properties().iter()));
     }
 }

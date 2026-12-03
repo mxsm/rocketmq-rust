@@ -20,29 +20,27 @@ use bytes::Buf;
 use bytes::Bytes;
 
 pub mod message_accessor;
-pub mod message_batch;
-pub mod message_batch_v2;
+pub mod message_batch {
+    pub use crate::message::MessageBatch;
+}
 pub mod message_body;
-pub mod message_builder;
-pub mod message_client_ext;
+pub mod message_builder {
+    pub use crate::message::MessageBuilder;
+}
 pub mod message_client_id_setter;
 pub mod message_enum;
-pub mod message_ext;
-pub mod message_ext_broker_inner;
-pub mod message_flag;
+pub mod message_flag {
+    pub use crate::message::MessageFlag;
+}
 pub mod message_id;
 pub mod message_property;
 pub mod message_queue;
 pub mod message_queue_assignment;
 pub mod message_queue_for_c;
-pub mod message_single;
+pub mod message_single {
+    pub use crate::message::content::{parse_topic_filter_type, tags_string2tags_code, Message};
+}
 pub mod timer_request;
-
-// New refactored message types
-pub mod broker_message;
-pub mod message_envelope;
-pub mod routing_context;
-pub mod storage_metadata;
 
 #[cfg(test)]
 mod tests {

@@ -19,14 +19,14 @@ use rocketmq_client_rust::{
     ConsumeConcurrentlyStatus, DefaultMQPushConsumer,
     MessageListenerConcurrently, MQPushConsumer,
 };
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 struct CountListener;
 
 impl MessageListenerConcurrently for CountListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         println!("received={}", messages.len());

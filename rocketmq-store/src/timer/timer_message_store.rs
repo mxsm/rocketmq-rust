@@ -3765,11 +3765,9 @@ mod tests {
     use futures_util::FutureExt;
     use parking_lot::Mutex as ParkingMutex;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext::MessageExt;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
     use rocketmq_model::message::StoredMessage;
-    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
     use tempfile::tempdir;
 
@@ -3809,11 +3807,6 @@ mod tests {
     use crate::message_store::local_file_message_store::LocalFileMessageStore;
     struct ManualTimerClock {
         wall_time_ms: AtomicI64,
-    }
-
-    fn stored_from_legacy(message: &MessageExt) -> StoredMessage {
-        let frame = MessageDecoder::encode(message, false).unwrap();
-        super::decode_timer_frame(&frame, true).unwrap()
     }
 
     fn test_append(topic: CheetahString) -> AppendMessage {
@@ -4418,10 +4411,10 @@ mod tests {
         let queue = store.find_consume_queue(&real_topic, 0).unwrap();
         let queue_unit = queue.read().get(0).unwrap();
         let delivered = store
-            .look_message_by_offset_with_size(queue_unit.pos, queue_unit.size)
+            .look_stored_message_by_offset_with_size(queue_unit.pos, queue_unit.size)
             .unwrap();
         assert_eq!(delivered.topic(), &real_topic);
-        assert_eq!(delivered.body().unwrap(), Bytes::from_static(b"phase3-body"));
+        assert_eq!(delivered.body.as_deref(), Some(&b"phase3-body"[..]));
         assert!(delivered.property(MessageConst::PROPERTY_TIMER_OUT_MS).is_none());
         assert!(delivered.property(MessageConst::PROPERTY_TIMER_ENQUEUE_MS).is_none());
         assert!(delivered.property(MessageConst::PROPERTY_TIMER_DEQUEUE_MS).is_none());
@@ -4474,7 +4467,7 @@ mod tests {
         let queue = store.find_consume_queue(&real_topic, 3).unwrap();
         let queue_unit = queue.read().get(0).unwrap();
         let delivered = store
-            .look_message_by_offset_with_size(queue_unit.pos, queue_unit.size)
+            .look_stored_message_by_offset_with_size(queue_unit.pos, queue_unit.size)
             .unwrap();
         assert_eq!(delivered.topic(), &real_topic);
         assert_eq!(delivered.queue_id(), 3);
@@ -5438,7 +5431,7 @@ mod tests {
             .unwrap();
         let rolled_queue_unit = timer_queue.read().get(1).unwrap();
         let rolled_message = store
-            .look_message_by_offset_with_size(rolled_queue_unit.pos, rolled_queue_unit.size)
+            .look_stored_message_by_offset_with_size(rolled_queue_unit.pos, rolled_queue_unit.size)
             .unwrap();
         assert_eq!(rolled_message.topic().as_str(), TIMER_TOPIC);
         assert_eq!(
@@ -5734,38 +5727,38 @@ mod tests {
     }
 
     fn stored_timer_message() -> StoredMessage {
-        let mut message = MessageExt::default();
-        message.message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-        message.set_queue_id(3);
-        message.set_store_timestamp(1_234);
-        message.message.set_body(Some(Bytes::from_static(b"converted-body")));
-        message.message.set_properties(HashMap::from(
-            [
-                (MessageConst::PROPERTY_REAL_TOPIC, "real_topic"),
-                (MessageConst::PROPERTY_REAL_QUEUE_ID, "2"),
-                (MessageConst::PROPERTY_TIMER_OUT_MS, "5000"),
-                (MessageConst::PROPERTY_TIMER_ROLL_TIMES, "2"),
-                (MessageConst::PROPERTY_TIMER_GENERATION, "7"),
-                (MessageConst::PROPERTY_TAGS, "tag-a"),
-                (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "unique-a"),
-            ]
-            .map(|(key, value)| {
-                (
-                    CheetahString::from_static_str(key),
-                    CheetahString::from_static_str(value),
-                )
-            }),
-        ));
-        stored_from_legacy(&message)
+        let mut message = StoredMessage {
+            topic: TIMER_TOPIC.into(),
+            body: Some(Bytes::from_static(b"converted-body")),
+            meta: rocketmq_model::message::StoreMeta {
+                queue_id: 3,
+                store_timestamp: 1_234,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (key, value) in [
+            (MessageConst::PROPERTY_REAL_TOPIC, "real_topic"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "2"),
+            (MessageConst::PROPERTY_TIMER_OUT_MS, "5000"),
+            (MessageConst::PROPERTY_TIMER_ROLL_TIMES, "2"),
+            (MessageConst::PROPERTY_TIMER_GENERATION, "7"),
+            (MessageConst::PROPERTY_TAGS, "tag-a"),
+            (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "unique-a"),
+        ] {
+            message.properties.set(key, value).unwrap();
+        }
+        message
     }
 
     fn assert_encoded_properties_match(message: &AppendMessage) {
-        assert_eq!(
-            &MessageDecoder::string_to_message_properties(Some(
-                &message.message().properties().as_wire().unwrap().to_wire_string()
-            )),
-            message.message().properties().as_map()
-        );
+        let properties = message.message().properties();
+        let decoded =
+            rocketmq_model::message::Properties::decode_map(&properties.as_wire().unwrap().to_wire_string(), 0);
+        assert_eq!(decoded.len(), properties.iter().count());
+        for (key, value) in properties.iter() {
+            assert_eq!(decoded.get(key).map(CheetahString::as_str), Some(value));
+        }
     }
 
     #[test]

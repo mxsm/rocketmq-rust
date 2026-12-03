@@ -35,7 +35,6 @@ use bytes::BytesMut;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_store_api::TimerRecallRegistration;
 use rocketmq_store_api::TimerRecallRequest;
@@ -278,14 +277,6 @@ impl MessageStoreReader for MessageStore {
             self,
             get_offset_in_queue_by_time_with_boundary_async(topic, queue_id, timestamp, boundary_type)
         )
-    }
-
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        delegate_store!(self, look_message_by_offset(commit_log_offset))
-    }
-
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        delegate_store!(self, look_message_by_offset_with_size(commit_log_offset, size))
     }
 
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {

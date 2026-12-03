@@ -3039,9 +3039,9 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
+    use rocketmq_model::message::Properties;
     use rocketmq_model::utils::crc32_utils::crc32;
     use rocketmq_protocol::common::message::message_decoder::create_crc32;
-    use rocketmq_protocol::common::message::message_decoder::string_to_message_properties;
     use rocketmq_runtime::common::time_utils::current_millis;
     use rocketmq_store_api::MasterEpoch;
     use rocketmq_store_api::StoreComponent;
@@ -3210,7 +3210,7 @@ mod tests {
         for _ in 0..10_000 {
             let len = (next() % 24) as usize;
             let encoded: Vec<u8> = (0..len).map(|_| ALPHABET[(next() % 5) as usize]).collect();
-            let expected = string_to_message_properties(Some(&cheetah_from_utf8_lossy(&encoded)));
+            let expected = Properties::decode_map(&String::from_utf8_lossy(&encoded), 0);
             let properties = MessageProperties::from_encoded(Bytes::from(encoded.clone()));
             for key in &keys {
                 assert_eq!(
@@ -3219,7 +3219,10 @@ mod tests {
                     "key {key:?} in {encoded:?}"
                 );
             }
-            assert_eq!(properties.as_map(), &expected, "properties of {encoded:?}");
+            assert_eq!(properties.iter().count(), expected.len(), "properties of {encoded:?}");
+            for (key, value) in properties.iter() {
+                assert_eq!(expected.get(key).map(CheetahString::as_str), Some(value));
+            }
         }
     }
 
@@ -3538,9 +3541,9 @@ mod tests {
                 assert_eq!(range.start, before);
                 assert_eq!(range.end, *local_watermark);
                 assert_eq!(*local_watermark, log.get_max_offset());
-                let stored = store.look_message_by_offset(range.start).unwrap();
+                let stored = store.look_stored_message_by_offset(range.start).unwrap();
                 assert_eq!(stored.topic(), "evidence-topic");
-                assert_eq!(stored.commit_log_offset(), range.start);
+                assert_eq!(stored.meta.commit_log_offset, range.start);
                 assert_eq!(
                     receipt
                         .result()
@@ -3548,7 +3551,7 @@ mod tests {
                         .unwrap()
                         .get_message_id()
                         .as_deref(),
-                    Some(stored.msg_id().as_str())
+                    Some(stored.offset_msg_id().as_str())
                 );
 
                 if !replace_lease {
@@ -3564,8 +3567,8 @@ mod tests {
                     panic!("next generation append should be observable");
                 };
                 assert_eq!(next_range.start, range.end);
-                assert!(store.look_message_by_offset(range.start).is_some());
-                assert!(store.look_message_by_offset(next_range.start).is_some());
+                assert!(store.look_stored_message_by_offset(range.start).is_some());
+                assert!(store.look_stored_message_by_offset(next_range.start).is_some());
                 store.shutdown().await;
             }
         }
@@ -3603,7 +3606,7 @@ mod tests {
         let crate::AppendExecutionEvidence::Appended { range, .. } = receipt.execution_evidence() else {
             panic!("flush timeout must retain completed append evidence");
         };
-        assert!(store.look_message_by_offset(range.start).is_some());
+        assert!(store.look_stored_message_by_offset(range.start).is_some());
         assert_eq!(
             receipt.canonical().unwrap().status(),
             rocketmq_store_api::AppendStatus::FlushDiskTimeout

@@ -1822,10 +1822,11 @@ mod tests {
     async fn ha_recovery_reserves_undispatched_batch_spans_and_visible_transactions() {
         use crate::base::message_store_engine::MessageStoreEngine;
         use crate::ha::test_support::new_test_message_store;
-        use rocketmq_model::common::message::message_ext::MessageExt;
         use rocketmq_model::common::message::message_single::Message;
         use rocketmq_model::common::message::MessageConst;
+        use rocketmq_model::message::{StoreMeta, StoredMessage, SysFlag};
         use rocketmq_protocol::common::message::message_decoder;
+        use rocketmq_protocol::message::frame::encode_frame;
 
         let root = tempdir().unwrap();
         let mut store = new_test_message_store(root.path(), true);
@@ -1859,26 +1860,29 @@ mod tests {
             (2, 0, MessageSysFlag::TRANSACTION_ROLLBACK_TYPE),
         ] {
             let start = store.get_max_phy_offset();
-            let mut record = MessageExt {
-                message: child.clone(),
-                queue_id,
-                queue_offset,
-                sys_flag,
-                commit_log_offset: start,
+            let mut record = StoredMessage {
+                topic: topic.clone(),
+                body: child.body(),
+                meta: StoreMeta {
+                    queue_id,
+                    queue_offset,
+                    sys_flag: SysFlag::from_bits(sys_flag),
+                    commit_log_offset: start,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             if sys_flag == inner {
-                record.message = Message::builder()
-                    .topic(topic.clone())
-                    .body(packed.repeat(3))
-                    .build_unchecked();
-                record.put_property(
-                    MessageConst::PROPERTY_INNER_BASE.into(),
-                    queue_offset.to_string().into(),
-                );
-                record.put_property(MessageConst::PROPERTY_INNER_NUM.into(), "3".into());
+                record.body = Some(packed.repeat(3).into());
+                record
+                    .properties
+                    .set(MessageConst::PROPERTY_INNER_BASE, &queue_offset.to_string())
+                    .unwrap();
+                record.properties.set(MessageConst::PROPERTY_INNER_NUM, "3").unwrap();
             }
-            let mut bytes = message_decoder::encode(&record, false).unwrap();
+            let mut frame = bytes::BytesMut::new();
+            encode_frame(&record, &mut frame).unwrap();
+            let mut bytes = frame.freeze();
             store
                 .get_commit_log_mut()
                 .append_data(start, &bytes, 0, bytes.len() as i32)
