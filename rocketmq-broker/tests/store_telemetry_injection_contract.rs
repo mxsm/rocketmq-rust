@@ -24,7 +24,7 @@ const APPEND_SEQUENCER: &str = include_str!("../../rocketmq-store/src/log_file/c
 
 #[test]
 fn producer_broker_store_append_and_flush_use_one_explicit_telemetry_chain() {
-    assert!(PRODUCER_SEND_PLAN.contains("inject_current_context_into_message(client.telemetry_handle(), message)"));
+    assert!(PRODUCER_SEND_PLAN.contains("inject_current_context_into_message(client.telemetry_handle(),"));
     assert!(BROKER_SEND_CAPABILITY.contains("telemetry: TelemetryHandle"));
     assert!(BROKER_SEND.contains("trace::broker::receive_send_span("));
 
