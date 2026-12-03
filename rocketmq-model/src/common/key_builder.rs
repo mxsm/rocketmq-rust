@@ -62,22 +62,21 @@ impl KeyBuilder {
         topic.to_string()
     }
 
+    fn split_pop_retry_topic_v2(retry_topic: &str) -> Option<(&str, &str)> {
+        let suffix = retry_topic.strip_prefix(RETRY_GROUP_TOPIC_PREFIX)?;
+        let (group, topic) = suffix.split_once(POP_RETRY_SEPARATOR_V2)?;
+        (!topic.contains(POP_RETRY_SEPARATOR_V2)).then_some((group, topic))
+    }
+
     pub fn parse_normal_topic_default(retry_topic: &str) -> String {
-        if KeyBuilder::is_pop_retry_topic_v2(retry_topic) {
-            let result: Vec<&str> = retry_topic.split(POP_RETRY_SEPARATOR_V2).collect();
-            if result.len() == 2 {
-                return result[1].to_string();
-            }
-        }
-        retry_topic.to_string()
+        Self::split_pop_retry_topic_v2(retry_topic)
+            .map_or(retry_topic, |(_, topic)| topic)
+            .to_owned()
     }
 
     pub fn parse_group(retry_topic: &str) -> String {
-        if KeyBuilder::is_pop_retry_topic_v2(retry_topic) {
-            let result: Vec<&str> = retry_topic.split(POP_RETRY_SEPARATOR_V2).collect();
-            if result.len() == 2 {
-                return result[0][RETRY_GROUP_TOPIC_PREFIX.len()..].to_string();
-            }
+        if let Some((group, _)) = Self::split_pop_retry_topic_v2(retry_topic) {
+            return group.to_owned();
         }
         retry_topic[RETRY_GROUP_TOPIC_PREFIX.len()..].to_string()
     }
