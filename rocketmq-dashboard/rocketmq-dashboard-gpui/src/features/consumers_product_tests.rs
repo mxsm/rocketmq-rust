@@ -29,7 +29,7 @@ use rocketmq_dashboard_common::{
     ConsumerFailureCode, ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory,
     ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservation,
     ConsumerObservationState, ConsumerProgress, ConsumerProgressRow, ConsumerTargetFailure, ConsumerTargetIdentity,
-    ConsumerTargetOutcome, ProducerCapabilities, ProducerConnectionQuery, ProducerConnectionQueryDraft,
+    ConsumerTargetMutationReport, ProducerCapabilities, ProducerConnectionQuery, ProducerConnectionQueryDraft,
     ProducerConnections, ProducerGroupObservation, ProducerIdentity, ProducerInventory, TopicCompleteness,
     TopicConsumerView, TopicConsumersView, TopicIdentity, TopicMutationGuarantee, TopicMutationKind,
     TopicMutationReport, TopicTargetMutationReport,
@@ -176,7 +176,7 @@ fn clients() -> ConsumerObservation<ConsumerClients> {
 }
 
 fn consumer_outcome(kind: ConsumerMutationKind, partial: bool) -> ConsumerMutationReport {
-    let mut targets = vec![ConsumerTargetOutcome {
+    let mut targets = vec![ConsumerTargetMutationReport {
         target: "broker-a".into(),
         stage: rocketmq_dashboard_common::ConsumerFailureStage::Mutation,
         applied: true,
@@ -184,7 +184,7 @@ fn consumer_outcome(kind: ConsumerMutationKind, partial: bool) -> ConsumerMutati
         retryable: false,
     }];
     if partial {
-        targets.push(ConsumerTargetOutcome {
+        targets.push(ConsumerTargetMutationReport {
             target: "broker-b".into(),
             stage: rocketmq_dashboard_common::ConsumerFailureStage::Mutation,
             applied: false,
