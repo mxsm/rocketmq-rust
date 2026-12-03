@@ -26,9 +26,9 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::StoredMessage;
 
 use crate::base::message_store_engine::MessageStoreEngine;
 use crate::base::message_store_reader::MessageStoreReader;
@@ -140,7 +140,7 @@ pub(super) async fn process_until_idle(timer_store: &TimerMessageStore) {
     while timer_store.process_once().await > 0 {}
 }
 
-fn property(message: &MessageExt, name: &'static str) -> Option<String> {
+fn property(message: &StoredMessage, name: &'static str) -> Option<String> {
     message.property(name).map(str::to_owned)
 }
 
@@ -152,7 +152,7 @@ pub(super) fn delivered(store: &LocalFileMessageStore) -> Vec<(String, Option<St
         .map(|queue_offset| {
             let commit_log_offset = store.get_commit_log_offset_in_queue(&topic, 0, queue_offset);
             let message = store
-                .look_message_by_offset(commit_log_offset)
+                .look_stored_message_by_offset(commit_log_offset)
                 .expect("a delivered message is readable");
             for timer_property in [
                 MessageConst::PROPERTY_REAL_TOPIC,

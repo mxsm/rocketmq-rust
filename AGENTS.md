@@ -160,8 +160,9 @@ For a standalone Cargo project without more specific commands, use `cargo fmt --
 ## Project skills and reporting
 
 - Project skills under `.agents/skills/` cover issue drafting, good-first-issue preparation, PR preparation,
-  local cluster setup, substantial Rustdoc, and English-to-Chinese translation; read only the one the task
-  needs. `.claude/skills/**` and `.claude/glossary/**` mirror their `.agents/` copies; keep edits aligned.
+  PR review and merging, local cluster setup, substantial Rustdoc, and English-to-Chinese translation; read
+  only the one the task needs. `.claude/skills/**` and `.claude/glossary/**` mirror their `.agents/` copies;
+  keep edits aligned.
 - Keep the final response concise: what changed, relevant validation results, and any material limitation.
   Include command details needed to reproduce a failure; summarize routine successful checks.
   Mention unrelated worktree changes only when they matter.

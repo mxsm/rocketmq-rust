@@ -60,11 +60,11 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
         let source_offset = append.result().append_message_result().unwrap().wrote_offset;
         let store = runtime.composition.state.message_store().unwrap();
         let source = store
-            .look_message_by_offset(source_offset)
+            .look_stored_message_by_offset(source_offset)
             .expect("read encoded source");
         let expected_origin = existing_origin
             .map(CheetahString::from)
-            .unwrap_or_else(|| source.msg_id.clone());
+            .unwrap_or_else(|| source.offset_msg_id().as_str().into());
         let destination_offset = store.get_max_phy_offset();
 
         let mut request = RemotingCommand::create_request_command(
@@ -91,7 +91,7 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
             .state
             .message_store()
             .unwrap()
-            .look_message_by_offset(destination_offset)
+            .look_stored_message_by_offset(destination_offset)
             .expect("read persisted send-back message");
         if delay_level < 0 {
             assert_eq!(stored.topic().as_str(), mix_all::get_dlq_topic(group.as_str()));
@@ -119,7 +119,7 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
         ] {
             assert_eq!(stored.property(key), source.property(key));
         }
-        assert_eq!(stored.get_body(), source.get_body());
+        assert_eq!(stored.body(), source.body());
     }
 
     drop(processor);

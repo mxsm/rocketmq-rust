@@ -49,6 +49,16 @@ pub trait EvaluationContext {
     /// Returns `Some(&CheetahString)` if the variable exists, `None` otherwise.
     fn get(&self, name: &str) -> Option<&CheetahString>;
 
+    /// Borrows a single value, including from indexed or encoded message properties.
+    fn get_str(&self, name: &str) -> Option<&str> {
+        self.get(name).map(CheetahString::as_str)
+    }
+
+    /// Returns a value for an owned expression result. Map-backed contexts can share the string.
+    fn get_string(&self, name: &str) -> Option<CheetahString> {
+        self.get(name).cloned()
+    }
+
     /// Get all context variables as a key-value mapping.
     ///
     /// # Returns

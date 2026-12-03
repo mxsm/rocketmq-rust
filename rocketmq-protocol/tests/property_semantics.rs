@@ -19,8 +19,6 @@ use cheetah_string::CheetahString;
 use cheetah_string::CheetahText;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::message::Properties;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
-use rocketmq_protocol::common::message::message_decoder::str_to_message_properties;
 
 // Java's MessageDecoder.string2messageProperties takes the first name/value separator
 // in each field and overwrites an earlier value when a valid key occurs again.
@@ -86,21 +84,16 @@ fn protocol_properties_match_java_semantics() {
             .map(|_| ALPHABET[(rng.next() % ALPHABET.len() as u64) as usize])
             .collect();
         let expected = java_parse(&input);
-        let decoded = str_to_message_properties(Some(&input));
-        let decoded_view: HashMap<_, _> = decoded
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect();
-        assert_eq!(decoded_view, expected, "decode {input:?}");
-
-        let encoded = message_properties_to_string(&decoded);
-        assert_eq!(java_parse(encoded.as_str()), expected, "encode {input:?}");
+        let map = Properties::decode_map(&input, 0);
+        let view: HashMap<_, _> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(view, expected, "map decode {input:?}");
+        let encoded = Properties::encode_map(&map);
+        assert_eq!(java_parse(encoded.as_str()), expected, "map encode {input:?}");
         assert_eq!(
-            str_to_message_properties(Some(encoded.as_str())),
-            decoded,
-            "round trip {input:?}"
+            Properties::decode_map(encoded.as_str(), 0),
+            map,
+            "map round trip {input:?}"
         );
-
         let mut properties = Properties::from_text(CheetahString::from_slice(&input)).unwrap();
         let frame = Properties::from_frame(CheetahText::copy_from_str(&input)).unwrap();
         for received in [&properties, &frame] {

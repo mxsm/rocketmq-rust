@@ -17,7 +17,6 @@ use std::time::Instant;
 
 use crate::config::broker_config::BrokerConfig;
 use rocketmq_filter::utils::bits_array::BitsArray;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_store::CommitLogDispatcher;
 use rocketmq_store::DispatchRequest;
 use tracing::debug;
@@ -58,7 +57,7 @@ impl CommitLogDispatcher for CommitLogDispatcherCalcBitMap {
             return;
         };
         let mut filter_bit_map = BitsArray::create(bloom_filter.m() as usize);
-        let context = MessageEvaluationContext::new(request.properties_map.as_ref().map(MessageProperties::as_map));
+        let context = MessageEvaluationContext::from_message(request.properties_map.as_ref());
 
         let start_time = Instant::now();
         for filter_data in filter_datas.iter() {
@@ -108,6 +107,7 @@ mod tests {
 
     use cheetah_string::CheetahString;
     use rocketmq_model::common::filter::expression_type::ExpressionType;
+    use rocketmq_model::common::message::message_property::MessageProperties;
     use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
     use rocketmq_store::DispatchRequest;
 

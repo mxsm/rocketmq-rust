@@ -1,0 +1,4 @@
+interface:
+  display_name: "Review and Merge a GitHub PR"
+  short_description: "Review a PR against its issue and CI, then approve and merge"
+  default_prompt: "Use $github-pr-review-merge to review the specified PR against its linked issue, check CI, and approve and merge it if ready."

@@ -135,7 +135,7 @@ async fn disk_full_state_rejects_new_writes_without_losing_acknowledged_data() {
     let rejected = store.append_message(message(&topic, 1)).await;
     assert_eq!(rejected.put_message_status(), PutMessageStatus::ServiceNotAvailable);
     assert!(
-        store.look_message_by_offset(acknowledged_offset).is_some(),
+        store.look_stored_message_by_offset(acknowledged_offset).is_some(),
         "disk-full admission must not hide previously acknowledged data"
     );
 
@@ -245,12 +245,12 @@ fn sync_flush_crash_recovery() {
         assert_eq!(acknowledgements.len(), SYNC_CRASH_MESSAGES);
         for (sequence, (offset, size)) in acknowledgements {
             let recovered_message = recovered
-                .look_message_by_offset(offset)
+                .look_stored_message_by_offset(offset)
                 .unwrap_or_else(|| panic!("acknowledged message {sequence} at {offset} was lost"));
             assert_eq!(recovered_message.topic(), &topic);
-            assert_eq!(recovered_message.queue_offset, sequence as i64);
-            assert_eq!(recovered_message.store_size, size);
-            assert_eq!(recovered_message.body(), Some(expected_body(sequence)));
+            assert_eq!(recovered_message.queue_offset(), sequence as i64);
+            assert_eq!(recovered_message.store_size(), size);
+            assert_eq!(recovered_message.body, Some(expected_body(sequence)));
         }
         assert_eq!(recovered.get_max_offset_in_queue(&topic, 0), SYNC_CRASH_MESSAGES as i64);
         recovered.shutdown().await;
@@ -310,10 +310,10 @@ async fn derived_replay_no_holes() {
         assert_eq!(result.message_count(), 1);
         assert_eq!(result.next_begin_offset(), sequence as i64 + 1);
         let replayed = recovered
-            .look_message_by_offset(physical_offset)
+            .look_stored_message_by_offset(physical_offset)
             .unwrap_or_else(|| panic!("missing authoritative CommitLog message {sequence}"));
-        assert_eq!(replayed.queue_offset, sequence as i64);
-        assert_eq!(replayed.body(), Some(expected_body(sequence)));
+        assert_eq!(replayed.queue_offset(), sequence as i64);
+        assert_eq!(replayed.body, Some(expected_body(sequence)));
     }
     recovered.shutdown().await;
 }

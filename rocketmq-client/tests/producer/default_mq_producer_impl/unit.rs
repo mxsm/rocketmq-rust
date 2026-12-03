@@ -1690,17 +1690,22 @@ fn batch_plan_encodes_each_members_body_properties_and_id_in_order() {
         rocketmq_protocol::code::request_code::RequestCode::SendBatchMessage
     );
     assert_eq!(plan.sys_flag & MessageSysFlag::COMPRESSED_FLAG, 0);
-    let decoded = MessageDecoder::decode_messages(&mut plan.body.clone());
+    let decoded = rocketmq_protocol::message::batch_codec::decode_batch_members(&plan.body)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     assert_eq!(decoded.len(), 2);
-    assert_eq!(decoded[0].body_slice(), b"first");
-    assert_eq!(decoded[1].body_slice(), b"second");
-    assert_eq!(decoded[1].property("member"), Some("two"));
+    assert_eq!(decoded[0].body.as_ref(), b"first");
+    assert_eq!(decoded[1].body.as_ref(), b"second");
+    assert_eq!(decoded[1].properties.get("member"), Some("two"));
     assert_eq!(
-        decoded[0].property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        decoded[0]
+            .properties
+            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
         Some("already-assigned")
     );
     let second_id = decoded[1]
-        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .properties
+        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .unwrap();
     let envelope_id = outgoing
         .message()

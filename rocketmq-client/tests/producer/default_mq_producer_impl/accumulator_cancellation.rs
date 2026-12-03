@@ -212,7 +212,8 @@ async fn auto_batch_sends_single_at_body_limit_with_ordinary_request() {
 #[tokio::test]
 async fn auto_batch_splits_by_compact_property_bytes_and_keeps_individual_receipts() {
     use rocketmq_protocol::code::request_code::RequestCode;
-    use rocketmq_protocol::common::message::message_decoder::{decode_messages, encoded_message_len};
+    use rocketmq_protocol::common::message::message_decoder::encoded_message_len;
+    use rocketmq_protocol::message::batch_codec::decode_batch_members;
     let fixture = TargetedRouteFixture::start().await;
     let ids = ["id-0", "id-1", "id-2", "id-3"];
     let members = ids.map(|id| {
@@ -259,16 +260,18 @@ async fn auto_batch_splits_by_compact_property_bytes_and_keeps_individual_receip
         assert_eq!(sent.len(), 2);
         for (i, request) in sent.iter().enumerate() {
             assert_eq!(request.code(), RequestCode::SendBatchMessage.to_i32());
-            let mut body = request.body().unwrap().clone();
+            let body = request.body().unwrap();
             assert_eq!(body.len(), 2 * len);
-            let children = decode_messages(&mut body);
+            let children = decode_batch_members(body).collect::<Result<Vec<_>, _>>().unwrap();
             assert_eq!(children.len(), 2);
             for (j, child) in children.iter().enumerate() {
                 assert_eq!(
-                    child.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+                    child
+                        .properties
+                        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
                     Some(ids[2 * i + j])
                 );
-                assert_eq!(child.property("origin").unwrap().len(), 90);
+                assert_eq!(child.properties.get("origin").unwrap().len(), 90);
             }
         }
     }
@@ -278,7 +281,7 @@ async fn auto_batch_splits_by_compact_property_bytes_and_keeps_individual_receip
 
 #[tokio::test]
 async fn auto_batch_keeps_aggregated_keys_within_a_storable_envelope() {
-    use rocketmq_protocol::common::message::message_decoder::decode_messages;
+    use rocketmq_protocol::message::batch_codec::decode_batch_members;
     use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
     let fixture = TargetedRouteFixture::start().await;
     let producer = batch_producer(&fixture, true, 256 * 1024, 100, 1024);
@@ -320,10 +323,13 @@ async fn auto_batch_keeps_aggregated_keys_within_a_storable_envelope() {
                 props.get("KEYS").unwrap(),
                 format!("{} {}", keys[2 * i], keys[2 * i + 1])
             );
-            let children = decode_messages(&mut rpc.body().unwrap().clone());
+            let children = decode_batch_members(rpc.body().unwrap())
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(children.len(), 2);
             for (j, child) in children.iter().enumerate() {
-                assert_eq!(child.property("KEYS"), Some(keys[2 * i + j].as_str()));
-                assert_eq!(child.property("UNIQ_KEY"), Some(ids[2 * i + j]));
+                assert_eq!(child.properties.get("KEYS"), Some(keys[2 * i + j].as_str()));
+                assert_eq!(child.properties.get("UNIQ_KEY"), Some(ids[2 * i + j]));
             }
         }
     }

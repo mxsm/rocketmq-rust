@@ -536,14 +536,13 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
 
-    use bytes::BufMut;
     use bytes::Bytes;
     use bytes::BytesMut;
     use rocketmq_model::common::filter::expression_type::ExpressionType;
-    use rocketmq_model::common::message::message_ext::MessageExt;
     use rocketmq_model::common::message::message_queue::MessageQueue;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
+    use rocketmq_model::message::{Properties, SysFlag, SystemKey};
 
     use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
     use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -604,18 +603,22 @@ mod tests {
         subscription
     }
 
-    fn message(queue_offset: i64, tag: Option<&str>, body: impl Into<Vec<u8>>) -> MessageExt {
-        let mut builder = Message::builder().topic("TestTopic").body(body.into());
+    fn message(queue_offset: i64, tag: Option<&str>, body: impl Into<Vec<u8>>) -> StoredMessage {
+        let mut properties = Properties::default();
         if let Some(tag) = tag {
-            builder = builder.tags(tag);
+            properties.set(SystemKey::Tags, tag).unwrap();
         }
-        let message = builder.build().expect("test message should build");
-        let mut message_ext = MessageExt::default();
-        message_ext.set_message_inner(message);
-        message_ext.set_queue_id(2);
-        message_ext.set_queue_offset(queue_offset);
-        message_ext.set_commit_log_offset(queue_offset * 1024);
-        message_ext
+        StoredMessage {
+            topic: "TestTopic".into(),
+            body: Some(Bytes::from(body.into())),
+            properties,
+            meta: StoreMeta {
+                queue_id: 2,
+                queue_offset,
+                commit_log_offset: queue_offset * 1024,
+                ..Default::default()
+            },
+        }
     }
 
     fn inner_message(tag: &str, body: impl Into<Vec<u8>>) -> Message {
@@ -627,16 +630,16 @@ mod tests {
             .expect("inner test message should build")
     }
 
-    fn inner_batch_message(queue_offset: i64, inner: &[Message]) -> MessageExt {
-        let mut message_ext = message(queue_offset, None, MessageDecoder::encode_messages(inner).unwrap());
-        message_ext.set_sys_flag(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
-        message_ext
+    fn inner_batch_message(queue_offset: i64, inner: &[Message]) -> StoredMessage {
+        let mut parent = message(queue_offset, None, MessageDecoder::encode_messages(inner).unwrap());
+        parent.meta.sys_flag = SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
+        parent
     }
 
-    fn encoded_payload(messages: &[MessageExt]) -> Bytes {
+    fn encoded_payload(messages: &[StoredMessage]) -> Bytes {
         let mut payload = BytesMut::new();
         for message in messages {
-            payload.put_slice(&MessageDecoder::encode(message, false).expect("test message should encode"));
+            rocketmq_protocol::message::frame::encode_frame(message, &mut payload).expect("test message should encode");
         }
         payload.freeze()
     }
@@ -685,7 +688,7 @@ mod tests {
     #[test]
     fn pull_filters_an_invalid_compressed_body_before_attempting_to_inflate_it() {
         let mut bad = message(0, Some("Skip"), b"invalid compressed body".to_vec());
-        bad.sys_flag |= MessageSysFlag::COMPRESSED_FLAG;
+        bad.meta.sys_flag = SysFlag::from_bits(MessageSysFlag::COMPRESSED_FLAG);
         let bytes = encoded_payload(&[bad, message(1, Some("Keep"), b"ok".to_vec())]);
         let policy = ReadPolicy {
             read_body: true,
@@ -809,10 +812,10 @@ mod tests {
     #[test]
     fn process_pull_result_preserves_retry_metadata_and_applies_offset_delta() {
         let mut message = message(4, Some("Keep"), b"keep".to_vec());
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
-            CheetahString::from_static_str("RetryTopic"),
-        );
+        message
+            .properties
+            .set(MessageConst::PROPERTY_RETRY_TOPIC, "RetryTopic")
+            .unwrap();
         let mut pull_result = pull_result_ext(encoded_payload(&[message]));
         pull_result.offset_delta = Some(3);
 

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use rocketmq_protocol::message::frame::FrameView;
 
 #[tokio::test]
 async fn pop_lite_resume_core_real_store_causality_advances_offset_once() {
@@ -57,10 +58,9 @@ async fn pop_lite_resume_core_real_store_causality_advances_offset_once() {
     };
 
     let result = processor.execute_pop_lite_batch(&request_header, batch).await;
-    let mut body = result.body.expect("shared core should return the stored message");
-    let message =
-        MessageDecoder::decode(&mut body, true, false, false, false, false).expect("decode shared core message");
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-body")));
+    let body = result.body.expect("shared core should return the stored message");
+    let message = FrameView::parse(&body).expect("decode shared core message");
+    assert_eq!(message.body(), b"lite-body");
     assert_eq!(
         runtime
             .composition
@@ -130,10 +130,9 @@ async fn pop_lite_real_store_preserves_attempt_order_and_requeues_until_drained(
                 .commit(),
         )
         .await;
-    let mut first_body = first.body.expect("first attempt reads the first message");
-    let first_message = MessageDecoder::decode(&mut first_body, true, false, false, false, false)
-        .expect("decode first ordered message");
-    assert_eq!(first_message.body(), Some(Bytes::from_static(b"lite-first")));
+    let first_body = first.body.expect("first attempt reads the first message");
+    let first_message = FrameView::parse(&first_body).expect("decode first ordered message");
+    assert_eq!(first_message.body(), b"lite-first");
     assert_eq!(
         runtime
             .composition
@@ -175,10 +174,9 @@ async fn pop_lite_real_store_preserves_attempt_order_and_requeues_until_drained(
                 .commit(),
         )
         .await;
-    let mut second_body = second.body.expect("matching attempt reads the second message");
-    let second_message = MessageDecoder::decode(&mut second_body, true, false, false, false, false)
-        .expect("decode second ordered message");
-    assert_eq!(second_message.body(), Some(Bytes::from_static(b"lite-second")));
+    let second_body = second.body.expect("matching attempt reads the second message");
+    let second_message = FrameView::parse(&second_body).expect("decode second ordered message");
+    assert_eq!(second_message.body(), b"lite-second");
     assert_eq!(
         runtime
             .composition
@@ -261,10 +259,9 @@ async fn pop_lite_real_store_applies_reset_and_consumes_empty_event() {
                 .commit(),
         )
         .await;
-    let mut reset_body = reset.body.expect("reset offset reads the second stored message");
-    let reset_message =
-        MessageDecoder::decode(&mut reset_body, true, false, false, false, false).expect("decode reset-offset message");
-    assert_eq!(reset_message.body(), Some(Bytes::from_static(b"lite-reset-second")));
+    let reset_body = reset.body.expect("reset offset reads the second stored message");
+    let reset_message = FrameView::parse(&reset_body).expect("decode reset-offset message");
+    assert_eq!(reset_message.body(), b"lite-reset-second");
     assert_eq!(
         runtime
             .composition
@@ -427,10 +424,9 @@ async fn pop_lite_real_store_initializes_missing_offset_from_retained_minimum() 
         )
         .await;
 
-    let mut body = result.body.expect("corrected initial read returns retained message");
-    let message =
-        MessageDecoder::decode(&mut body, true, false, false, false, false).expect("decode retained-minimum message");
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-retained-minimum")));
+    let body = result.body.expect("corrected initial read returns retained message");
+    let message = FrameView::parse(&body).expect("decode retained-minimum message");
+    assert_eq!(message.body(), b"lite-retained-minimum");
     assert_eq!(
         runtime
             .composition

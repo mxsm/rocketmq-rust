@@ -15,10 +15,9 @@
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::codec::message_properties_to_string;
-use rocketmq_model::codec::string_to_message_properties;
 use rocketmq_model::codec::NAME_VALUE_SEPARATOR;
 use rocketmq_model::codec::PROPERTY_SEPARATOR;
+use rocketmq_model::message::Properties;
 
 #[test]
 fn properties_round_trip_without_relying_on_serialization_order() {
@@ -30,17 +29,16 @@ fn properties_round_trip_without_relying_on_serialization_order() {
         ),
     ]);
 
-    let serialized = message_properties_to_string(&properties);
+    let serialized = Properties::encode_map(&properties);
 
-    assert_eq!(string_to_message_properties(Some(&serialized)), properties);
+    assert_eq!(Properties::decode_map(serialized.as_str(), 0), properties);
 }
 
 #[test]
-fn none_and_empty_property_strings_produce_empty_maps() {
+fn empty_property_string_produces_an_empty_map() {
     let empty = CheetahString::from("");
 
-    assert!(string_to_message_properties(None).is_empty());
-    assert!(string_to_message_properties(Some(&empty)).is_empty());
+    assert!(Properties::decode_map(empty.as_str(), 0).is_empty());
 }
 
 #[test]
@@ -50,7 +48,7 @@ fn malformed_entries_are_skipped_while_valid_entries_survive() {
     ));
     let expected = HashMap::from([(CheetahString::from("valid"), CheetahString::from("value"))]);
 
-    assert_eq!(string_to_message_properties(Some(&input)), expected);
+    assert_eq!(Properties::decode_map(input.as_str(), 0), expected);
 }
 
 #[test]
@@ -60,7 +58,7 @@ fn empty_values_are_dropped_and_unterminated_final_entries_survive() {
     ));
     let expected = HashMap::from([(CheetahString::from("final"), CheetahString::from("value"))]);
 
-    assert_eq!(string_to_message_properties(Some(&input)), expected);
+    assert_eq!(Properties::decode_map(input.as_str(), 0), expected);
 }
 
 #[test]
@@ -70,5 +68,5 @@ fn repeated_names_keep_the_last_value_and_split_only_once() {
     ));
     let expected = HashMap::from([(CheetahString::from("key"), CheetahString::from("second\u{0001}part"))]);
 
-    assert_eq!(string_to_message_properties(Some(&input)), expected);
+    assert_eq!(Properties::decode_map(input.as_str(), 0), expected);
 }

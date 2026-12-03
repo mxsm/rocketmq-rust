@@ -100,8 +100,20 @@ fn near_limit_compaction_preserves_tail_and_can_shift_surviving_base_spans() {
 }
 
 #[test]
+fn iteration_keeps_distinct_colliding_keys_at_their_last_positions() {
+    // "costarring" and "liquid" have the same full 32-bit FNV-1a hash (0x5e4daa9d).
+    let text = "costarring\u{1}first\u{2}liquid\u{1}old\u{2}costarring\u{1}last\u{2}x\u{1}keep\u{2}liquid\u{1}new";
+    let properties = Properties::from_frame(CheetahText::from(text)).unwrap();
+    assert_eq!(
+        properties.iter().collect::<Vec<_>>(),
+        [("costarring", "last"), ("x", "keep"), ("liquid", "new")]
+    );
+}
+
+#[test]
 fn index_spill_and_duplicate_masks_keep_last_occurrences_in_order() {
-    for count in [12, 13, 64, 65, 128] {
+    // The final duplicate makes the wire count one greater than the number of unique keys.
+    for count in [11, 12, 13, 63, 64, 65, 128] {
         let text: String = (0..count).map(|i| format!("key{i}\u{1}v{i}\u{2}")).collect();
         let mut props = Properties::from_frame(CheetahText::from(format!("{text}key0\u{1}last"))).unwrap();
         props.detach();

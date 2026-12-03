@@ -23,9 +23,8 @@ use criterion::BenchmarkId;
 use criterion::Criterion;
 use criterion::Throughput;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::Properties;
 use rocketmq_model::utils::message_utils;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
-use rocketmq_protocol::common::message::message_decoder::string_to_message_properties;
 
 fn encoded_properties(property_count: usize) -> CheetahString {
     let mut properties = HashMap::new();
@@ -53,7 +52,7 @@ fn encoded_properties(property_count: usize) -> CheetahString {
         );
     }
 
-    message_properties_to_string(&properties)
+    Properties::encode_map(&properties)
 }
 
 fn baseline_double_parse(
@@ -61,7 +60,7 @@ fn baseline_double_parse(
     region_id: &str,
     trace_on: bool,
 ) -> HashMap<CheetahString, CheetahString> {
-    let mut properties = string_to_message_properties(Some(properties_string));
+    let mut properties = Properties::decode_map(properties_string, 0);
     properties.insert(
         CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
         CheetahString::from_slice(region_id),
@@ -71,9 +70,9 @@ fn baseline_double_parse(
         CheetahString::from_string(trace_on.to_string()),
     );
 
-    let properties_string = message_properties_to_string(&properties);
+    let properties_string = Properties::encode_map(&properties);
     let properties_string = message_utils::delete_property(properties_string.as_str(), MessageConst::PROPERTY_POP_CK);
-    string_to_message_properties(Some(&CheetahString::from_string(properties_string)))
+    Properties::decode_map(&properties_string, 0)
 }
 
 fn reused_single_parse(
@@ -81,7 +80,7 @@ fn reused_single_parse(
     region_id: &str,
     trace_on: bool,
 ) -> HashMap<CheetahString, CheetahString> {
-    let mut properties = string_to_message_properties(Some(properties_string));
+    let mut properties = Properties::decode_map(properties_string, 0);
     properties.insert(
         CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
         CheetahString::from_slice(region_id),

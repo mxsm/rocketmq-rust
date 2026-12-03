@@ -44,8 +44,8 @@ sequenceDiagram
 
 | 回调 | 职责 |
 | --- | --- |
-| `execute_local_transaction(&dyn MessageTrait, Option<&(dyn Any + Send + Sync)>)` | 幂等执行本地业务，返回 `LocalTransactionState` |
-| `check_local_transaction(&MessageExt)` | 读取权威持久化结果，返回同一状态域 |
+| `execute_local_transaction(&Message, Option<&(dyn Any + Send + Sync)>)` | 幂等执行本地业务，返回 `LocalTransactionState` |
+| `check_local_transaction(&StoredMessage)` | 读取权威持久化结果，返回同一状态域 |
 
 两者均返回 `CommitMessage`、`RollbackMessage` 或 `Unknown`。回调工作应有界。客户端通过受管理的阻塞边界运行本地执行；调用者超时或 panic 映射不会回滚已经提交的外部事务。
 

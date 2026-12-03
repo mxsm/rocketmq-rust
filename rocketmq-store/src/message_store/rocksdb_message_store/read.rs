@@ -167,15 +167,6 @@ impl MessageStoreReader for RocksDBMessageStore {
             .offset_by_time(topic.as_str(), queue_id, timestamp, boundary)
     }
 
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        self.local_file_store.look_message_by_offset(commit_log_offset)
-    }
-
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        self.local_file_store
-            .look_message_by_offset_with_size(commit_log_offset, size)
-    }
-
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
         self.local_file_store.select_one_message_by_offset(commit_log_offset)
     }

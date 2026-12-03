@@ -965,7 +965,9 @@ mod tests {
         assert_eq!(store.get_controller_epoch_start_offset(), whole_end);
 
         append_replicated_messages(&mut store, &[("TopicA", 0, 2)]).await;
-        let appended = store.look_message_by_offset(whole_end).expect("read the next record");
+        let appended = store
+            .look_stored_message_by_offset(whole_end)
+            .expect("read the next record");
         assert_eq!(appended.queue_offset(), 2);
     }
 

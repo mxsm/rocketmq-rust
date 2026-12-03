@@ -15,10 +15,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::frame_properties;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_store::CqExtUnit;
 use rocketmq_store::MessageFilter;
@@ -160,14 +159,10 @@ impl MessageFilter for ExpressionMessageFilter {
             return true;
         }
 
-        let decoded_properties = match (properties, msg_buffer) {
-            (None, Some(bytes)) => {
-                let mut bytes_ = Bytes::copy_from_slice(bytes);
-                MessageDecoder::decode_properties(&mut bytes_)
-            }
-            _ => None,
+        let context = match properties {
+            Some(map) => MessageEvaluationContext::new(Some(map)),
+            None => MessageEvaluationContext::from_wire(msg_buffer.and_then(|bytes| frame_properties(bytes).ok())),
         };
-        let context = MessageEvaluationContext::new(properties.or(decoded_properties.as_ref()));
         if let Some(filter) = real_filter_data.compiled_expression() {
             match filter.evaluate(&context) {
                 Ok(rocketmq_filter::expression::Value::Boolean(b)) => b,
@@ -313,6 +308,23 @@ mod tests {
 
         assert!(filter.requires_commit_log_payload());
         assert!(filter.is_matched_by_commit_log(Some(&[]), Some(&properties)));
+        let mut message = rocketmq_model::message::StoredMessage {
+            topic: "TopicTest".into(),
+            body: Some(Bytes::new()),
+            properties: rocketmq_model::message::Properties::from_text(
+                "ignored\u{2}color\u{1}red\u{2}empty\u{1}\u{2}color\u{1}blue".into(),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let mut frame = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).unwrap();
+        assert!(filter.is_matched_by_commit_log(Some(&frame), None));
+        assert!(!filter.is_matched_by_commit_log(Some(&frame[..8]), None));
+        message.properties.remove("color");
+        frame.clear();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).unwrap();
+        assert!(!filter.is_matched_by_commit_log(Some(&frame), None));
     }
 
     #[test]

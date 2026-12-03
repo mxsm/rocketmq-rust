@@ -15,6 +15,8 @@
 //! RocketMQ message properties in wire order with Java's last-value-wins semantics.
 
 mod index;
+mod system_key;
+pub use system_key::SystemKey;
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +32,6 @@ use strum::VariantArray;
 
 use self::index::{scan, signature, Hidden, Index, Span};
 use crate::codec::{NAME_VALUE_SEPARATOR, PROPERTY_SEPARATOR};
-pub use crate::common::message::message_property::MessagePropertyKey as SystemKey;
 use crate::common::message::{MessageConst, STRING_HASH_SET};
 
 const MAX_TEXT: usize = u16::MAX as usize;
@@ -573,50 +574,22 @@ impl Properties {
         })
     }
 
-    /// Decodes legacy unbounded map inputs, reserving capacity for subsequent insertions.
-    #[doc(hidden)]
+    /// Decodes wire text for map-based DTOs, reserving capacity for subsequent insertions.
+    /// Accepts duplicate names, an unterminated last entry and text beyond the indexed size limit.
     pub fn decode_map(text: &str, additional: usize) -> HashMap<CheetahString, CheetahString> {
         let pairs = text.bytes().filter(|&b| b == NAME_VALUE_SEPARATOR as u8).count();
-        let ends = text.match_indices(PROPERTY_SEPARATOR).map(|(end, _)| end);
-        Self::decode_map_entries(text, pairs.saturating_add(additional), ends, |pair| {
-            pair.iter().position(|&byte| byte == NAME_VALUE_SEPARATOR as u8)
-        })
-    }
-
-    /// Materializes legacy entries using the caller's delimiter search. Supply the byte offsets of
-    /// every property separator in ascending order. The final record may omit its terminator.
-    /// For each record, `find_name_separator` must return its first name/value separator, if any.
-    /// The protocol codec supplies its vectorized search through this cross-crate adapter.
-    #[doc(hidden)]
-    pub fn decode_map_entries(
-        text: &str,
-        capacity: usize,
-        record_ends: impl Iterator<Item = usize>,
-        find_name_separator: impl Fn(&[u8]) -> Option<usize>,
-    ) -> HashMap<CheetahString, CheetahString> {
         let mut map = HashMap::new();
-        let _ = map.try_reserve(capacity);
-        let mut start = 0;
-        for end in record_ends.chain(std::iter::once(text.len())) {
-            let Some(pair) = text.get(start..end) else {
-                continue;
-            };
-            start = end + 1;
-            let Some(sep) = find_name_separator(pair.as_bytes()) else {
-                continue;
-            };
-            if sep > 0 && sep < pair.len().saturating_sub(1) && pair.as_bytes()[sep] == NAME_VALUE_SEPARATOR as u8 {
-                map.insert(
-                    CheetahString::from_slice(&pair[..sep]),
-                    CheetahString::from_slice(&pair[sep + 1..]),
-                );
-            }
-        }
+        let _ = map.try_reserve(pairs.saturating_add(additional));
+        scan(text, |start, separator, end| {
+            map.insert(
+                CheetahString::from_slice(&text[start..separator]),
+                CheetahString::from_slice(&text[separator + 1..end]),
+            );
+        });
         map
     }
 
-    /// Serializes a legacy map without imposing an indexed-text bound on existing callers.
-    #[doc(hidden)]
+    /// Encodes a map-based DTO in its iteration order, without the indexed-text size limit.
     pub fn encode_map(properties: &HashMap<CheetahString, CheetahString>) -> CheetahString {
         if properties.is_empty() {
             return CheetahString::empty();

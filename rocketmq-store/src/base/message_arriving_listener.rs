@@ -27,7 +27,7 @@ pub trait MessageArrivingListener {
     /// * `msg_store_time` - An i64 that represents the time when the message was stored.
     /// * `filter_bit_map` - A `Vec<u8>` that represents the filter bit map for the message.
     /// * `properties` - The properties of the message, looked up by key; a listener that needs the
-    ///   whole map calls [`MessageProperties::as_map`].
+    ///   whole map can collect [`MessageProperties::iter`].
     fn arriving(
         &self,
         topic: &CheetahString,

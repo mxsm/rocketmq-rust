@@ -14,9 +14,11 @@
 
 //! Fixed-offset readers for the V1 and V2 CommitLog message formats.
 
+mod checksum;
 mod encode;
 mod header;
 
+pub use checksum::append_checksum_frame;
 pub use encode::encode_frame;
 pub use header::FrameHeader;
 
@@ -94,12 +96,12 @@ fn record_size(bytes: &[u8]) -> Result<usize, FrameError> {
     Ok(size as usize)
 }
 
-pub(crate) struct RawFrame<'a> {
+struct RawFrame<'a> {
     source: &'a Bytes,
     frame: &'a [u8],
     start: usize,
-    pub(crate) layout: FrameLayout,
-    pub(crate) meta: StoreMeta,
+    layout: FrameLayout,
+    meta: StoreMeta,
 }
 
 fn read_port(bytes: &[u8; 4]) -> Result<u16, FrameError> {
@@ -119,9 +121,8 @@ fn read_host(bytes: &[u8], v6: bool) -> Result<(HostAddr, &[u8]), FrameError> {
     }
 }
 
-impl<'a> RawFrame<'a> {
-    pub(crate) fn at(source: &'a Bytes, start: usize) -> Result<Self, FrameError> {
-        let input = source.get(start..).ok_or(FrameError::InvalidSize)?;
+impl FrameLayout {
+    fn parse(input: &[u8]) -> Result<(Self, StoreMeta), FrameError> {
         let size = record_size(input)?;
         let frame = &input[..size];
         let (header, rest) = frame.split_first_chunk::<48>().ok_or(FrameError::InvalidSize)?;
@@ -159,17 +160,14 @@ impl<'a> RawFrame<'a> {
         }
         let body_start = size - tail.len();
         let topic_start = size - after_length.len();
-        Ok(Self {
-            source,
-            frame,
-            start,
-            layout: FrameLayout {
+        Ok((
+            Self {
                 version,
                 body: body_start..body_start + body_len,
                 topic: topic_start..topic_start + topic_len,
                 properties: size - properties.len()..size,
             },
-            meta: StoreMeta {
+            StoreMeta {
                 store_size: size as i32,
                 body_crc: BigEndian::read_u32(&header[8..]),
                 queue_id: BigEndian::read_i32(&header[12..]),
@@ -184,10 +182,48 @@ impl<'a> RawFrame<'a> {
                 reconsume_times: BigEndian::read_i32(fixed),
                 prepared_transaction_offset: BigEndian::read_i64(&fixed[4..]),
             },
+        ))
+    }
+}
+
+/// Borrows the property text of the first complete CommitLog record in a mapped range.
+///
+/// # Errors
+///
+/// Returns an error for invalid framing, host ports or property UTF-8.
+pub fn frame_properties(input: &[u8]) -> Result<&str, FrameError> {
+    let (layout, _) = FrameLayout::parse(input)?;
+    str::from_utf8(&input[layout.properties]).map_err(|_| FrameError::InvalidUtf8("properties"))
+}
+
+/// Reads the store timestamp of an index-selected record without decoding its body or properties.
+///
+/// # Errors
+///
+/// Returns an error for invalid framing, a non-UTF-8 topic or trailing bytes in the selection.
+pub fn frame_store_timestamp(input: &[u8]) -> Result<i64, FrameError> {
+    let (layout, meta) = FrameLayout::parse(input)?;
+    if input.len() != meta.store_size as usize {
+        return Err(FrameError::InvalidSize);
+    }
+    str::from_utf8(&input[layout.topic]).map_err(|_| FrameError::InvalidUtf8("topic"))?;
+    Ok(meta.store_timestamp)
+}
+
+impl<'a> RawFrame<'a> {
+    fn at(source: &'a Bytes, start: usize) -> Result<Self, FrameError> {
+        let input = source.get(start..).ok_or(FrameError::InvalidSize)?;
+        let (layout, meta) = FrameLayout::parse(input)?;
+        Ok(Self {
+            source,
+            frame: &input[..meta.store_size as usize],
+            start,
+            layout,
+            meta,
         })
     }
 
-    pub(crate) fn properties_bytes(&self) -> Bytes {
+    fn properties_bytes(&self) -> Bytes {
         self.slice(&self.layout.properties)
     }
 
@@ -205,11 +241,7 @@ impl<'a> RawFrame<'a> {
         }
     }
 
-    pub(crate) fn owned_topic(&self, previous: Option<&CheetahString>) -> Result<CheetahString, FrameError> {
-        Ok(self.topic(previous)?.owned())
-    }
-
-    pub(crate) fn read_body(&self, policy: ReadPolicy) -> Result<(Option<Bytes>, SysFlag), FrameError> {
+    fn read_body(&self, policy: ReadPolicy) -> Result<(Option<Bytes>, SysFlag), FrameError> {
         let flags = self.meta.sys_flag;
         if !policy.read_body {
             return Ok((None, flags));

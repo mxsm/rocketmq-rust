@@ -23,7 +23,6 @@ use crate::filter::ArcMessageFilter;
 use crate::store_error::StoreError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 
 /// `MessageStoreReader` provides logical reads without exposing a concrete storage owner to capability consumers.
 #[trait_variant::make(Send)]
@@ -117,12 +116,6 @@ pub trait MessageStoreReader: Send + Sync + 'static {
         timestamp: i64,
         boundary_type: BoundaryType,
     ) -> Result<i64, StoreError>;
-
-    /// Look up the message by given commit log offset.
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt>;
-
-    /// Look up the message by given commit log offset and size.
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt>;
 
     /// Reads one persisted frame without decompressing or replacing its body.
     fn look_stored_message_by_offset(&self, commit_log_offset: i64) -> Option<rocketmq_model::message::StoredMessage> {

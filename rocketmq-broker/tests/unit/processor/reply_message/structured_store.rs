@@ -461,7 +461,6 @@ async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session()
 #[tokio::test]
 async fn successful_reply_push_and_commit_log_store_the_same_final_properties() {
     use crate::broker_runtime::BrokerRuntime;
-    use rocketmq_protocol::common::message::message_decoder;
     use rocketmq_store::BrokerReadStore;
 
     let runtime = BrokerRuntime::new_commit_log_readback_test("successful-reply-properties").await;
@@ -488,7 +487,7 @@ async fn successful_reply_push_and_commit_log_store_the_same_final_properties() 
     .unwrap();
     assert!(push.success);
     let encoded = CheetahString::from_slice(port.calls.lock()[0].properties.as_deref().unwrap());
-    let sent = message_decoder::string_to_message_properties(Some(&encoded));
+    let sent = rocketmq_model::message::Properties::decode_map(&encoded, 0);
     assert_eq!(sent.get("OrderId").unwrap(), "A-17");
     assert_eq!(sent.get(MessageConst::PROPERTY_MSG_REGION).unwrap(), "reply-region");
     assert_eq!(sent.get(MessageConst::PROPERTY_TRACE_SWITCH).unwrap(), "true");

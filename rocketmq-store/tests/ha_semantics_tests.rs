@@ -128,7 +128,7 @@ async fn sync_master_without_slave_ack_returns_flush_slave_timeout() {
         panic!("replica timeout must retain the finalized local append");
     };
     assert_eq!(range.end, *local_watermark);
-    assert!(store.look_message_by_offset(range.start).is_some());
+    assert!(store.look_stored_message_by_offset(range.start).is_some());
     assert_eq!(
         receipt.canonical().unwrap().status(),
         rocketmq_store_api::AppendStatus::FlushReplicaTimeout

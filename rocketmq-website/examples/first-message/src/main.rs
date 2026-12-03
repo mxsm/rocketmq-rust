@@ -113,7 +113,7 @@ async fn consume(client: Arc<ClientRuntime>) -> Result<()> {
                 }
                 messages = consumer.poll_with_timeout(1_000) => {
                     for message in &messages {
-                        println!("RECEIVED id={}", message.msg_id());
+                        println!("RECEIVED id={}", message.client_msg_id());
                     }
                     if !messages.is_empty() {
                         consumer.commit_all().await?;

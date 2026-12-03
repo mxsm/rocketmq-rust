@@ -132,8 +132,7 @@ impl ExprNode {
         match self {
             ExprNode::Literal(value) => Ok(value.clone()),
             ExprNode::Property(name) => Ok(context
-                .get(name.as_str())
-                .cloned()
+                .get_string(name.as_str())
                 .map(Value::String)
                 .unwrap_or(Value::Null)),
             ExprNode::Now => Ok(Value::Long(current_millis() as i64)),

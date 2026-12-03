@@ -1532,7 +1532,7 @@ mod tests {
             .runtime_state_mut()
             .message_store()
             .unwrap()
-            .look_message_by_offset(before)
+            .look_stored_message_by_offset(before)
             .unwrap();
         assert_eq!(stored.topic(), TransactionalMessageUtil::build_op_topic());
         assert_eq!(stored.body().unwrap().as_ref(), b"42,");

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **refactor(sre):** Name the HTTP-status-to-audit-result mapping helper explicitly ([#13489](https://github.com/mxsm/rocketmq-rust/issues/13489)).
+
 ### Added
 
 - **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
@@ -31,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **refactor(sre):** Name the stream cancellation error helper for its condition ([#13487](https://github.com/mxsm/rocketmq-rust/issues/13487)).
+
+- **refactor(model)!:** Remove the legacy message extension types, parallel message models and map-based property codec entry points. Use `StoredMessage` or `FrameView` to read records, `AppendMessage` and `AppendBatch` to write them, and `Properties` with `SystemKey` for property access ([#13472](https://github.com/mxsm/rocketmq-rust/issues/13472)).
 
 - **refactor(client)!:** Producers accept `Message` and `MessageBatch` through `Outgoing`. Queue selectors and local transaction listeners receive `&Message`. A retried send keeps its original message IDs, encoded properties and compressed body. Enabling automatic batching now starts the accumulator and preserves a separate send receipt for each member ([#13470](https://github.com/mxsm/rocketmq-rust/issues/13470)).
 

@@ -44,6 +44,7 @@ use crate::long_polling::pop_lite_deferred::prepare::PopLiteDeferredPreparationS
 use crate::long_polling::pop_lite_deferred::prepare::PopLiteDeferredRegistrationStatus;
 use crate::long_polling::pop_lite_deferred::prepare::PopLiteRetainedEstimate;
 use crate::long_polling::pop_lite_deferred::service::PopLiteDeferredService;
+use rocketmq_protocol::message::frame::FrameView;
 
 const SUCCESS_OPAQUE: i32 = 98_336;
 const EMPTY_OPAQUE: i32 = 98_337;
@@ -332,11 +333,14 @@ async fn pop_lite_deferred_real_store_single_chain_writes_exact_terminal_frame()
     assert_eq!(response.code(), ResponseCode::Success as i32);
     assert_eq!(response.remark().map(CheetahString::as_str), Some("FOUND"));
     assert_response_header(&mut response, Some("0"));
-    let mut body = response.body().cloned().expect("real-store PopLite response body");
-    let message = MessageDecoder::decode(&mut body, true, false, false, false, false)
-        .expect("decode real-store PopLite response body");
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-deferred-real-store")));
-    assert!(body.is_empty(), "response body contains exactly one stored message");
+    let body = response.body().cloned().expect("real-store PopLite response body");
+    let message = FrameView::parse(&body).expect("decode real-store PopLite response body");
+    assert_eq!(message.body(), b"lite-deferred-real-store");
+    assert_eq!(
+        body.len(),
+        message.meta().store_size as usize,
+        "exactly one stored message"
+    );
     assert_eq!(
         runtime
             .composition
