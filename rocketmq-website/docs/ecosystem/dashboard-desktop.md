@@ -90,6 +90,10 @@ cargo check
 
 This does not validate React rendering or create installer bundles. Conversely, a successful frontend build does not compile all backend commands. The backend owns client/runtime managers and closes their work during application shutdown.
 
+### Change the Tauri interface language
+
+Tauri opens in English on first launch. On the sign-in screen, choose **English** or **简体中文** from the selector above **Sign in to your account**. In the workspace, the same selector is at the bottom of the left sidebar, above **Theme**. The interface switches immediately. When you close and reopen the app, it uses your saved language.
+
 ### Tauri authentication and persistent state
 
 The first startup creates a local `admin` account. Its initial password comes from `ROCKETMQ_DASHBOARD_INIT_PASSWORD` if supplied, otherwise the implementation's bootstrap default is `admin123`. Provision a private initial password before first launch. The first successful login requires a password change before entering the Dashboard. Stored passwords use Argon2; sessions are in memory and can be restored only while the backend process remains alive.
