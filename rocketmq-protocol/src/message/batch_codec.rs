@@ -68,8 +68,18 @@ pub fn unpack_inner_batch(parent: &StoredMessage) -> Result<Vec<StoredMessage>, 
         .as_ref()
         .filter(|body| !body.is_empty())
         .ok_or(FrameError::InvalidInnerBatch)?;
+    parent.unpack_inner_batch(decode_batch_members(body))
+}
+
+/// Borrows a compact producer batch and yields its members with their original body and property bytes.
+///
+/// # Errors
+///
+/// A malformed record or invalid property UTF-8 yields an error. Collect the results before submitting
+/// any member of an atomic batch. Empty input contains zero members.
+pub fn decode_batch_members(body: &bytes::Bytes) -> impl Iterator<Item = Result<StoredBatchMember, FrameError>> + '_ {
     let mut at = 0;
-    let members = std::iter::from_fn(|| {
+    std::iter::from_fn(move || {
         if at == body.len() {
             return None;
         }
@@ -92,6 +102,5 @@ pub fn unpack_inner_batch(parent: &StoredMessage) -> Result<Vec<StoredMessage>, 
                     })
                 }),
         )
-    });
-    parent.unpack_inner_batch(members)
+    })
 }

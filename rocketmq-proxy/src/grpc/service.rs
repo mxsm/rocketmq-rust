@@ -2382,9 +2382,9 @@ mod tests {
         ) -> rocketmq_proxy_core::ProxyServiceFuture<'a, ReceiveMessagePlan> {
             Box::pin(async move {
                 let mut payload = ProxyMessage::new(request.target.topic.to_string(), b"hello".to_vec());
-                payload.put_property("POP_CK", "receipt-handle");
+                payload.put_property("POP_CK", "receipt-handle").unwrap();
                 if let Some(unique_id) = self.receive_client_id {
-                    payload.put_property("UNIQ_KEY", unique_id);
+                    payload.put_property("UNIQ_KEY", unique_id).unwrap();
                 }
                 let message = ProxyMessageExt {
                     message: payload,
@@ -3695,7 +3695,7 @@ mod tests {
             attempt_id: None,
         };
         let mut message = ProxyMessage::new("TopicA", b"payload".to_vec());
-        message.put_property("POP_CK", "receipt-handle");
+        message.put_property("POP_CK", "receipt-handle").unwrap();
         let plan = ReceiveMessagePlan {
             status: ProxyStatusMapper::ok_payload(),
             delivery_timestamp_ms: None,

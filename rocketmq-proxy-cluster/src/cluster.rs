@@ -129,7 +129,6 @@ use rocketmq_security_api::OutboundSigner;
 
 use crate::config::ClusterConfig;
 use crate::config::ClusterExecutionDiagnostics;
-use crate::message::message_from_core;
 use rocketmq_proxy_core::ProxyMessageExt;
 
 #[path = "cluster_admission.rs"]
@@ -1960,9 +1959,9 @@ fn compatible_batch_entries(entries: &[SendMessageEntry]) -> bool {
             entry.topic == first.topic
                 && entry.queue_id == first.queue_id
                 && entry.broker_name == first.broker_name
-                && !entry.message.properties().keys().any(|key| {
+                && !entry.message.properties().iter().any(|(key, _)| {
                     matches!(
-                        key.as_str(),
+                        key,
                         MessageConst::PROPERTY_SHARDING_KEY
                             | MessageConst::PROPERTY_TIMER_DELIVER_MS
                             | MessageConst::PROPERTY_TRANSACTION_PREPARED
@@ -1975,7 +1974,7 @@ fn compatible_batch_entries(entries: &[SendMessageEntry]) -> bool {
 
 async fn send_compatible_batch(
     producer: &mut dyn ClusterProducerIo,
-    entries: Vec<SendMessageEntry>,
+    mut entries: Vec<SendMessageEntry>,
     timeout: u64,
 ) -> Vec<SendMessageResultEntry> {
     let queue = match resolve_target_queue(producer, &entries[0]).await {
@@ -1983,8 +1982,8 @@ async fn send_compatible_batch(
         Err(error) => return entries.iter().map(|_| failure_send_result_entry(&error)).collect(),
     };
     let messages = entries
-        .iter()
-        .map(|entry| message_from_core(&entry.message))
+        .iter_mut()
+        .map(|entry| std::mem::take(&mut entry.message).into_message())
         .collect::<Vec<_>>();
     let result = match queue {
         Some(queue) => producer.send_batch_to_queue(messages, queue, timeout).await,
@@ -3032,10 +3031,10 @@ async fn send_message_entry_inner(
     entry: SendMessageEntry,
     timeout: u64,
 ) -> ProxyResult<SendResult> {
-    let mut message = message_from_core(&entry.message);
+    let queue = resolve_target_queue(producer, &entry).await?;
+    let mut message = entry.message.into_message();
     let producer_group = producer.producer_group();
     attach_transaction_producer_group(&mut message, producer_group.as_str());
-    let queue = resolve_target_queue(producer, &entry).await?;
     let result = if let Some(queue) = queue {
         producer.send_to_queue(message, queue, timeout).await?
     } else {
@@ -3306,7 +3305,8 @@ mod tests {
         let mut fifo = entries.clone();
         fifo[0]
             .message
-            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "group");
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "group")
+            .unwrap();
         assert!(!compatible_batch_entries(&fifo));
     }
 

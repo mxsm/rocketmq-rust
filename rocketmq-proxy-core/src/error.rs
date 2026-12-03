@@ -328,6 +328,12 @@ impl ProxyError {
     }
 }
 
+impl From<rocketmq_model::message::PropertyError> for ProxyError {
+    fn from(error: rocketmq_model::message::PropertyError) -> Self {
+        Self::from(canonical::argument_with_source(error))
+    }
+}
+
 impl From<CanonicalError> for ProxyError {
     fn from(error: CanonicalError) -> Self {
         Self::Canonical(error)

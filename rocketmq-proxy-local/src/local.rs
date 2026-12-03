@@ -150,7 +150,6 @@ use crate::execution::run_local_execution;
 use crate::execution::LocalCommandHandler;
 use crate::execution::LocalExecutionPolicy;
 use crate::message::message_from_core;
-use crate::message::message_properties_from_core;
 use crate::service::LocalServiceManager;
 use rocketmq_proxy_core::ProxyMessageExt;
 
@@ -295,19 +294,11 @@ impl LocalBrokerCommand {
                     .saturating_add(client_id.as_ref().map_or(0, String::len)),
                 |bytes, entry| {
                     let message = &entry.message;
-                    let property_bytes = message
-                        .properties()
-                        .iter()
-                        .map(|(key, value)| key.len().saturating_add(value.len()))
-                        .sum::<usize>();
                     bytes
                         .saturating_add(entry.topic.namespace().len())
                         .saturating_add(entry.topic.name().len())
                         .saturating_add(entry.client_message_id.len())
-                        .saturating_add(message.topic().len())
-                        .saturating_add(message.body().map_or(0, <[u8]>::len))
-                        .saturating_add(message.transaction_id().map_or(0, str::len))
-                        .saturating_add(property_bytes)
+                        .saturating_add(message.retained_bytes())
                 },
             ),
             Self::RecallMessage {
@@ -1558,9 +1549,9 @@ fn compatible_batch_entries(entries: &[SendMessageEntry]) -> bool {
         && entries.iter().all(|entry| {
             entry.topic == first.topic
                 && entry.queue_id == first.queue_id
-                && !entry.message.properties().keys().any(|key| {
+                && !entry.message.properties().iter().any(|(key, _)| {
                     matches!(
-                        key.as_str(),
+                        key,
                         MessageConst::PROPERTY_SHARDING_KEY
                             | MessageConst::PROPERTY_TIMER_DELIVER_MS
                             | MessageConst::PROPERTY_TRANSACTION_PREPARED
@@ -1573,11 +1564,11 @@ fn compatible_batch_entries(entries: &[SendMessageEntry]) -> bool {
 
 async fn send_compatible_batch(
     target: &LocalSendTarget<'_>,
-    entries: Vec<SendMessageEntry>,
+    mut entries: Vec<SendMessageEntry>,
     control: &RequestControl,
 ) -> Vec<SendMessageResultEntry> {
     let result = async {
-        let request = build_send_batch_message_request(target.broker_name, target.producer_group, &entries)?;
+        let request = build_send_batch_message_request(target.broker_name, target.producer_group, &mut entries)?;
         let response = facade_client_embedded_response(
             target.facade,
             request,
@@ -1622,7 +1613,7 @@ async fn send_message_entry_inner(
     mut entry: SendMessageEntry,
     control: &RequestControl,
 ) -> ProxyResult<SendResult> {
-    attach_transaction_producer_group(&mut entry.message, target.producer_group);
+    attach_transaction_producer_group(&mut entry.message, target.producer_group)?;
     let request = build_send_message_request(target.broker_name, target.producer_group, &entry)?;
     let response = facade_client_embedded_response(
         target.facade,
@@ -2198,13 +2189,7 @@ fn build_send_message_request(
         sys_flag: send_message_sys_flag(&entry.message),
         born_timestamp: current_millis() as i64,
         flag: entry.message.flag(),
-        properties: Some(
-            rocketmq_model::common::message::message_property::MessageProperties::try_from_map(
-                message_properties_from_core(&entry.message),
-            )
-            .and_then(|props| props.as_wire().map(|wire| wire.to_wire_string()))
-            .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?,
-        ),
+        properties: Some(entry.message.properties().to_wire_string()),
         reconsume_times: None,
         unit_mode: Some(false),
         batch: Some(false),
@@ -2232,24 +2217,26 @@ fn build_send_message_request(
 fn build_send_batch_message_request(
     broker_name: &CheetahString,
     producer_group: &str,
-    entries: &[SendMessageEntry],
+    entries: &mut [SendMessageEntry],
 ) -> ProxyResult<RemotingCommand> {
     let first = entries
         .first()
         .ok_or_else(|| canonical::request_body_invalid("sendMessage", "batch must contain at least one message"))?;
+    let topic = first.topic.to_cheetah_string();
+    let queue_id = first.queue_id.unwrap_or(-1);
     let messages = entries
-        .iter()
-        .map(|entry| message_from_core(&entry.message))
+        .iter_mut()
+        .map(|entry| message_from_core(std::mem::take(&mut entry.message)))
         .collect::<Result<Vec<_>, _>>()?;
     let batch = MessageBatch::generate_from_messages(messages)?;
     let body = MessageDecoder::encode_messages(&batch.messages)
         .map_err(|_| canonical::request_body_invalid("sendMessage", "invalid message batch member"))?;
     let header = SendMessageRequestHeader {
         producer_group: CheetahString::from(producer_group),
-        topic: first.topic.to_cheetah_string(),
+        topic,
         default_topic: CheetahString::from_static_str(TopicValidator::AUTO_CREATE_TOPIC_KEY_TOPIC),
         default_topic_queue_nums: 8,
-        queue_id: first.queue_id.unwrap_or(-1),
+        queue_id,
         sys_flag: MessageSysFlag::TRANSACTION_NOT_TYPE,
         born_timestamp: current_millis() as i64,
         flag: 0,
@@ -2570,7 +2557,7 @@ fn attach_pop_receipt_handles(
             ]);
             message
                 .message
-                .put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck);
+                .put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck)?;
         } else if message.property(MessageConst::PROPERTY_POP_CK).is_none() {
             let dispatch = message
                 .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
@@ -2620,7 +2607,7 @@ fn attach_pop_receipt_handles(
                 queue_id,
                 offset,
             );
-            message.message.put_property(MessageConst::PROPERTY_POP_CK, receipt);
+            message.message.put_property(MessageConst::PROPERTY_POP_CK, receipt)?;
             if is_order && !order_count_info.is_empty() {
                 let count = order_count_info
                     .get(&queue_offset_key)
@@ -2632,8 +2619,8 @@ fn attach_pop_receipt_handles(
         }
         message.message.put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
-            first_pop_time.clone(),
-        );
+            &first_pop_time,
+        )?;
         message.message.set_topic(topic_name.clone());
     }
     Ok(())
@@ -2725,12 +2712,13 @@ impl fmt::Display for MessageIdDecodeError {
 
 impl std::error::Error for MessageIdDecodeError {}
 
-fn attach_transaction_producer_group(message: &mut ProxyMessage, producer_group: &str) {
+fn attach_transaction_producer_group(message: &mut ProxyMessage, producer_group: &str) -> ProxyResult<()> {
     if !is_transaction_prepared(message) {
-        return;
+        return Ok(());
     }
 
-    message.put_property(MessageConst::PROPERTY_PRODUCER_GROUP, producer_group);
+    message.put_property(MessageConst::PROPERTY_PRODUCER_GROUP, producer_group)?;
+    Ok(())
 }
 
 fn is_transaction_prepared(message: &ProxyMessage) -> bool {
@@ -3074,10 +3062,12 @@ mod tests {
             message.queue_offset = 9;
             message
                 .message
-                .put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, dispatch);
+                .put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, dispatch)
+                .unwrap();
             message
                 .message
-                .put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, offsets);
+                .put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, offsets)
+                .unwrap();
             let mut messages = vec![message];
 
             let sorted = build_queue_offset_sorted_map(topic, &messages).expect("malformed offsets must not panic");
@@ -3143,10 +3133,11 @@ mod tests {
 
     #[test]
     fn compatible_entries_build_one_local_batch_request() {
-        let entries = vec![batch_entry("a"), batch_entry("b")];
+        let mut entries = vec![batch_entry("a"), batch_entry("b")];
         assert!(compatible_batch_entries(&entries));
 
-        let command = build_send_batch_message_request(&"broker-a".into(), "group-a", &entries).expect("batch command");
+        let command =
+            build_send_batch_message_request(&"broker-a".into(), "group-a", &mut entries).expect("batch command");
         assert_eq!(RequestCode::from(command.code()), RequestCode::SendBatchMessage);
         let header = command
             .decode_command_custom_header::<SendMessageRequestHeader>()
@@ -3154,10 +3145,11 @@ mod tests {
         assert_eq!(header.batch, Some(true));
         assert!(command.body().is_some_and(|body| !body.is_empty()));
 
-        let mut fifo = entries;
+        let mut fifo = vec![batch_entry("a"), batch_entry("b")];
         fifo[0]
             .message
-            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "group");
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "group")
+            .unwrap();
         assert!(!compatible_batch_entries(&fifo));
     }
 
@@ -3376,7 +3368,7 @@ mod tests {
         message.set_topic("TopicA");
         message.set_body(Some(vec![1, 2, 3]));
         message.set_flag(7);
-        message.put_property("key", "value");
+        message.put_property("key", "value").unwrap();
         let entry = SendMessageEntry {
             topic: ResourceIdentity::new("", "TopicA"),
             client_message_id: "client-message-id".to_owned(),
@@ -3953,7 +3945,7 @@ mod tests {
             .await
             .is_err());
         let mut message = ProxyMessage::new(TOPIC, b"arrives during POP".to_vec());
-        message.put_property("custom", "value");
+        message.put_property("custom", "value").unwrap();
         let sends = messages
             .send_message(&context, &send_request(TOPIC, vec![message]))
             .await
@@ -4011,8 +4003,10 @@ mod tests {
         let consumer = super::LocalConsumerService::new(broker.client.clone());
         let messages = super::LocalMessageService::new(broker.client.clone());
         let mut message = ProxyMessage::new(TOPIC, b"dead letter body".to_vec());
-        message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, CLIENT_ID);
-        message.put_property("custom", "kept");
+        message
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, CLIENT_ID)
+            .unwrap();
+        message.put_property("custom", "kept").unwrap();
         sent(
             &messages
                 .send_message(&context, &send_request(TOPIC, vec![message]))
@@ -4217,7 +4211,9 @@ mod tests {
         let deliver_at = (super::current_millis() + 600_000).to_string();
         let send_timer = || {
             let mut message = ProxyMessage::new(TOPIC, b"timer".to_vec());
-            message.put_property(MessageConst::PROPERTY_TIMER_DELIVER_MS, deliver_at.as_str());
+            message
+                .put_property(MessageConst::PROPERTY_TIMER_DELIVER_MS, deliver_at.as_str())
+                .unwrap();
             send_request(TOPIC, vec![message])
         };
         let mut recall_handles = Vec::new();

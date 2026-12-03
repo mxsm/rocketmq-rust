@@ -825,7 +825,7 @@ fn should_validate_message_type(entry: &SendMessageEntry) -> bool {
 }
 
 fn proxy_message_type(message: &ProxyMessage) -> ProxyTopicMessageType {
-    match TopicMessageType::parse_from_message_property(message.properties()) {
+    match TopicMessageType::from_properties(message.properties()) {
         TopicMessageType::Unspecified => ProxyTopicMessageType::Unspecified,
         TopicMessageType::Normal => ProxyTopicMessageType::Normal,
         TopicMessageType::Fifo => ProxyTopicMessageType::Fifo,
@@ -906,10 +906,12 @@ mod tests {
         ] {
             let mut message = ProxyMessage::new(topic, b"body".as_slice());
             if transfer {
-                message.put_property(
-                    rocketmq_model::common::message::MessageConst::PROPERTY_TRANSFER_FLAG,
-                    "true",
-                );
+                message
+                    .put_property(
+                        rocketmq_model::common::message::MessageConst::PROPERTY_TRANSFER_FLAG,
+                        "true",
+                    )
+                    .unwrap();
             }
             let entry = SendMessageEntry {
                 topic: ResourceIdentity::new("", topic),

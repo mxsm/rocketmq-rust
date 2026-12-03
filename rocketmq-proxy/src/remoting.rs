@@ -38,9 +38,7 @@ use rocketmq_error::PROXY_REMOTING_REQUEST_INVALID;
 use rocketmq_error::PROXY_UPSTREAM_REQUEST_FAILED;
 use rocketmq_model::common::entity::ClientGroup;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all::IS_SUB_CHANGE;
 use rocketmq_model::common::mix_all::IS_SUPPORT_HEART_BEAT_V2;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
@@ -48,7 +46,6 @@ use rocketmq_model::result::SendResult;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::message::frame::encode_frame;
 use rocketmq_protocol::protocol::body::connection::Connection;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
@@ -141,8 +138,7 @@ use crate::context::ProxyContext;
 use crate::error::canonical;
 use crate::error::ProxyError;
 use crate::error::ProxyResult;
-use crate::message::message_to_core;
-use crate::message::stored_from_core;
+use crate::message::remoting_message;
 use crate::processor::ConsumerFilterExpression;
 use crate::processor::GetOffsetRequest;
 use crate::processor::MessageQueueTarget;
@@ -1615,7 +1611,7 @@ where
         let body = if plan.messages.is_empty() {
             None
         } else {
-            match encode_pull_messages(&plan.messages) {
+            match encode_pull_messages(plan.messages) {
                 Ok(body) => Some(body),
                 Err(error) => {
                     return serialization_error_response(
@@ -2330,9 +2326,7 @@ fn build_send_message_request(
         .map(ToString::to_string);
 
     if header.is_batch() {
-        let mut batch_body = body;
-        let messages = MessageDecoder::decode_messages(&mut batch_body);
-        if messages.is_empty() {
+        if body.is_empty() {
             return Err(canonical::request_body_invalid(
                 "sendBatchMessage",
                 format!("sendBatchMessage request body is empty for topic '{}'", header.topic),
@@ -2341,20 +2335,21 @@ fn build_send_message_request(
         }
 
         let topic_name = topic.to_cheetah_string();
-        let entries = messages
-            .into_iter()
+        let entries = rocketmq_protocol::message::batch_codec::decode_batch_members(&body)
             .enumerate()
-            .map(|(index, mut message)| {
-                message.set_topic(topic_name.clone());
-                attach_transaction_producer_group(&mut message, header.producer_group.as_str());
-                message
-                    .message_properties()
-                    .as_wire()
-                    .map_err(|error| canonical::request_body_invalid("sendBatchMessage", error.to_string()))?;
+            .map(|(index, member)| {
+                let member =
+                    member.map_err(|error| canonical::request_body_invalid("sendBatchMessage", error.to_string()))?;
+                let message = remoting_message(
+                    topic_name.clone(),
+                    member.flag,
+                    member.body,
+                    member.properties,
+                    &header.producer_group,
+                )
+                .map_err(|error| canonical::request_body_invalid("sendBatchMessage", error.to_string()))?;
                 let client_message_id = message
-                    .property_ref(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                    ))
+                    .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                     .map(ToString::to_string)
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| format!("remoting-batch-{}-{index}", request.opaque()));
@@ -2362,7 +2357,7 @@ fn build_send_message_request(
                 Ok::<_, crate::error::ProxyError>(SendMessageEntry {
                     topic: topic.clone(),
                     client_message_id,
-                    message: message_to_core(&message),
+                    message,
                     queue_id,
                     broker_name: broker_name.clone(),
                 })
@@ -2376,23 +2371,23 @@ fn build_send_message_request(
         });
     }
 
-    let mut message = Message::builder()
-        .topic(topic.to_cheetah_string())
-        .body(body)
-        .flag_bits(header.flag)
-        .build_unchecked();
-    let properties = MessageDecoder::string_to_message_properties(header.properties.as_ref());
-    message.set_properties(properties.clone());
-    attach_transaction_producer_group(&mut message, header.producer_group.as_str());
-
-    message
-        .message_properties()
-        .as_wire()
-        .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?;
-    let client_message_id = properties
-        .get(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ))
+    let properties = header
+        .properties
+        .clone()
+        .map(rocketmq_model::message::Properties::from_text)
+        .transpose()
+        .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?
+        .unwrap_or_default();
+    let message = remoting_message(
+        topic.to_cheetah_string(),
+        header.flag,
+        body,
+        properties,
+        &header.producer_group,
+    )
+    .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?;
+    let client_message_id = message
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .map(ToString::to_string)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| format!("remoting-{}", request.opaque()));
@@ -2401,7 +2396,7 @@ fn build_send_message_request(
         messages: vec![SendMessageEntry {
             topic,
             client_message_id,
-            message: message_to_core(&message),
+            message,
             queue_id,
             broker_name,
         }],
@@ -2521,33 +2516,13 @@ fn build_send_message_response_header(send_result: &SendResult, fallback_queue_i
     )
 }
 
-fn encode_pull_messages(messages: &[rocketmq_proxy_core::ProxyMessageExt]) -> crate::error::ProxyResult<Bytes> {
+fn encode_pull_messages(messages: Vec<rocketmq_proxy_core::ProxyMessageExt>) -> crate::error::ProxyResult<Bytes> {
     let mut encoded = BytesMut::new();
     for message in messages {
-        let stored = stored_from_core(message).map_err(rocketmq_proxy_core::error::canonical::argument_with_source)?;
+        let stored = message.into_stored();
         encode_frame(&stored, &mut encoded).map_err(rocketmq_proxy_core::error::canonical::argument_with_source)?;
     }
     Ok(encoded.freeze())
-}
-
-fn attach_transaction_producer_group(message: &mut Message, producer_group: &str) {
-    if !is_transaction_prepared(message) {
-        return;
-    }
-
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
-        CheetahString::from(producer_group),
-    );
-}
-
-fn is_transaction_prepared(message: &Message) -> bool {
-    message
-        .property_ref(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED,
-        ))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(false)
 }
 
 fn safe_send_status_remark(status: &ProxyPayloadStatus) -> &'static str {
@@ -4034,6 +4009,44 @@ mod tests {
         )
         .expect("queryAssignment response should decode");
         assert_eq!(decoded.message_queue_assignments.len(), 1);
+    }
+
+    #[test]
+    fn remoting_send_preserves_wire_properties_and_uses_last_client_id() {
+        let raw = "broken\x02UNIQ_KEY\x01first\x02tenant\x01blue\x02UNIQ_KEY\x01last";
+        let header = SendMessageRequestHeader {
+            properties: Some(raw.into()),
+            ..Default::default()
+        };
+        let request = RemotingCommand::create_request_command(RequestCode::SendMessage, header.clone())
+            .set_body(Bytes::from_static(b"body"));
+        let send = super::build_send_message_request(&request, &header).unwrap();
+        let entry = &send.messages[0];
+        assert_eq!(entry.client_message_id, "last");
+        assert_eq!(entry.message.property("tenant"), Some("blue"));
+        assert_eq!(entry.message.properties().to_wire_string().as_str(), raw);
+    }
+
+    #[test]
+    fn remoting_batch_preserves_member_text_and_rejects_an_incomplete_next_record() {
+        let wire = "broken\x02UNIQ_KEY\x01first\x02UNIQ_KEY\x01last";
+        let mut message = Message::builder().topic("TopicA").body_slice(b"body").build_unchecked();
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(wire.into())
+            .unwrap()
+            .into();
+        let mut batch = MessageDecoder::encode_messages(&[message]).unwrap().to_vec();
+        let header = SendMessageRequestHeader {
+            batch: Some(true),
+            ..Default::default()
+        };
+        let request = |body| {
+            RemotingCommand::create_request_command(RequestCode::SendBatchMessage, header.clone()).set_body(body)
+        };
+        let valid = super::build_send_message_request(&request(Bytes::copy_from_slice(&batch)), &header).unwrap();
+        assert_eq!(valid.messages[0].client_message_id, "last");
+        assert_eq!(valid.messages[0].message.properties().to_wire_string().as_str(), wire);
+        batch.extend_from_slice(&[0, 0, 0]);
+        assert!(super::build_send_message_request(&request(Bytes::from(batch)), &header).is_err());
     }
 
     #[test]

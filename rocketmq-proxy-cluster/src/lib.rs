@@ -20,7 +20,6 @@
 
 pub mod cluster;
 pub mod config;
-mod message;
 pub mod remoting;
 pub mod service;
 
