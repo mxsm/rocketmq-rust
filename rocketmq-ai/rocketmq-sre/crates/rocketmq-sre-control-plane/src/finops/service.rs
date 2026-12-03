@@ -236,7 +236,7 @@ impl FinOpsService {
         let (from, to) = period_window(budget.period, now)?;
         let (observed, _) = self.repository.budget_cost(&budget, from, to).await?;
         let projected = observed.saturating_add(request.requested_cost_micros);
-        let (allowed, degradation, reason_code) = budget_outcome(&budget, request.work_class, projected);
+        let (allowed, degradation, reason_code) = decide_budget_admission(&budget, request.work_class, projected);
         let decision = FinOpsBudgetDecision {
             id: FinOpsDecisionId::new(),
             tenant_id: auth.tenant_id,
@@ -416,7 +416,7 @@ impl FinOpsService {
     }
 }
 
-fn budget_outcome(
+fn decide_budget_admission(
     budget: &FinOpsBudget,
     work_class: FinOpsWorkClass,
     projected: u64,
@@ -757,7 +757,7 @@ mod tests {
             FinOpsWorkClass::Rollback,
         ] {
             assert_eq!(
-                budget_outcome(&budget(), work_class, u64::MAX),
+                decide_budget_admission(&budget(), work_class, u64::MAX),
                 (true, FinOpsDegradation::None, "cost_protected_capacity")
             );
         }
@@ -766,11 +766,11 @@ mod tests {
     #[test]
     fn background_work_is_softly_then_hardly_degraded() {
         assert_eq!(
-            budget_outcome(&budget(), FinOpsWorkClass::Background, 150),
+            decide_budget_admission(&budget(), FinOpsWorkClass::Background, 150),
             (true, FinOpsDegradation::ReduceSampling, "soft_budget_pressure")
         );
         assert_eq!(
-            budget_outcome(&budget(), FinOpsWorkClass::Background, 250),
+            decide_budget_admission(&budget(), FinOpsWorkClass::Background, 250),
             (false, FinOpsDegradation::DenyLowPriority, "hard_budget_exceeded")
         );
     }
