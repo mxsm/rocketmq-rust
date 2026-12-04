@@ -1618,6 +1618,7 @@ async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
         pop_time: 10,
         invisible_time: 30_000,
         rest_num: 0,
+        undecodable: None,
     });
     let factory = Arc::new(ScriptedProducerFactory {
         events,
