@@ -134,8 +134,8 @@ pub(crate) mod multi_dispatch_utils {
             return false;
         };
 
-        let mdq = props.get_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH);
-        let mqo = props.get_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET);
+        let mdq = props.get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH);
+        let mqo = props.get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET);
 
         matches!((mdq, mqo), (Some(a), Some(b)) if !a.is_empty() && !b.is_empty())
     }
@@ -143,9 +143,9 @@ pub(crate) mod multi_dispatch_utils {
 
 #[cfg(test)]
 mod tests {
-    use rocketmq_model::common::message::message_property::MessageProperties;
     use rocketmq_model::common::message::MessageConst;
     use rocketmq_model::common::topic::TopicValidator;
+    use rocketmq_model::message::Properties;
 
     use super::*;
     use crate::base::dispatch_request::DispatchRequest;
@@ -196,7 +196,7 @@ mod tests {
 
         // Empty props
         let dr = DispatchRequest {
-            properties_map: Some(MessageProperties::default()),
+            properties_map: Some(Properties::default()),
             ..Default::default()
         };
         assert!(!multi_dispatch_utils::check_multi_dispatch_queue(&cfg, &dr));
@@ -206,7 +206,7 @@ mod tests {
         props.insert(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), "q1,q2".into());
         props.insert(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(), "1,2".into());
         let dr = DispatchRequest {
-            properties_map: Some(MessageProperties::from_map(props)),
+            properties_map: Some(Properties::try_from_map(&props).unwrap()),
             ..Default::default()
         };
         assert!(multi_dispatch_utils::check_multi_dispatch_queue(&cfg, &dr));
@@ -216,7 +216,7 @@ mod tests {
         props_blank.insert(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), " ".into());
         props_blank.insert(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(), "2".into());
         let dr = DispatchRequest {
-            properties_map: Some(MessageProperties::from_map(props_blank)),
+            properties_map: Some(Properties::try_from_map(&props_blank).unwrap()),
             ..Default::default()
         };
         assert!(multi_dispatch_utils::check_multi_dispatch_queue(&cfg, &dr));

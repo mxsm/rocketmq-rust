@@ -16,6 +16,7 @@
 
 mod index;
 mod system_key;
+mod well_known;
 pub use system_key::SystemKey;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 use bytes::BufMut;
+use bytes::Bytes;
 use cheetah_string::CheetahBuilder;
 use cheetah_string::CheetahString;
 use cheetah_string::CheetahText;
@@ -76,10 +78,6 @@ impl UserKey {
                 .collect()
         });
         RESERVED.contains(key)
-    }
-
-    pub(crate) fn into_inner(self) -> CheetahString {
-        self.0
     }
 
     pub(crate) fn validate_value(&self, value: &str) -> Result<(), PropertyError> {
@@ -173,18 +171,33 @@ impl Properties {
         Ok(Self::index_base(WireText::Frame(text), len))
     }
 
-    pub(crate) fn from_owned_recover(text: CheetahString) -> Result<Self, CheetahString> {
-        match u16::try_from(text.len()) {
-            Ok(len) => Ok(Self::index_base(WireText::Owned(text), len)),
-            Err(_) => Err(text),
-        }
+    /// Copies stored property text out of its buffer, replacing invalid UTF-8 the way Java's
+    /// decoder does (`String::from_utf8_lossy`).
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the decoded text exceeds 65,535 bytes, which a 32,767-byte stored
+    /// field reaches only when replacement characters expand enough invalid bytes.
+    pub fn from_bytes_lossy(bytes: Bytes) -> Result<Self, PropertyError> {
+        let text = match CheetahString::try_copy_from_bytes(bytes) {
+            Ok(text) => text,
+            Err(error) => CheetahString::from_string(String::from_utf8_lossy(&error.into_parts().0).into_owned()),
+        };
+        Self::from_text(text)
     }
 
-    pub(crate) fn from_frame_recover(text: CheetahText) -> Result<Self, CheetahText> {
-        match u16::try_from(text.len()) {
-            Ok(len) => Ok(Self::index_base(WireText::Frame(text), len)),
-            Err(_) => Err(text),
+    /// Indexes the entries of a map-based DTO in its iteration order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid name or value, or more than 65,535 encoded bytes. An entry
+    /// with an empty value is skipped, as [`Self::set`] treats it as a removal.
+    pub fn try_from_map(map: &HashMap<CheetahString, CheetahString>) -> Result<Self, PropertyError> {
+        let mut properties = Self::new();
+        for (key, value) in map {
+            properties.set(key, value.as_str())?;
         }
+        Ok(properties)
     }
 
     fn index_base(base: WireText, base_len: u16) -> Self {
@@ -446,6 +459,16 @@ impl Properties {
     pub fn set_user(&mut self, key: &UserKey, value: &str) -> Result<(), PropertyError> {
         key.validate_value(value)?;
         self.set(key, value)
+    }
+
+    /// Counts the visible names.
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+
+    /// Whether no name is visible.
+    pub fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
     }
 
     /// Yields each visible name once, in wire order of its final occurrence.

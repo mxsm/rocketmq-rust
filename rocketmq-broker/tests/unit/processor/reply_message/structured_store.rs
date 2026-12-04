@@ -171,10 +171,9 @@ impl ReplyPushPort for ProbePushPort {
 
 fn push_message() -> Message {
     let mut message = Message::default();
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
-        CheetahString::from_static_str("reply-client"),
-    );
+    message
+        .put_property(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT, "reply-client")
+        .unwrap();
     message.set_body(Some(Bytes::from_static(b"reply-body")));
     message
 }
@@ -440,8 +439,8 @@ async fn structured_reply_store_leaf_preserves_push_hook_metadata_and_error_visi
 async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session() {
     let mut port = ProbePushPort::new(PushBehavior::Success, State::new());
     let mut message = push_message();
-    let padding = usize::from(u16::MAX) - message.properties().as_wire().unwrap().encoded_len() - 5;
-    message.put_property("pad".into(), "x".repeat(padding).into());
+    let padding = usize::from(u16::MAX) - message.properties().encoded_len() - 5;
+    message.put_property("pad", "x".repeat(padding)).unwrap();
     let result = push_reply_message(
         &mut port,
         ([127, 0, 0, 1], 18080).into(),
@@ -452,10 +451,7 @@ async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session()
     .await;
     assert!(matches!(result, Err(rocketmq_model::message::PropertyError::TooLong)));
     assert!(port.calls.lock().is_empty());
-    assert_eq!(
-        message.properties().as_wire().unwrap().encoded_len(),
-        usize::from(u16::MAX)
-    );
+    assert_eq!(message.properties().encoded_len(), usize::from(u16::MAX));
 }
 
 #[tokio::test]
@@ -474,7 +470,7 @@ async fn successful_reply_push_and_commit_log_store_the_same_final_properties() 
         (MessageConst::PROPERTY_MSG_REGION, "reply-region"),
         (MessageConst::PROPERTY_TRACE_SWITCH, "true"),
     ] {
-        message.put_property(key.into(), value.into());
+        message.put_property(key, value).unwrap();
     }
     let push = push_reply_message(
         &mut port,

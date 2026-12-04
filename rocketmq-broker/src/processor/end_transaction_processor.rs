@@ -670,12 +670,6 @@ fn end_message_transaction(stored: &StoredMessage) -> Result<AppendMessage, Appe
         .get(MessageConst::PROPERTY_REAL_QUEUE_ID)
         .and_then(|value| value.parse().ok())
         .unwrap_or_default();
-    if let Some(id) = stored
-        .properties
-        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
-    {
-        *append.message_mut().transaction_id_mut() = Some(CheetahString::from_slice(id));
-    }
     let properties = append.message_mut().properties_mut();
     properties.remove(MessageConst::PROPERTY_REAL_TOPIC);
     properties.remove(MessageConst::PROPERTY_REAL_QUEUE_ID);
@@ -903,8 +897,13 @@ mod tests {
         assert_eq!(final_append.message().flag(), 32);
         assert_eq!(final_append.born_timestamp(), 62);
         assert_eq!(final_append.reconsume_times(), 3);
-        assert_eq!(final_append.message().transaction_id(), Some("order-17"));
-        let props = final_append.message().properties().as_wire().unwrap();
+        assert_eq!(
+            final_append
+                .message()
+                .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+            Some("order-17")
+        );
+        let props = final_append.message().properties();
         assert_eq!(props.get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK), Some("false"));
         assert_eq!(props.get(MessageConst::PROPERTY_TAGS), Some("A"));
         for key in [

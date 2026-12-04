@@ -724,16 +724,10 @@ fn backpressure_covers_the_encoded_batch_before_assigning_member_ids() {
         .into_iter()
         .map(|body| Message::builder().topic("topic").body_slice(body).build_unchecked())
         .collect::<Vec<_>>();
+    messages[0].properties_mut().set("large", &"x".repeat(4096)).unwrap();
     messages[0]
         .properties_mut()
-        .try_put("large".into(), "x".repeat(4096).into())
-        .unwrap();
-    messages[0]
-        .properties_mut()
-        .try_put(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-            "existing-id".into(),
-        )
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "existing-id")
         .unwrap();
     let batch = rocketmq_model::message::MessageBatch::try_from(messages).unwrap();
     assert!(batch.final_message.body().is_none());
@@ -1517,10 +1511,9 @@ fn batch_limit_includes_member_headers_and_properties_before_updating_the_envelo
         .topic("TopicTest")
         .body_slice(b"one")
         .build_unchecked();
-    member.put_property(
-        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-        "fixed".into(),
-    );
+    member
+        .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "fixed")
+        .unwrap();
     let messages = vec![member.clone(), member];
     let wire = message_decoder::encode_messages(&messages).unwrap();
     let make_producer = |limit| {
@@ -1890,10 +1883,10 @@ async fn transaction_send_without_impl_listener_fails_before_send_like_java() {
 fn transaction_response_preserves_broker_and_client_ids_for_the_listener() {
     let key = CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_ID);
     let mut msg = Message::default();
-    msg.put_property(
-        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-        "client-id".into(),
-    );
+    msg.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "client-id")
+        .unwrap();
+    msg.put_property(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+        .unwrap();
     assert!(msg.put_user_property(key.clone(), "user-value".into()).is_err());
 
     DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, Some("broker-id")).unwrap();
@@ -1907,6 +1900,27 @@ fn transaction_response_preserves_broker_and_client_ids_for_the_listener() {
         assert!(error.is(&rocketmq_error::PROTOCOL_MESSAGE_PROPERTY_INVALID));
         assert_eq!(msg.property(key.as_str()), Some("broker-id"));
         assert_eq!(msg.transaction_id(), Some("client-id"));
+    }
+}
+
+#[test]
+fn end_transaction_hook_reports_the_transaction_id_only_after_send_ok() {
+    let mut msg = Message::default();
+    msg.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "client-id")
+        .unwrap();
+    msg.put_property(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+        .unwrap();
+
+    assert_eq!(
+        DefaultMQProducerImpl::outgoing_hook_transaction_id(&msg, SendStatus::SendOk),
+        Some("client-id")
+    );
+    for status in [
+        SendStatus::FlushDiskTimeout,
+        SendStatus::FlushSlaveTimeout,
+        SendStatus::SlaveNotAvailable,
+    ] {
+        assert_eq!(DefaultMQProducerImpl::outgoing_hook_transaction_id(&msg, status), None);
     }
 }
 

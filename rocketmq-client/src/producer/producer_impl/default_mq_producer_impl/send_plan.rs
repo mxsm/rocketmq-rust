@@ -151,7 +151,9 @@ impl DefaultMQProducerImpl {
         };
         let message = outgoing.message_mut();
         if let Some(namespace) = runtime.client_config.resolved_namespace() {
-            message.set_instance_id(namespace);
+            message
+                .set_instance_id(namespace)
+                .map_err(Validators::invalid_properties)?;
         }
         #[cfg(feature = "observability")]
         if let Ok(client) = self.client_instance() {
@@ -190,10 +192,7 @@ impl DefaultMQProducerImpl {
             topic: message.topic().clone(),
             flag: message.flag(),
             sys_flag,
-            properties: message
-                .properties_mut()
-                .freeze()
-                .map_err(Validators::invalid_properties)?,
+            properties: message.properties_mut().freeze(),
             reconsume_times,
             max_reconsume_times,
         })

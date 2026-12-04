@@ -79,7 +79,8 @@ fn build_message_with_properties(body_size: usize, property_count: usize) -> Mes
             &mut message,
             CheetahString::from_string(format!("property-key-{index}")),
             CheetahString::from_string(format!("property-value-{index}")),
-        );
+        )
+        .unwrap();
     }
     message
 }
@@ -94,7 +95,7 @@ fn build_send_header(message: &mut Message) -> SendMessageRequestHeader {
         sys_flag: 0,
         born_timestamp: current_millis() as i64,
         flag: message.flag(),
-        properties: Some(message.properties_mut().freeze().unwrap()),
+        properties: Some(message.properties_mut().freeze()),
         reconsume_times: Some(0),
         unit_mode: Some(false),
         batch: Some(false),

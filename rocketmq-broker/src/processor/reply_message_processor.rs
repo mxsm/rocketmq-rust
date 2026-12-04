@@ -22,7 +22,6 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::Properties;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -395,8 +394,7 @@ where
         let policy = self.inner.context.policy.snapshot();
         let request_header = parse_request_header(request)?;
         let request_properties = Properties::from_frame(request_header.properties.clone().unwrap_or_default())
-            .and_then(|wire| {
-                let mut properties = MessageProperties::from(wire);
+            .and_then(|mut properties| {
                 enrich_send_message_properties(&mut properties, policy.region_id.clone(), policy.trace_on)?;
                 Ok(properties)
             });
@@ -641,10 +639,11 @@ async fn push_reply_message<P: ReplyPushPort>(
     request_header: &SendMessageRequestHeader,
     msg: &mut rocketmq_model::message::Message,
 ) -> Result<PushReplyResult, rocketmq_model::message::PropertyError> {
-    msg.properties().as_wire()?;
+    msg.properties();
     let sender_id = msg
         .properties()
-        .get_owned(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT);
+        .get(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT)
+        .map(CheetahString::from_slice);
 
     let Some(sender_id) = sender_id else {
         warn!(
@@ -685,13 +684,10 @@ async fn push_reply_message<P: ReplyPushPort>(
     };
 
     // Add PROPERTY_PUSH_REPLY_TIME to message properties BEFORE building header
-    msg.try_put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_PUSH_REPLY_TIME),
-        CheetahString::from_string(current_millis().to_string()),
-    )?;
+    msg.put_property(MessageConst::PROPERTY_PUSH_REPLY_TIME, current_millis().to_string())?;
 
     // Build reply message request header with properties (including PROPERTY_PUSH_REPLY_TIME)
-    let properties_string = msg.properties().as_wire()?.to_wire_string();
+    let properties_string = msg.properties().to_wire_string();
     let reply_message_request_header =
         build_reply_request_header(inbound_peer, store_host, request_header, properties_string);
     Ok(

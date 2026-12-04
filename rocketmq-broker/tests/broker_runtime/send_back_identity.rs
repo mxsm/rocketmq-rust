@@ -41,12 +41,13 @@ async fn consumer_send_back_persists_original_identity_in_retry_and_dlq_commit_l
             (MessageConst::PROPERTY_TAGS, "OriginalTag"),
             (MessageConst::PROPERTY_KEYS, "order-key"),
         ] {
-            original.message_mut().put_property(key.into(), value.into());
+            original.message_mut().put_property(key, value).unwrap();
         }
         if let Some(origin) = existing_origin {
             original
                 .message_mut()
-                .put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID.into(), origin.into());
+                .put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin)
+                .unwrap();
         }
         let append = runtime
             .composition

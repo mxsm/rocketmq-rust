@@ -65,6 +65,7 @@ use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::utils::cleanup_policy_utils::get_delete_policy;
 use rocketmq_model::utils::cleanup_policy_utils::get_delete_policy_arc_mut;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
@@ -565,7 +566,10 @@ impl TimerMessageWriteHandle {
                 return result;
             }
         }
-        let lmq_dispatch_queue_keys = self.prepare_lmq_dispatch(&mut msg);
+        let lmq_dispatch_queue_keys = match self.prepare_lmq_dispatch(&mut msg) {
+            Ok(queue_keys) => queue_keys,
+            Err(error) => return PutMessageResult::new_default(PutMessageStatus::from_property_error(error)),
+        };
         let lmq_quota_reservation = match self.reserve_lmq_quota(&lmq_dispatch_queue_keys) {
             Some(reservation) => reservation,
             None => return PutMessageResult::new_default(PutMessageStatus::LmqConsumeQueueNumExceeded),
@@ -575,7 +579,8 @@ impl TimerMessageWriteHandle {
         if msg
             .message()
             .properties()
-            .contains_key(MessageConst::PROPERTY_INNER_NUM)
+            .get(MessageConst::PROPERTY_INNER_NUM)
+            .is_some()
             && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
@@ -617,19 +622,24 @@ impl TimerMessageWriteHandle {
         result
     }
 
-    fn prepare_lmq_dispatch(&self, msg: &mut AppendMessage) -> Vec<String> {
+    /// Collects the LMQ queues of a multi-dispatch message and records their next offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns the property error when the message cannot take the offsets property.
+    fn prepare_lmq_dispatch(&self, msg: &mut AppendMessage) -> Result<Vec<String>, PropertyError> {
         if !self.message_store_config.enable_multi_dispatch {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let Some(multi_dispatch_queue) = msg
             .message()
             .properties()
-            .get_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+            .get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if multi_dispatch_queue.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut queue_keys = Vec::new();
@@ -654,13 +664,13 @@ impl TimerMessageWriteHandle {
         if msg
             .message()
             .properties()
-            .get_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+            .get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
             .is_some_and(|queue_offset| !queue_offset.is_empty())
         {
-            return queue_keys;
+            return Ok(queue_keys);
         }
         if !(saw_queue && is_all_lmq_dispatch) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut queue_offsets = String::new();
@@ -674,11 +684,9 @@ impl TimerMessageWriteHandle {
                 self.consume_queue_store.get_lmq_queue_offset(queue_key.as_str())
             );
         }
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
-            CheetahString::from_string(queue_offsets),
-        );
-        queue_keys
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, queue_offsets)?;
+        Ok(queue_keys)
     }
 
     fn reserve_lmq_quota(&self, queue_keys: &[String]) -> Option<Option<LmqQuotaReservation>> {
@@ -706,7 +714,7 @@ impl TimerMessageWriteHandle {
     fn lmq_dispatch_message_num(msg: &AppendMessage) -> i16 {
         msg.message()
             .properties()
-            .get_str(MessageConst::PROPERTY_INNER_NUM)
+            .get(MessageConst::PROPERTY_INNER_NUM)
             .and_then(|message_num| message_num.parse::<i16>().ok())
             .unwrap_or(1)
     }
@@ -838,10 +846,10 @@ fn notify_message_arrive_for_multi_dispatch(
     if dispatch_request.topic.as_str().starts_with(RETRY_GROUP_TOPIC_PREFIX) {
         return;
     }
-    let Some(multi_dispatch_queue) = properties.get_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
+    let Some(multi_dispatch_queue) = properties.get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
         return;
     };
-    let Some(multi_queue_offset) = properties.get_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET) else {
+    let Some(multi_queue_offset) = properties.get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET) else {
         return;
     };
     if multi_dispatch_queue.is_empty() || multi_queue_offset.is_empty() {

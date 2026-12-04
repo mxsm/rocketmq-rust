@@ -385,7 +385,7 @@ fn replacing_a_delivered_body_releases_the_reply_after_the_last_body_owner_drops
 #[test]
 fn retaining_an_empty_child_releases_its_siblings_wire_storage() {
     let mut empty = Message::builder().topic("batch").empty_body().build_unchecked();
-    empty.set_tags("a-tag-long-enough-to-exceed-inline-storage".into());
+    empty.set_tags("a-tag-long-enough-to-exceed-inline-storage").unwrap();
     let sibling = Message::builder()
         .topic("batch")
         .body_slice(&[42; 128])

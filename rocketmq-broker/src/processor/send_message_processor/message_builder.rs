@@ -15,11 +15,11 @@
 use super::SendMessagePolicy;
 use super::{RemotingCommand, SendMessageRequestHeader};
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::Properties;
 use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::SysFlag;
 use rocketmq_runtime::common::time_utils;
@@ -32,7 +32,7 @@ pub(in crate::processor) fn append_from_send_request(
     inbound_peer: SocketAddr,
     request: &RemotingCommand,
     header: &SendMessageRequestHeader,
-    properties: MessageProperties,
+    properties: Properties,
     queue_id: i32,
 ) -> Result<AppendMessage, AppendError> {
     let mut message = Message::default();
@@ -81,9 +81,9 @@ pub(super) fn recall_handle_topic_and_timestamp(
     let now = time_utils::current_millis();
     let properties = message.properties();
     let normalized = normalize_timer_request_fields(
-        properties.get_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-        properties.get_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-        properties.get_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
+        properties.get(MessageConst::PROPERTY_TIMER_DELAY_SEC),
+        properties.get(MessageConst::PROPERTY_TIMER_DELAY_MS),
+        properties.get(MessageConst::PROPERTY_TIMER_DELIVER_MS),
         now,
         policy,
     )
@@ -92,25 +92,22 @@ pub(super) fn recall_handle_topic_and_timestamp(
     Some((message.topic().clone(), timestamp))
 }
 
-pub(super) fn should_create_uniq_key(properties: &MessageProperties) -> bool {
+pub(super) fn should_create_uniq_key(properties: &Properties) -> bool {
     properties
-        .get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .is_none_or(str::is_empty)
 }
 
 /// Adds the Broker's region and trace switch to the message that will be persisted.
 pub(crate) fn enrich_send_message_properties(
-    properties: &mut MessageProperties,
+    properties: &mut Properties,
     region_id: CheetahString,
     trace_on: bool,
 ) -> Result<(), PropertyError> {
-    properties.try_put(
-        CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-        region_id,
-    )?;
-    properties.try_put(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
-        CheetahString::from_static_str(if trace_on { "true" } else { "false" }),
+    properties.set(MessageConst::PROPERTY_MSG_REGION, &region_id)?;
+    properties.set(
+        MessageConst::PROPERTY_TRACE_SWITCH,
+        if trace_on { "true" } else { "false" },
     )
 }
 
@@ -150,14 +147,14 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_transformed_timer_properties() {
         let mut message = message_with_topic(TIMER_TOPIC);
-        message.properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
-            CheetahString::from_static_str("123000"),
-        );
-        message.properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            CheetahString::from_static_str("RecallTopic"),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_OUT_MS, "123000")
+            .unwrap();
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_REAL_TOPIC, "RecallTopic")
+            .unwrap();
 
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
 
@@ -170,10 +167,10 @@ mod tests {
         let now = time_utils::current_millis();
         let deliver_ms = ((now + 60_000) / 1000) * 1000;
         let mut message = message_with_topic("RecallTopic");
-        message.properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_string(deliver_ms.to_string()),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELIVER_MS, &deliver_ms.to_string())
+            .unwrap();
 
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
 
@@ -184,10 +181,10 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_ms_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("60000"),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELAY_MS, "60000")
+            .unwrap();
 
         let now = time_utils::current_millis();
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
@@ -204,10 +201,10 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_sec_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-            CheetahString::from_static_str("60"),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELAY_SEC, "60")
+            .unwrap();
 
         let now = time_utils::current_millis();
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
@@ -250,23 +247,20 @@ mod tests {
         let mut request = ParsedSendRequest::from_header(header).unwrap();
         enrich_send_message_properties(&mut request.properties, "region-a".into(), true).unwrap();
         assert_eq!(request.header.properties.as_deref(), Some(raw.as_str()));
-        assert_eq!(request.properties.get_str(MessageConst::PROPERTY_KEYS), Some("order-1"));
+        assert_eq!(request.properties.get(MessageConst::PROPERTY_KEYS), Some("order-1"));
         assert_eq!(
-            request.properties.get_str(MessageConst::PROPERTY_MSG_REGION),
+            request.properties.get(MessageConst::PROPERTY_MSG_REGION),
             Some("region-a")
         );
         assert_eq!(
-            request.properties.get_str(MessageConst::PROPERTY_TRACE_SWITCH),
+            request.properties.get(MessageConst::PROPERTY_TRACE_SWITCH),
             Some("true")
         );
-        assert!(restricted.iter().all(|key| !request.properties.contains_key(key)));
+        assert!(restricted.iter().all(|key| request.properties.get(key).is_none()));
         assert!(should_create_uniq_key(&request.properties));
         request
             .properties
-            .try_put(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-                "java-uniq-id".into(),
-            )
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "java-uniq-id")
             .unwrap();
         assert!(!should_create_uniq_key(&request.properties));
     }

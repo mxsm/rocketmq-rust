@@ -107,7 +107,7 @@ mod tests {
 
     use cheetah_string::CheetahString;
     use rocketmq_model::common::filter::expression_type::ExpressionType;
-    use rocketmq_model::common::message::message_property::MessageProperties;
+    use rocketmq_model::message::Properties;
     use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
     use rocketmq_store::DispatchRequest;
 
@@ -134,10 +134,13 @@ mod tests {
         let dispatcher = CommitLogDispatcherCalcBitMap::new(broker_config, manager.clone());
         let mut request = DispatchRequest {
             topic: CheetahString::from_slice("TopicTest"),
-            properties_map: Some(MessageProperties::from_map(HashMap::from([(
-                CheetahString::from_slice("color"),
-                CheetahString::from_slice("blue"),
-            )]))),
+            properties_map: Some(
+                Properties::try_from_map(&HashMap::from([(
+                    CheetahString::from_slice("color"),
+                    CheetahString::from_slice("blue"),
+                )]))
+                .unwrap(),
+            ),
             ..Default::default()
         };
 

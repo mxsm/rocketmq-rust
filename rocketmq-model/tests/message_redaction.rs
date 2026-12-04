@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use base64::Engine;
-use rocketmq_model::message::{Message, StoreMeta, StoredMessage};
+use rocketmq_model::message::{Message, StoreMeta, StoredMessage, SystemKey};
 
 const BODY_SECRET: &str = "super-secret-message-body";
 const PROPERTY_SECRET: &str = "credential-property-value";
@@ -25,7 +25,7 @@ fn message_text_and_json_formats_never_expose_sensitive_values_or_reversible_enc
     let stored = StoredMessage {
         topic: message.topic().clone(),
         body: message.body(),
-        properties: message.properties().as_wire().unwrap().clone(),
+        properties: message.properties().clone(),
         meta: StoreMeta {
             queue_id: 7,
             queue_offset: 42,
@@ -47,7 +47,8 @@ fn message_text_and_json_formats_never_expose_sensitive_values_or_reversible_enc
     }
 
     assert!(text_formats[0].contains("bodyLen=25"));
-    assert!(text_formats[0].contains("propertyCount=2"));
+    assert!(text_formats[0].contains("propertyCount=4"));
+    assert!(text_formats[0].contains("transactionIdPresent=true"));
     assert!(text_formats[2].contains("queue_id: 7"));
     assert!(text_formats[2].contains("queue_offset: 42"));
 }
@@ -58,7 +59,8 @@ fn sensitive_message() -> Message {
         .body_slice(BODY_SECRET.as_bytes())
         .raw_property("credential", PROPERTY_SECRET)
         .expect("custom property should be valid")
-        .transaction_id(TRANSACTION_SECRET)
+        .property(SystemKey::UniqueClientMsgId, TRANSACTION_SECRET)
+        .property(SystemKey::TransactionPrepared, "true")
         .build_unchecked()
 }
 

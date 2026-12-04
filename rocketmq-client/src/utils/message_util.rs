@@ -16,7 +16,6 @@ use std::sync::LazyLock;
 
 use bytes::Bytes;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
@@ -78,35 +77,27 @@ impl MessageUtil {
         reply_message.set_topic(CheetahString::from_string(reply_topic));
 
         // Set message type using cached static string
-        MessageAccessor::put_property(
-            &mut reply_message,
-            PROPERTY_MESSAGE_TYPE.clone(),
-            REPLY_MESSAGE_FLAG.clone(),
-        );
+        reply_message
+            .put_property(PROPERTY_MESSAGE_TYPE.as_str(), REPLY_MESSAGE_FLAG.as_str())
+            .map_err(crate::base::validators::Validators::invalid_properties)?;
 
         // Copy optional properties if present
         if let Some(reply_to) = property(&PROPERTY_MESSAGE_REPLY_TO_CLIENT) {
-            MessageAccessor::put_property(
-                &mut reply_message,
-                PROPERTY_MESSAGE_REPLY_TO_CLIENT.clone(),
-                CheetahString::from_slice(reply_to),
-            );
+            reply_message
+                .put_property(PROPERTY_MESSAGE_REPLY_TO_CLIENT.as_str(), reply_to)
+                .map_err(crate::base::validators::Validators::invalid_properties)?;
         }
 
         if let Some(correlation_id) = property(&PROPERTY_CORRELATION_ID) {
-            MessageAccessor::put_property(
-                &mut reply_message,
-                PROPERTY_CORRELATION_ID.clone(),
-                CheetahString::from_slice(correlation_id),
-            );
+            reply_message
+                .put_property(PROPERTY_CORRELATION_ID.as_str(), correlation_id)
+                .map_err(crate::base::validators::Validators::invalid_properties)?;
         }
 
         if let Some(ttl) = property(&PROPERTY_MESSAGE_TTL) {
-            MessageAccessor::put_property(
-                &mut reply_message,
-                PROPERTY_MESSAGE_TTL.clone(),
-                CheetahString::from_slice(ttl),
-            );
+            reply_message
+                .put_property(PROPERTY_MESSAGE_TTL.as_str(), ttl)
+                .map_err(crate::base::validators::Validators::invalid_properties)?;
         }
 
         Ok(reply_message)
@@ -123,6 +114,7 @@ impl MessageUtil {
 mod tests {
     use super::*;
     use crate::test_support::error_assertions::client_exception;
+    use rocketmq_model::common::message::message_accessor::MessageAccessor;
 
     #[test]
     fn create_reply_message_uses_java_reply_topic_and_copies_request_properties() {
@@ -131,22 +123,26 @@ mod tests {
             &mut request,
             PROPERTY_CLUSTER.clone(),
             CheetahString::from_static_str("ClusterA"),
-        );
+        )
+        .unwrap();
         MessageAccessor::put_property(
             &mut request,
             PROPERTY_MESSAGE_REPLY_TO_CLIENT.clone(),
             CheetahString::from_static_str("client-1"),
-        );
+        )
+        .unwrap();
         MessageAccessor::put_property(
             &mut request,
             PROPERTY_CORRELATION_ID.clone(),
             CheetahString::from_static_str("corr-1"),
-        );
+        )
+        .unwrap();
         MessageAccessor::put_property(
             &mut request,
             PROPERTY_MESSAGE_TTL.clone(),
             CheetahString::from_static_str("3000"),
-        );
+        )
+        .unwrap();
 
         let reply =
             MessageUtil::create_reply_message(&request, b"reply-body").expect("reply message should be created");
@@ -186,7 +182,8 @@ mod tests {
             &mut request,
             PROPERTY_CLUSTER.clone(),
             CheetahString::from_static_str("ClusterA"),
-        );
+        )
+        .unwrap();
         request
     }
 
@@ -209,7 +206,8 @@ mod tests {
             &mut reply_to_only,
             PROPERTY_MESSAGE_REPLY_TO_CLIENT.clone(),
             CheetahString::from_static_str("client-1"),
-        );
+        )
+        .unwrap();
         let reply = MessageUtil::create_reply_message(&reply_to_only, b"body").expect("reply should be created");
         assert_eq!(
             MessageUtil::get_reply_to_client(&reply),
@@ -223,7 +221,8 @@ mod tests {
             &mut correlation_only,
             PROPERTY_CORRELATION_ID.clone(),
             CheetahString::from_static_str("corr-1"),
-        );
+        )
+        .unwrap();
         let reply = MessageUtil::create_reply_message(&correlation_only, b"body").expect("reply should be created");
         assert_eq!(MessageUtil::get_reply_to_client(&reply), None);
         assert_eq!(reply.property(&PROPERTY_CORRELATION_ID), Some("corr-1"));
@@ -234,7 +233,8 @@ mod tests {
             &mut ttl_only,
             PROPERTY_MESSAGE_TTL.clone(),
             CheetahString::from_static_str("5000"),
-        );
+        )
+        .unwrap();
         let reply = MessageUtil::create_reply_message(&ttl_only, b"body").expect("reply should be created");
         assert_eq!(MessageUtil::get_reply_to_client(&reply), None);
         assert_eq!(reply.property(&PROPERTY_CORRELATION_ID), None);
@@ -249,7 +249,8 @@ mod tests {
             &mut request,
             CheetahString::from_static_str("customKey"),
             CheetahString::from_static_str("customValue"),
-        );
+        )
+        .unwrap();
 
         let reply = MessageUtil::create_reply_message(&request, b"reply-body-supplied")
             .expect("reply message should be created");

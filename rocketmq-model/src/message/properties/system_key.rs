@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use cheetah_string::CheetahString;
-
 use crate::common::message::MessageConst;
 
 /// Type-safe property keys.
@@ -182,9 +180,5 @@ impl SystemKey {
             Self::TransientTopicConfig => MessageConst::PROPERTY_TRANSIENT_TOPIC_CONFIG,
             Self::TraceContext => MessageConst::PROPERTY_TRACE_CONTEXT,
         }
-    }
-
-    pub(crate) fn to_cheetah_string(self) -> CheetahString {
-        CheetahString::from_static_str(self.as_str())
     }
 }

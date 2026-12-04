@@ -102,18 +102,10 @@ fn build_timer_message(real_topic: &CheetahString, deliver_ms: u64) -> AppendMes
     let mut msg = Message::default();
     msg.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
     msg.set_body(Some(Bytes::from_static(b"phase6-timer-body")));
-    msg.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-        real_topic.clone(),
-    );
-    msg.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-        CheetahString::from_string("0".to_string()),
-    );
-    msg.put_property(
-        CheetahString::from_static_str(TIMER_OUT_MS),
-        CheetahString::from_string(deliver_ms.to_string()),
-    );
+    msg.put_property(MessageConst::PROPERTY_REAL_TOPIC, real_topic.clone())
+        .unwrap();
+    msg.put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, "0").unwrap();
+    msg.put_property(TIMER_OUT_MS, deliver_ms.to_string()).unwrap();
     AppendMessage::from_request(msg, Default::default()).unwrap()
 }
 

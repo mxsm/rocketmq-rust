@@ -25,6 +25,7 @@ use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_model::message::SysFlag;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
@@ -204,7 +205,9 @@ where
     }
 
     pub async fn put_half_message(&self, mut message: AppendMessage) -> PutMessageResult {
-        Self::parse_half_message_inner(&mut message);
+        if let Err(error) = Self::parse_half_message_inner(&mut message) {
+            return PutMessageResult::new_default(PutMessageStatus::from_property_error(error));
+        }
         self.message_store.put_message(message).await
     }
 
@@ -227,38 +230,42 @@ where
     /// 4. **Transaction Flag Reset**: Resets the transaction flag to NOT_TYPE
     /// 5. **Topic Redirection**: Changes the topic to the internal half message topic
     /// 6. **Queue Reset**: Sets queue ID to 0 (all half messages go to queue 0)
-    pub fn parse_half_message_inner(message: &mut AppendMessage) {
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the properties cannot take the saved route.
+    pub fn parse_half_message_inner(message: &mut AppendMessage) -> Result<(), PropertyError> {
         let queue_id = message.queue_id();
         let flags =
             MessageSysFlag::reset_transaction_value(message.sys_flag().bits(), MessageSysFlag::TRANSACTION_NOT_TYPE);
         let ext = message.message_mut();
         if let Some(uniq_id) = ext
             .properties()
-            .get_owned(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+            .map(CheetahString::from_slice)
         {
-            ext.properties_mut()
-                .put(TransactionalMessageUtil::TRANSACTION_ID.into(), uniq_id);
+            ext.put_property(TransactionalMessageUtil::TRANSACTION_ID, uniq_id)?;
         }
         let topic = ext.topic().clone();
-        ext.properties_mut()
-            .put(MessageConst::PROPERTY_REAL_TOPIC.into(), topic);
-        ext.properties_mut().put(
-            MessageConst::PROPERTY_REAL_QUEUE_ID.into(),
-            cheetah_from_integer(queue_id),
-        );
+        ext.put_property(MessageConst::PROPERTY_REAL_TOPIC, topic)?;
+        ext.put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, cheetah_from_integer(queue_id))?;
         ext.set_topic(TransactionalMessageUtil::build_half_topic().into());
         message.metadata_mut().sys_flag = SysFlag::from_bits(flags);
         message.metadata_mut().queue_id = 0;
+        Ok(())
     }
 
     pub fn renew_immunity_half_message_inner(stored: &StoredMessage) -> Result<AppendMessage, AppendError> {
         let mut append = AppendMessage::resend(stored)?;
         let properties = append.message_mut().properties_mut();
-        properties.try_put(MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into(), "false".into())?;
-        if !properties.contains_key(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET) {
-            properties.try_put(
-                MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET.into(),
-                cheetah_from_integer(stored.meta.queue_offset),
+        properties.set(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false")?;
+        if properties
+            .get(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET)
+            .is_none()
+        {
+            properties.set(
+                MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET,
+                &cheetah_from_integer(stored.meta.queue_offset),
             )?;
         }
         Ok(append)
@@ -277,8 +284,8 @@ where
     ) -> Result<AppendMessage, AppendError> {
         message
             .properties_mut()
-            .try_put(MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into(), "false".into())?;
-        MessageClientIDSetter::set_uniq_id(&mut message);
+            .set(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false")?;
+        MessageClientIDSetter::set_uniq_id(&mut message)?;
         AppendMessage::from_request(
             message,
             AppendMetadata {
@@ -360,10 +367,7 @@ mod tests {
     }
 
     fn stored_properties(message: &AppendMessage) -> HashMap<CheetahString, CheetahString> {
-        rocketmq_model::message::Properties::decode_map(
-            &message.message().properties().as_wire().unwrap().to_wire_string(),
-            0,
-        )
+        rocketmq_model::message::Properties::decode_map(&message.message().properties().to_wire_string(), 0)
     }
 
     fn half_message_ext() -> StoredMessage {
@@ -400,9 +404,13 @@ mod tests {
         message
             .message_mut()
             .properties_mut()
-            .put(key(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX), key("uniq-1"));
+            .set(
+                key(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+                &key("uniq-1"),
+            )
+            .unwrap();
 
-        Bridge::parse_half_message_inner(&mut message);
+        Bridge::parse_half_message_inner(&mut message).unwrap();
 
         let stored = stored_properties(&message);
         assert_eq!(stored.len(), message.message().properties().iter().count());
@@ -424,7 +432,7 @@ mod tests {
 
         assert!(!renewed.waits_for_store());
         assert_eq!(
-            renewed.message().properties().as_wire().unwrap().to_wire_string(),
+            renewed.message().properties().to_wire_string(),
             msg_ext.properties.to_wire_string()
         );
         assert_eq!(renewed.message().tags(), Some("TagA"));

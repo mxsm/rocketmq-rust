@@ -28,7 +28,6 @@ pub struct ProxyMessage {
     flag: i32,
     properties: Properties,
     body: Option<Bytes>,
-    transaction_id: Option<CheetahString>,
 }
 
 impl ProxyMessage {
@@ -46,8 +45,7 @@ impl ProxyMessage {
         message.set_topic(self.topic);
         message.set_flag(self.flag);
         message.set_body(self.body);
-        *message.properties_mut() = self.properties.into();
-        *message.transaction_id_mut() = self.transaction_id;
+        *message.properties_mut() = self.properties;
         message
     }
 
@@ -122,16 +120,7 @@ impl ProxyMessage {
         std::mem::size_of_val(self)
             .saturating_add(self.topic.len())
             .saturating_add(self.body.as_ref().map_or(0, Bytes::len))
-            .saturating_add(self.transaction_id.as_ref().map_or(0, CheetahString::len))
             .saturating_add(self.properties.retained_storage_bytes())
-    }
-
-    pub fn transaction_id(&self) -> Option<&str> {
-        self.transaction_id.as_deref()
-    }
-
-    pub fn set_transaction_id(&mut self, transaction_id: Option<impl Into<CheetahString>>) {
-        self.transaction_id = transaction_id.map(Into::into);
     }
 }
 
@@ -140,7 +129,6 @@ impl PartialEq for ProxyMessage {
         self.topic == other.topic
             && self.flag == other.flag
             && self.body == other.body
-            && self.transaction_id == other.transaction_id
             && self
                 .properties
                 .iter()
@@ -204,7 +192,6 @@ impl ProxyMessageExt {
                 body: message.body,
                 flag: meta.flag,
                 properties: message.properties,
-                transaction_id: None,
             },
             broker_name: queue.broker_name().to_string(),
             queue_id: meta.queue_id,

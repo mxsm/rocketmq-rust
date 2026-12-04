@@ -1594,7 +1594,7 @@ impl DefaultMQProducer {
         {
             return None;
         }
-        if msg.properties().contains_key(MessageConst::PROPERTY_PRODUCER_GROUP) {
+        if msg.properties().get(MessageConst::PROPERTY_PRODUCER_GROUP).is_some() {
             return None;
         }
         let config = self.client_config.snapshot();
@@ -3094,10 +3094,10 @@ mod tests {
             .topic("orders")
             .body_slice(b"first")
             .build_unchecked();
-        first.properties_mut().put(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-            "already-assigned".into(),
-        );
+        first
+            .properties_mut()
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "already-assigned")
+            .unwrap();
         let second = Message::builder()
             .topic("orders")
             .body_slice(b"second")
@@ -3134,23 +3134,19 @@ mod tests {
             ("TRAN_MSG\u{1}false\u{2}", true),
         ] {
             let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
-            *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
-                .unwrap()
-                .into();
+            *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into()).unwrap();
             assert_eq!(
                 producer
                     .batch_member_size(&message, producer.max_message_size())
                     .is_some(),
                 eligible
             );
-            assert_eq!(message.properties().approximate_byte_len(), text.len());
+            assert_eq!(message.properties().encoded_len(), text.len());
         }
         for (length, eligible) in [(32_000, true), (32_767, false), (32_768, false)] {
             let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
             let text = format!("k\u{1}{}\u{2}", "v".repeat(length - 3));
-            *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
-                .unwrap()
-                .into();
+            *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into()).unwrap();
             assert_eq!(
                 producer
                     .batch_member_size(&message, producer.max_message_size())
@@ -3165,9 +3161,7 @@ mod tests {
         let producer = DefaultMQProducer::unbound();
         let mut message = Message::builder().topic("orders").body_slice(b"body").build_unchecked();
         let text = format!("k\u{1}{}\u{2}", "v".repeat(65_530));
-        *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
-            .unwrap()
-            .into();
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into()).unwrap();
         let error = producer.send_by_accumulator(message, None, None).await.unwrap_err();
         assert_eq!(
             client_exception(&error).response_code(),

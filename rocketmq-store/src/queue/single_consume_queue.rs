@@ -429,10 +429,10 @@ impl ConsumeQueue {
         let Some(properties_map) = request.properties_map.as_ref() else {
             return;
         };
-        let Some(multi_dispatch_queue) = properties_map.get_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
+        let Some(multi_dispatch_queue) = properties_map.get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
             return;
         };
-        let Some(multi_queue_offset) = properties_map.get_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET) else {
+        let Some(multi_queue_offset) = properties_map.get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET) else {
             return;
         };
 

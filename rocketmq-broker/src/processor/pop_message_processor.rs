@@ -112,15 +112,16 @@ pub(crate) fn revive_append(
     let mut message = Message::default();
     message.set_topic(topic);
     message.set_body(Some(body));
-    message.set_tags(CheetahString::from_static_str(tag));
-    message.put_property(
-        MessageConst::PROPERTY_TIMER_DELIVER_MS.into(),
-        cheetah_from_integer(deliver_time_ms),
-    );
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-        unique_id,
-    );
+    message
+        .set_tags(tag)
+        .and_then(|()| {
+            message.put_property(
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                cheetah_from_integer(deliver_time_ms),
+            )
+        })
+        .and_then(|()| message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_id))
+        .map_err(crate::broker_error::invalid_argument_source)?;
     AppendMessage::from_request(
         message,
         AppendMetadata {

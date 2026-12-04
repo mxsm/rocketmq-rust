@@ -184,7 +184,7 @@ impl NativeDeliveryFeed {
         let Some(token) = request
             .properties_map
             .as_ref()
-            .and_then(|properties| properties.get_str(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN))
+            .and_then(|properties| properties.get(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN))
         else {
             return;
         };
@@ -269,7 +269,7 @@ impl CommitLogDispatcher for NativeDeliveryFeed {
 mod tests {
     use std::collections::HashMap;
 
-    use rocketmq_model::common::message::message_property::MessageProperties;
+    use rocketmq_model::message::Properties;
 
     use super::*;
 
@@ -277,10 +277,13 @@ mod tests {
         DispatchRequest {
             topic: CheetahString::from_slice(topic),
             success: true,
-            properties_map: Some(MessageProperties::from_map(HashMap::from([(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
-                CheetahString::from_slice(token),
-            )]))),
+            properties_map: Some(
+                Properties::try_from_map(&HashMap::from([(
+                    CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
+                    CheetahString::from_slice(token),
+                )]))
+                .unwrap(),
+            ),
             ..DispatchRequest::default()
         }
     }

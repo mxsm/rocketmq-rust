@@ -145,7 +145,7 @@ fn delivered_by_master(unique_key: &str) -> AppendMessage {
         ),
         (MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN, native_token(unique_key)),
     ] {
-        message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+        message.put_property(key, value).unwrap();
     }
     AppendMessage::from_request(message, Default::default()).unwrap()
 }

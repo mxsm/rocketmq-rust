@@ -84,7 +84,7 @@ pub(super) struct SendResultIds {
 impl SendResultIds {
     pub(super) fn from_outgoing(message: &Outgoing) -> Self {
         let key = MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX;
-        let envelope_id = message.message().properties().get_owned(key);
+        let envelope_id = message.message().properties().get(key).map(CheetahString::from_slice);
         let member_ids = match message {
             Outgoing::Single(_) => None,
             Outgoing::Batch(batch) => {
@@ -647,7 +647,7 @@ mod send_result_topic_tests {
             let mut msg = Message::default();
             if let Some(id) = id {
                 msg.properties_mut()
-                    .try_put(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(), id.into())
+                    .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, id)
                     .unwrap();
             }
             msg

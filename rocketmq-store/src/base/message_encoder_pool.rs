@@ -228,10 +228,10 @@ mod tests {
         message.message_mut().set_body(Some(Bytes::from_static(b"valid")));
         assert!(pool.prepare_message(&message, &config).is_ok());
 
-        message.message_mut().put_property(
-            CheetahString::from_static_str("key"),
-            CheetahString::from("x".repeat(i16::MAX as usize)),
-        );
+        message
+            .message_mut()
+            .put_property("key", "x".repeat(i16::MAX as usize))
+            .unwrap();
         assert_eq!(
             pool.prepare_message(&message, &config).unwrap_err(),
             PutMessageStatus::PropertiesSizeExceeded
@@ -267,7 +267,7 @@ mod tests {
         let mut context = PutMessageContext::default();
         let mut child = Message::default();
         child.set_body(Some(Bytes::from_static(b"abc")));
-        child.put_property("name".into(), "value".into());
+        child.put_property("name", "value").unwrap();
         let valid = encode_message(&child).unwrap();
         let mut batch = AppendBatch::new(crate::append::test_message());
         batch.message_mut().message_mut().set_topic("Topic".into());

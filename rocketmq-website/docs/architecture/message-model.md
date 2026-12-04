@@ -11,7 +11,7 @@ Read [basic concepts](../getting-started/basic-concepts.md) first. This chapter 
 | Object | Responsibility | What it does not establish |
 | --- | --- | --- |
 | `Message` | Topic, body, flags, and properties supplied by a producer | Broker acceptance, queue assignment, or durability |
-| `MessageBody` and `MessageProperties` | Body representation and property operations used by the message | Application schema validity or authorization |
+| `Properties` | The message's properties in encoded form; a setter rejects an invalid name or value, or an oversized total, when it is called | Application schema validity or authorization |
 | `StoredMessage` | Message plus delivery/storage metadata, including queue and physical offsets, timestamps, hosts, and reconsume count | Successful business processing |
 | `Outgoing` | Distinguishes a single producer message from a batch | A send receipt |
 | `AppendMessage` and `AppendBatch` | Describe individual and batch writes submitted to the Store | Completion of the append |
@@ -20,7 +20,7 @@ Read [basic concepts](../getting-started/basic-concepts.md) first. This chapter 
 
 The canonical queue identity lives in `rocketmq_model::message::MessageQueue`. The compatibility path under `common::message::message_queue` re-exports that same type. Equality and hashing include all three fields: queue 0 on Broker A and queue 0 on Broker B are different queues. Broker addresses can change while the logical Broker name remains part of queue identity.
 
-Public message APIs expose constructors and accessors; do not reproduce an approximate `struct Message { topic: String, body: Vec<u8> }` in application documentation. The current implementation uses dedicated body/property types and compact strings. Creating a model value does not replace producer, Broker, or storage validation.
+Public message APIs expose constructors and accessors; do not reproduce an approximate `struct Message { topic: String, body: Vec<u8> }` in application documentation. The current implementation keeps the body as shared bytes, the properties in one encoded `Properties` value, and strings in compact form. Creating a model value does not replace producer, Broker, or storage validation.
 
 ## Body and properties
 

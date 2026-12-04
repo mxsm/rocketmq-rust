@@ -344,7 +344,7 @@ async fn rocksdb_query_message_after_dispatch() {
     assert!(store.load().await, "load store");
     store.start().await.expect("start store");
     let mut msg = build_test_message(&topic, 0, b"rocksdb-query-body");
-    msg.message_mut().set_keys(key.clone());
+    msg.message_mut().set_keys(key.clone()).unwrap();
 
     let put_result = store.append_message(msg).await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
@@ -399,7 +399,7 @@ async fn rocksdb_query_message_uses_rocksdb_index_without_local_file_index_dispa
     );
 
     let mut msg = build_test_message(&topic, 0, b"rocksdb-query-rocks-index-only-body");
-    msg.message_mut().set_keys(key.clone());
+    msg.message_mut().set_keys(key.clone()).unwrap();
     let put_result = store.append_message(msg).await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     let append_result = put_result.append_message_result().expect("append result");
@@ -546,7 +546,7 @@ async fn rocksdb_query_message_uses_rocksdb_index_without_local_file_index_dispa
     assert!(exact_backend_store.load().await, "load exact-backend store");
 
     let mut first = build_test_message(&topic, 0, b"rocksdb-exact-backend-first");
-    first.message_mut().set_keys(key.clone());
+    first.message_mut().set_keys(key.clone()).unwrap();
     let first_result = exact_backend_store.append_message(first).await;
     let first_append = first_result.append_message_result().expect("first append result");
     exact_backend_store.reput_once().await;
@@ -705,7 +705,7 @@ async fn rocksdb_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_b
     let topic = CheetahString::from_static_str("af0s");
 
     let mut tail = build_test_message_bytes(&topic, 0, Bytes::from(vec![1_u8; 245]));
-    tail.message_mut().set_keys(CheetahString::from_static_str("tail-key"));
+    tail.message_mut().set_keys("tail-key").unwrap();
     let tail_result = store.append_message(tail).await;
     assert_eq!(tail_result.put_message_status(), PutMessageStatus::PutOk);
     assert_eq!(
@@ -714,7 +714,7 @@ async fn rocksdb_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_b
     );
 
     let mut next = build_test_message_bytes(&topic, 0, Bytes::from(vec![2_u8; 75]));
-    next.message_mut().set_keys(CheetahString::from_static_str("next-key"));
+    next.message_mut().set_keys("next-key").unwrap();
     let next_result = store.append_message(next).await;
     assert_eq!(next_result.put_message_status(), PutMessageStatus::PutOk);
     let next_append = next_result.append_message_result().expect("next-file append");

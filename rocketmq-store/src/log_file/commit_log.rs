@@ -45,11 +45,11 @@ use parking_lot::Mutex as ParkingMutex;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::Properties;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_model::utils::crc32_utils::crc32_bytes;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
@@ -312,8 +312,8 @@ fn encode_message_ext(
     message_encoder_pool::encode_message_with_pool(message_ext, message_store_config)
 }
 
-fn parse_property_crc(properties: &MessageProperties) -> Result<Option<u32>, ()> {
-    let Some(crc_32) = properties.get_str(MessageConst::PROPERTY_CRC32) else {
+fn parse_property_crc(properties: &StoredProperties) -> Result<Option<u32>, ()> {
+    let Some(crc_32) = properties.get(MessageConst::PROPERTY_CRC32) else {
         return Ok(None);
     };
 
@@ -2790,11 +2790,15 @@ pub(crate) fn check_message_and_return_size_in_segment(
     let (tags_code, keys, uniq_key, properties) = if properties_length > 0 {
         // Kept as the stored text and looked up by key: dispatch reads a few properties, and only
         // a reader that needs every property, such as an SQL filter, builds the map.
-        let properties = MessageProperties::from_encoded(record.properties.clone());
-        let keys = properties.get_owned(MessageConst::PROPERTY_KEYS);
-        let uniq_key = properties.get_owned(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX);
+        let properties = StoredProperties::decode(&record.properties);
+        let keys = properties
+            .get(MessageConst::PROPERTY_KEYS)
+            .map(CheetahString::from_slice);
+        let uniq_key = properties
+            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+            .map(CheetahString::from_slice);
         if check_dup_info {
-            if let Some(content) = properties.get_str(MessageConst::DUP_INFO) {
+            if let Some(content) = properties.get(MessageConst::DUP_INFO) {
                 if content.split('_').count() != 2 {
                     warn!("DupInfo in properties check failed. dupInfo={}", content);
                     return DispatchRequest {
@@ -2812,12 +2816,12 @@ pub(crate) fn check_message_and_return_size_in_segment(
                 };
             }
         }
-        let tags = properties.get_str(MessageConst::PROPERTY_TAGS).unwrap_or_default();
+        let tags = properties.get(MessageConst::PROPERTY_TAGS).unwrap_or_default();
         let mut tags_code = rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(tags) as i64;
 
         {
             // Timing message processing
-            let delay_time_level = properties.get_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL);
+            let delay_time_level = properties.get(MessageConst::PROPERTY_DELAY_TIME_LEVEL);
             if let (Some(delay_time_level_str), true) =
                 (delay_time_level, TopicValidator::RMQ_SYS_SCHEDULE_TOPIC == topic)
             {
@@ -2837,7 +2841,12 @@ pub(crate) fn check_message_and_return_size_in_segment(
         }
         (tags_code, keys.unwrap_or_default(), uniq_key, properties)
     } else {
-        (0, CheetahString::new(), None, MessageProperties::default())
+        (
+            0,
+            CheetahString::new(),
+            None,
+            StoredProperties::Indexed(Properties::default()),
+        )
     };
 
     if force_verify_prop_crc {
@@ -2931,15 +2940,54 @@ pub(crate) fn check_message_and_return_size_in_segment(
             ..Default::default()
         };
     }
-    dispatch_request.properties_map = Some(properties);
+    dispatch_request.properties_map = properties.into_map();
     bytes.advance(total_size as usize);
     dispatch_request
 }
 
-fn set_batch_size_if_needed(properties: &MessageProperties, dispatch_request: &mut DispatchRequest) -> bool {
+/// Properties of a stored record as reput reads them.
+///
+/// A stored field holds at most 32,767 bytes, but replacing invalid UTF-8 can expand it past the
+/// 65,535 bytes an indexed [`Properties`] addresses. Such a record still dispatches, as in Java:
+/// lookups scan the decoded text, and the dispatchers receive no property map.
+enum StoredProperties {
+    Indexed(Properties),
+    Text(String),
+}
+
+impl StoredProperties {
+    fn decode(bytes: &Bytes) -> Self {
+        match Properties::from_bytes_lossy(bytes.clone()) {
+            Ok(properties) => Self::Indexed(properties),
+            Err(_) => Self::Text(String::from_utf8_lossy(bytes).into_owned()),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        match self {
+            Self::Indexed(properties) => properties.get(key),
+            Self::Text(text) => Properties::get_from_text(text, key),
+        }
+    }
+
+    fn into_map(self) -> Option<Properties> {
+        match self {
+            Self::Indexed(properties) => Some(properties),
+            Self::Text(text) => {
+                warn!(
+                    decoded_len = text.len(),
+                    "stored properties exceed 65,535 bytes after UTF-8 replacement; dispatching without a property map"
+                );
+                None
+            }
+        }
+    }
+}
+
+fn set_batch_size_if_needed(properties: &StoredProperties, dispatch_request: &mut DispatchRequest) -> bool {
     let is_inner = MessageSysFlag::check(dispatch_request.sys_flag, MessageSysFlag::INNER_BATCH_FLAG);
-    let inner_base = properties.get_str(MessageConst::PROPERTY_INNER_BASE);
-    let inner_num = properties.get_str(MessageConst::PROPERTY_INNER_NUM);
+    let inner_base = properties.get(MessageConst::PROPERTY_INNER_BASE);
+    let inner_num = properties.get(MessageConst::PROPERTY_INNER_NUM);
     if !is_inner && (inner_base.is_none() || inner_num.is_none()) {
         return true;
     }
@@ -3193,7 +3241,7 @@ mod tests {
         message.message_mut().set_topic(CheetahString::from_static_str(topic));
         message.metadata_mut().queue_id = 0;
         message.message_mut().set_body(Some(Bytes::from_static(body)));
-        message.message_mut().set_wait_store_msg_ok(false);
+        message.message_mut().set_wait_store_msg_ok(false).unwrap();
         message
     }
 
@@ -3228,10 +3276,10 @@ mod tests {
             let len = (next() % 24) as usize;
             let encoded: Vec<u8> = (0..len).map(|_| ALPHABET[(next() % 5) as usize]).collect();
             let expected = Properties::decode_map(&String::from_utf8_lossy(&encoded), 0);
-            let properties = MessageProperties::from_encoded(Bytes::from(encoded.clone()));
+            let properties = Properties::from_bytes_lossy(Bytes::from(encoded.clone())).unwrap();
             for key in &keys {
                 assert_eq!(
-                    properties.get_str(key),
+                    properties.get(key),
                     expected.get(key.as_str()).map(CheetahString::as_str),
                     "key {key:?} in {encoded:?}"
                 );
@@ -3368,7 +3416,7 @@ mod tests {
             .install_controller_write_lease(token, Duration::from_secs(5)));
 
         let mut message = append_test_message("all-ack-topic", b"all-ack");
-        message.message_mut().set_wait_store_msg_ok(true);
+        message.message_mut().set_wait_store_msg_ok(true).unwrap();
         let result = store.get_commit_log().put_message(message).await;
 
         assert_eq!(result.put_message_status(), PutMessageStatus::FlushSlaveTimeout);
@@ -3613,7 +3661,7 @@ mod tests {
         assert!(log
             .install_controller_write_lease(WriteLeaseToken::try_new(authority, 1).unwrap(), Duration::from_secs(60)));
         let mut message = append_test_message("flush-evidence", b"stored-before-flush");
-        message.message_mut().set_wait_store_msg_ok(true);
+        message.message_mut().set_wait_store_msg_ok(true).unwrap();
         let result = log.put_message(message).await;
         let receipt = crate::store_append_receipt(result, log.get_max_offset(), log.get_flushed_where());
         assert_eq!(
@@ -4583,14 +4631,12 @@ mod tests {
             msg.metadata_mut().queue_id = 0;
             msg.message_mut()
                 .set_body(Some(Bytes::from_static(b"malformed-inner-batch-body")));
-            msg.message_mut().put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_BASE),
-                CheetahString::from_static_str(inner_base),
-            );
-            msg.message_mut().put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
-                CheetahString::from_static_str(inner_num),
-            );
+            msg.message_mut()
+                .put_property(MessageConst::PROPERTY_INNER_BASE, inner_base)
+                .unwrap();
+            msg.message_mut()
+                .put_property(MessageConst::PROPERTY_INNER_NUM, inner_num)
+                .unwrap();
 
             let (put_message_result, encoded) = encode_message_ext(&msg, &message_store_config);
             assert!(put_message_result.is_none());
@@ -4612,6 +4658,56 @@ mod tests {
             );
             assert_eq!(dispatch_request.msg_size, -1);
         }
+    }
+
+    #[test]
+    fn check_message_and_return_size_dispatches_properties_that_expand_past_the_index() {
+        // Each invalid byte decodes to a 3-byte U+FFFD, so 22,000 of them expand the stored field
+        // past the 65,535 bytes an indexed `Properties` addresses.
+        const FILLER_LEN: usize = 22_000;
+        let message_store_config = Arc::new(MessageStoreConfig::default());
+        let delay_level_table = BTreeMap::new();
+        let mut msg = crate::append::test_message();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("lossy-properties-topic"));
+        msg.message_mut()
+            .set_body(Some(Bytes::from_static(b"lossy-properties-body")));
+        let message = msg.message_mut();
+        message.put_property(MessageConst::PROPERTY_KEYS, "lossy-key").unwrap();
+        message.put_property(MessageConst::PROPERTY_TAGS, "lossy-tag").unwrap();
+        message
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "lossy-uniq")
+            .unwrap();
+        message.put_property("filler", "a".repeat(FILLER_LEN)).unwrap();
+
+        let (put_message_result, encoded) = encode_message_ext(&msg, &message_store_config);
+        assert!(put_message_result.is_none());
+        let mut encoded = encoded.to_vec();
+        let filler = find_subslice(&encoded, b"filler\x01").expect("filler property should be encoded") + 7;
+        encoded[filler..filler + FILLER_LEN].fill(0xff);
+
+        let mut encoded = Bytes::from(encoded);
+        let record_len = encoded.len();
+        let dispatch_request = check_message_and_return_size(
+            &mut encoded,
+            true,
+            false,
+            false,
+            &message_store_config,
+            0,
+            &delay_level_table,
+        );
+
+        assert!(dispatch_request.success);
+        assert_eq!(dispatch_request.msg_size as usize, record_len);
+        assert_eq!(dispatch_request.keys, "lossy-key");
+        assert_eq!(dispatch_request.uniq_key.as_deref(), Some("lossy-uniq"));
+        assert_eq!(
+            dispatch_request.tags_code,
+            rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str("lossy-tag") as i64
+        );
+        assert!(dispatch_request.properties_map.is_none());
+        assert!(encoded.is_empty());
     }
 
     #[tokio::test]

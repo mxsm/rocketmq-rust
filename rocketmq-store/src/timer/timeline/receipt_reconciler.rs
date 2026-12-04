@@ -556,7 +556,7 @@ impl FinalTimerFact {
 
     fn from_dispatch(request: &DispatchRequest) -> Result<Option<Self>, TimelineCompletionError> {
         Self::from_parts(request.topic.as_str(), |key| {
-            request.properties_map.as_ref()?.get_str(key).map(str::to_owned)
+            request.properties_map.as_ref()?.get(key).map(str::to_owned)
         })
     }
 
@@ -656,9 +656,9 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_property::MessageProperties;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
+    use rocketmq_model::message::Properties;
     use rocketmq_store_api::TimerEngineId;
     use rocketmq_store_api::TimerStoreMode;
 
@@ -698,12 +698,15 @@ mod tests {
             topic: CheetahString::from_static_str(REAL_TOPIC),
             commit_log_offset: offset,
             msg_size: size,
-            properties_map: Some(MessageProperties::from_map(
-                properties
-                    .into_iter()
-                    .map(|(key, value)| (CheetahString::from_static_str(key), CheetahString::from_string(value)))
-                    .collect::<HashMap<_, _>>(),
-            )),
+            properties_map: Some(
+                Properties::try_from_map(
+                    &properties
+                        .into_iter()
+                        .map(|(key, value)| (CheetahString::from_static_str(key), CheetahString::from_string(value)))
+                        .collect::<HashMap<_, _>>(),
+                )
+                .unwrap(),
+            ),
             ..DispatchRequest::default()
         }
     }
@@ -772,9 +775,7 @@ mod tests {
     fn final_message(timer_id: u128) -> AppendMessage {
         let mut message = plain_message(0);
         for (key, value) in final_fact_properties(timer_id) {
-            message
-                .message_mut()
-                .put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+            message.message_mut().put_property(key, value).unwrap();
         }
         message
     }

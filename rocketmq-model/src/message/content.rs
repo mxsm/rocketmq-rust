@@ -29,53 +29,38 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 
 use crate::common::hasher::string_hasher::JavaStringHasher;
-use crate::common::message::message_body::MessageBody;
-use crate::common::message::message_property::MessageProperties;
 use crate::common::message::MessageConst;
+use crate::message::Properties;
+use crate::message::PropertyError;
+use crate::message::SystemKey;
 
 use crate::common::sys_flag::message_sys_flag::MessageSysFlag;
 use crate::common::TopicFilterType;
 
-#[derive(Clone)]
+/// A message as a producer builds it: topic, application flag, body and wire properties.
+///
+/// The properties are the only copy of the message's property text, so every setter that can
+/// produce text the wire format cannot carry returns the error instead of storing it. A transaction
+/// ID is not a field: [`Self::transaction_id`] derives it from the properties, as Java's producer
+/// does after sending a half message.
+#[derive(Clone, Default)]
 pub struct Message {
     topic: CheetahString,
     flag: MessageFlag,
-    properties: MessageProperties,
-    body: MessageBody,
-    transaction_id: Option<CheetahString>,
+    body: Option<Bytes>,
+    properties: Properties,
 }
 
 impl Message {
-    fn from_builder(
-        topic: CheetahString,
-        body: MessageBody,
-        properties: MessageProperties,
-        flag: MessageFlag,
-        transaction_id: Option<CheetahString>,
-    ) -> Self {
+    fn from_builder(topic: CheetahString, body: Option<Bytes>, properties: Properties, flag: MessageFlag) -> Self {
         Self {
             topic,
             flag,
-            properties,
             body,
-            transaction_id,
+            properties,
         }
     }
-}
 
-impl Default for Message {
-    fn default() -> Self {
-        Self {
-            topic: CheetahString::new(),
-            flag: MessageFlag::empty(),
-            properties: MessageProperties::new(),
-            body: MessageBody::empty(),
-            transaction_id: None,
-        }
-    }
-}
-
-impl Message {
     /// Creates a new message builder.
     ///
     /// This is the recommended way to create messages.
@@ -95,36 +80,52 @@ impl Message {
         MessageBuilder::new()
     }
 
+    /// Sets the tags. An empty value removes them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the value contains a property separator or the properties would exceed
+    /// 65,535 bytes. The message is unchanged on error.
     #[inline]
-    pub fn set_tags(&mut self, tags: CheetahString) {
-        self.properties
-            .put(CheetahString::from_static_str(MessageConst::PROPERTY_TAGS), tags);
+    pub fn set_tags(&mut self, tags: impl AsRef<str>) -> Result<(), PropertyError> {
+        self.properties.set(SystemKey::Tags, tags.as_ref())
+    }
+
+    /// Sets the space-separated keys. An empty value removes them.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::set_tags`].
+    #[inline]
+    pub fn set_keys(&mut self, keys: impl AsRef<str>) -> Result<(), PropertyError> {
+        self.properties.set(SystemKey::Keys, keys.as_ref())
     }
 
     #[inline]
-    pub fn set_keys(&mut self, keys: CheetahString) {
-        self.properties
-            .put(CheetahString::from_static_str(MessageConst::PROPERTY_KEYS), keys);
+    pub fn clear_property(&mut self, name: impl AsRef<str>) {
+        self.properties.remove(name);
     }
 
+    /// Replaces all properties with the entries of `properties`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid name or value, or more than 65,535 encoded bytes. The
+    /// message keeps its previous properties on error.
     #[inline]
-    pub fn clear_property(&mut self, name: impl Into<CheetahString>) {
-        self.properties.remove(name.into().as_str());
-    }
-
-    #[inline]
-    pub fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        self.properties = MessageProperties::from_map(properties);
+    pub fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) -> Result<(), PropertyError> {
+        self.properties = Properties::try_from_map(&properties)?;
+        Ok(())
     }
 
     #[inline]
     pub fn get_property(&self, key: &CheetahString) -> Option<CheetahString> {
-        self.properties.get_owned(key)
+        self.properties.get(key).map(CheetahString::from_slice)
     }
 
     #[inline]
-    pub fn body(&self) -> Option<bytes::Bytes> {
-        self.body.raw().cloned()
+    pub fn body(&self) -> Option<Bytes> {
+        self.body.clone()
     }
 
     #[inline]
@@ -138,23 +139,20 @@ impl Message {
     }
 
     #[inline]
-    pub fn properties(&self) -> &MessageProperties {
+    pub fn properties(&self) -> &Properties {
         &self.properties
     }
 
+    /// Returns the ID the local transaction listener sees: the producer's `UNIQ_KEY` once the
+    /// message is a prepared transaction message.
     #[inline]
     pub fn transaction_id(&self) -> Option<&str> {
-        self.transaction_id.as_deref()
-    }
-
-    #[inline]
-    pub fn get_transaction_id(&self) -> Option<&CheetahString> {
-        self.transaction_id.as_ref()
+        self.properties.prepared_transaction_id()
     }
 
     #[inline]
     pub fn get_tags(&self) -> Option<CheetahString> {
-        self.properties.get_owned(MessageConst::PROPERTY_TAGS)
+        self.properties.tags().map(CheetahString::from_slice)
     }
 
     #[inline]
@@ -167,25 +165,30 @@ impl Message {
         self.properties.delay_level().unwrap_or(0)
     }
 
+    /// Sets the delay level.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` if the properties would exceed 65,535 bytes.
     #[inline]
-    pub fn set_delay_time_level(&mut self, level: i32) {
-        self.properties.put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL),
-            CheetahString::from(level.to_string()),
-        );
+    pub fn set_delay_time_level(&mut self, level: i32) -> Result<(), PropertyError> {
+        self.properties
+            .set(SystemKey::DelayTimeLevel, itoa::Buffer::new().format(level))
     }
 
     #[inline]
-    pub fn get_user_property(&self, name: impl Into<CheetahString>) -> Option<CheetahString> {
-        self.properties.get_owned(name.into().as_str())
+    pub fn get_user_property(&self, name: impl AsRef<str>) -> Option<CheetahString> {
+        self.properties.get(name).map(CheetahString::from_slice)
     }
 
+    /// Sets the instance ID. An empty value removes it.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::set_tags`].
     #[inline]
-    pub fn set_instance_id(&mut self, instance_id: impl Into<CheetahString>) {
-        self.properties.put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_INSTANCE_ID),
-            instance_id.into(),
-        );
+    pub fn set_instance_id(&mut self, instance_id: impl AsRef<str>) -> Result<(), PropertyError> {
+        self.properties.set(SystemKey::InstanceId, instance_id.as_ref())
     }
 
     // ===== New Rust-idiomatic API methods =====
@@ -195,12 +198,12 @@ impl Message {
     /// This is the recommended way to access the message body.
     #[inline]
     pub fn body_slice(&self) -> &[u8] {
-        self.body.as_slice()
+        self.body.as_deref().unwrap_or_default()
     }
 
     /// Consumes the message and returns the body.
     #[inline]
-    pub fn into_body(self) -> MessageBody {
+    pub fn into_body(self) -> Option<Bytes> {
         self.body
     }
 
@@ -219,7 +222,7 @@ impl Message {
     /// Returns a property value by key.
     #[inline]
     pub fn property(&self, key: &str) -> Option<&str> {
-        self.properties.get_str(key)
+        self.properties.get(key)
     }
 
     /// Returns the message flag as a type-safe MessageFlag.
@@ -260,11 +263,9 @@ impl Message {
                 "The priority must be greater than or equal to 0",
             ));
         }
-        self.properties.put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY),
-            CheetahString::from(priority.to_string()),
-        );
-        Ok(())
+        self.properties
+            .set(SystemKey::Priority, itoa::Buffer::new().format(priority))
+            .map_err(|error| crate::error::invalid_property(error.to_string()))
     }
 
     /// Returns the instance ID.
@@ -292,23 +293,8 @@ impl Message {
     /// Returns a mutable reference to properties (internal use only).
     #[doc(hidden)]
     #[inline]
-    pub fn properties_mut(&mut self) -> &mut MessageProperties {
+    pub fn properties_mut(&mut self) -> &mut Properties {
         &mut self.properties
-    }
-
-    /// Returns a mutable reference to the body (internal use only).
-    #[doc(hidden)]
-    #[inline]
-    pub fn body_mut(&mut self) -> &mut MessageBody {
-        self.properties.detach_from_frame();
-        &mut self.body
-    }
-
-    /// Returns a mutable reference to the transaction ID (internal use only).
-    #[doc(hidden)]
-    #[inline]
-    pub fn transaction_id_mut(&mut self) -> &mut Option<CheetahString> {
-        &mut self.transaction_id
     }
 
     /// Sets the topic (internal use only).
@@ -325,33 +311,21 @@ impl Message {
         self.flag = MessageFlag::from_bits(flag);
     }
 
-    /// Sets the body (internal use only).
+    /// Sets the body. The properties stop sharing the buffer they were decoded from, since a
+    /// replaced body no longer keeps it alive.
     #[doc(hidden)]
     #[inline]
     pub fn set_body(&mut self, body: impl Into<Option<Bytes>>) {
-        let body = body.into();
-        self.properties.detach_from_frame();
-        self.body = if let Some(b) = body {
-            MessageBody::from(b)
-        } else {
-            MessageBody::empty()
-        };
+        self.properties.detach();
+        self.body = body.into();
     }
 
-    /// Takes ownership of the body, leaving empty (internal use only).
+    /// Takes the body, leaving none. The properties stop sharing their decoded buffer.
     #[doc(hidden)]
     #[inline]
     pub fn take_body(&mut self) -> Option<Bytes> {
-        self.properties.detach_from_frame();
-        let old = std::mem::take(&mut self.body);
-        old.raw().cloned()
-    }
-
-    /// Returns a reference to the compressed body (internal use only).
-    #[doc(hidden)]
-    #[inline]
-    pub fn compressed_body(&self) -> Option<&Bytes> {
-        self.body.compressed()
+        self.properties.detach();
+        self.body.take()
     }
 }
 
@@ -362,7 +336,7 @@ impl fmt::Debug for Message {
             .field("flag", &self.flag.bits())
             .field("body_len", &self.body_slice().len())
             .field("property_count", &self.properties.len())
-            .field("transaction_id_present", &self.transaction_id.is_some())
+            .field("transaction_id_present", &self.transaction_id().is_some())
             .finish()
     }
 }
@@ -376,7 +350,7 @@ impl Display for Message {
             self.flag.bits(),
             self.body_slice().len(),
             self.properties.len(),
-            self.transaction_id.is_some()
+            self.transaction_id().is_some()
         )
     }
 }
@@ -387,7 +361,7 @@ impl Message {
     /// # Errors
     ///
     /// Returns a property error if the existing fields and the ID cannot fit the wire format.
-    pub fn ensure_client_id(&mut self) -> Result<(), crate::message::PropertyError> {
+    pub fn ensure_client_id(&mut self) -> Result<(), PropertyError> {
         let key = MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX;
         if self.property(key).is_none_or(str::is_empty) {
             self.properties
@@ -396,29 +370,31 @@ impl Message {
         Ok(())
     }
 
-    /// Returns a reference to the uncompressed body when present.
+    /// Returns a reference to the body when present.
     pub fn get_body(&self) -> Option<&Bytes> {
-        self.body.raw()
+        self.body.as_ref()
     }
-    pub fn set_transaction_id(&mut self, value: CheetahString) {
-        self.transaction_id = Some(value);
+
+    /// Sets whether the producer waits for the store to confirm the write.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` if the properties would exceed 65,535 bytes.
+    pub fn set_wait_store_msg_ok(&mut self, wait: bool) -> Result<(), PropertyError> {
+        self.properties
+            .set(SystemKey::WaitStoreMsgOk, if wait { "true" } else { "false" })
     }
-    pub fn set_wait_store_msg_ok(&mut self, wait: bool) {
-        self.properties.put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
-            CheetahString::from_static_str(if wait { "true" } else { "false" }),
-        );
+
+    /// Sets a property, replacing earlier values. An empty value removes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty name, a wire separator in the name, a property separator in
+    /// the value, or more than 65,535 encoded bytes. The message is unchanged on error.
+    pub fn put_property(&mut self, key: impl AsRef<str>, value: impl AsRef<str>) -> Result<(), PropertyError> {
+        self.properties.set(key, value.as_ref())
     }
-    pub fn try_put_property(
-        &mut self,
-        key: CheetahString,
-        value: CheetahString,
-    ) -> Result<(), crate::message::PropertyError> {
-        self.properties.try_put(key, value)
-    }
-    pub fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.properties.put(key, value);
-    }
+
     /// Adds a user property while checking reserved names, separators and wire capacity.
     ///
     /// # Errors
@@ -431,9 +407,8 @@ impl Message {
             ));
         }
         let key = crate::message::UserKey::new(name).map_err(|e| crate::error::invalid_property(e.to_string()))?;
-        key.validate_value(&value)
-            .map_err(|e| crate::error::invalid_property(e.to_string()))?;
-        self.try_put_property(key.into_inner(), value)
+        self.properties
+            .set_user(&key, &value)
             .map_err(|e| crate::error::invalid_property(e.to_string()))
     }
 }
@@ -473,11 +448,9 @@ mod tests {
         );
 
         let full = format!("x\x01{}\x02", "v".repeat(usize::from(u16::MAX) - 3));
-        *message.properties_mut() = crate::message::Properties::from_text(full.clone().into())
-            .unwrap()
-            .into();
+        *message.properties_mut() = crate::message::Properties::from_text(full.clone().into()).unwrap();
         assert_eq!(message.ensure_client_id(), Err(crate::message::PropertyError::TooLong));
-        assert_eq!(message.properties().as_wire().unwrap().to_wire_string().as_str(), full);
+        assert_eq!(message.properties().to_wire_string().as_str(), full);
     }
 
     #[test]
@@ -503,7 +476,7 @@ mod tests {
 
         msg.try_set_priority(3).unwrap();
         assert_eq!(msg.priority(), 3);
-        assert_eq!(msg.properties().get_str(MessageConst::PROPERTY_PRIORITY), Some("3"));
+        assert_eq!(msg.properties().get(MessageConst::PROPERTY_PRIORITY), Some("3"));
 
         let error = msg
             .try_set_priority(-1)
@@ -512,17 +485,43 @@ mod tests {
     }
 
     #[test]
-    fn test_get_transaction_id_returns_cheetah_string_ref() {
+    fn transaction_id_is_the_client_id_of_a_prepared_message() {
         let mut msg = Message::builder()
             .topic("test_topic")
             .body_slice(b"test_body")
             .build()
             .unwrap();
-        msg.set_transaction_id(CheetahString::from_static_str("tx-123"));
+        msg.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "client-id")
+            .unwrap();
+        assert_eq!(msg.transaction_id(), None, "not a transaction message");
 
-        let transaction_id = msg.get_transaction_id();
+        msg.put_property(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+            .unwrap();
+        assert_eq!(msg.transaction_id(), Some("client-id"));
+    }
 
-        assert_eq!(transaction_id, Some(&CheetahString::from_static_str("tx-123")));
+    #[test]
+    fn rejected_property_writes_leave_the_message_unchanged() {
+        let mut msg = Message::builder().topic("TopicA").tags("TagA").build().unwrap();
+        let before = msg.properties().to_wire_string();
+
+        assert_eq!(msg.set_tags("a\u{2}b"), Err(PropertyError::InvalidValue));
+        assert_eq!(msg.put_property("", "v"), Err(PropertyError::InvalidName));
+        assert_eq!(
+            msg.put_property("big", "v".repeat(usize::from(u16::MAX))),
+            Err(PropertyError::TooLong)
+        );
+        let invalid = HashMap::from([(
+            CheetahString::from_static_str("K"),
+            CheetahString::from_static_str("x\u{2}y"),
+        )]);
+        assert_eq!(msg.set_properties(invalid), Err(PropertyError::InvalidValue));
+        assert_eq!(msg.properties().to_wire_string(), before);
+    }
+
+    #[test]
+    fn message_holds_only_its_wire_fields() {
+        assert_eq!(std::mem::size_of::<Message>(), 224);
     }
 
     #[test]
@@ -534,11 +533,14 @@ mod tests {
             .build()
             .unwrap();
         msg.set_flag(7);
-        msg.set_transaction_id(CheetahString::from_static_str("tx-1"));
+        msg.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "tx-1")
+            .unwrap();
+        msg.put_property(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+            .unwrap();
 
         assert_eq!(
             msg.to_string(),
-            "Message{topic='TopicA', flag=7, bodyLen=2, propertyCount=2, transactionIdPresent=true}"
+            "Message{topic='TopicA', flag=7, bodyLen=2, propertyCount=4, transactionIdPresent=true}"
         );
     }
 
@@ -562,7 +564,7 @@ mod tests {
             .unwrap();
         assert_eq!(msg1.properties().len(), 1);
         assert_eq!(
-            msg1.properties().get_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
+            msg1.properties().get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
             Some("true")
         );
 
@@ -596,7 +598,7 @@ mod tests {
             .unwrap();
         assert_eq!(msg4.properties().len(), 3);
         assert_eq!(
-            msg4.properties().get_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
+            msg4.properties().get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
             Some("false")
         );
     }

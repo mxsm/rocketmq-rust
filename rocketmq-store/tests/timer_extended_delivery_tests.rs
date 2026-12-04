@@ -138,7 +138,7 @@ fn canonical_timer(deliver_at_ms: i64) -> AppendMessage {
         (MessageConst::PROPERTY_TIMER_GENERATION, "0".to_owned()),
         (MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN, DELIVERY_TOKEN.to_owned()),
     ] {
-        message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+        message.put_property(key, value).unwrap();
     }
     AppendMessage::from_request(message, Default::default()).unwrap()
 }

@@ -114,17 +114,17 @@ pub(super) fn timer_message(deliver_ms: i64, unique_key: &str) -> AppendMessage 
             unique_key.to_owned(),
         ),
     ] {
-        message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+        message.put_property(key, value).unwrap();
     }
     AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 /// Sets one property of a timer message.
 pub(super) fn with_property(mut message: AppendMessage, key: &'static str, value: impl Into<String>) -> AppendMessage {
-    message.message_mut().put_property(
-        CheetahString::from_static_str(key),
-        CheetahString::from_string(value.into()),
-    );
+    message
+        .message_mut()
+        .put_property(key, Into::<String>::into(value))
+        .unwrap();
     message
 }
 

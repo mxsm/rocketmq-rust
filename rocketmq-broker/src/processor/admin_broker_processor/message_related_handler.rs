@@ -154,11 +154,18 @@ impl MessageRelatedHandler {
         half.message_mut().set_topic(CheetahString::from_static_str(
             TransactionalMessageUtil::build_half_topic(),
         ));
-        half.message_mut().set_wait_store_msg_ok(false);
-        half.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES),
-            CheetahString::from_static_str("0"),
-        );
+        let reset = half.message_mut().set_wait_store_msg_ok(false).and_then(|()| {
+            half.message_mut()
+                .properties_mut()
+                .set(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES, "0")
+        });
+        if let Err(error) = reset {
+            return Ok(Some(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(error.to_string()),
+            ));
+        }
         half.metadata_mut().queue_id = 0;
         half.metadata_mut().prepared_transaction_offset = 0;
         let put_message_result = match broker_runtime_inner.put_message(half).await {
@@ -572,14 +579,15 @@ mod tests {
             CheetahString::from_static_str(TransactionalMessageUtil::build_half_topic()),
             Bytes::from_static(b"half-message"),
         );
-        half_message.message_mut().put_property("OrderId".into(), "A-17".into());
+        half_message.message_mut().put_property("OrderId", "A-17").unwrap();
         half_message
             .message_mut()
-            .put_property(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES.into(), "3".into());
-        half_message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            CheetahString::from_static_str("real-topic"),
-        );
+            .put_property(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES, "3")
+            .unwrap();
+        half_message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_REAL_TOPIC, "real-topic")
+            .unwrap();
 
         let put_message_result = admin
             .put_message(half_message)

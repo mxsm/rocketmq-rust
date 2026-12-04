@@ -91,7 +91,7 @@ impl BatchMemberSize {
         ) + namespace.map_or(0, |ns| field(MessageConst::PROPERTY_INSTANCE_ID, ns.len()));
         #[cfg(feature = "observability")]
         let shared = shared + rocketmq_observability::MAX_TRACE_CONTEXT_PROPERTY_BYTES;
-        let properties = message.properties().as_wire().ok()?;
+        let properties = message.properties();
         if properties.encoded_len() + usize::from(properties.needs_trailing_separator()) + shared > STORED_LIMIT {
             return None;
         }
@@ -612,8 +612,6 @@ fn estimated_message_retained_bytes(message: &Message) -> usize {
     std::mem::size_of_val(message)
         .saturating_add(message.topic().len())
         .saturating_add(message.body_slice().len())
-        .saturating_add(message.compressed_body().map_or(0, bytes::Bytes::len))
-        .saturating_add(message.transaction_id().map_or(0, str::len))
         .saturating_add(property_bytes)
 }
 
@@ -655,14 +653,18 @@ fn build_message_batch(
     let mut batch = MessageBatch::try_from(messages)?;
     batch.final_message.set_topic(aggregate_key.topic.clone());
     if let Some(tag) = aggregate_key.tag.as_ref() {
-        batch.final_message.set_tags(tag.clone());
+        batch
+            .final_message
+            .set_tags(tag)
+            .map_err(crate::base::validators::Validators::invalid_properties)?;
     }
     if !keys.is_empty() {
         let mut sorted_keys = keys.iter().map(String::as_str).collect::<Vec<_>>();
         sorted_keys.sort_unstable();
-        batch.final_message.set_keys(CheetahString::from_string(
-            sorted_keys.join(MessageConst::KEY_SEPARATOR),
-        ));
+        batch
+            .final_message
+            .set_keys(sorted_keys.join(MessageConst::KEY_SEPARATOR))
+            .map_err(crate::base::validators::Validators::invalid_properties)?;
     }
     Ok(Outgoing::Batch(batch))
 }
@@ -743,14 +745,12 @@ mod tests {
         let mut message = Message::default();
         let empty_size = estimated_message_retained_bytes(&message);
         let text = "k\u{1}old\u{2}k\u{1}new\u{2}bare\u{2}";
-        *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into())
-            .unwrap()
-            .into();
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(text.into()).unwrap();
         assert_eq!(
             estimated_message_retained_bytes(&message),
             empty_size + std::mem::size_of::<(CheetahString, CheetahString)>() + "k".len() + "new".len()
         );
-        assert_eq!(message.properties().approximate_byte_len(), text.len());
+        assert_eq!(message.properties().encoded_len(), text.len());
     }
 
     #[test]

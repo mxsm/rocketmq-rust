@@ -204,10 +204,10 @@ async fn two_segment_fixture(shape: FirstSegmentShape) -> TwoSegmentFixture {
     writer.init().await.expect("init recovery fixture writer");
 
     let mut first_message = build_test_message(&topic, 0, &FIRST_RECOVERY_BODY);
-    first_message.message_mut().put_property(
-        CheetahString::from_static_str(MessageConst::DUP_INFO),
-        CheetahString::from_static_str("0_0"),
-    );
+    first_message
+        .message_mut()
+        .put_property(MessageConst::DUP_INFO, "0_0")
+        .unwrap();
     let first = writer.append_message(first_message).await;
     assert_eq!(first.put_message_status(), PutMessageStatus::PutOk);
     let first_append = first.append_message_result().expect("first append result");
@@ -649,7 +649,7 @@ async fn collect_restart_snapshot(store_type: StoreType, topic: &CheetahString) 
 
     for body in [b"phase6-parity-first".as_slice(), b"phase6-parity-second".as_slice()] {
         let mut msg = build_test_message(topic, 0, body);
-        msg.message_mut().set_keys(key.clone());
+        msg.message_mut().set_keys(key.clone()).unwrap();
         let put_result = writer.append_message(msg).await;
         assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     }

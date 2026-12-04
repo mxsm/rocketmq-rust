@@ -206,18 +206,22 @@ impl MessageClientIDSetter {
         Ok(i32::from(pid))
     }
 
-    pub fn set_uniq_id(message: &mut Message) {
+    /// Sets a producer message ID when the message has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` if the ID does not fit in the message's property text.
+    pub fn set_uniq_id(message: &mut Message) -> std::result::Result<(), crate::message::PropertyError> {
         if message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-            ))
+            .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
             .is_none()
         {
             message.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                Self::create_uniq_id_cheetah(),
-            );
+                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                next_producer_id().as_str(),
+            )?;
         }
+        Ok(())
     }
 }
 

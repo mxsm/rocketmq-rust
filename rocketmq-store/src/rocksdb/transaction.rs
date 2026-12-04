@@ -52,21 +52,21 @@ impl RocksDbTransactionDispatch for DispatchRequest {
     fn real_topic(&self) -> Option<&str> {
         self.properties_map
             .as_ref()?
-            .get_str(MessageConst::PROPERTY_REAL_TOPIC)
+            .get(MessageConst::PROPERTY_REAL_TOPIC)
             .filter(|topic| !topic.is_empty())
     }
 
     fn transaction_id(&self) -> Option<&str> {
         self.properties_map
             .as_ref()?
-            .get_str(MessageConst::PROPERTY_TRANSACTION_ID)
+            .get(MessageConst::PROPERTY_TRANSACTION_ID)
             .filter(|id| !id.is_empty())
     }
 
     fn transaction_offset(&self) -> Option<i64> {
         self.properties_map
             .as_ref()?
-            .get_str(PROPERTY_TRANS_OFFSET)?
+            .get(PROPERTY_TRANS_OFFSET)?
             .parse::<i64>()
             .ok()
     }

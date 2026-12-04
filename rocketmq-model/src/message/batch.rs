@@ -80,7 +80,9 @@ impl MessageBatch {
         let first = Self::validate_members(&messages)?;
         let mut final_message = Message::default();
         final_message.set_topic(first.topic().clone());
-        final_message.set_wait_store_msg_ok(first.is_wait_store_msg_ok());
+        final_message
+            .set_wait_store_msg_ok(first.is_wait_store_msg_ok())
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
         Ok(MessageBatch {
             final_message,
             messages,
@@ -261,7 +263,7 @@ mod tests {
     fn test_generate_from_vec_delay_message() {
         let msg1 = create_test_message("topic1");
         let mut msg2 = create_test_message("topic1");
-        msg2.set_delay_time_level(1); // Set delay level
+        msg2.set_delay_time_level(1).unwrap(); // Set delay level
 
         let messages = vec![msg1, msg2];
         let result = MessageBatch::generate_from_vec(messages);
@@ -331,8 +333,8 @@ mod tests {
     fn test_generate_from_vec_different_wait_store_msg_ok() {
         let mut msg1 = create_test_message("topic1");
         let mut msg2 = create_test_message("topic1");
-        msg1.set_wait_store_msg_ok(true);
-        msg2.set_wait_store_msg_ok(false); // Different waitStoreMsgOK
+        msg1.set_wait_store_msg_ok(true).unwrap();
+        msg2.set_wait_store_msg_ok(false).unwrap(); // Different waitStoreMsgOK
 
         let messages = vec![msg1, msg2];
         let result = MessageBatch::generate_from_vec(messages);
@@ -386,7 +388,7 @@ mod tests {
     #[test]
     fn test_batch_properties_inherited() {
         let mut msg1 = create_test_message("topic1");
-        msg1.set_wait_store_msg_ok(true);
+        msg1.set_wait_store_msg_ok(true).unwrap();
 
         let messages = vec![msg1.clone(), msg1];
         let batch = MessageBatch::generate_from_vec(messages).unwrap();

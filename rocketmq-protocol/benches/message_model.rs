@@ -76,7 +76,7 @@ fn producer(c: &mut Criterion) {
                     .property(MessageConst::PROPERTY_TRANSACTION_PREPARED)
                     .and_then(|value| value.parse::<bool>().ok())
                     .unwrap_or(false);
-                let encoded = message.properties_mut().freeze().unwrap();
+                let encoded = message.properties_mut().freeze();
                 black_box((transaction, encoded, message));
             });
         });

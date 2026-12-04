@@ -20,14 +20,19 @@ use crate::producer::local_transaction_state::LocalTransactionState;
 /// Message observed when ending a local transaction or answering a broker check.
 #[derive(Clone, Copy)]
 pub enum EndTransactionMessage<'a> {
-    Outgoing(&'a Message),
+    /// A half message this producer sent. `transaction_id` is the ID its local transaction
+    /// listener saw, which Java sets only after `SEND_OK`.
+    Outgoing {
+        message: &'a Message,
+        transaction_id: Option<&'a str>,
+    },
     Stored(&'a StoredMessage),
 }
 
 impl<'a> EndTransactionMessage<'a> {
     pub(crate) fn as_view(self) -> &'a (dyn MessageView + Send + Sync) {
         match self {
-            Self::Outgoing(message) => message,
+            Self::Outgoing { message, .. } => message,
             Self::Stored(message) => message,
         }
     }

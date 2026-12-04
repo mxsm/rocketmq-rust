@@ -260,8 +260,8 @@ fn create_test_message(topic: &str, queue_id: i32, body_size: usize, key_seed: u
         .topic(CheetahString::from(topic))
         .body(body)
         .build_unchecked();
-    message.set_tags(CheetahString::from_static_str("BenchTag"));
-    message.set_keys(CheetahString::from(format!("bench-key-{key_seed}")));
+    message.set_tags("BenchTag").unwrap();
+    message.set_keys(format!("bench-key-{key_seed}")).unwrap();
 
     AppendMessage::from_request(
         message,

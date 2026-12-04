@@ -2555,9 +2555,7 @@ fn attach_pop_receipt_handles(
                 MessageConst::KEY_SEPARATOR,
                 cheetah_from_integer(message.queue_offset()).as_str(),
             ]);
-            message
-                .message
-                .put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck)?;
+            message.message.put_property(MessageConst::PROPERTY_POP_CK, pop_ck)?;
         } else if message.property(MessageConst::PROPERTY_POP_CK).is_none() {
             let dispatch = message
                 .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
@@ -2617,10 +2615,9 @@ fn attach_pop_receipt_handles(
                 }
             }
         }
-        message.message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
-            &first_pop_time,
-        )?;
+        message
+            .message
+            .put_property(MessageConst::PROPERTY_FIRST_POP_TIME, &first_pop_time)?;
         message.message.set_topic(topic_name.clone());
     }
     Ok(())
