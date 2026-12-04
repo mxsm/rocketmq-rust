@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::error::BrokerConfigError;
@@ -1078,9 +1080,8 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
             mix_all::human_readable_byte_count(default_message_store.remain_how_many_data_to_flush(), false),
         );
         let store_path_root_dir = &self.broker_runtime_inner.message_store_config().store_path_root_dir;
-        let commit_log_dir = std::path::Path::new(store_path_root_dir.as_str());
-        if commit_log_dir.is_dir() {
-            match fs2::statvfs(commit_log_dir) {
+        if let Some(commit_log_dir) = store_capacity_query_path(Path::new(store_path_root_dir.as_str())) {
+            match fs4::statvfs(commit_log_dir) {
                 Ok(stats) => {
                     runtime_info.insert(
                         "commitLogDirCapacity".to_string(),
@@ -1106,6 +1107,12 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
     }
 }
 
+fn store_capacity_query_path(store_root: &Path) -> Option<PathBuf> {
+    // On Windows a relative path can make the volume query select the boot drive.
+    let path = std::path::absolute(store_root).ok()?;
+    path.is_dir().then_some(path)
+}
+
 fn legal_in_sync_ack_offset(runtime: &HARuntimeInfo) -> u64 {
     runtime
         .ha_connection_info
@@ -1121,10 +1128,12 @@ fn legal_in_sync_ack_offset(runtime: &HARuntimeInfo) -> u64 {
 mod tests {
     use std::collections::HashMap;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::SystemTime;
 
     use super::legal_in_sync_ack_offset;
+    use super::store_capacity_query_path;
 
     use crate::config::broker_config::BrokerConfig;
     #[cfg(feature = "rocksdb_store")]
@@ -1307,6 +1316,22 @@ mod tests {
             .data_read_ahead_enabled());
 
         let _ = fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[test]
+    fn capacity_query_resolves_a_relative_store_root() {
+        let path = store_capacity_query_path(Path::new(".")).expect("existing store root");
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn capacity_query_skips_a_missing_store_root() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(store_capacity_query_path(&directory.path().join("missing")).is_none());
     }
 
     #[tokio::test]
