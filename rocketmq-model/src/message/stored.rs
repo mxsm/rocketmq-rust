@@ -83,6 +83,23 @@ impl StoredMessage {
         std::mem::replace(&mut self.body, body)
     }
 
+    /// Copies the body and the received properties out of the buffer they were decoded from.
+    ///
+    /// A decoded message shares the response buffer with the other messages of that response,
+    /// and that buffer can be larger than the response itself. Call this before holding the
+    /// message beyond the response, such as in a consumer's queue, so that it keeps only its own
+    /// bytes alive and not the whole buffer.
+    pub fn detach(&mut self) {
+        // Separate copies: one shared allocation for both would need an extra shared header
+        // and a second UTF-8 check, and measured slower.
+        if let Some(body) = &mut self.body {
+            if !body.is_empty() {
+                *body = Bytes::copy_from_slice(body);
+            }
+        }
+        self.properties.detach();
+    }
+
     pub fn properties(&self) -> &Properties {
         &self.properties
     }
@@ -315,6 +332,35 @@ mod tests {
                 .unpack_inner_batch([Ok::<_, PropertyError>(member(0, b"")), Ok(large)])
                 .unwrap_err(),
             PropertyError::TooLong
+        );
+    }
+
+    #[test]
+    fn detached_messages_keep_their_content_and_release_the_response_buffer() {
+        let response = Bytes::from(b"padding-UNIQ_KEY\x01id-1\x02TAGS\x01TagA\x02-body-bytes-padding".to_vec());
+        let mut message = parent();
+        message.properties =
+            Properties::from_frame(cheetah_string::CheetahText::try_from_bytes(response.slice(8..32)).unwrap())
+                .unwrap();
+        message.properties.set("added", "later").unwrap();
+        message.body = Some(response.slice(33..43));
+        assert!(!response.is_unique(), "decoded fields share the response");
+
+        message.detach();
+
+        assert!(response.is_unique(), "a detached message no longer holds the response");
+        assert_eq!(message.body.as_deref(), Some(b"body-bytes".as_slice()));
+        assert_eq!(message.property("UNIQ_KEY"), Some("id-1"));
+        assert_eq!(message.tags(), Some("TagA"));
+        assert_eq!(message.property("added"), Some("later"));
+
+        let mut empty = parent();
+        empty.body = Some(Bytes::new());
+        empty.detach();
+        assert_eq!(
+            empty.body.as_deref(),
+            Some(b"".as_slice()),
+            "a read, empty body stays present"
         );
     }
 
