@@ -639,7 +639,7 @@ fn rename_buffer(parent: &File, name: &str, extended: bool) -> Result<Vec<usize>
         if extended {
             (*info).Anonymous.Flags = 0;
         } else {
-            (*info).Anonymous.ReplaceIfExists = false;
+            (*info).Anonymous.ReplaceIfExists = 0;
         }
         (*info).RootDirectory = HANDLE(parent.as_raw_handle());
         (*info).FileNameLength = u32::try_from(byte_length)
@@ -745,7 +745,7 @@ fn validate_directory(file: &File, object: &'static str) -> Result<(), InitialBo
             _ => "lifecycle directory is a reparse point",
         }));
     }
-    if !standard.Directory || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+    if standard.Directory == 0 || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(InitialBootstrapFoundationFailure::invalid(match object {
             "Store root" => "Store root is not a directory",
             _ => "lifecycle handle is not a directory",
@@ -757,7 +757,7 @@ fn validate_directory(file: &File, object: &'static str) -> Result<(), InitialBo
 fn validate_regular(file: &File, object: &'static str) -> Result<(), InitialBootstrapFoundationFailure> {
     let (attributes, standard) = handle_information(file)?;
     if attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-        || standard.Directory
+        || standard.Directory != 0
         || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0
         || standard.NumberOfLinks != 1
     {

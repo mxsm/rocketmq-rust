@@ -879,7 +879,7 @@ fn rename_buffer(parent: &File, name: &str, extended: bool) -> Result<Vec<usize>
         if extended {
             (*info).Anonymous.Flags = 0;
         } else {
-            (*info).Anonymous.ReplaceIfExists = false;
+            (*info).Anonymous.ReplaceIfExists = 0;
         }
         (*info).RootDirectory = HANDLE(parent.as_raw_handle());
         (*info).FileNameLength = u32::try_from(byte_length).map_err(|_| {
@@ -925,7 +925,7 @@ fn disposition_handle(target: &File) -> Result<(), NamespaceIoFailure> {
     match result {
         Ok(()) => Ok(()),
         Err(error) if is_information_class_unsupported(&error) => {
-            let fallback = FILE_DISPOSITION_INFO { DeleteFile: true };
+            let fallback = FILE_DISPOSITION_INFO { DeleteFile: 1 };
             // SAFETY: the documented legacy disposition class is applied to the same verified
             // target handle and requests deletion without any path fallback.
             unsafe {
