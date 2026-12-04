@@ -22,15 +22,19 @@ use rocketmq_transport::api::RequestDeadline;
 
 /// Decodes a POP response up to the first record that cannot be decoded. Receipts are matched to
 /// the Broker's offset lists by position, so the messages before that record keep valid receipts.
-/// The record and those after it get no receipt; the Broker makes them visible again after the
-/// invisible time and retries them, as the Java client's prefix decode leads to.
+/// The records after it get no receipt; the Broker makes them visible again after the invisible
+/// time, as the Java client's prefix decode leads to.
+///
+/// Retrying the undecodable record itself can never succeed. When its topic and store metadata
+/// are still readable, it is returned without body or properties, so that it can get a receipt
+/// and be moved to the dead-letter queue.
 fn decode_pop_messages(
     body: &bytes::Bytes,
     read_body: bool,
     decompress_body: bool,
     broker_name: &CheetahString,
     topic: &CheetahString,
-) -> crate::ClientResult<Vec<StoredMessage>> {
+) -> crate::ClientResult<(Vec<StoredMessage>, Option<StoredMessage>)> {
     let policy = rocketmq_protocol::message::frame::ReadPolicy {
         read_body,
         decompress_body,
@@ -38,13 +42,18 @@ fn decode_pop_messages(
     };
     let decoded = rocketmq_protocol::message::frame::decode_batch_until_invalid(body, policy)
         .map_err(crate::ClientError::decode_stored_message)?;
-    if let Some(skipped) = decoded.skipped.first() {
+    let undecodable = decoded.skipped.into_iter().next().and_then(|skipped| {
         warn!(
             "stopped at an undecodable message in a POP response, broker={}, topic={}, record={}, queue_offset={:?},              not delivered after it={}, error={}",
             broker_name, topic, skipped.index, skipped.queue_offset, decoded.unread, skipped.error
         );
-    }
-    Ok(decoded.messages)
+        skipped.header.map(|header| StoredMessage {
+            topic: header.topic,
+            meta: header.meta,
+            ..Default::default()
+        })
+    });
+    Ok((decoded.messages, undecodable))
 }
 
 impl MQClientAPIImpl {
@@ -603,23 +612,23 @@ impl MQClientAPIImpl {
         is_order: bool,
     ) -> crate::ClientResult<PopResult> {
         let response_code = ResponseCode::from(response.code());
-        let (pop_status, msg_found_list) = match response_code {
+        let (pop_status, msg_found_list, undecodable) = match response_code {
             ResponseCode::Success => {
                 let raw_response_code = response.code();
                 let body = response
                     .get_body()
                     .ok_or_else(|| client_broker_err!(raw_response_code, "PopMessage response body is empty"))?;
-                let messages = decode_pop_messages(
+                let (messages, undecodable) = decode_pop_messages(
                     body,
                     self.client_config.decode_read_body,
                     self.client_config.decode_decompress_body,
                     broker_name,
                     topic,
                 )?;
-                (PopStatus::Found, messages)
+                (PopStatus::Found, messages, undecodable)
             }
-            ResponseCode::PollingFull => (PopStatus::PollingFull, vec![]),
-            ResponseCode::PollingTimeout | ResponseCode::PullNotFound => (PopStatus::PollingNotFound, vec![]),
+            ResponseCode::PollingFull => (PopStatus::PollingFull, vec![], None),
+            ResponseCode::PollingTimeout | ResponseCode::PullNotFound => (PopStatus::PollingNotFound, vec![], None),
             _ => {
                 return Err(client_broker_err!(
                     response.code(),
@@ -634,6 +643,14 @@ impl MQClientAPIImpl {
         };
         if pop_result.pop_status != PopStatus::Found {
             return Ok(pop_result);
+        }
+        // The undecodable record directly follows the decoded ones, so appending it keeps every
+        // position and gives it the receipt a decodable record would get there. LMQ receipts need
+        // dispatch properties that it does not have.
+        let undecodable = undecodable.filter(|_| !mix_all::is_lmq(Some(topic.as_str())));
+        let receipt_for_undecodable = undecodable.is_some();
+        if let Some(record) = undecodable {
+            pop_result.msg_found_list.get_or_insert_with(Vec::new).push(record);
         }
         let response_header = response.decode_command_custom_header::<PopMessageResponseHeader>()?;
         pop_result.rest_num = response_header.rest_num;
@@ -851,6 +868,10 @@ impl MQClientAPIImpl {
 
             message.topic = topic_without_namespace.clone();
         }
+        if receipt_for_undecodable {
+            let record = pop_result.msg_found_list.as_mut().and_then(Vec::pop);
+            pop_result.undecodable = record.filter(|record| record.property(MessageConst::PROPERTY_POP_CK).is_some());
+        }
         Ok(pop_result)
     }
 
@@ -867,7 +888,9 @@ impl MQClientAPIImpl {
                 let body = response
                     .get_body()
                     .ok_or_else(|| client_broker_err!(raw_response_code, "PopLiteMessage response body is empty"))?;
-                let messages = decode_pop_messages(
+                // POP lite receipts come from each record's dispatch properties, which an
+                // undecodable record does not carry, so the Broker keeps retrying it.
+                let (messages, _undecodable) = decode_pop_messages(
                     body,
                     self.client_config.decode_read_body,
                     self.client_config.decode_decompress_body,

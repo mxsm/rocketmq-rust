@@ -1638,6 +1638,13 @@ impl MQClientInstance {
             .await
     }
 
+    /// Registers a Broker's addresses by id, as a route update would, so tests can reach a
+    /// loopback Broker without a NameServer.
+    #[cfg(test)]
+    pub(crate) fn insert_broker_addrs_for_test(&self, broker_name: CheetahString, addrs: HashMap<u64, CheetahString>) {
+        self.broker_addr_table.insert(broker_name, addrs);
+    }
+
     fn remove_broker_route_index(&self, addr: &CheetahString) {
         self.route_refresh_state.broker_addr_route_index.remove(addr);
     }

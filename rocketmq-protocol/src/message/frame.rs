@@ -425,7 +425,26 @@ pub struct SkippedRecord {
     pub index: usize,
     /// Queue offset from the record header.
     pub queue_offset: Option<i64>,
+    /// Topic and store metadata, when the record's layout and topic were valid and only a later
+    /// step failed, such as its properties or decompressing its body.
+    pub header: Option<RecordHeader>,
     pub error: FrameError,
+}
+
+/// The parts of an undecodable record that still identify it, for example to acknowledge it or
+/// to have the Broker move it by its CommitLog offset.
+#[derive(Clone, Debug)]
+pub struct RecordHeader {
+    pub topic: CheetahString,
+    pub meta: StoreMeta,
+}
+
+impl RecordHeader {
+    fn read(input: &Bytes, start: usize) -> Option<Self> {
+        let raw = RawFrame::at(input, start).ok()?;
+        let topic = raw.topic(None).ok()?.owned();
+        Some(Self { topic, meta: raw.meta })
+    }
 }
 
 /// Messages decoded from a batch, together with the complete records that could not be decoded.
@@ -534,6 +553,7 @@ fn walk_batch(
                 batch.skipped.push(SkippedRecord {
                     index,
                     queue_offset: record.get(20..28).map(BigEndian::read_i64),
+                    header: RecordHeader::read(input, start),
                     error,
                 });
                 if invalid == InvalidRecord::Stop {
