@@ -129,7 +129,11 @@ impl ShutdownReport {
         }
     }
 
-    /// Returns whether healthy.
+    /// Returns `true` if this report and all of its descendant reports are healthy.
+    ///
+    /// A report is healthy only if `leaked`, `failed`, `panicked`, `timed_out`,
+    /// and `blocking_still_running` are all zero throughout the report tree.
+    /// Non-zero `cancelled` or `aborted` counts alone do not make a report unhealthy.
     pub fn is_healthy(&self) -> bool {
         let mut pending = vec![self];
         while let Some(report) = pending.pop() {
@@ -146,7 +150,17 @@ impl ShutdownReport {
         true
     }
 
-    /// Returns the assert no task leak.
+    /// Checks this report and all descendants using [`Self::is_healthy`].
+    ///
+    /// Returns `Ok(())` when all health conditions are satisfied. Despite its
+    /// name, this checks more than just leaked tasks and does not panic when
+    /// a report is unhealthy.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` when any health condition fails, with a message beginning
+    /// with `shutdown report is unhealthy:` followed by the diagnostic JSON
+    /// returned by [`Self::to_json`].
     pub fn assert_no_task_leak(&self) -> Result<(), String> {
         if self.is_healthy() {
             Ok(())
