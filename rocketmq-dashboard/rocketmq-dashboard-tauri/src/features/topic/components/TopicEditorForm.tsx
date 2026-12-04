@@ -18,7 +18,7 @@ export function TopicEditorForm({ action, owner, onClose }: {
 }) {
     const t = useTranslation();
     const [draft, setDraft] = useState<TopicConfigRequest>({ topicName: action.kind === 'edit' ? action.topic.topic : '',
-        clusterNameList: [], brokerNameList: [], readQueueNums: 4, writeQueueNums: 4, perm: 6, order: false, messageType: 'UNSPECIFIED' });
+        clusterNameList: [], brokerNameList: [], readQueueNums: 4, writeQueueNums: 4, perm: 6, order: false, messageType: action.kind === 'create' ? 'NORMAL' : 'UNSPECIFIED' });
     const [ready, setReady] = useState(action.kind === 'create');
     const [mode, setMode] = useState<'create' | 'update'>(action.kind === 'create' ? 'create' : 'update');
     const [review, setReview] = useState<TopicConfigRequest | null>(null);
@@ -108,7 +108,8 @@ export function TopicEditorForm({ action, owner, onClose }: {
                     <Input label={t('Write queues')} type="number" min={1} max={2147483647} step={1} value={Number.isNaN(draft.writeQueueNums) ? '' : draft.writeQueueNums} onChange={event => change({ writeQueueNums: event.target.valueAsNumber })} required />
                     <Input label={t('Permission (0–7)')} type="number" min={0} max={7} step={1} value={Number.isNaN(draft.perm) ? '' : draft.perm} onChange={event => change({ perm: event.target.valueAsNumber })} required />
                     <label className="ops-topic-select"><span>{t('Message type')}</span><select value={draft.messageType ?? 'UNSPECIFIED'} onChange={event => change({ messageType: event.target.value })}>
-                        {TOPIC_MESSAGE_TYPE_OPTIONS.map(value => <option key={value}>{value}</option>)}</select></label>
+                        {TOPIC_MESSAGE_TYPE_OPTIONS.filter(value => action.kind === 'edit' || value !== 'UNSPECIFIED')
+                            .map(value => <option key={value}>{value}</option>)}</select></label>
                 </div>
                 <label className="ops-topic-check"><input type="checkbox" checked={draft.order} onChange={event => change({ order: event.target.checked })} />{t('Ordered routing')}</label>
             </fieldset>}
