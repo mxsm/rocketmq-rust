@@ -723,9 +723,9 @@ impl ResourcePermit {
         }
         let additional = bytes - self.bytes;
         for (index, node) in chain.iter().enumerate() {
-            if !node.try_reserve_bytes(additional, self.class) {
+            if node.counted && node.try_reserve_capacity(0, additional, self.class).is_err() {
                 for reserved in &chain[..index] {
-                    reserved.release_bytes(additional, self.class);
+                    reserved.release_capacity(0, additional, self.class);
                 }
                 let reason = BudgetRejectionReason::Capacity(BudgetDimension::Bytes);
                 node.record_rejection(reason);
@@ -752,7 +752,7 @@ impl ResourcePermit {
             return;
         }
         for node in self.chain.iter() {
-            node.release_bytes(released, self.class);
+            node.release_capacity(0, released, self.class);
         }
         self.bytes = bytes;
         self.signal_capacity();
@@ -853,7 +853,7 @@ impl ResourcePermit {
         target_reservations.commit();
 
         for node in &self.chain[common_ancestors..] {
-            node.release_held(self.bytes, self.class);
+            node.release_capacity(1, self.bytes, self.class);
         }
         // The target chain starts with the common ancestors this permit keeps holding.
         self.chain = Arc::clone(&target.chain);
@@ -871,7 +871,7 @@ impl ResourcePermit {
 impl Drop for ResourcePermit {
     fn drop(&mut self) {
         for node in self.chain.iter() {
-            node.release_held(self.bytes, self.class);
+            node.release_capacity(1, self.bytes, self.class);
         }
         self.signal_capacity();
     }
@@ -1018,33 +1018,6 @@ impl BudgetNode {
         }
     }
 
-    fn try_reserve_bytes(&self, bytes: usize, class: BudgetClass) -> bool {
-        if !self.counted {
-            return true;
-        }
-        if self.total.try_reserve(0, bytes, self.total_limit).is_err() {
-            return false;
-        }
-        if self
-            .data_usage(class)
-            .is_some_and(|data| data.try_reserve(0, bytes, self.data_limit).is_err())
-        {
-            self.total.release(0, bytes);
-            return false;
-        }
-        true
-    }
-
-    fn release_bytes(&self, bytes: usize, class: BudgetClass) {
-        if !self.counted {
-            return;
-        }
-        if let Some(data) = self.data_usage(class) {
-            data.release(0, bytes);
-        }
-        self.total.release(0, bytes);
-    }
-
     fn new(
         path: Arc<str>,
         limit: BudgetLimit,
@@ -1059,6 +1032,7 @@ impl BudgetNode {
             .map(|_| Mutex::new(RateState::new(limit, clock.now())));
         let capacity = limit.capacity;
         let reserve = limit.control_reserve;
+        let (data_count, data_bytes) = data_capacity(limit);
         Self {
             path,
             limit,
@@ -1067,10 +1041,7 @@ impl BudgetNode {
             total: PackedUsage::default(),
             data: (counted && (reserve.count != 0 || reserve.bytes != 0)).then(PackedUsage::default),
             total_limit: PackedLimit::new(capacity.count, capacity.bytes),
-            data_limit: PackedLimit::new(
-                capacity.count.saturating_sub(reserve.count),
-                capacity.bytes.saturating_sub(reserve.bytes),
-            ),
+            data_limit: PackedLimit::new(data_count, data_bytes),
             counters: BudgetCounters::default(),
             rate,
             admission_gates,
@@ -1088,19 +1059,13 @@ impl BudgetNode {
         if !self.counted {
             return Ok(());
         }
-        self.total.try_reserve(1, bytes, self.total_limit)?;
-        if let Some(data) = self.data_usage(class) {
-            if let Err(dimension) = data.try_reserve(1, bytes, self.data_limit) {
-                self.total.release(1, bytes);
-                return Err(dimension);
-            }
-        }
+        self.try_reserve_capacity(1, bytes, class)?;
         if let Some(rate) = &self.rate {
             let mut rate = Self::lock_rate(rate);
             rate.refill(self.limit, self.clock.now());
             if !rate.available(self.limit, class) {
                 drop(rate);
-                self.release_capacity(bytes, class);
+                self.release_capacity(1, bytes, class);
                 return Err(BudgetDimension::Rate);
             }
             rate.consume(self.limit, class);
@@ -1109,20 +1074,25 @@ impl BudgetNode {
         Ok(())
     }
 
-    /// Returns what a permit held at this node.
-    fn release_held(&self, bytes: usize, class: BudgetClass) {
-        self.release_capacity(bytes, class);
+    fn try_reserve_capacity(&self, count: u64, bytes: usize, class: BudgetClass) -> Result<(), BudgetDimension> {
+        self.total.try_reserve(count, bytes, self.total_limit)?;
+        if let Some(data) = self.data_usage(class) {
+            if let Err(dimension) = data.try_reserve(count, bytes, self.data_limit) {
+                self.total.release(count, bytes);
+                return Err(dimension);
+            }
+        }
+        Ok(())
     }
 
-    /// Returns reserved count and bytes; data counters too for a data reservation.
-    fn release_capacity(&self, bytes: usize, class: BudgetClass) {
+    fn release_capacity(&self, count: u64, bytes: usize, class: BudgetClass) {
         if !self.counted {
             return;
         }
         if let Some(data) = self.data_usage(class) {
-            data.release(1, bytes);
+            data.release(count, bytes);
         }
-        self.total.release(1, bytes);
+        self.total.release(count, bytes);
     }
 
     /// Moves a held data reservation to the control class: count and bytes stay held in total.
@@ -1231,7 +1201,7 @@ impl<'a> PendingReservations<'a> {
 impl Drop for PendingReservations<'_> {
     fn drop(&mut self) {
         for node in &self.nodes[..self.reserved] {
-            node.release_capacity(self.bytes, self.class);
+            node.release_capacity(1, self.bytes, self.class);
             if let Some(rate) = &node.rate {
                 // A rolled-back reservation returns the rate token it consumed.
                 BudgetNode::lock_rate(rate).restore(node.limit, self.class);

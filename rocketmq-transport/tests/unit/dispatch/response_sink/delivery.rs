@@ -361,6 +361,9 @@ fn counting_file_response(
 
 #[tokio::test]
 async fn duplicate_claimants_wait_for_the_primary_after_an_external_stop() {
+    use futures_util::stream::FuturesUnordered;
+    use futures_util::StreamExt;
+
     for stop in [
         ResponseStop::Cancelled,
         ResponseStop::SessionClosed,
@@ -369,17 +372,18 @@ async fn duplicate_claimants_wait_for_the_primary_after_an_external_stop() {
         let slot = Arc::new(ResponseCompletionSlot::new());
         let primary = slot.claim().await.expect("first claim");
         let mut abandoned = Box::pin(slot.claim());
-        let mut duplicate = Box::pin(slot.claim());
+        // FuturesUnordered only polls the duplicate again if the slot wakes it.
+        let mut duplicate = FuturesUnordered::from_iter([slot.claim()]);
         assert!(futures_util::poll!(&mut abandoned).is_pending());
-        assert!(futures_util::poll!(&mut duplicate).is_pending());
+        assert!(futures_util::poll!(duplicate.next()).is_pending());
         drop(abandoned);
 
         slot.finish_external(stop);
-        assert!(futures_util::poll!(&mut duplicate).is_pending());
+        assert!(futures_util::poll!(duplicate.next()).is_pending());
         drop(primary);
         assert!(matches!(
-            futures_util::poll!(&mut duplicate),
-            Poll::Ready(Err(ResponseCompletionResult::AlreadyCompleted(terminal))) if terminal == stop.terminal()
+            futures_util::poll!(duplicate.next()),
+            Poll::Ready(Some(Err(ResponseCompletionResult::AlreadyCompleted(terminal)))) if terminal == stop.terminal()
         ));
     }
 }

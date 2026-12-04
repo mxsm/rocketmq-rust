@@ -589,9 +589,6 @@ impl ResponseCompletionSlot {
                         *state = ResponseCompletionState::Claimed;
                         return Ok(ResponseClaim {
                             slot: Some(Arc::clone(self)),
-                            drop_state: ResponseTerminalState::Failed {
-                                progress: WriteProgress::NotStarted,
-                            },
                         });
                     }
                     ResponseCompletionState::Claimed => {}
@@ -789,12 +786,14 @@ impl ResponseCompletionSlot {
         result
     }
 
-    fn abandon_claim(&self, terminal: ResponseTerminalState) {
+    fn abandon_claim(&self) {
         let mut state = self.state.lock();
         let changed = match &mut *state {
             ResponseCompletionState::Claimed => {
                 *state = ResponseCompletionState::Terminal {
-                    state: terminal,
+                    state: ResponseTerminalState::Failed {
+                        progress: WriteProgress::NotStarted,
+                    },
                     primary_session_closed: false,
                     claimant_stop: None,
                 };
@@ -815,7 +814,6 @@ impl ResponseCompletionSlot {
 
 struct ResponseClaim {
     slot: Option<Arc<ResponseCompletionSlot>>,
-    drop_state: ResponseTerminalState,
 }
 
 impl ResponseClaim {
@@ -847,7 +845,7 @@ impl Drop for ResponseClaim {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
             if !slot.transport_delegated.load(Ordering::Acquire) {
-                slot.abandon_claim(self.drop_state);
+                slot.abandon_claim();
             }
         }
     }

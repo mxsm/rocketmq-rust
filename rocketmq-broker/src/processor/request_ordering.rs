@@ -133,10 +133,7 @@ fn hash_ordering_fields<'a>(namespace: u64, values: impl IntoIterator<Item = Opt
     let mut hash = FNV_OFFSET_BASIS;
     hash_u64(&mut hash, namespace);
     for value in values {
-        match value {
-            Some(value) => hash_bytes(&mut hash, value.as_bytes()),
-            None => hash_bytes(&mut hash, []),
-        }
+        hash_bytes(&mut hash, value.unwrap_or_default().as_bytes());
         hash_u64(&mut hash, u64::MAX);
     }
     RequestOrdering::Ordered(RequestOrderingKey::new(hash))

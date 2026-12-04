@@ -348,28 +348,30 @@ fn control_reserve_survives_data_plane_overload() {
 
 #[test]
 fn rate_limit_uses_injected_monotonic_time_and_preserves_control_tokens() {
-    let clock = Arc::new(ManualClock::default());
-    let limit = limit(8, 800, FullPolicy::Reject)
-        .with_rate(RateLimit::new(4, 4))
-        .with_control_reserve(BudgetCapacity::new(0, 0).with_rate(RateLimit::new(1, 1)));
-    let tree = ResourceBudgetTree::with_clock("process", limit, clock.clone()).expect("root budget");
-    let root = tree.root();
+    for reserve in [BudgetCapacity::new(1, 100), BudgetCapacity::new(0, 0)] {
+        let clock = Arc::new(ManualClock::default());
+        let limit = limit(8, 800, FullPolicy::Reject)
+            .with_rate(RateLimit::new(4, 4))
+            .with_control_reserve(reserve.with_rate(RateLimit::new(1, 1)));
+        let tree = ResourceBudgetTree::with_clock("process", limit, clock.clone()).expect("root budget");
+        let root = tree.root();
 
-    let data = (0..3)
-        .map(|_| root.try_acquire_data(1).expect("data burst permit"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        root.try_acquire_data(1)
-            .expect_err("data burst must retain one control token")
-            .dimension(),
-        Some(BudgetDimension::Rate)
-    );
-    let control = root.try_acquire_control(1).expect("control rate reserve");
-    assert!(root.try_acquire_control(1).is_err());
+        let data = (0..3)
+            .map(|_| root.try_acquire_data(1).expect("data burst permit"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            root.try_acquire_data(1)
+                .expect_err("data burst must retain one control token")
+                .dimension(),
+            Some(BudgetDimension::Rate)
+        );
+        let control = root.try_acquire_control(1).expect("control rate reserve");
+        assert!(root.try_acquire_control(1).is_err());
 
-    clock.advance(Duration::from_secs(1));
-    assert!(root.try_acquire_control(1).is_ok());
-    drop((data, control));
+        clock.advance(Duration::from_secs(1));
+        assert!(root.try_acquire_control(1).is_ok());
+        drop((data, control));
+    }
 }
 
 #[test]

@@ -20,7 +20,6 @@ use bytes::BufMut;
 use bytes::BytesMut;
 use rocketmq_model::common::message::message_batch::MessageExtBatch;
 use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::utils::crc32_utils::crc32;
@@ -127,7 +126,7 @@ impl MessageExtEncoder {
         let topic_data = msg_inner.topic().as_bytes();
         let topic_length = topic_data.len();
 
-        let body = msg_inner.get_body().map_or(&[][..], |body| body.as_ref());
+        let body = msg_inner.message_ext_inner.body_slice();
         let body_length = body.len();
         let msg_len = Self::cal_msg_length(
             msg_inner.version(),

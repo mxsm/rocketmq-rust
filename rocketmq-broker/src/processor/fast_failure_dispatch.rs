@@ -370,15 +370,13 @@ pub(super) fn try_admit(
 }
 
 pub(super) fn estimate_retained_bytes(request: &RemotingCommand) -> usize {
-    let mut retained_bytes = std::mem::size_of::<RemotingCommand>();
-    retained_bytes = retained_bytes.saturating_add(request.body().map_or(0, bytes::Bytes::len));
-    retained_bytes = retained_bytes.saturating_add(request.remark().map_or(0, |remark| remark.len()));
     let (field_count, text_len) = request.ext_field_lengths();
     let field_overhead = 2 * std::mem::size_of::<cheetah_string::CheetahString>();
-    retained_bytes
+    std::mem::size_of::<RemotingCommand>()
+        .saturating_add(request.body().map_or(0, bytes::Bytes::len))
+        .saturating_add(request.remark().map_or(0, |remark| remark.len()))
         .saturating_add(field_count.saturating_mul(field_overhead))
         .saturating_add(text_len)
-        .max(1)
 }
 
 fn rejection_from_result(
