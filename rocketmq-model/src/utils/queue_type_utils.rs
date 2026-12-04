@@ -25,23 +25,11 @@ impl QueueTypeUtils {
     }
 
     pub fn get_cq_type(topic_config: Option<&TopicConfig>) -> CQType {
-        match topic_config {
-            Some(config) => {
-                let default_value = TopicAttributes::queue_type_attribute().default_value();
-
-                let attribute_name = TopicAttributes::queue_type_attribute().name();
-                match config.attributes.get(attribute_name) {
-                    Some(value) => value
-                        .parse()
-                        .unwrap_or(default_value.parse().unwrap_or(CQType::SimpleCQ)),
-                    None => default_value.parse().unwrap_or(CQType::SimpleCQ),
-                }
-            }
-            None => TopicAttributes::queue_type_attribute()
-                .default_value()
-                .parse()
-                .unwrap_or(CQType::SimpleCQ),
-        }
+        let attribute = TopicAttributes::queue_type_attribute();
+        topic_config
+            .and_then(|config| config.attributes.get(attribute.name()))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| attribute.default_value().parse().unwrap_or(CQType::SimpleCQ))
     }
 
     pub fn is_batch_cq_arc_mut<T>(topic_config: Option<&T>) -> bool
