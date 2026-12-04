@@ -14,12 +14,10 @@
 
 use std::collections::HashMap;
 
-use chrono::Local;
-use chrono::TimeZone;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_runtime::common::time_utils::YYYY_MM_DD_HH_MM_SS_SSS;
 
+use super::format_message_timestamp;
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
 use rocketmq_admin_core::client_adapter::services::message::MessageService;
@@ -69,17 +67,6 @@ pub struct QueryMsgTraceByIdSubCommand {
 }
 
 impl QueryMsgTraceByIdSubCommand {
-    fn format_timestamp(timestamp: i64) -> String {
-        if timestamp <= 0 {
-            return "N/A".to_string();
-        }
-        let dt = Local.timestamp_millis_opt(timestamp);
-        match dt {
-            chrono::LocalResult::Single(dt) => dt.format(YYYY_MM_DD_HH_MM_SS_SSS).to_string(),
-            _ => "N/A".to_string(),
-        }
-    }
-
     fn print_message_trace(trace_views: Vec<MessageTraceView>) {
         let mut pub_traces: Vec<&MessageTraceView> = Vec::new();
         let mut consumer_trace_map: HashMap<String, Vec<&MessageTraceView>> = HashMap::new();
@@ -110,7 +97,7 @@ impl QueryMsgTraceByIdSubCommand {
                     trace.msg_type,
                     trace.group_name,
                     trace.client_host,
-                    Self::format_timestamp(trace.time_stamp),
+                    format_message_timestamp(trace.time_stamp),
                     format!("{}ms", trace.cost_time),
                     trace.status
                 );
@@ -136,7 +123,7 @@ impl QueryMsgTraceByIdSubCommand {
                     trace.msg_type,
                     consumer_group,
                     trace.client_host,
-                    Self::format_timestamp(trace.time_stamp),
+                    format_message_timestamp(trace.time_stamp),
                     format!("{}ms", trace.cost_time),
                     trace.status
                 );

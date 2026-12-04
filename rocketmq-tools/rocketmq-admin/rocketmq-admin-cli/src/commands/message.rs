@@ -25,6 +25,8 @@ pub mod query_msg_by_unique_key_sub_command;
 pub mod query_msg_trace_by_id_sub_command;
 pub mod send_message_sub_command;
 
+use chrono::Local;
+use chrono::TimeZone;
 use clap::Subcommand;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_runtime::common::time_utils::YYYY_MM_DD_HH_MM_SS_SSS;
@@ -43,6 +45,17 @@ use crate::commands::message::query_msg_by_offset_sub_command::QueryMsgByOffsetS
 use crate::commands::message::query_msg_by_unique_key_sub_command::QueryMsgByUniqueKeySubCommand;
 use crate::commands::message::query_msg_trace_by_id_sub_command::QueryMsgTraceByIdSubCommand;
 use crate::commands::message::send_message_sub_command::SendMessageSubCommand;
+
+fn format_message_timestamp(timestamp: i64) -> String {
+    if timestamp <= 0 {
+        return "N/A".to_string();
+    }
+    let dt = Local.timestamp_millis_opt(timestamp);
+    match dt {
+        chrono::LocalResult::Single(dt) => dt.format(YYYY_MM_DD_HH_MM_SS_SSS).to_string(),
+        _ => "N/A".to_string(),
+    }
+}
 
 fn parse_print_timestamp(value: &str) -> Result<u64, String> {
     let value = value.trim();
