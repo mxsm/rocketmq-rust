@@ -48,6 +48,44 @@ the absence of a CI invocation alone does not make a manual tool obsolete.
    `Unreleased` into a dated version section with a comparison link. The release tag
    must match `v<workspace.package.version>`.
 
+## Daily dependency update issues
+
+The [Daily Dependency Update Issues](../.github/workflows/dependency-update-issues.yml)
+workflow replaces Dependabot's regular version-update PRs with small tasks for
+new contributors. It runs every day at 00:17 UTC (08:17 in China) and reads the
+ecosystems and directories from [dependabot.yml](../.github/dependabot.yml):
+the root, MCP and SRE Cargo workspaces, the SRE npm UI, and GitHub Actions.
+Dependabot's version-PR limit is zero; its separate security updates should
+remain enabled in the repository settings.
+
+- Cargo and npm tasks update direct dependencies to stable compatible releases
+  within the existing requirements, using the committed lockfiles as the
+  baseline. GitHub Actions tasks update explicit release tags or verified
+  release SHA pins; floating major tags already track their release line.
+  Breaking releases, prereleases, non-registry dependencies, and unrecognized
+  action refs are not offered as beginner tasks.
+- Each issue identifies the current and proposed version, files to change,
+  upstream release, validation commands, and the contributor's acceptance
+  checklist. Publication uses existing labels, including `good first issue`.
+- At most one new issue per scope and five per workflow run are created, with
+  at most ten open automated issues per scope. Open tasks, previously closed
+  versions, and matching existing Dependabot PRs are skipped. The workflow
+  does not create labels, modify lockfiles, or close existing issues or PRs.
+
+Use **Actions → Daily Dependency Update Issues → Run workflow** to preview
+candidates (`publish` defaults to false). To publish manually, enable
+`publish` on the default branch; scheduled runs publish automatically.
+Pull requests only run the bot's tests. Dependency scanning is read-only,
+and only the separate publisher receives the repository-scoped issue-write token.
+
+To preview locally, use the repository's pinned Rust toolchain, Node.js
+24/npm, Python 3.12 and PyYAML 6.0.3:
+
+```bash
+python -B -m unittest scripts.tests.test_dependency_update_issues -v
+python -B scripts/dependency_update_issues.py scan
+```
+
 ## Subdirectories
 
 | Directory | Current purpose |
