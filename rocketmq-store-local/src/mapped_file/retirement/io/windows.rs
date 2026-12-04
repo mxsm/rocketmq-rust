@@ -359,7 +359,7 @@ fn validate_directory(file: &File, object: &'static str) -> Result<(), LedgerIoF
     if attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(LedgerIoFailure::ReparsePoint { object });
     }
-    if !standard.Directory || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+    if standard.Directory == 0 || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
         return Err(LedgerIoFailure::NotDirectory { object });
     }
     Ok(())
@@ -370,7 +370,7 @@ fn validate_file(file: &File, object: &'static str) -> Result<PhysicalFileKey, L
     if attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         return Err(LedgerIoFailure::ReparsePoint { object });
     }
-    if standard.Directory || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+    if standard.Directory != 0 || attributes.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
         return Err(LedgerIoFailure::NotRegularFile { object });
     }
     if standard.NumberOfLinks != 1 {
