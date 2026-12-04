@@ -13,15 +13,13 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use chrono::Local;
-use chrono::TimeZone;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder::validate_message_id;
-use rocketmq_runtime::common::time_utils::YYYY_MM_DD_HH_MM_SS_SSS;
 
+use super::format_message_timestamp;
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
 use rocketmq_admin_core::client_adapter::services::message::MessageIdLookupStatus;
@@ -87,17 +85,6 @@ struct MessageOutputConfig<'a> {
 }
 
 impl QueryMsgByIdSubCommand {
-    fn format_timestamp(timestamp: i64) -> String {
-        if timestamp <= 0 {
-            return "N/A".to_string();
-        }
-        let dt = Local.timestamp_millis_opt(timestamp);
-        match dt {
-            chrono::LocalResult::Single(dt) => dt.format(YYYY_MM_DD_HH_MM_SS_SSS).to_string(),
-            _ => "N/A".to_string(),
-        }
-    }
-
     fn is_system_property(key: &str) -> bool {
         key.starts_with("MIN_OFFSET")
             || key.starts_with("MAX_OFFSET")
@@ -125,8 +112,8 @@ impl QueryMsgByIdSubCommand {
 
     fn print_timestamps(msg: &StoredMessage) {
         println!("Timestamps:");
-        println!("  Born Time: {}", Self::format_timestamp(msg.born_timestamp()));
-        println!("  Store Time: {}", Self::format_timestamp(msg.store_timestamp()));
+        println!("  Born Time: {}", format_message_timestamp(msg.born_timestamp()));
+        println!("  Store Time: {}", format_message_timestamp(msg.store_timestamp()));
         let time_diff = msg.store_timestamp() - msg.born_timestamp();
         println!("  Time Difference: {} ms", time_diff);
     }
@@ -481,20 +468,20 @@ mod tests {
 
     #[test]
     fn test_format_timestamp_valid() {
-        let result = QueryMsgByIdSubCommand::format_timestamp(1708337445123);
+        let result = format_message_timestamp(1708337445123);
         assert!(!result.is_empty());
         assert!(!result.contains("N/A"));
     }
 
     #[test]
     fn test_format_timestamp_zero() {
-        let result = QueryMsgByIdSubCommand::format_timestamp(0);
+        let result = format_message_timestamp(0);
         assert_eq!(result, "N/A");
     }
 
     #[test]
     fn test_format_timestamp_negative() {
-        let result = QueryMsgByIdSubCommand::format_timestamp(-1);
+        let result = format_message_timestamp(-1);
         assert_eq!(result, "N/A");
     }
 
