@@ -275,8 +275,8 @@ impl CommitLogAppendRuntime {
         Ok(Self { port, task_group })
     }
 
-    pub(super) fn port(&self) -> CommitLogAppendPort {
-        self.port.clone()
+    pub(super) fn port(&self) -> &CommitLogAppendPort {
+        &self.port
     }
 
     pub(super) fn close(&self) {

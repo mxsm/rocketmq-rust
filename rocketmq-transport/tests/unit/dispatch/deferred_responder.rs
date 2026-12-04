@@ -45,6 +45,7 @@ use crate::dispatch::ResponseOperationalFailure;
 use crate::dispatch::ResponseSendResult;
 use crate::dispatch::ResponseTerminalState;
 use crate::dispatch::ResponseTransitionResult;
+use crate::dispatch::ResponseTransportDropHandle;
 use crate::error_helpers::connection_failed_for_remote;
 use crate::error_helpers::TransportStage;
 use crate::file_region::FileRegion;
@@ -398,8 +399,7 @@ async fn direct_remoting_response_fails_closed_before_io_and_finishes_not_starte
         .expect("prepared response");
     let state = Arc::new(ResponseState::open());
     let mut claim = expect_applied(state.begin_sending());
-    let delegated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let transport_drop = claim.observe_transport_drop(delegated);
+    let transport_drop = claim.observe_transport_drop(ResponseTransportDropHandle::new());
     let mut connection = crate::connection::Connection::new_with_plaintext_stream(PanicOnWrite);
 
     let outcome = connection
@@ -428,8 +428,7 @@ async fn queued_response_without_canonical_plan_context_fails_before_enqueue() {
         .expect("prepared response");
     let state = Arc::new(ResponseState::open());
     let mut claim = expect_applied(state.begin_sending());
-    let delegated = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let transport_drop = claim.observe_transport_drop(delegated);
+    let transport_drop = claim.observe_transport_drop(ResponseTransportDropHandle::new());
 
     let controller = AdmissionController::new(AdmissionLimits::default());
     let admission = controller

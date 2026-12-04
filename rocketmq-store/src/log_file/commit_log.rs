@@ -344,21 +344,16 @@ pub fn get_message_num(
     topic_config_table: &Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
     msg_inner: &AppendMessage,
 ) -> i16 {
-    let mut message_num = 1i16;
-    let cq_type = get_cq_type(topic_config_table, msg_inner);
+    let Some(num) = msg_inner.message().property(MessageConst::PROPERTY_INNER_NUM) else {
+        return 1;
+    };
     if MessageSysFlag::check(msg_inner.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
-        || cq_type == CQType::BatchCQ
+        || get_cq_type(topic_config_table, msg_inner) == CQType::BatchCQ
     {
-        if let Some(num) = msg_inner
-            .message()
-            .properties()
-            .get_str(MessageConst::PROPERTY_INNER_NUM)
-        {
-            message_num = num.parse().unwrap_or(1i16);
-        }
+        num.parse().unwrap_or(1)
+    } else {
+        1
     }
-    // message_num
-    message_num
 }
 
 macro_rules! lock_active_mapped_file_parts {
@@ -599,7 +594,7 @@ impl CommitLog {
             message_store_config: Arc::clone(&self.message_store_config),
             store_runtime_state: Arc::clone(&self.store_runtime_state),
             enabled_append_prop_crc: self.enabled_append_prop_crc,
-            append_port: self.append_runtime.port(),
+            append_port: self.append_runtime.port().clone(),
             telemetry_handle: self.telemetry_handle.clone(),
             store_context: self.store_context.clone(),
         }
@@ -3040,6 +3035,7 @@ mod tests {
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
     use rocketmq_model::message::Properties;
+    use rocketmq_model::message::SysFlag;
     use rocketmq_model::utils::crc32_utils::crc32;
     use rocketmq_protocol::common::message::message_decoder::create_crc32;
     use rocketmq_runtime::common::time_utils::current_millis;
@@ -3048,6 +3044,27 @@ mod tests {
     use rocketmq_store_api::StoreError;
     use rocketmq_store_api::StoreOperation;
     use rocketmq_store_api::WriteAuthority;
+
+    #[test]
+    fn message_count_honors_inner_num_for_batch_queues_and_flagged_messages() {
+        let configs = Arc::new(DashMap::new());
+        let mut msg = crate::append::test_message();
+        assert_eq!(get_message_num(&configs, &msg), 1);
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_NUM.into(), "7".into());
+        assert_eq!(get_message_num(&configs, &msg), 1);
+
+        msg.metadata_mut().sys_flag = SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG);
+        assert_eq!(get_message_num(&configs, &msg), 7);
+        msg.metadata_mut().sys_flag = SysFlag::default();
+        let mut config = TopicConfig::with_queues(msg.topic().clone(), 1, 1);
+        config.attributes.insert("queue.type".into(), "BatchCQ".into());
+        configs.insert(msg.topic().clone(), Arc::new(config));
+        assert_eq!(get_message_num(&configs, &msg), 7);
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_NUM.into(), "invalid".into());
+        assert_eq!(get_message_num(&configs, &msg), 1);
+    }
 
     #[test]
     fn put_message_lock_stats_records_totals_and_maxes() {
@@ -3961,7 +3978,7 @@ mod tests {
         commit_log
             .ensure_active_mapped_file_locked_with(&mapped_file, |_| Ok(()), |_, _| Ok(()))
             .expect("active file lock should succeed");
-        let append_port = commit_log.append_runtime.port();
+        let append_port = commit_log.append_runtime.port().clone();
         let mut unlock_calls = 0;
 
         let destroyed = commit_log.destroy_with(|manager, handle| {
@@ -4125,7 +4142,7 @@ mod tests {
             .get_commit_log_mut()
             .ensure_active_mapped_file_locked_with(&mapped_file, |_| Ok(()), |_, _| Ok(()))
             .expect("active file lock should succeed");
-        let append_port = store.get_commit_log().append_runtime.port();
+        let append_port = store.get_commit_log().append_runtime.port().clone();
         let mut unlock_calls = 0;
 
         store

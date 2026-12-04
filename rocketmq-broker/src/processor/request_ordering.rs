@@ -54,11 +54,7 @@ fn broker_request_ordering_parts<'a>(
         | RequestCode::SendMessageV2
         | RequestCode::SendBatchMessage
         | RequestCode::SendReplyMessage
-        | RequestCode::SendReplyMessageV2 => ordered_by_fields(
-            visit_fields,
-            SEND_NAMESPACE,
-            &[&["producerGroup", "a"], &["topic", "b"], &["queueId", "e"]],
-        ),
+        | RequestCode::SendReplyMessageV2 => send_ordering(visit_fields),
         RequestCode::UpdateConsumerOffset | RequestCode::QueryConsumerOffset => ordered_by_fields(
             visit_fields,
             OFFSET_NAMESPACE,
@@ -78,6 +74,26 @@ fn broker_request_ordering_parts<'a>(
         // are read-only. They remain concurrent within the transport session.
         _ => RequestOrdering::Concurrent,
     }
+}
+
+/// A SEND may carry both full and compact names. The full name wins even when its value is
+/// empty, and the last occurrence of either spelling wins within that spelling.
+fn send_ordering<'a>(visit_fields: impl FnOnce(&mut VisitFields<'_, 'a>)) -> RequestOrdering {
+    let mut full = [None; 3];
+    let mut compact = [None; 3];
+    visit_fields(&mut |key, value| match key {
+        "producerGroup" => full[0] = Some(value),
+        "topic" => full[1] = Some(value),
+        "queueId" => full[2] = Some(value),
+        "a" => compact[0] = Some(value),
+        "b" => compact[1] = Some(value),
+        "e" => compact[2] = Some(value),
+        _ => {}
+    });
+    hash_ordering_fields(
+        SEND_NAMESPACE,
+        full.into_iter().zip(compact).map(|(name, alias)| name.or(alias)),
+    )
 }
 
 /// The most key fields, and names per field, that an ordering below reads.
@@ -104,14 +120,20 @@ fn ordered_by_fields<'a>(
             }
         }
     });
+    hash_ordering_fields(
+        namespace,
+        fields
+            .iter()
+            .zip(values.iter())
+            .map(|(names, slots)| slots.iter().take(names.len()).find_map(|value| *value)),
+    )
+}
+
+fn hash_ordering_fields<'a>(namespace: u64, values: impl IntoIterator<Item = Option<&'a str>>) -> RequestOrdering {
     let mut hash = FNV_OFFSET_BASIS;
     hash_u64(&mut hash, namespace);
-    for (names, slots) in fields.iter().zip(values.iter()) {
-        let value = slots.iter().take(names.len()).find_map(|value| *value);
-        match value {
-            Some(value) => hash_bytes(&mut hash, value.as_bytes()),
-            None => hash_bytes(&mut hash, []),
-        }
+    for value in values {
+        hash_bytes(&mut hash, value.unwrap_or_default().as_bytes());
         hash_u64(&mut hash, u64::MAX);
     }
     RequestOrdering::Ordered(RequestOrderingKey::new(hash))
@@ -226,6 +248,36 @@ mod tests {
         );
 
         assert_eq!(broker_command_ordering(&both), broker_command_ordering(&standard));
+    }
+
+    #[test]
+    fn send_ordering_preserves_alias_precedence_for_repeated_and_empty_fields() {
+        let fields = [
+            ("a", "first"),
+            ("a", "second"),
+            ("producerGroup", ""),
+            ("b", "ignored"),
+            ("topic", "old"),
+            ("topic", "new"),
+            ("queueId", "3"),
+            ("e", "other"),
+            ("irrelevant", "value"),
+        ];
+        for end in 0..=fields.len() {
+            let visit = |visitor: &mut VisitFields<'_, '_>| {
+                for &(key, value) in &fields[..end] {
+                    visitor(key, value);
+                }
+            };
+            assert_eq!(
+                send_ordering(visit),
+                ordered_by_fields(
+                    visit,
+                    SEND_NAMESPACE,
+                    &[&["producerGroup", "a"], &["topic", "b"], &["queueId", "e"]]
+                ),
+            );
+        }
     }
 
     #[test]

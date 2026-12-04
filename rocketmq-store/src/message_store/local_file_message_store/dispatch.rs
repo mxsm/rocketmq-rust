@@ -620,10 +620,14 @@ pub(super) struct ReputNotifyHandle {
     position: Arc<parking_lot::Mutex<Option<Arc<AtomicI64>>>>,
 }
 
+fn notify_new_message(pending_messages: &AtomicI64, new_message_notify: &Notify) {
+    pending_messages.fetch_add(1, Ordering::Relaxed);
+    new_message_notify.notify_one();
+}
+
 impl ReputNotifyHandle {
     pub(super) fn notify_new_message(&self) {
-        self.pending_messages.fetch_add(1, Ordering::Relaxed);
-        self.new_message_notify.notify_one();
+        notify_new_message(&self.pending_messages, &self.new_message_notify);
     }
 
     /// Wakes the reader without counting a local message: replication or a confirm offset made
@@ -747,7 +751,7 @@ impl ReputMessageService {
 
     /// Notify that new messages have arrived and need to be reput
     pub fn notify_new_message(&self) {
-        self.notify_handle().notify_new_message();
+        notify_new_message(&self.pending_messages, &self.new_message_notify);
     }
 
     pub fn start(

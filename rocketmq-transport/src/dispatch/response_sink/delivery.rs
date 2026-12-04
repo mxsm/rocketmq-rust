@@ -17,6 +17,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use tokio::sync::oneshot;
 
@@ -41,7 +42,6 @@ use crate::server::SessionHandle;
 #[derive(Clone)]
 pub(crate) struct ResponseDeliveryContext {
     control: RequestControlView,
-    slot: Arc<ResponseCompletionSlot>,
     transport_drop: ResponseTransportDropHandle,
     #[cfg(test)]
     enqueue_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -51,11 +51,9 @@ pub(crate) struct ResponseDeliveryContext {
 
 impl ResponseDeliveryContext {
     fn new(control: RequestControlView) -> Self {
-        let slot = Arc::new(ResponseCompletionSlot::new());
         Self {
             control,
-            transport_drop: ResponseTransportDropHandle::new(Arc::clone(&slot)),
-            slot,
+            transport_drop: ResponseTransportDropHandle::new(),
             #[cfg(test)]
             enqueue_gate: None,
             #[cfg(test)]
@@ -68,7 +66,7 @@ impl ResponseDeliveryContext {
     }
 
     fn slot(&self) -> &Arc<ResponseCompletionSlot> {
-        &self.slot
+        &self.transport_drop.slot
     }
 
     pub(crate) fn transport_drop_handle(&self) -> ResponseTransportDropHandle {
@@ -315,13 +313,11 @@ async fn send_deferred_network(
     let Some(context) = session.response_context() else {
         return Ok(ResponseCompletionResult::SessionClosed);
     };
-    let mut response_claim = match context.slot().claim().await {
+    let response_claim = match context.slot().claim().await {
         Ok(claim) => claim,
         Err(outcome) => return Ok(outcome),
     };
-    let response_drop = context.transport_drop_handle();
-    response_claim.observe_transport_drop(response_drop.clone());
-    let deferred_drop = deferred_claim.observe_transport_drop(response_drop.delegation_token());
+    let deferred_drop = deferred_claim.observe_transport_drop(context.transport_drop_handle());
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
         response_claim.finish(stop.terminal());
@@ -387,11 +383,10 @@ async fn send_network_response(
     let Some(context) = session.response_context() else {
         return Ok(ResponseCompletionResult::SessionClosed);
     };
-    let mut claim = match context.slot().claim().await {
+    let claim = match context.slot().claim().await {
         Ok(claim) => claim,
         Err(outcome) => return Ok(outcome),
     };
-    claim.observe_transport_drop(context.transport_drop_handle());
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
         claim.finish(stop.terminal());
@@ -543,37 +538,32 @@ enum ResponseCompletionState {
 
 struct ResponseCompletionSlot {
     state: parking_lot::Mutex<ResponseCompletionState>,
-    changed: tokio::sync::Notify,
+    changed: OnceLock<Box<tokio::sync::Notify>>,
+    transport_delegated: AtomicBool,
 }
 
 #[derive(Clone)]
 pub(crate) struct ResponseTransportDropHandle {
     slot: Arc<ResponseCompletionSlot>,
-    delegated: Arc<AtomicBool>,
 }
 
 impl ResponseTransportDropHandle {
-    fn new(slot: Arc<ResponseCompletionSlot>) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            slot,
-            delegated: Arc::new(AtomicBool::new(false)),
+            slot: Arc::new(ResponseCompletionSlot::new()),
         }
     }
 
     pub(crate) fn delegate(&self) {
-        self.delegated.store(true, Ordering::Release);
+        self.slot.transport_delegated.store(true, Ordering::Release);
     }
 
     pub(crate) fn resume_outer(&self) {
-        self.delegated.store(false, Ordering::Release);
+        self.slot.transport_delegated.store(false, Ordering::Release);
     }
 
-    pub(crate) fn delegation_token(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.delegated)
-    }
-
-    fn is_delegated(&self) -> bool {
-        self.delegated.load(Ordering::Acquire)
+    pub(crate) fn is_delegated(&self) -> bool {
+        self.slot.transport_delegated.load(Ordering::Acquire)
     }
 
     pub(crate) fn finish_dropped(&self, progress: WriteProgress) {
@@ -585,26 +575,20 @@ impl ResponseCompletionSlot {
     fn new() -> Self {
         Self {
             state: parking_lot::Mutex::new(ResponseCompletionState::Open),
-            changed: tokio::sync::Notify::new(),
+            changed: OnceLock::new(),
+            transport_delegated: AtomicBool::new(false),
         }
     }
 
     async fn claim(self: &Arc<Self>) -> Result<ResponseClaim, ResponseCompletionResult> {
         loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
+            let changed = {
                 let mut state = self.state.lock();
                 match &mut *state {
                     ResponseCompletionState::Open => {
                         *state = ResponseCompletionState::Claimed;
                         return Ok(ResponseClaim {
                             slot: Some(Arc::clone(self)),
-                            drop_state: ResponseTerminalState::Failed {
-                                progress: WriteProgress::NotStarted,
-                            },
-                            transport_drop: None,
                         });
                     }
                     ResponseCompletionState::Claimed => {}
@@ -622,8 +606,19 @@ impl ResponseCompletionSlot {
                         }
                     }
                 }
-            }
+                // A Notified created under the state lock observes every later broadcast,
+                // including one that happens before the future is polled.
+                self.changed
+                    .get_or_init(|| Box::new(tokio::sync::Notify::new()))
+                    .notified()
+            };
             changed.await;
+        }
+    }
+
+    fn notify_waiting_claimants(&self) {
+        if let Some(changed) = self.changed.get() {
+            changed.notify_waiters();
         }
     }
 
@@ -636,7 +631,7 @@ impl ResponseCompletionSlot {
                 claimant_stop: None,
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 
@@ -650,7 +645,7 @@ impl ResponseCompletionSlot {
                 claimant_stop,
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 
@@ -664,7 +659,7 @@ impl ResponseCompletionSlot {
                 claimant_stop: claimed.then_some(ResponseStop::SessionClosed),
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 
@@ -677,7 +672,7 @@ impl ResponseCompletionSlot {
                 claimant_stop: None,
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
             true
         } else {
             false
@@ -720,7 +715,7 @@ impl ResponseCompletionSlot {
         };
         drop(state);
         if changed {
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
         error
     }
@@ -786,17 +781,19 @@ impl ResponseCompletionSlot {
         };
         drop(state);
         if changed {
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
         result
     }
 
-    fn abandon_claim(&self, terminal: ResponseTerminalState) {
+    fn abandon_claim(&self) {
         let mut state = self.state.lock();
         let changed = match &mut *state {
             ResponseCompletionState::Claimed => {
                 *state = ResponseCompletionState::Terminal {
-                    state: terminal,
+                    state: ResponseTerminalState::Failed {
+                        progress: WriteProgress::NotStarted,
+                    },
                     primary_session_closed: false,
                     claimant_stop: None,
                 };
@@ -810,22 +807,16 @@ impl ResponseCompletionSlot {
         };
         drop(state);
         if changed {
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 }
 
 struct ResponseClaim {
     slot: Option<Arc<ResponseCompletionSlot>>,
-    drop_state: ResponseTerminalState,
-    transport_drop: Option<ResponseTransportDropHandle>,
 }
 
 impl ResponseClaim {
-    fn observe_transport_drop(&mut self, transport_drop: ResponseTransportDropHandle) {
-        self.transport_drop = Some(transport_drop);
-    }
-
     fn finish(mut self, terminal: ResponseTerminalState) {
         if let Some(slot) = self.slot.take() {
             slot.finish_claim(terminal);
@@ -852,15 +843,10 @@ impl ResponseClaim {
 
 impl Drop for ResponseClaim {
     fn drop(&mut self) {
-        if self
-            .transport_drop
-            .as_ref()
-            .is_some_and(ResponseTransportDropHandle::is_delegated)
-        {
-            return;
-        }
         if let Some(slot) = self.slot.take() {
-            slot.abandon_claim(self.drop_state);
+            if !slot.transport_delegated.load(Ordering::Acquire) {
+                slot.abandon_claim();
+            }
         }
     }
 }

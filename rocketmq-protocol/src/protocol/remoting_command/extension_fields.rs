@@ -139,6 +139,23 @@ impl ExtensionFields {
         });
     }
 
+    pub(super) fn lengths(&self) -> (usize, usize) {
+        if let Self::JsonRaw { fields, materialized } = self {
+            if materialized.get().is_none() {
+                if let Some(text_len) = fields.text_len_from_framing() {
+                    return (fields.len(), text_len);
+                }
+            }
+        }
+        let mut count = 0usize;
+        let mut text_len = 0usize;
+        self.for_each(&mut |key, value| {
+            count += 1;
+            text_len = text_len.saturating_add(key.len()).saturating_add(value.len());
+        });
+        (count, text_len)
+    }
+
     fn visitable(&self) -> Option<Visitable<'_>> {
         match self {
             Self::Absent => None,
