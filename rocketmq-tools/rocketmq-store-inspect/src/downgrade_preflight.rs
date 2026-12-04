@@ -542,14 +542,14 @@ impl OfflineLock {
             .truncate(false)
             .open(&path)
             .map_err(|error| read_error(&path, error))?;
-        fs2::FileExt::try_lock_exclusive(&file).map_err(|error| read_error(&path, error))?;
+        fs4::FileExt::try_lock(&file).map_err(|error| read_error(&path, std::io::Error::from(error)))?;
         Ok(Self { file })
     }
 }
 
 impl Drop for OfflineLock {
     fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.file);
+        let _ = fs4::FileExt::unlock(&self.file);
     }
 }
 

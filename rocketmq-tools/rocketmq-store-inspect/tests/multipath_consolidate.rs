@@ -131,7 +131,7 @@ fn rejects_running_broker_lock_without_copying() {
         .truncate(false)
         .open(temp.path().join("lock"))
         .expect("lock file");
-    fs2::FileExt::try_lock_exclusive(&lock).expect("simulate Broker lock");
+    fs4::FileExt::try_lock(&lock).expect("simulate Broker lock");
 
     let error = consolidate_multipath(
         &ConsolidationRequest::new(vec![root], target.clone(), 8).with_store_root(temp.path().to_path_buf()),
@@ -140,7 +140,7 @@ fn rejects_running_broker_lock_without_copying() {
 
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(!target.exists());
-    fs2::FileExt::unlock(&lock).expect("unlock fixture");
+    fs4::FileExt::unlock(&lock).expect("unlock fixture");
 }
 
 #[test]
@@ -160,4 +160,33 @@ fn rejects_insufficient_target_space_before_staging() {
 
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!target.exists());
+}
+
+#[test]
+fn probes_absolute_target_parent_for_relative_targets() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().join("source");
+    fs::create_dir_all(&root).expect("source");
+    fs::write(root.join("00000000000000000000"), [0_u8; 8]).expect("segment");
+
+    let relative_target = std::path::PathBuf::from("./relative-target-space-probe");
+    let _ = fs::remove_dir_all(&relative_target);
+    let mut probed: Option<std::path::PathBuf> = None;
+    let report = consolidate_multipath_with_environment(
+        &ConsolidationRequest::new(vec![root], relative_target.clone(), 8).with_store_root(temp.path().to_path_buf()),
+        |path| {
+            probed = Some(path.to_path_buf());
+            Ok(u64::MAX)
+        },
+        |_| Ok(()),
+    )
+    .expect("relative target consolidates");
+
+    assert_eq!(
+        probed.expect("space probe ran"),
+        std::path::absolute(std::path::Path::new(".")).expect("absolute target parent")
+    );
+    assert!(relative_target.exists());
+    assert_eq!(report.segment_count, 1);
+    let _ = fs::remove_dir_all(&relative_target);
 }

@@ -39,7 +39,7 @@ tabled         = "0.22.0"
 bytes          = { workspace = true }
 cheetah-string = { workspace = true }
 config         = { workspace = true }
-fs2            = "0.4"
+fs4            = "1.1.1"
 serde          = { workspace = true }
 serde_json     = { workspace = true }
 
