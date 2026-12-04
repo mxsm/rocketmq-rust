@@ -32,7 +32,9 @@ use rocketmq_model::message::StoreMeta;
 use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
-use rocketmq_protocol::message::frame::{decode_batch_filtered, decode_batch_with_policy, ReadPolicy};
+use rocketmq_protocol::message::frame::{
+    decode_batch_filtered_skipping_invalid, decode_batch_skipping_invalid, ReadPolicy,
+};
 use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::TopicRequestHeader;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
@@ -68,17 +70,22 @@ fn should_filter_by_tag(subscription_data: &SubscriptionData) -> bool {
         && ExpressionType::is_tag_type(Some(subscription_data.expression_type.as_str()))
 }
 
+/// Decodes a pull response. A complete record that cannot be decoded, or an inner batch whose
+/// members cannot be read, is logged and left out: the pull offset then moves past it, as the Java
+/// client does, instead of the queue re-pulling the same offset forever. A broken size chain still
+/// fails the whole response, since the records after the break cannot be located.
 fn decode_pull_messages(
     bytes: &bytes::Bytes,
     policy: ReadPolicy,
     subscription: &SubscriptionData,
+    message_queue: &MessageQueue,
 ) -> Result<Vec<StoredMessage>, rocketmq_protocol::message::frame::FrameError> {
     let filter_tags = should_filter_by_tag(subscription);
     let matches_tag = |properties: &rocketmq_model::message::Properties| {
         properties.tags().is_some_and(|tag| subscription.tags_set.contains(tag))
     };
-    let messages = if filter_tags || !policy.read_body {
-        decode_batch_filtered(bytes, |meta, properties| {
+    let decoded = if filter_tags || !policy.read_body {
+        decode_batch_filtered_skipping_invalid(bytes, |meta, properties| {
             if is_inner_batch(meta) {
                 // A metadata-only pull still needs each logical member's header and properties.
                 Some(if policy.read_body {
@@ -95,15 +102,37 @@ fn decode_pull_messages(
             }
         })?
     } else {
-        decode_batch_with_policy(bytes, policy)?
+        decode_batch_skipping_invalid(bytes, policy)?
     };
+    for skipped in &decoded.skipped {
+        tracing::warn!(
+            "skipped an undecodable message in a pull response, mq={}, record={}, queue_offset={:?}, error={}",
+            message_queue,
+            skipped.index,
+            skipped.queue_offset,
+            skipped.error
+        );
+    }
+    let messages = decoded.messages;
     if !messages.iter().any(|msg| is_inner_batch(&msg.meta)) {
         return Ok(messages);
     }
     let mut expanded = Vec::with_capacity(messages.len());
     for msg in messages {
         if is_inner_batch(&msg.meta) {
-            for mut child in unpack_inner_batch(&msg)? {
+            let children = match unpack_inner_batch(&msg) {
+                Ok(children) => children,
+                Err(error) => {
+                    tracing::warn!(
+                        "skipped an inner batch whose members cannot be decoded, mq={}, queue_offset={}, error={}",
+                        message_queue,
+                        msg.meta.queue_offset,
+                        error
+                    );
+                    continue;
+                }
+            };
+            for mut child in children {
                 if !filter_tags || matches_tag(&child.properties) {
                     if !policy.read_body {
                         child.replace_body(None);
@@ -200,8 +229,9 @@ impl PullAPIWrapper {
                 decompress_body: self.client_instance.client_config.decode_decompress_body,
                 check_crc: false,
             };
-            let mut msg_list_filter_again = decode_pull_messages(message_binary, policy, subscription_data)
-                .map_err(crate::ClientError::decode_stored_message)?;
+            let mut msg_list_filter_again =
+                decode_pull_messages(message_binary, policy, subscription_data, message_queue)
+                    .map_err(crate::ClientError::decode_stored_message)?;
             let filter_message_hooks = self.filter_message_hook_list.load_full();
             if !filter_message_hooks.is_empty() {
                 let context = FilterMessageContext {
@@ -695,10 +725,71 @@ mod tests {
             decompress_body: true,
             check_crc: false,
         };
-        let kept = decode_pull_messages(&bytes, policy, &subscription(&["Keep"])).unwrap();
+        let kept = decode_pull_messages(&bytes, policy, &subscription(&["Keep"]), &message_queue()).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].body.as_deref(), Some(b"ok".as_slice()));
-        assert!(decode_pull_messages(&bytes, policy, &subscription(&["Skip"])).is_err());
+        // Selecting the undecodable record leaves it out instead of failing the whole pull.
+        assert!(
+            decode_pull_messages(&bytes, policy, &subscription(&["Skip"]), &message_queue())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // Before the skip, one such record made every pull of its queue fail, and the consumer
+    // re-pulled the same offset forever.
+    #[test]
+    fn process_pull_result_skips_an_undecodable_message_and_keeps_the_rest() {
+        // Tag filtering and the plain path decode through different functions.
+        for subscription in [subscription(&["Keep"]), subscription(&[])] {
+            let wrapper = wrapper();
+            let mut bad = message(1, Some("Keep"), b"invalid compressed body".to_vec());
+            bad.meta.sys_flag = SysFlag::from_bits(MessageSysFlag::COMPRESSED_FLAG);
+            let mut pull_result = pull_result_ext(encoded_payload(&[
+                message(0, Some("Keep"), b"first".to_vec()),
+                bad,
+                message(2, Some("Keep"), b"third".to_vec()),
+            ]));
+
+            wrapper
+                .process_pull_result(&message_queue(), &mut pull_result, &subscription)
+                .unwrap();
+
+            let kept: Vec<_> = found_messages(&pull_result)
+                .iter()
+                .map(|msg| (msg.meta.queue_offset, msg.body.clone()))
+                .collect();
+            assert_eq!(
+                kept,
+                [
+                    (0, Some(Bytes::from_static(b"first"))),
+                    (2, Some(Bytes::from_static(b"third")))
+                ]
+            );
+            assert!(pull_result.message_binary.is_none());
+        }
+    }
+
+    #[test]
+    fn process_pull_result_skips_an_inner_batch_with_unreadable_members() {
+        let wrapper = wrapper();
+        let mut broken = message(1, None, b"not a batch body".to_vec());
+        broken.meta.sys_flag = SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG);
+        let mut pull_result = pull_result_ext(encoded_payload(&[
+            message(0, Some("Keep"), b"first".to_vec()),
+            broken,
+            inner_batch_message(2, &[inner_message("Keep", b"member".to_vec())]),
+        ]));
+
+        wrapper
+            .process_pull_result(&message_queue(), &mut pull_result, &subscription(&["Keep"]))
+            .unwrap();
+
+        let offsets: Vec<_> = found_messages(&pull_result)
+            .iter()
+            .map(|msg| msg.meta.queue_offset)
+            .collect();
+        assert_eq!(offsets, [0, 2]);
     }
 
     #[test]
@@ -712,7 +803,7 @@ mod tests {
             decompress_body: false,
             check_crc: false,
         };
-        let children = decode_pull_messages(&bytes, policy, &subscription(&["Keep"])).unwrap();
+        let children = decode_pull_messages(&bytes, policy, &subscription(&["Keep"]), &message_queue()).unwrap();
         assert_eq!(children.len(), 1);
         assert!(children[0].body.is_none());
         assert_eq!(children[0].meta.queue_offset, 8);
