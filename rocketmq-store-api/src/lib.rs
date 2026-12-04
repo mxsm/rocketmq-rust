@@ -162,6 +162,11 @@ pub enum AppendStatus {
 
 impl AppendStatus {
     /// Returns whether the primary log accepted the append.
+    ///
+    /// Returns `true` for `PutOk`, `FlushDiskTimeout`, `FlushReplicaTimeout`,
+    /// and `ReplicaUnavailable`, and `false` for every other status.
+    /// A `true` result indicates primary-log acceptance, not successful disk
+    /// flushing or replica acknowledgement.
     pub const fn is_accepted(self) -> bool {
         matches!(
             self,
@@ -317,6 +322,11 @@ impl AppendReceipt {
     }
 
     /// Returns whether the primary log accepted a non-empty appended range.
+    ///
+    /// Acceptance requires an accepted status and a recorded appended range.
+    /// It does not imply durable completion. Use [`Self::is_durable`] to check
+    /// that the receipt reports a non-memory durability level and that the
+    /// durable watermark covers the complete accepted range.
     pub fn is_accepted(&self) -> bool {
         self.status.is_accepted() && self.appended_range.is_some()
     }
