@@ -27,7 +27,7 @@ use rocketmq_protocol::common::message::message_decoder::{MESSAGE_MAGIC_CODE, ME
 use rocketmq_protocol::message::batch_codec::unpack_inner_batch;
 use rocketmq_protocol::message::frame::{
     decode_batch, decode_batch_filtered, decode_batch_filtered_skipping_invalid, decode_batch_skipping_invalid,
-    decode_batch_with_policy, encode_frame, FrameError, FrameView, ReadPolicy,
+    decode_batch_until_invalid, decode_batch_with_policy, encode_frame, FrameError, FrameView, ReadPolicy,
 };
 
 const PROPERTIES: &[u8] = b"TAGS\x01stored-tag\x02UNIQ_KEY\x01client-chosen-id\x02";
@@ -228,6 +228,35 @@ fn skipping_decode_reports_undecodable_records_and_keeps_their_neighbours() {
 
     // A broken size chain still fails: the records after the break cannot be located.
     assert!(decode_batch_skipping_invalid(&input.slice(..input.len() - 1), policy).is_err());
+}
+
+#[test]
+fn until_invalid_decode_keeps_only_the_records_before_the_first_bad_one() {
+    let compressed = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+    let input = Bytes::from(
+        [
+            frame(b"T", b"x", 0, 1).as_ref(),
+            frame(b"T", b"not a zlib stream", compressed, 2).as_ref(),
+            frame(b"T", b"y", 0, 3).as_ref(),
+            frame(b"T", b"z", 0, 4).as_ref(),
+        ]
+        .concat(),
+    );
+    let policy = ReadPolicy {
+        read_body: true,
+        decompress_body: true,
+        check_crc: false,
+    };
+    let decoded = decode_batch_until_invalid(&input, policy).unwrap();
+    let offsets: Vec<_> = decoded.messages.iter().map(|m| m.meta.queue_offset).collect();
+    assert_eq!(offsets, [1]);
+    let skipped: Vec<_> = decoded.skipped.iter().map(|s| (s.index, s.queue_offset)).collect();
+    assert_eq!(skipped, [(1, Some(2))]);
+    assert_eq!(decoded.unread, 2);
+
+    let clean = decode_batch_until_invalid(&frame(b"T", b"x", 0, 1), policy).unwrap();
+    assert_eq!((clean.messages.len(), clean.skipped.len(), clean.unread), (1, 0, 0));
+    assert!(decode_batch_until_invalid(&input.slice(..input.len() - 1), policy).is_err());
 }
 
 #[test]

@@ -20,6 +20,33 @@ use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::RequestDeadline;
 
+/// Decodes a POP response up to the first record that cannot be decoded. Receipts are matched to
+/// the Broker's offset lists by position, so the messages before that record keep valid receipts.
+/// The record and those after it get no receipt; the Broker makes them visible again after the
+/// invisible time and retries them, as the Java client's prefix decode leads to.
+fn decode_pop_messages(
+    body: &bytes::Bytes,
+    read_body: bool,
+    decompress_body: bool,
+    broker_name: &CheetahString,
+    topic: &CheetahString,
+) -> crate::ClientResult<Vec<StoredMessage>> {
+    let policy = rocketmq_protocol::message::frame::ReadPolicy {
+        read_body,
+        decompress_body,
+        check_crc: false,
+    };
+    let decoded = rocketmq_protocol::message::frame::decode_batch_until_invalid(body, policy)
+        .map_err(crate::ClientError::decode_stored_message)?;
+    if let Some(skipped) = decoded.skipped.first() {
+        warn!(
+            "stopped at an undecodable message in a POP response, broker={}, topic={}, record={}, queue_offset={:?},              not delivered after it={}, error={}",
+            broker_name, topic, skipped.index, skipped.queue_offset, decoded.unread, skipped.error
+        );
+    }
+    Ok(decoded.messages)
+}
+
 impl MQClientAPIImpl {
     pub async fn get_max_offset(
         &self,
@@ -582,10 +609,12 @@ impl MQClientAPIImpl {
                 let body = response
                     .get_body()
                     .ok_or_else(|| client_broker_err!(raw_response_code, "PopMessage response body is empty"))?;
-                let messages = crate::implementation::decode_stored_batch(
+                let messages = decode_pop_messages(
                     body,
                     self.client_config.decode_read_body,
                     self.client_config.decode_decompress_body,
+                    broker_name,
+                    topic,
                 )?;
                 (PopStatus::Found, messages)
             }
@@ -838,10 +867,12 @@ impl MQClientAPIImpl {
                 let body = response
                     .get_body()
                     .ok_or_else(|| client_broker_err!(raw_response_code, "PopLiteMessage response body is empty"))?;
-                let messages = crate::implementation::decode_stored_batch(
+                let messages = decode_pop_messages(
                     body,
                     self.client_config.decode_read_body,
                     self.client_config.decode_decompress_body,
+                    broker_name,
+                    topic,
                 )?;
                 (PopStatus::Found, messages)
             }

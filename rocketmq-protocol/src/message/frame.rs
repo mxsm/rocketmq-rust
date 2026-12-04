@@ -433,6 +433,8 @@ pub struct SkippedRecord {
 pub struct DecodedBatch {
     pub messages: Vec<StoredMessage>,
     pub skipped: Vec<SkippedRecord>,
+    /// Complete records after the first invalid one that [`decode_batch_until_invalid`] did not read.
+    pub unread: usize,
 }
 
 /// Decodes like [`decode_batch_with_policy`], but reports a complete record that fails to decode,
@@ -460,6 +462,18 @@ pub fn decode_batch_filtered_skipping_invalid(
     walk_batch(input, InvalidRecord::Skip, select_then_read(select))
 }
 
+/// Decodes records in order and stops at the first complete record that cannot be decoded. That
+/// record is reported in [`DecodedBatch::skipped`] and the records after it are counted in
+/// [`DecodedBatch::unread`]. Use this when results are matched to the response by position, as POP
+/// receipts are: the messages returned keep their positions.
+///
+/// # Errors
+///
+/// Returns an error and discards the batch when the size chain is broken.
+pub fn decode_batch_until_invalid(input: &Bytes, policy: ReadPolicy) -> Result<DecodedBatch, FrameError> {
+    walk_batch(input, InvalidRecord::Stop, |view| view.materialize(policy).map(Some))
+}
+
 fn select_then_read(
     mut select: impl FnMut(&StoreMeta, &Properties) -> Option<ReadPolicy>,
 ) -> impl FnMut(FrameView<'_>) -> Result<Option<StoredMessage>, FrameError> {
@@ -484,6 +498,7 @@ fn select_then_read(
 enum InvalidRecord {
     Fail,
     Skip,
+    Stop,
 }
 
 fn walk_batch(
@@ -513,7 +528,7 @@ fn walk_batch(
                 }
                 start += size;
             }
-            Err(error) if invalid == InvalidRecord::Skip => {
+            Err(error) if invalid != InvalidRecord::Fail => {
                 // The size walk above located a complete record of at least the minimum size here.
                 let record = &input[start..];
                 batch.skipped.push(SkippedRecord {
@@ -521,6 +536,10 @@ fn walk_batch(
                     queue_offset: record.get(20..28).map(BigEndian::read_i64),
                     error,
                 });
+                if invalid == InvalidRecord::Stop {
+                    batch.unread = count - index - 1;
+                    break;
+                }
                 start += record_size(record)?;
             }
             Err(error) => return Err(error),

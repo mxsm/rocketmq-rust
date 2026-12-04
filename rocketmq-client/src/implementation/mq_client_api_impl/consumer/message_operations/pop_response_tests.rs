@@ -206,6 +206,70 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
     }
 }
 
+// Receipts are matched to the Broker's offset list by position. Skipping the bad record would
+// give the message after it the bad record's offset, so decoding stops there instead.
+#[tokio::test]
+async fn pop_stops_at_an_undecodable_message_so_earlier_receipts_keep_their_offsets() {
+    let runtime = crate::runtime::test_client_runtime("pop-undecodable-record");
+    let instance = MQClientInstance::new_arc(
+        ClientConfig::default(),
+        0,
+        "pop-undecodable-record-client",
+        None,
+        runtime.component("instance"),
+        runtime.telemetry_handle().clone(),
+        runtime.pool().request_future_holder(),
+    );
+    let api = instance.get_mq_client_api_impl().expect("client API");
+    let compressed = rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag::COMPRESSED_FLAG
+        | rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+    let mut body = bytes::BytesMut::new();
+    for (queue_offset, sys_flag) in [(5, 0), (6, compressed), (7, 0)] {
+        let message = StoredMessage {
+            topic: "TopicA".into(),
+            body: Some(bytes::Bytes::from_static(b"not a zlib stream")),
+            meta: StoreMeta {
+                queue_id: 1,
+                queue_offset,
+                sys_flag: rocketmq_model::message::SysFlag::from_bits(sys_flag),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        encode_frame(&message, &mut body).expect("message should encode");
+    }
+    let mut start = String::new();
+    ExtraInfoUtil::build_start_offset_info(&mut start, "TopicA", 1, 5);
+    let mut offsets = String::new();
+    ExtraInfoUtil::build_msg_offset_info(&mut offsets, "TopicA", 1, &[5, 6, 7]);
+    let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
+        pop_time: 1_700_000_000_123,
+        invisible_time: 30_000,
+        revive_qid: 2,
+        start_offset_info: Some(start.into()),
+        msg_offset_info: Some(offsets.into()),
+        ..Default::default()
+    })
+    .set_body(body.freeze());
+    response.make_custom_header_to_net();
+
+    let result = api.process_pop_response(&"broker-a".into(), response, &"TopicA".into(), false);
+    assert!(api.shutdown_graceful(Duration::from_secs(1)).await);
+    drop(api);
+    drop(instance);
+    assert!(runtime.shutdown().await.is_healthy());
+
+    let messages = result
+        .expect("an undecodable record must not fail the whole response")
+        .msg_found_list
+        .expect("Found carries messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].queue_offset(), 5);
+    let receipt =
+        ExtraInfoUtil::parse_ack_extra_info(messages[0].property(MessageConst::PROPERTY_POP_CK).unwrap()).unwrap();
+    assert_eq!(receipt.queue_offset, 5);
+}
+
 #[tokio::test]
 async fn pop_unknown_status_and_incomplete_found_response_remain_errors() {
     let runtime = crate::runtime::test_client_runtime("pop-invalid-response-contract");
