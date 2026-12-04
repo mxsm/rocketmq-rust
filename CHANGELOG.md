@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(client):** POP and POP lite consumers, and the local Proxy POP path, now stop at the first record of a POP response that cannot be decoded and deliver the messages before it with their receipts, instead of failing the whole response. The undecodable record and the records after it are retried by the Broker after the invisible time ([#13554](https://github.com/mxsm/rocketmq-rust/issues/13554)).
 - **fix(client):** Push and lite-pull consumers now log and skip a pull-response record that cannot be decoded, such as a body that cannot be decompressed or an out-of-range host port, and move past it instead of re-pulling the same offset forever. A response whose record sizes are broken is still rejected and retried ([#13552](https://github.com/mxsm/rocketmq-rust/issues/13552)).
 - **fix(proxy):** Local consumers can wait for an incoming message, acknowledge its POP receipt, and forward it to the dead-letter queue using its client ID. Both Proxy providers resolve the exact receipt position before forwarding ([#13466](https://github.com/mxsm/rocketmq-rust/issues/13466)).
 
