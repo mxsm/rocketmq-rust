@@ -117,6 +117,8 @@ const CONSUMER_TIMEOUT_MILLIS_WHEN_SUSPEND: u64 = 1000 * 30;
 const MAX_POP_INVISIBLE_TIME: u64 = 300000;
 const MIN_POP_INVISIBLE_TIME: u64 = 5000;
 const ASYNC_TIMEOUT: u64 = 3000;
+/// A negative delay level makes the Broker move a sent-back message to the dead-letter queue.
+const DEAD_LETTER_DELAY_LEVEL: i32 = -1;
 const RESET_OFFSET_MAX_WAIT: Duration = Duration::from_secs(10);
 const OFFSET_STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const QUERY_UNIQ_KEY_LOOKBACK_MILLIS: u64 = 3 * 24 * 60 * 60 * 1000;
@@ -1562,6 +1564,9 @@ impl DefaultMQPushConsumerImpl {
         message_queue: &MessageQueue,
         subscription_data: &SubscriptionData,
     ) -> PopResult {
+        if let Some(record) = pop_result.undecodable.take() {
+            self.dead_letter_undecodable(&record, message_queue).await;
+        }
         if pop_result.pop_status == PopStatus::Found {
             let msg_vec = pop_result.msg_found_list.take().unwrap_or_default();
             let msg_list_filter_again =
@@ -1605,6 +1610,60 @@ impl DefaultMQPushConsumerImpl {
             pop_result.msg_found_list = Some(final_msg_list);
         }
         pop_result
+    }
+
+    /// Moves a POP record that the client could not decode to the dead-letter queue, then
+    /// acknowledges it.
+    ///
+    /// Decoding it again can never succeed, and the Broker revives an unacknowledged record after
+    /// every invisible time, so it would otherwise come back forever. The Broker reads the record
+    /// by its CommitLog offset without decompressing it. If either step fails, the record stays
+    /// unacknowledged and is offered again after the invisible time.
+    async fn dead_letter_undecodable(&self, record: &StoredMessage, message_queue: &MessageQueue) {
+        let consumer_group = self.consumer_config_snapshot().consumer_group.clone();
+        match self
+            .send_undecodable_to_dead_letter_queue(record, &consumer_group)
+            .await
+        {
+            Ok(ack) => warn!(
+                "moved an undecodable POP message to the dead-letter queue, group={}, mq={}, queue_offset={}, \
+                 commit_log_offset={}, ack={}",
+                consumer_group, message_queue, record.meta.queue_offset, record.meta.commit_log_offset, ack
+            ),
+            Err(error) => warn!(
+                "could not move an undecodable POP message to the dead-letter queue, it is offered again after \
+                 the invisible time, group={}, mq={}, queue_offset={}, commit_log_offset={}, error={}",
+                consumer_group, message_queue, record.meta.queue_offset, record.meta.commit_log_offset, error
+            ),
+        }
+    }
+
+    async fn send_undecodable_to_dead_letter_queue(
+        &self,
+        record: &StoredMessage,
+        consumer_group: &CheetahString,
+    ) -> crate::ClientResult<AckResult> {
+        let receipt =
+            ExtraInfoUtil::parse_ack_extra_info(record.property(MessageConst::PROPERTY_POP_CK).unwrap_or_default())?;
+        let broker_name = CheetahString::from(receipt.broker_name);
+        let (client_instance, broker_addr) = self
+            .resolve_ack_broker_address(&broker_name, record.topic(), receipt.queue_id)
+            .await?;
+        client_instance
+            .mq_client_api_impl
+            .load_full()
+            .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?
+            .consumer_send_message_back(
+                broker_addr.as_str(),
+                Some(broker_name.as_str()),
+                record,
+                consumer_group.as_str(),
+                DEAD_LETTER_DELAY_LEVEL,
+                ASYNC_TIMEOUT,
+                self.get_max_reconsume_times(),
+            )
+            .await?;
+        self.ack_message_result(record, consumer_group).await
     }
 
     #[inline]
@@ -2404,8 +2463,17 @@ mod tests {
 
     use bytes::Bytes;
     use rocketmq_model::common::filter::expression_type::ExpressionType;
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::RemotingCommand;
+    use rocketmq_runtime::RuntimeContext;
+    use rocketmq_transport::api::AdmissionController;
+    use rocketmq_transport::api::AdmissionLimits;
+    use rocketmq_transport::test_support::SessionProcessor;
+    use rocketmq_transport::test_support::SessionTransportServer;
+    use rocketmq_transport::test_support::SessionTransportServerConfig;
 
     use super::*;
     use crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue;
@@ -2459,6 +2527,199 @@ mod tests {
         assert_eq!(messages[0].body.as_deref(), Some(b"body".as_slice()));
         assert_eq!(messages[0].tags(), Some("TagA"));
         assert_eq!(messages[0].property("UNIQ_KEY"), Some("id-1"));
+    }
+
+    /// Records the code and header fields of every request it receives. It answers a send-back
+    /// with `reply_to_send_back` and every other request with `Success`.
+    struct RecordingBrokerProcessor {
+        reply_to_send_back: ResponseCode,
+        requests: std::sync::Mutex<Vec<(i32, HashMap<CheetahString, CheetahString>)>>,
+    }
+
+    impl SessionProcessor for RecordingBrokerProcessor {
+        fn process(
+            &self,
+            request: RemotingCommand,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>,
+        > {
+            Box::pin(async move {
+                let code = if request.code() == RequestCode::ConsumerSendMsgBack.to_i32() {
+                    self.reply_to_send_back
+                } else {
+                    ResponseCode::Success
+                };
+                self.requests
+                    .lock()
+                    .expect("request log")
+                    .push((request.code(), request.ext_fields().cloned().unwrap_or_default()));
+                Ok(RemotingCommand::create_response_command_with_code(code).set_opaque(request.opaque()))
+            })
+        }
+    }
+
+    /// Hands the push consumer a POP result whose last record could not be decoded, against a
+    /// loopback Broker that answers a send-back with `reply_to_send_back`, and returns the
+    /// requests that Broker received with the decodable messages the consumer kept.
+    async fn process_pop_result_with_an_undecodable_record(
+        reply_to_send_back: ResponseCode,
+    ) -> (Vec<(i32, HashMap<CheetahString, CheetahString>)>, Vec<i64>) {
+        let processor = Arc::new(RecordingBrokerProcessor {
+            reply_to_send_back,
+            requests: std::sync::Mutex::new(Vec::new()),
+        });
+        let server_runtime = RuntimeContext::from_current("pop-dead-letter-test");
+        let server = SessionTransportServer::bind(
+            server_runtime.service_context("broker"),
+            SessionTransportServerConfig::loopback(),
+            processor.clone() as Arc<dyn SessionProcessor>,
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        )
+        .await
+        .expect("bind broker");
+        let broker_addr = CheetahString::from_string(server.local_addr().to_string());
+        server.start().expect("start broker");
+
+        let client_runtime = test_runtime();
+        let mut client_config = ClientConfig::default();
+        client_config.set_vip_channel_enabled(false);
+        let instance = MQClientInstance::new_arc(
+            client_config.clone(),
+            0,
+            "pop-dead-letter-client",
+            None,
+            client_runtime.component("instance"),
+            client_runtime.telemetry_handle().clone(),
+            client_runtime.pool().request_future_holder(),
+        );
+        instance
+            .get_mq_client_api_impl()
+            .expect("client API")
+            .start()
+            .await
+            .expect("start client transport");
+        instance.insert_broker_addrs_for_test(
+            CheetahString::from_static_str("broker-a"),
+            HashMap::from([(mix_all::MASTER_ID, broker_addr)]),
+        );
+        let consumer = new_startable_push_consumer(
+            client_runtime.clone(),
+            client_config,
+            CheetahString::from_static_str("PopGroup"),
+        );
+        consumer.set_mq_client_factory(instance.clone());
+
+        let popped = |queue_offset: i64| {
+            let mut message = StoredMessage {
+                topic: CheetahString::from_static_str("TopicA"),
+                meta: rocketmq_model::message::StoreMeta {
+                    queue_id: 1,
+                    queue_offset,
+                    commit_log_offset: 1_000 + queue_offset,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let receipt = ExtraInfoUtil::build_extra_info_with_offset_cheetah(
+                5,
+                1_000,
+                60_000,
+                0,
+                "TopicA",
+                "broker-a",
+                1,
+                queue_offset,
+            );
+            message
+                .properties
+                .set(MessageConst::PROPERTY_POP_CK, receipt.as_str())
+                .expect("receipt property");
+            message
+        };
+        let mut decoded = popped(5);
+        decoded.body = Some(Bytes::from_static(b"body"));
+        let pop_result = PopResult {
+            msg_found_list: Some(vec![decoded]),
+            pop_status: PopStatus::Found,
+            undecodable: Some(popped(6)),
+            ..Default::default()
+        };
+
+        let result = consumer
+            .process_pop_result(
+                pop_result,
+                &MessageQueue::from_parts("TopicA", "broker-a", 1),
+                &SubscriptionData::default(),
+            )
+            .await;
+        let kept = result
+            .msg_found_list
+            .unwrap_or_default()
+            .iter()
+            .map(|message| message.meta.queue_offset)
+            .collect();
+        let requests = std::mem::take(&mut *processor.requests.lock().expect("request log"));
+
+        instance.shutdown().await;
+        client_runtime
+            .shutdown()
+            .await
+            .assert_no_task_leak()
+            .expect("client runtime tasks drained");
+        server
+            .shutdown_until(rocketmq_runtime::ShutdownDeadline::after(Duration::from_secs(5)))
+            .await
+            .assert_no_task_leak()
+            .expect("broker tasks drained");
+        server_runtime
+            .shutdown_tasks(Duration::from_secs(5))
+            .await
+            .assert_no_task_leak()
+            .expect("broker runtime tasks drained");
+        (requests, kept)
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_pop_record_is_moved_to_the_dead_letter_queue_and_acknowledged() {
+        let (requests, kept) = process_pop_result_with_an_undecodable_record(ResponseCode::Success).await;
+
+        assert_eq!(kept, [5], "the decodable message is still consumed");
+        let codes: Vec<_> = requests.iter().map(|(code, _)| *code).collect();
+        assert_eq!(
+            codes,
+            [
+                RequestCode::ConsumerSendMsgBack.to_i32(),
+                RequestCode::AckMessage.to_i32()
+            ]
+        );
+        let send_back = &requests[0].1;
+        assert_eq!(send_back.get("offset").map(CheetahString::as_str), Some("1006"));
+        assert_eq!(send_back.get("group").map(CheetahString::as_str), Some("PopGroup"));
+        assert_eq!(send_back.get("delayLevel").map(CheetahString::as_str), Some("-1"));
+        let ack = &requests[1].1;
+        assert_eq!(ack.get("topic").map(CheetahString::as_str), Some("TopicA"));
+        assert_eq!(ack.get("queueId").map(CheetahString::as_str), Some("1"));
+        assert_eq!(ack.get("offset").map(CheetahString::as_str), Some("6"));
+        let receipt = ack.get("extraInfo").expect("ack receipt");
+        assert_eq!(
+            ExtraInfoUtil::parse_ack_extra_info(receipt.as_str())
+                .expect("receipt")
+                .queue_offset,
+            6
+        );
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_pop_record_stays_unacknowledged_when_the_dead_letter_send_fails() {
+        let (requests, kept) = process_pop_result_with_an_undecodable_record(ResponseCode::SystemError).await;
+
+        assert_eq!(kept, [5]);
+        let codes: Vec<_> = requests.iter().map(|(code, _)| *code).collect();
+        assert_eq!(
+            codes,
+            [RequestCode::ConsumerSendMsgBack.to_i32()],
+            "without a dead-letter copy the record must be offered again, not acknowledged"
+        );
     }
 
     struct NoopConcurrentListener;

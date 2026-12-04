@@ -209,7 +209,7 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
 // Receipts are matched to the Broker's offset list by position. Skipping the bad record would
 // give the message after it the bad record's offset, so decoding stops there instead.
 #[tokio::test]
-async fn pop_stops_at_an_undecodable_message_so_earlier_receipts_keep_their_offsets() {
+async fn pop_stops_at_an_undecodable_message_and_returns_it_with_its_own_receipt() {
     let runtime = crate::runtime::test_client_runtime("pop-undecodable-record");
     let instance = MQClientInstance::new_arc(
         ClientConfig::default(),
@@ -231,6 +231,7 @@ async fn pop_stops_at_an_undecodable_message_so_earlier_receipts_keep_their_offs
             meta: StoreMeta {
                 queue_id: 1,
                 queue_offset,
+                commit_log_offset: 1_000 + queue_offset,
                 sys_flag: rocketmq_model::message::SysFlag::from_bits(sys_flag),
                 ..Default::default()
             },
@@ -259,15 +260,38 @@ async fn pop_stops_at_an_undecodable_message_so_earlier_receipts_keep_their_offs
     drop(instance);
     assert!(runtime.shutdown().await.is_healthy());
 
-    let messages = result
-        .expect("an undecodable record must not fail the whole response")
-        .msg_found_list
-        .expect("Found carries messages");
+    let mut result = result.expect("an undecodable record must not fail the whole response");
+    let messages = result.msg_found_list.take().expect("Found carries messages");
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].queue_offset(), 5);
     let receipt =
         ExtraInfoUtil::parse_ack_extra_info(messages[0].property(MessageConst::PROPERTY_POP_CK).unwrap()).unwrap();
     assert_eq!(receipt.queue_offset, 5);
+
+    // The undecodable record keeps what identifies it and gets the receipt of its position, so a
+    // consumer can have it moved to the dead-letter queue and acknowledge it.
+    let undecodable = result.undecodable.expect("the undecodable record is returned");
+    assert_eq!(undecodable.topic().as_str(), "TopicA");
+    assert_eq!(undecodable.body, None);
+    assert_eq!(
+        (
+            undecodable.meta.queue_id,
+            undecodable.meta.queue_offset,
+            undecodable.meta.commit_log_offset
+        ),
+        (1, 6, 1_006)
+    );
+    let receipt =
+        ExtraInfoUtil::parse_ack_extra_info(undecodable.property(MessageConst::PROPERTY_POP_CK).unwrap()).unwrap();
+    assert_eq!(
+        (
+            receipt.ck_queue_offset,
+            receipt.queue_id,
+            receipt.queue_offset,
+            receipt.broker_name
+        ),
+        (5, 1, 6, "broker-a")
+    );
 }
 
 #[tokio::test]

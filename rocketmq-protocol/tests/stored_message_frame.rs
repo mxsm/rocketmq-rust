@@ -221,6 +221,11 @@ fn skipping_decode_reports_undecodable_records_and_keeps_their_neighbours() {
     assert_eq!(skipped, [(1, Some(2)), (3, Some(4))]);
     assert!(matches!(decoded.skipped[0].error, FrameError::Compression(_)));
     assert!(matches!(decoded.skipped[1].error, FrameError::InvalidPort(65_536)));
+    // Only the body failed, so the record can still be identified; a broken host cannot.
+    let header = decoded.skipped[0].header.as_ref().expect("layout and topic are valid");
+    assert_eq!((header.topic.as_str(), header.meta.queue_offset), ("T", 2));
+    assert!(header.meta.sys_flag.bits() & MessageSysFlag::COMPRESSED_FLAG != 0);
+    assert!(decoded.skipped[1].header.is_none());
 
     let filtered = decode_batch_filtered_skipping_invalid(&input, |_, _| Some(policy)).unwrap();
     assert_eq!(filtered.messages.len(), 2);
