@@ -131,7 +131,7 @@ fn rejects_running_broker_lock_without_copying() {
         .truncate(false)
         .open(temp.path().join("lock"))
         .expect("lock file");
-    fs2::FileExt::try_lock_exclusive(&lock).expect("simulate Broker lock");
+    fs4::FileExt::try_lock(&lock).expect("simulate Broker lock");
 
     let error = consolidate_multipath(
         &ConsolidationRequest::new(vec![root], target.clone(), 8).with_store_root(temp.path().to_path_buf()),
@@ -140,24 +140,31 @@ fn rejects_running_broker_lock_without_copying() {
 
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(!target.exists());
-    fs2::FileExt::unlock(&lock).expect("unlock fixture");
+    fs4::FileExt::unlock(&lock).expect("unlock fixture");
 }
 
 #[test]
-fn rejects_insufficient_target_space_before_staging() {
-    let temp = tempfile::tempdir().expect("tempdir");
+fn rejects_insufficient_target_space_before_staging() -> io::Result<()> {
+    let cwd = std::env::current_dir()?;
+    let temp = tempfile::tempdir_in(&cwd)?;
     let root = temp.path().join("source");
-    let target = temp.path().join("target");
+    let target_parent = temp.path().strip_prefix(&cwd).unwrap().join("destination");
+    fs::create_dir(&target_parent)?;
+    let target = target_parent.join("target");
     fs::create_dir_all(&root).expect("source");
     fs::write(root.join("00000000000000000000"), [0_u8; 8]).expect("segment");
 
     let error = consolidate_multipath_with_environment(
-        &ConsolidationRequest::new(vec![root], target.clone(), 8),
-        |_| Ok(7),
+        &ConsolidationRequest::new(vec![root], target.clone(), 8).with_store_root(temp.path().to_owned()),
+        |path| {
+            assert_eq!(path, std::path::absolute(&target_parent)?);
+            Ok(7)
+        },
         |_| Ok(()),
     )
     .expect_err("insufficient capacity must fail");
 
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     assert!(!target.exists());
+    Ok(())
 }
