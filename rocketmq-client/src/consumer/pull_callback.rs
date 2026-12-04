@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::ClientError;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mix_all;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use tracing::warn;
@@ -32,6 +33,22 @@ pub type PullCallbackFn = Arc<dyn FnOnce(Option<PullResultExt>, Option<ClientErr
 
 fn broker_response_code(error: &ClientError) -> Option<ResponseCode> {
     error.broker_response_code().map(ResponseCode::from)
+}
+
+/// Copies found messages out of the pull response before the process queue holds them.
+///
+/// A push consumer consumes and retries each message on its own, so a message still sharing the
+/// response buffer would keep the whole buffer alive while flow control counts only its body.
+/// Lite-pull consumers hand a pulled batch over as a whole and keep sharing the buffer, which
+/// avoids the copy.
+fn held_messages(messages: Vec<StoredMessage>) -> Vec<Arc<StoredMessage>> {
+    messages
+        .into_iter()
+        .map(|mut message| {
+            message.detach();
+            Arc::new(message)
+        })
+        .collect()
 }
 
 #[trait_variant::make(Send)]
@@ -107,14 +124,8 @@ impl PullCallback for DefaultPullCallback {
                 {
                     push_consumer_impl.execute_pull_request_immediately(pull_request).await;
                 } else {
-                    let msg_found_list = pull_result_ext
-                        .pull_result
-                        .msg_found_list
-                        .take()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(Arc::new)
-                        .collect::<Vec<_>>();
+                    let msg_found_list =
+                        held_messages(pull_result_ext.pull_result.msg_found_list.take().unwrap_or_default());
                     if msg_found_list.is_empty() {
                         push_consumer_impl.execute_pull_request_immediately(pull_request).await;
                         return;
@@ -278,6 +289,36 @@ mod tests {
         );
 
         assert_eq!(broker_response_code(&error), Some(ResponseCode::FlowControl));
+    }
+
+    #[test]
+    fn held_messages_do_not_keep_the_pull_response_alive() {
+        let response = Bytes::from(b"UNIQ_KEY\x01id-1\x02TAGS\x01TagA\x02first-second".to_vec());
+        let properties = rocketmq_model::message::Properties::from_frame(
+            cheetah_string::CheetahText::try_from_bytes(response.slice(0..24)).unwrap(),
+        )
+        .unwrap();
+        let messages = vec![
+            StoredMessage {
+                body: Some(response.slice(24..29)),
+                properties: properties.clone(),
+                ..Default::default()
+            },
+            StoredMessage {
+                body: Some(response.slice(30..36)),
+                properties,
+                ..Default::default()
+            },
+        ];
+
+        let held = held_messages(messages);
+
+        assert!(response.is_unique(), "a held message must not pin the whole response");
+        let bodies: Vec<_> = held.iter().map(|message| message.body.as_deref().unwrap()).collect();
+        assert_eq!(bodies, [b"first".as_slice(), b"second".as_slice()]);
+        assert!(held
+            .iter()
+            .all(|message| message.tags() == Some("TagA") && message.property("UNIQ_KEY") == Some("id-1")));
     }
 
     #[tokio::test]

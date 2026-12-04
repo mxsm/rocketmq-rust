@@ -1592,11 +1592,13 @@ impl DefaultMQPushConsumerImpl {
                 }
             }
             let mut final_msg_list = Vec::with_capacity(msg_list_filter_again.len());
-            for msg in msg_list_filter_again {
+            for mut msg in msg_list_filter_again {
                 if msg.meta.reconsume_times > self.get_max_reconsume_times() {
                     let consumer_group = self.consumer_config_snapshot().consumer_group().clone();
                     self.ack_async(&msg, &consumer_group).await;
                 } else {
+                    // Held until consumed: keep only this message's bytes, not the response buffer.
+                    msg.detach();
                     final_msg_list.push(msg);
                 }
             }
@@ -2424,6 +2426,39 @@ mod tests {
         let consumer = new_unstarted_impl();
         consumer.set_service_state(ServiceState::Running);
         consumer
+    }
+
+    #[tokio::test]
+    async fn popped_messages_do_not_keep_the_pop_response_alive() {
+        let response = Bytes::from(b"UNIQ_KEY\x01id-1\x02TAGS\x01TagA\x02body".to_vec());
+        let message = StoredMessage {
+            topic: CheetahString::from_static_str("TopicA"),
+            body: Some(response.slice(24..28)),
+            properties: rocketmq_model::message::Properties::from_frame(
+                cheetah_string::CheetahText::try_from_bytes(response.slice(0..24)).unwrap(),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let pop_result = PopResult {
+            msg_found_list: Some(vec![message]),
+            pop_status: PopStatus::Found,
+            ..Default::default()
+        };
+
+        let result = new_unstarted_impl()
+            .process_pop_result(
+                pop_result,
+                &MessageQueue::from_parts("TopicA", "broker-a", 0),
+                &SubscriptionData::default(),
+            )
+            .await;
+
+        assert!(response.is_unique(), "a held message must not pin the whole response");
+        let messages = result.msg_found_list.expect("found messages");
+        assert_eq!(messages[0].body.as_deref(), Some(b"body".as_slice()));
+        assert_eq!(messages[0].tags(), Some("TagA"));
+        assert_eq!(messages[0].property("UNIQ_KEY"), Some("id-1"));
     }
 
     struct NoopConcurrentListener;
