@@ -246,8 +246,9 @@ impl CommitLogPathSet {
                 if !root.is_dir() || self.fault_injector.should_fail(point, root) {
                     return None;
                 }
-                let total = fs2::total_space(root).ok()?;
-                let available = fs2::available_space(root).ok()?;
+                let stats = fs4::statvfs(root).ok()?;
+                let total = stats.total_space();
+                let available = stats.available_space();
                 if total == 0 || available > total || available < self.minimum_remaining_bytes {
                     return None;
                 }

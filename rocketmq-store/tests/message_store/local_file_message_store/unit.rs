@@ -2847,7 +2847,7 @@ fn constructor_checks_store_lock_before_checkpoint_creation() {
         .truncate(false)
         .open(&lock_path)
         .expect("open competing Store lock");
-    fs2::FileExt::try_lock_exclusive(&lock_file).expect("hold competing Store lock");
+    fs4::FileExt::try_lock(&lock_file).expect("hold competing Store lock");
 
     let error = match try_new_owned_test_store_with_broker(
         &temp_dir,

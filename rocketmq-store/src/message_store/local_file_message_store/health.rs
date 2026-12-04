@@ -120,17 +120,17 @@ impl DiskSpaceSample {
                 observed_at,
             };
         }
-        match (fs2::total_space(path), fs2::available_space(path)) {
-            (Ok(total), Ok(available)) if total > 0 && available <= total => Self::Known {
-                total,
-                available,
+        match std::path::absolute(path).and_then(fs4::statvfs) {
+            Ok(stats) if stats.total_space() > 0 && stats.available_space() <= stats.total_space() => Self::Known {
+                total: stats.total_space(),
+                available: stats.available_space(),
                 observed_at,
             },
-            (Ok(_), Ok(_)) => Self::Unknown {
+            Ok(_) => Self::Unknown {
                 reason: "invalid capacity sample",
                 observed_at,
             },
-            _ => Self::Unknown {
+            Err(_) => Self::Unknown {
                 reason: "disk probe unavailable",
                 observed_at,
             },
@@ -453,6 +453,24 @@ impl CorrectLogicOffsetService {
 #[cfg(test)]
 mod disk_tests {
     use super::*;
+
+    #[test]
+    fn samples_the_volume_of_a_relative_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
+        let relative = dir.path().strip_prefix(&cwd).unwrap();
+        let expected_total = fs4::total_space(dir.path()).unwrap();
+        assert!(
+            matches!(DiskSpaceSample::sample(relative), DiskSpaceSample::Known { total, .. } if total == expected_total)
+        );
+        assert!(matches!(
+            DiskSpaceSample::sample(&relative.join("missing")),
+            DiskSpaceSample::Unknown {
+                reason: "storage root unavailable",
+                ..
+            }
+        ));
+    }
 
     fn summary(
         active: Option<DiskUsageState>,

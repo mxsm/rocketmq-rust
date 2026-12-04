@@ -908,13 +908,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "fs2"
-version = "0.4.3"
+name = "fs4"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
 dependencies = [
- "libc",
- "winapi",
+ "rustix",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2584,7 +2584,7 @@ dependencies = [
  "cheetah-string",
  "dashmap",
  "dirs",
- "fs2",
+ "fs4",
  "futures-util",
  "itoa",
  "libc",

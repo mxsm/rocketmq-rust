@@ -20,7 +20,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fs2::FileExt;
 use rocketmq_store_local::mapped_file::bootstrap_managed_lifecycle_under_exclusive_lock;
 use rocketmq_store_local::mapped_file::inspect_managed_lifecycle_read_only_for_store;
 use rocketmq_store_local::mapped_file::inspect_managed_lifecycle_under_exclusive_lock_for_store;
@@ -172,13 +171,13 @@ impl StoreRootLease {
                 error,
             )
         })?;
-        lock.try_lock_exclusive().map_err(|error| {
+        fs4::FileExt::try_lock(&lock).map_err(|error| {
             StoreError::new(&rocketmq_error::STORAGE_UNAVAILABLE, operation)
                 .with_detail(format!(
                     "message store lock file is held by another instance: {}",
                     configured_root.join(LOCK_FILE_NAME).display()
                 ))
-                .with_source(error)
+                .with_source(io::Error::from(error))
         })?;
 
         // The target has already been opened without following links, verified as an ordinary
@@ -397,7 +396,7 @@ impl StoreRootLease {
 impl Drop for StoreRootLeaseInner {
     fn drop(&mut self) {
         let _ = self.lock.sync_all();
-        let _ = FileExt::unlock(&self.lock);
+        let _ = fs4::FileExt::unlock(&self.lock);
     }
 }
 

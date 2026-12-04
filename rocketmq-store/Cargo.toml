@@ -98,7 +98,7 @@ thiserror               = { workspace = true }
 futures-util = "0.3.32"
 rand         = { workspace = true }
 uuid         = { workspace = true }
-fs2          = "0.4"
+fs4          = "1.1.1"
 
 dashmap   = { workspace = true }
 rayon     = "1.12"
