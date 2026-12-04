@@ -2477,7 +2477,7 @@ fn process_pull_response(response: EmbeddedResponse, queue: &MessageQueue) -> Pr
                 next_offset,
                 min_offset,
                 max_offset,
-                messages: decode_embedded_messages(body)?
+                messages: decode_embedded_pull_messages(body, queue)?
                     .into_iter()
                     .map(|message| ProxyMessageExt::from_stored(message, queue))
                     .collect(),
@@ -2817,33 +2817,61 @@ fn embedded_contiguous_body(body: &EmbeddedResponseBody) -> ProxyResult<Option<&
     }
 }
 
-fn decode_embedded_messages(body: EmbeddedResponseBody) -> ProxyResult<Vec<StoredMessage>> {
-    use rocketmq_protocol::message::frame::{decode_batch_with_policy, ReadPolicy};
-    let decode = |bytes: &bytes::Bytes| {
-        decode_batch_with_policy(
-            bytes,
-            ReadPolicy {
-                read_body: true,
-                decompress_body: true,
-                check_crc: false,
-            },
-        )
-        .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))
+const EMBEDDED_MESSAGE_READ_POLICY: rocketmq_protocol::message::frame::ReadPolicy =
+    rocketmq_protocol::message::frame::ReadPolicy {
+        read_body: true,
+        decompress_body: true,
+        check_crc: false,
     };
+
+fn embedded_message_segments(body: EmbeddedResponseBody) -> ProxyResult<Vec<bytes::Bytes>> {
     match body {
         EmbeddedResponseBody::Empty => Ok(Vec::new()),
-        EmbeddedResponseBody::Bytes(body) => decode(&body),
-        EmbeddedResponseBody::Segments(segments) => {
-            let mut messages = Vec::new();
-            for segment in segments {
-                messages.extend(decode(&segment)?);
-            }
-            Ok(messages)
-        }
+        EmbeddedResponseBody::Bytes(body) => Ok(vec![body]),
+        EmbeddedResponseBody::Segments(segments) => Ok(segments),
         EmbeddedResponseBody::FileRegions(_) => Err(ProxyError::Transport {
             message: "local Proxy cannot decode message payload from file regions".to_owned(),
         }),
     }
+}
+
+fn embedded_decode_error(error: rocketmq_protocol::message::frame::FrameError) -> ProxyError {
+    ProxyError::from(canonical::transport_unavailable_with_source(error))
+}
+
+fn decode_embedded_messages(body: EmbeddedResponseBody) -> ProxyResult<Vec<StoredMessage>> {
+    use rocketmq_protocol::message::frame::decode_batch_with_policy;
+    let mut messages = Vec::new();
+    for segment in embedded_message_segments(body)? {
+        messages
+            .extend(decode_batch_with_policy(&segment, EMBEDDED_MESSAGE_READ_POLICY).map_err(embedded_decode_error)?);
+    }
+    Ok(messages)
+}
+
+/// Decodes a pull response and leaves out each complete record that cannot be decoded, so the
+/// client moves past it with the returned next offset instead of pulling it again forever.
+/// A segment whose record sizes are broken still fails the response.
+fn decode_embedded_pull_messages(body: EmbeddedResponseBody, queue: &MessageQueue) -> ProxyResult<Vec<StoredMessage>> {
+    use rocketmq_protocol::message::frame::decode_batch_skipping_invalid;
+    let mut messages = Vec::new();
+    for (segment_index, segment) in embedded_message_segments(body)?.iter().enumerate() {
+        let decoded =
+            decode_batch_skipping_invalid(segment, EMBEDDED_MESSAGE_READ_POLICY).map_err(embedded_decode_error)?;
+        for skipped in &decoded.skipped {
+            tracing::warn!(
+                "skipped an undecodable message in a local pull response, mq={}, segment={}, record={}, \
+                 queue_offset={:?}, error={}",
+                queue,
+                segment_index,
+                skipped.index,
+                skipped.queue_offset,
+                skipped.error
+            );
+        }
+        messages.extend(decoded.messages);
+    }
+    Ok(messages)
 }
 
 /// Decodes a POP response up to the first record that cannot be decoded, across all segments.
@@ -2851,30 +2879,17 @@ fn decode_embedded_messages(body: EmbeddedResponseBody) -> ProxyResult<Vec<Store
 /// record keep valid receipts; the record and those after it are retried by the Broker after the
 /// invisible time.
 fn decode_embedded_pop_messages(body: EmbeddedResponseBody, queue: &MessageQueue) -> ProxyResult<Vec<StoredMessage>> {
-    use rocketmq_protocol::message::frame::{decode_batch_until_invalid, ReadPolicy};
-    let segments = match body {
-        EmbeddedResponseBody::Empty => return Ok(Vec::new()),
-        EmbeddedResponseBody::Bytes(body) => vec![body],
-        EmbeddedResponseBody::Segments(segments) => segments,
-        EmbeddedResponseBody::FileRegions(_) => {
-            return Err(ProxyError::Transport {
-                message: "local Proxy cannot decode message payload from file regions".to_owned(),
-            })
-        }
-    };
-    let policy = ReadPolicy {
-        read_body: true,
-        decompress_body: true,
-        check_crc: false,
-    };
+    use rocketmq_protocol::message::frame::decode_batch_until_invalid;
+    let segments = embedded_message_segments(body)?;
     let mut messages = Vec::new();
     for (segment_index, segment) in segments.iter().enumerate() {
-        let decoded = decode_batch_until_invalid(segment, policy)
-            .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
+        let decoded =
+            decode_batch_until_invalid(segment, EMBEDDED_MESSAGE_READ_POLICY).map_err(embedded_decode_error)?;
         messages.extend(decoded.messages);
         if let Some(skipped) = decoded.skipped.first() {
             tracing::warn!(
-                "stopped at an undecodable message in a local POP response, mq={}, segment={}, record={},                  queue_offset={:?}, unread in this segment={}, later segments={}, error={}",
+                "stopped at an undecodable message in a local POP response, mq={}, segment={}, record={}, \
+                 queue_offset={:?}, unread in this segment={}, later segments={}, error={}",
                 queue,
                 segment_index,
                 skipped.index,
@@ -3051,46 +3066,91 @@ mod tests {
         }
     }
 
-    #[test]
-    fn local_pop_decode_stops_at_the_first_undecodable_record_across_segments() {
+    /// Encodes one stored frame per `(queue_offset, undecodable)` pair in queue 7 of `TopicA`. An
+    /// undecodable frame claims a zlib body that is not a zlib stream.
+    fn stored_frames(records: &[(i64, bool)]) -> bytes::Bytes {
         let compressed = rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag::COMPRESSED_FLAG
             | rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag::COMPRESSION_ZLIB_TYPE;
-        let frames = |records: &[(i64, bool)]| {
-            let mut body = bytes::BytesMut::new();
-            for &(queue_offset, bad) in records {
-                let message = rocketmq_model::message::StoredMessage {
-                    topic: "TopicA".into(),
-                    body: Some(bytes::Bytes::from_static(b"not a zlib stream")),
-                    meta: rocketmq_model::message::StoreMeta {
-                        queue_id: 7,
-                        queue_offset,
-                        sys_flag: rocketmq_model::message::SysFlag::from_bits(if bad { compressed } else { 0 }),
+        let mut body = bytes::BytesMut::new();
+        for &(queue_offset, bad) in records {
+            let message = rocketmq_model::message::StoredMessage {
+                topic: "TopicA".into(),
+                body: Some(bytes::Bytes::from_static(b"not a zlib stream")),
+                meta: rocketmq_model::message::StoreMeta {
+                    queue_id: 7,
+                    queue_offset,
+                    sys_flag: rocketmq_model::message::SysFlag::from_bits(if bad { compressed } else { 0 }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            rocketmq_protocol::message::frame::encode_frame(&message, &mut body).expect("message should encode");
+        }
+        body.freeze()
+    }
+
+    fn stored_offsets(messages: Vec<rocketmq_model::message::StoredMessage>) -> Vec<i64> {
+        messages.iter().map(|m| m.meta.queue_offset).collect()
+    }
+
+    #[test]
+    fn local_pull_skips_undecodable_records_and_keeps_their_neighbours() {
+        let queue = MessageQueue::from_parts("TopicA", "broker-a", 7);
+        let found = |body: bytes::Bytes| {
+            embedded_response(
+                RemotingCommand::create_response_command_with_code_and_header(
+                    ResponseCode::Success,
+                    PullMessageResponseHeader {
+                        next_begin_offset: 8,
+                        min_offset: 0,
+                        max_offset: 10,
                         ..Default::default()
                     },
-                    ..Default::default()
-                };
-                rocketmq_protocol::message::frame::encode_frame(&message, &mut body).expect("message should encode");
-            }
-            body.freeze()
+                )
+                .set_body(body),
+            )
         };
-        let offsets = |messages: Vec<rocketmq_model::message::StoredMessage>| {
-            messages.iter().map(|m| m.meta.queue_offset).collect::<Vec<_>>()
-        };
+
+        let plan = process_pull_response(found(stored_frames(&[(5, false), (6, true), (7, false)])), &queue)
+            .expect("an undecodable record must not fail the pull");
+        assert_eq!(plan.next_offset, 8, "the client moves past the skipped record");
+        assert_eq!(
+            plan.messages.iter().map(|m| m.queue_offset()).collect::<Vec<_>>(),
+            [5, 7]
+        );
+
+        let segmented = rocketmq_transport::api::EmbeddedResponseBody::Segments(vec![
+            stored_frames(&[(5, false), (6, true)]),
+            stored_frames(&[(7, true), (8, false)]),
+        ]);
+        assert_eq!(
+            stored_offsets(super::decode_embedded_pull_messages(segmented, &queue).unwrap()),
+            [5, 8]
+        );
+
+        let complete = stored_frames(&[(5, false), (6, false)]);
+        process_pull_response(found(complete.slice(..complete.len() - 1)), &queue)
+            .expect_err("a response whose record sizes are broken still fails");
+    }
+
+    #[test]
+    fn local_pop_decode_stops_at_the_first_undecodable_record_across_segments() {
         let queue = MessageQueue::from_parts("TopicA", "broker-a", 7);
 
-        let single = rocketmq_transport::api::EmbeddedResponseBody::Bytes(frames(&[(5, false), (6, true), (7, false)]));
+        let single =
+            rocketmq_transport::api::EmbeddedResponseBody::Bytes(stored_frames(&[(5, false), (6, true), (7, false)]));
         assert_eq!(
-            offsets(super::decode_embedded_pop_messages(single, &queue).unwrap()),
+            stored_offsets(super::decode_embedded_pop_messages(single, &queue).unwrap()),
             [5]
         );
 
         let segmented = rocketmq_transport::api::EmbeddedResponseBody::Segments(vec![
-            frames(&[(5, false), (6, false)]),
-            frames(&[(7, true), (8, false)]),
-            frames(&[(9, false)]),
+            stored_frames(&[(5, false), (6, false)]),
+            stored_frames(&[(7, true), (8, false)]),
+            stored_frames(&[(9, false)]),
         ]);
         assert_eq!(
-            offsets(super::decode_embedded_pop_messages(segmented, &queue).unwrap()),
+            stored_offsets(super::decode_embedded_pop_messages(segmented, &queue).unwrap()),
             [5, 6]
         );
     }

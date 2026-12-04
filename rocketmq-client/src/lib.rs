@@ -396,6 +396,8 @@ mod cluster_session {
             self.inner.get_broker_name_from_message_queue(queue).await
         }
 
+        /// Pulls once from `broker_addr`. A complete record that cannot be decoded is logged and
+        /// left out of the response, so a caller that moves to its next offset passes over it.
         pub async fn pull_response_from_broker(
             &self,
             broker_addr: &str,
