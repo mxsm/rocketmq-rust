@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(client):** Push and lite-pull consumers now log and skip a pull-response record that cannot be decoded, such as a body that cannot be decompressed or an out-of-range host port, and move past it instead of re-pulling the same offset forever. A response whose record sizes are broken is still rejected and retried ([#13552](https://github.com/mxsm/rocketmq-rust/issues/13552)).
 - **fix(proxy):** Local consumers can wait for an incoming message, acknowledge its POP receipt, and forward it to the dead-letter queue using its client ID. Both Proxy providers resolve the exact receipt position before forwarding ([#13466](https://github.com/mxsm/rocketmq-rust/issues/13466)).
 
 - **fix(store):** Keep ordinary messages and inner batches readable on batch consume queues. Store the assigned batch base in new CommitLog frames and recover it from the header of older Rust frames ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).

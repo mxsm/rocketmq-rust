@@ -400,7 +400,7 @@ pub fn decode_batch(input: &Bytes) -> Result<Vec<StoredMessage>, FrameError> {
 ///
 /// Returns the first invalid frame or body-policy error.
 pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec<StoredMessage>, FrameError> {
-    walk_batch(input, |view| view.materialize(policy).map(Some))
+    walk_batch(input, InvalidRecord::Fail, |view| view.materialize(policy).map(Some)).map(|batch| batch.messages)
 }
 
 /// Selects messages from their metadata and indexed properties before checking or decoding their bodies.
@@ -412,9 +412,58 @@ pub fn decode_batch_with_policy(input: &Bytes, policy: ReadPolicy) -> Result<Vec
 /// Returns an error and discards the whole result if any frame is malformed or a selected body fails its read policy.
 pub fn decode_batch_filtered(
     input: &Bytes,
-    mut select: impl FnMut(&StoreMeta, &Properties) -> Option<ReadPolicy>,
+    select: impl FnMut(&StoreMeta, &Properties) -> Option<ReadPolicy>,
 ) -> Result<Vec<StoredMessage>, FrameError> {
-    walk_batch(input, |view| {
+    walk_batch(input, InvalidRecord::Fail, select_then_read(select)).map(|batch| batch.messages)
+}
+
+/// A complete record that could not be decoded. Its size field was valid, so the records after
+/// it were still located and read.
+#[derive(Debug)]
+pub struct SkippedRecord {
+    /// Position of the record in the input, from zero.
+    pub index: usize,
+    /// Queue offset from the record header.
+    pub queue_offset: Option<i64>,
+    pub error: FrameError,
+}
+
+/// Messages decoded from a batch, together with the complete records that could not be decoded.
+#[derive(Debug, Default)]
+pub struct DecodedBatch {
+    pub messages: Vec<StoredMessage>,
+    pub skipped: Vec<SkippedRecord>,
+}
+
+/// Decodes like [`decode_batch_with_policy`], but reports a complete record that fails to decode,
+/// for example a body that cannot be decompressed, in [`DecodedBatch::skipped`] and keeps the others.
+/// Retrying such a record can never succeed, so a consumer must not stop on it.
+///
+/// # Errors
+///
+/// Returns an error and discards the batch when the size chain is broken, because the records after
+/// the break cannot be located.
+pub fn decode_batch_skipping_invalid(input: &Bytes, policy: ReadPolicy) -> Result<DecodedBatch, FrameError> {
+    walk_batch(input, InvalidRecord::Skip, |view| view.materialize(policy).map(Some))
+}
+
+/// The counterpart of [`decode_batch_filtered`] that reports and skips undecodable complete records,
+/// as [`decode_batch_skipping_invalid`] does.
+///
+/// # Errors
+///
+/// Returns an error and discards the batch when the size chain is broken.
+pub fn decode_batch_filtered_skipping_invalid(
+    input: &Bytes,
+    select: impl FnMut(&StoreMeta, &Properties) -> Option<ReadPolicy>,
+) -> Result<DecodedBatch, FrameError> {
+    walk_batch(input, InvalidRecord::Skip, select_then_read(select))
+}
+
+fn select_then_read(
+    mut select: impl FnMut(&StoreMeta, &Properties) -> Option<ReadPolicy>,
+) -> impl FnMut(FrameView<'_>) -> Result<Option<StoredMessage>, FrameError> {
+    move |view: FrameView<'_>| {
         let mut properties = Properties::from_frame(view.properties)?;
         if let Some(policy) = select(&view.raw.meta, &properties) {
             FrameView::finish(view.raw, view.topic, policy, |retains_wire_body| {
@@ -427,29 +476,55 @@ pub fn decode_batch_filtered(
         } else {
             Ok(None)
         }
-    })
+    }
+}
+
+/// What a batch decode does with a complete record whose contents are invalid.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InvalidRecord {
+    Fail,
+    Skip,
 }
 
 fn walk_batch(
     input: &Bytes,
+    invalid: InvalidRecord,
     mut materialize: impl FnMut(FrameView<'_>) -> Result<Option<StoredMessage>, FrameError>,
-) -> Result<Vec<StoredMessage>, FrameError> {
+) -> Result<DecodedBatch, FrameError> {
     let mut remaining = input.as_ref();
     let mut count = 0;
     while !remaining.is_empty() {
         remaining = &remaining[record_size(remaining)?..];
         count += 1;
     }
-    let mut messages: Vec<StoredMessage> = Vec::new();
-    messages.try_reserve_exact(count)?;
+    let mut batch = DecodedBatch::default();
+    batch.messages.try_reserve_exact(count)?;
     let mut start = 0;
-    for _ in 0..count {
-        let raw = RawFrame::at(input, start)?;
-        start += raw.frame.len();
-        let view = FrameView::from_raw(raw, messages.last().map(|m| &m.topic))?;
-        if let Some(message) = materialize(view)? {
-            messages.push(message);
+    for index in 0..count {
+        let decoded = RawFrame::at(input, start).and_then(|raw| {
+            let size = raw.frame.len();
+            let view = FrameView::from_raw(raw, batch.messages.last().map(|m| &m.topic))?;
+            Ok((size, materialize(view)?))
+        });
+        match decoded {
+            Ok((size, message)) => {
+                if let Some(message) = message {
+                    batch.messages.push(message);
+                }
+                start += size;
+            }
+            Err(error) if invalid == InvalidRecord::Skip => {
+                // The size walk above located a complete record of at least the minimum size here.
+                let record = &input[start..];
+                batch.skipped.push(SkippedRecord {
+                    index,
+                    queue_offset: record.get(20..28).map(BigEndian::read_i64),
+                    error,
+                });
+                start += record_size(record)?;
+            }
+            Err(error) => return Err(error),
         }
     }
-    Ok(messages)
+    Ok(batch)
 }
