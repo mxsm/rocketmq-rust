@@ -59,6 +59,17 @@ struct QueuedDispatch {
 
 #[allow(async_fn_in_trait)]
 pub trait TieredDispatcher: Send + Sync {
+    /// Submits one tiered storage dispatch request to the dispatcher.
+    ///
+    /// In [`DefaultTieredDispatcher`], this async method can wait for pending
+    /// byte capacity and queue space when the request fits the configured byte
+    /// budget.
+    ///
+    /// Returning `Ok(())` acknowledges that the request was queued for
+    /// background processing, or that it was skipped because tiered storage is
+    /// disabled or the request is invalid. Persistence to tiered storage is
+    /// performed separately by the dispatcher task and is not completed when
+    /// `dispatch` returns.
     async fn dispatch(&self, request: TieredDispatchRequest) -> Result<(), StoreError>;
 
     /// Dispatches one record with its authoritative CommitLog idempotency key.
@@ -236,6 +247,21 @@ where
         Ok(report)
     }
 
+    /// Attempts to admit one dispatch request into [`DefaultTieredDispatcher`]
+    /// without waiting for pending byte capacity or queue space.
+    ///
+    /// Returning `Ok(())` means the request was queued for background
+    /// processing, or was skipped because tiered storage is disabled or the
+    /// request is invalid. Persistence to tiered storage is performed
+    /// separately by the dispatcher task rather than before `try_dispatch`
+    /// returns.
+    ///
+    /// # Errors
+    ///
+    /// - `STORAGE_CAPACITY_EXHAUSTED` when the request exceeds available
+    ///   pending byte capacity or the dispatch queue is full.
+    /// - `STORAGE_UNAVAILABLE` when the dispatcher is shutting down or its
+    ///   dispatch queue is closed.
     pub fn try_dispatch(&self, request: TieredDispatchRequest) -> Result<(), StoreError> {
         if !self.config.storage_level.enabled() || !request.is_valid() {
             return Ok(());
