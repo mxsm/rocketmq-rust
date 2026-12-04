@@ -35,6 +35,19 @@ pub struct ClientError(SharedError);
 pub type ClientResult<T> = std::result::Result<T, ClientError>;
 
 impl ClientError {
+    /// Retains the typed frame failure under the protocol's invalid-body descriptor.
+    #[must_use]
+    pub fn decode_stored_message(source: rocketmq_protocol::message::frame::FrameError) -> Self {
+        Self::from_error(
+            Error::caused_by(&rocketmq_error::PROTOCOL_BODY_INVALID, source).with_context(
+                ErrorContext::new()
+                    .with_text(fields::OPERATION_DIAGNOSTIC, "decode stored message")
+                    .with_secret_presence(fields::INVALID_VALUE_PRESENT)
+                    .with_secret_presence(fields::SOURCE_PRESENT),
+            ),
+        )
+    }
+
     /// Promotes an owned canonical error into the client boundary.
     #[must_use]
     pub fn from_error(error: Error) -> Self {

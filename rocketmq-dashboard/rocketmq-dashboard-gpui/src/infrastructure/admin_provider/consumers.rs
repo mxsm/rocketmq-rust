@@ -36,9 +36,9 @@ use rocketmq_dashboard_common::{
     ConsumerDeleteCommand, ConsumerDiagnosticPayload, ConsumerDiagnosticRequest, ConsumerFailureCode,
     ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory, ConsumerMutationGuarantee,
     ConsumerMutationKind, ConsumerMutationReport, ConsumerObservation, ConsumerObservationState, ConsumerProgress,
-    ConsumerProgressRow, ConsumerSubscription, ConsumerTargetFailure, ConsumerTargetIdentity, ConsumerTargetOutcome,
-    ConsumerUnknownReason, ProducerConnectionQuery, ProducerConnections, ProducerGroupObservation, ProducerIdentity,
-    ProducerInventory,
+    ConsumerProgressRow, ConsumerSubscription, ConsumerTargetFailure, ConsumerTargetIdentity,
+    ConsumerTargetMutationReport, ConsumerUnknownReason, ProducerConnectionQuery, ProducerConnections,
+    ProducerGroupObservation, ProducerIdentity, ProducerInventory,
 };
 
 use super::{GpuiAdminProvider, ProviderFailure, query_for_revision, select_admin};
@@ -499,7 +499,7 @@ fn workspace_targets_equal(left: &[ConsumerWorkspaceTarget], right: &[ConsumerTa
 fn create_preflight_rejection(
     requested: &[ConsumerTargetIdentity],
     response: &ConsumerConfigPresenceResult,
-) -> Option<Vec<ConsumerTargetOutcome>> {
+) -> Option<Vec<ConsumerTargetMutationReport>> {
     let mut outcomes = Vec::with_capacity(requested.len() + response.targets.len());
     let mut unsafe_preflight = !response.failures.is_empty();
     for target in requested {
@@ -568,7 +568,7 @@ fn delete_preflight_rejection(
     inventory: &ConsumerInventoryResult,
     connections: &ConsumerConnectionsAtTargetsResult,
     group: &str,
-) -> Option<Vec<ConsumerTargetOutcome>> {
+) -> Option<Vec<ConsumerTargetMutationReport>> {
     let matching_inventory = inventory
         .items
         .iter()
@@ -672,8 +672,8 @@ fn workspace_target_matches(left: &ConsumerWorkspaceTarget, right: &ConsumerTarg
         && left.broker_address == right.broker_address()
 }
 
-fn preflight_safe(target: &ConsumerTargetIdentity) -> ConsumerTargetOutcome {
-    ConsumerTargetOutcome {
+fn preflight_safe(target: &ConsumerTargetIdentity) -> ConsumerTargetMutationReport {
+    ConsumerTargetMutationReport {
         target: exact_target_label(target),
         stage: ConsumerFailureStage::PreflightAborted,
         applied: false,
@@ -687,8 +687,8 @@ fn preflight_failure(
     stage: ConsumerFailureStage,
     failure: ConsumerFailureCode,
     retryable: bool,
-) -> ConsumerTargetOutcome {
-    ConsumerTargetOutcome {
+) -> ConsumerTargetMutationReport {
+    ConsumerTargetMutationReport {
         target,
         stage,
         applied: false,
@@ -697,7 +697,7 @@ fn preflight_failure(
     }
 }
 
-fn abort_safe_preflight_targets(outcomes: &mut [ConsumerTargetOutcome]) {
+fn abort_safe_preflight_targets(outcomes: &mut [ConsumerTargetMutationReport]) {
     for outcome in outcomes.iter_mut().filter(|outcome| outcome.failure.is_none()) {
         outcome.stage = ConsumerFailureStage::PreflightAborted;
         outcome.failure = Some(ConsumerFailureCode::NotApplied);
@@ -732,7 +732,7 @@ fn map_batch_outcome(
         targets: outcome
             .targets
             .into_iter()
-            .map(|target| ConsumerTargetOutcome {
+            .map(|target| ConsumerTargetMutationReport {
                 target: target.target,
                 stage: if target.kind == "INTERNAL_TOPIC_CLEANUP" {
                     ConsumerFailureStage::Cleanup

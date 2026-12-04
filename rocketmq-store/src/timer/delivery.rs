@@ -22,27 +22,17 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 #[cfg(feature = "extended_timeline")]
+use crate::append::{AppendError, AppendMessage, AppendWait};
+#[cfg(feature = "extended_timeline")]
 use bytes::Bytes;
 #[cfg(feature = "extended_timeline")]
 use cheetah_string::CheetahString;
 #[cfg(feature = "extended_timeline")]
 use parking_lot::Mutex;
 #[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_ext::MessageExt;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_single;
-#[cfg(feature = "extended_timeline")]
 use rocketmq_model::common::message::MessageConst;
 #[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::MessageTrait;
-#[cfg(feature = "extended_timeline")]
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 #[cfg(feature = "extended_timeline")]
 use rocketmq_runtime::common::time_utils::current_millis;
 #[cfg(feature = "extended_timeline")]
@@ -565,13 +555,17 @@ fn build_final_message(
     payload: &TimerPayloadRecordV1,
     state: &rocketmq_store_rocksdb::timer::state_index::TimelineStateRecordV1,
     key: TimelineKeyV1,
-) -> Result<MessageExtBrokerInner, TimelineDeliveryError> {
-    let mut frame = Bytes::copy_from_slice(&payload.frame);
-    let source = MessageDecoder::decode(&mut frame, true, false, false, false, false)
-        .ok_or(TimelineDeliveryError::PayloadFrameInvalid)?;
-    let mut final_message = copy_message(source);
-    final_message.set_topic(CheetahString::from_string(payload.real_topic.clone()));
-    final_message.message_ext_inner.queue_id = payload.real_queue_id;
+) -> Result<AppendMessage, TimelineDeliveryError> {
+    let frame = Bytes::copy_from_slice(&payload.frame);
+    let source = crate::timer::source::decode_timer_frame(&frame, true)
+        .map_err(|_| TimelineDeliveryError::PayloadFrameInvalid)?;
+    let mut final_message = AppendMessage::resend(&source)?;
+    final_message.set_append_wait(AppendWait::Skip);
+    final_message.metadata_mut().queue_id = payload.real_queue_id;
+    final_message
+        .message_mut()
+        .set_topic(CheetahString::from_string(payload.real_topic.clone()));
+    let properties = final_message.message_mut().properties_mut();
     for property in [
         MessageConst::PROPERTY_REAL_TOPIC,
         MessageConst::PROPERTY_REAL_QUEUE_ID,
@@ -583,9 +577,21 @@ fn build_final_message(
         MessageConst::PROPERTY_TIMER_ROLL_LABEL,
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
     ] {
-        MessageAccessor::clear_property(&mut final_message, property);
+        properties.remove(property);
     }
     for (property, value) in [
+        (
+            MessageConst::PROPERTY_TIMER_ENQUEUE_MS,
+            cheetah_from_integer(source.meta.store_timestamp),
+        ),
+        (
+            MessageConst::PROPERTY_TIMER_DEQUEUE_MS,
+            cheetah_from_integer(current_millis() as i64),
+        ),
+        (
+            MessageConst::PROPERTY_WAIT_STORE_MSG_OK,
+            CheetahString::from_static_str("false"),
+        ),
         (
             MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
             CheetahString::from_slice(state.route.delivery_token()),
@@ -612,54 +618,16 @@ fn build_final_message(
             cheetah_from_integer(key.due_time_ms),
         ),
     ] {
-        MessageAccessor::put_property(&mut final_message, CheetahString::from_static_str(property), value);
+        properties.put(CheetahString::from_static_str(property), value);
     }
-    final_message.properties_string = MessageDecoder::message_properties_to_string(final_message.get_properties());
     Ok(final_message)
-}
-
-#[cfg(feature = "extended_timeline")]
-fn copy_message(source: MessageExt) -> MessageExtBrokerInner {
-    let sys_flag = source.sys_flag();
-    let born_timestamp = source.born_timestamp();
-    let born_host = source.born_host();
-    let store_host = source.store_host();
-    let reconsume_times = source.reconsume_times();
-    let store_timestamp = source.store_timestamp();
-    let source_message = source.message;
-    let mut inner = MessageExtBrokerInner::default();
-    if let Some(body) = source_message.get_body() {
-        inner.set_body(body.clone());
-    }
-    inner.set_flag(source_message.flag());
-    MessageAccessor::set_properties(&mut inner, source_message.properties().as_map().clone());
-    MessageAccessor::put_property(
-        &mut inner,
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS),
-        cheetah_from_integer(store_timestamp),
-    );
-    MessageAccessor::put_property(
-        &mut inner,
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS),
-        cheetah_from_integer(current_millis() as i64),
-    );
-    inner.message_ext_inner.sys_flag = sys_flag;
-    inner.message_ext_inner.born_timestamp = born_timestamp;
-    inner.message_ext_inner.born_host = born_host;
-    inner.message_ext_inner.store_host = store_host;
-    inner.message_ext_inner.reconsume_times = reconsume_times;
-    inner.set_wait_store_msg_ok(false);
-    let topic_filter_type = message_single::parse_topic_filter_type(inner.sys_flag());
-    inner.tags_code = MessageExtBrokerInner::tags_string2tags_code(
-        &topic_filter_type,
-        inner.tags().as_ref().unwrap_or(&CheetahString::empty()),
-    );
-    inner
 }
 
 #[cfg(feature = "extended_timeline")]
 #[derive(Debug, Error)]
 pub(crate) enum TimelineDeliveryError {
+    #[error(transparent)]
+    Append(#[from] AppendError),
     #[error("invalid Extended delivery configuration")]
     InvalidConfiguration,
     #[error("storage failure: {0}")]

@@ -34,6 +34,16 @@ flowchart LR
 
 各应用独立持有运行时和持久化生命周期。图中表示共享职责，不表示同一进程或公共在线数据库。执行后端或桌面进程的机器必须能够访问 NameServer 发现结果及 Broker 广播地址。
 
+## 界面语言
+
+三端都提供 **English** 和 **简体中文**，默认使用英语。选定语言后，界面立即更新。各端的语言偏好彼此独立，下次打开时会使用上次成功保存的语言。
+
+| Dashboard | 在哪里切换 | 偏好保存位置 |
+| --- | --- | --- |
+| Web | 登录页或工作区顶栏 | 当前浏览器配置中的站点存储，同源标签页共享 |
+| GPUI | 登录页右上角，工作区侧栏底部（窄窗口在顶栏） | 当前 GPUI 配置文件旁，每份配置单独保存语言偏好 |
+| Tauri | 登录表单或工作区侧栏底部 | 桌面应用内嵌浏览器的本地存储 |
+
 ## Web：独立后端与前端
 
 从后端自身 Cargo 根目录运行：
@@ -116,4 +126,5 @@ npm run tauri dev
 ## 详细搭建指南
 
 - [Web Dashboard 搭建与运维](./dashboard-web.md)
-- [GPUI 与 Tauri 桌面搭建](./dashboard-desktop.md)
+- [构建与运行 GPUI Dashboard](./dashboard-desktop.md#gpui构建与运行)
+- [开发、构建与打包 Tauri Dashboard](./dashboard-desktop.md#tauri开发构建与打包)

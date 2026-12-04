@@ -21,10 +21,10 @@ use std::hint::black_box;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
-use cheetah_string::CheetahString;
-use rocketmq_model::common::message::broker_message::BrokerMessage;
-use rocketmq_model::common::message::message_envelope::MessageEnvelope;
-use rocketmq_model::common::message::MessageTrait;
+use bytes::Bytes;
+use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
+use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::message::{HostAddr, Message, StoreMeta, StoredMessage};
 
 struct CountingAllocator;
 
@@ -55,26 +55,28 @@ fn allocations_for<R>(operation: impl FnOnce() -> R) -> usize {
     ALLOCATIONS.load(Ordering::Relaxed)
 }
 
-fn broker_message_with_properties() -> BrokerMessage {
-    let mut envelope = MessageEnvelope::default();
-    envelope.put_property(
-        CheetahString::from_static_str("KEYS"),
-        CheetahString::from_static_str("order-1001"),
-    );
-    envelope.put_property(
-        CheetahString::from_static_str("TAGS"),
-        CheetahString::from_static_str("paid"),
-    );
-
-    BrokerMessage::from_envelope(envelope)
-}
-
 #[test]
-fn broker_message_property_lookup_allocation_baseline_is_bounded() {
-    let broker_message = broker_message_with_properties();
+fn borrowed_message_lookups_and_ids_do_not_allocate() {
+    let mut stored = StoredMessage {
+        meta: StoreMeta {
+            store_host: HostAddr::V4([127, 0, 0, 1], 10911),
+            commit_log_offset: 123,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    stored.properties.set("KEYS", "order-1001").unwrap();
+    stored.properties.set("TAGS", "paid").unwrap();
+    assert_eq!(
+        allocations_for(|| {
+            assert_eq!(stored.offset_msg_id().as_str(), "7F00000100002A9F000000000000007B");
+            assert_eq!(stored.client_msg_id().as_str(), stored.offset_msg_id().as_str());
+        }),
+        0
+    );
 
-    let existing_key_allocations = allocations_for(|| broker_message.property(black_box("KEYS")));
-    let missing_key_allocations = allocations_for(|| broker_message.property(black_box("NOT_EXISTS")));
+    let existing_key_allocations = allocations_for(|| stored.property(black_box("KEYS")));
+    let missing_key_allocations = allocations_for(|| stored.property(black_box("NOT_EXISTS")));
 
     assert_eq!(
         existing_key_allocations, 0,
@@ -83,5 +85,31 @@ fn broker_message_property_lookup_allocation_baseline_is_bounded() {
     assert_eq!(
         missing_key_allocations, 0,
         "missing key lookup allocated {missing_key_allocations} times"
+    );
+
+    let bytes = Bytes::from_static(b"TAGS\x01paid\x02KEYS\x01order-1001\x02");
+    let mut single = Message::default();
+    *single.properties_mut() = MessageProperties::from_frame_bytes(bytes);
+    assert_eq!(
+        allocations_for(|| {
+            assert_eq!(single.tags(), Some("paid"));
+            assert_eq!(single.property("KEYS"), Some("order-1001"));
+            assert_eq!(single.properties().iter().count(), 2);
+            assert!(!single.properties().contains_key("missing"));
+        }),
+        0
+    );
+
+    let id = "0123456789abcdef0123456789abcdef0123456789abcdef01234567";
+    single.put_property("UNIQ_KEY".into(), id.into());
+    single.put_property("DELAY".into(), id.into());
+    assert_eq!(
+        allocations_for(|| {
+            MessageClientIDSetter::set_uniq_id(&mut single);
+            single.ensure_client_id().unwrap();
+            assert_eq!(single.delay_time_level(), 0);
+        }),
+        0,
+        "checking an existing ID and parsing a typed field should only borrow their values"
     );
 }

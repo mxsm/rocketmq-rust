@@ -44,7 +44,7 @@ pub(crate) fn run<T: 'static>(
             match result {
                 Ok(access) if services.protected_access_is_current(&access) => on_authorized(view, window, cx),
                 Ok(_) => {}
-                Err(error) => super::toast::ToastHost::error(error.summary().to_owned(), window, cx),
+                Err(error) => super::toast::ToastHost::error(error.summary(), window, cx),
             }
         });
     })

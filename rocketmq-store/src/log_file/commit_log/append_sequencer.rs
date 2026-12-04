@@ -21,10 +21,13 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::StoreResult;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use cheetah_string::CheetahString;
+use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_runtime::resource_budget::QueueSnapshot;
 use rocketmq_runtime::RuntimeContractViolation;
 use rocketmq_runtime::RuntimeError;
@@ -81,13 +84,13 @@ pub(super) enum CommitLogAppendStartError {
 
 /// Result returned to a single-message caller after the worker finishes durable-memory append.
 pub(super) struct SequencedMessageAppend {
-    pub(super) message: MessageExtBrokerInner,
+    pub(super) message: AppendMessage,
     pub(super) result: PutMessageResult,
 }
 
 /// Result returned to an encoded-message-batch caller.
 pub(super) struct SequencedBatchAppend {
-    pub(super) batch: MessageExtBatch,
+    pub(super) batch: AppendBatch,
     pub(super) result: PutMessageResult,
 }
 
@@ -121,10 +124,18 @@ fn takes_queue_offset(sys_flag: i32) -> bool {
 impl CommitLogAppendPort {
     pub(super) async fn append_message(
         &self,
-        message: MessageExtBrokerInner,
-        prepared: PreparedPayload,
+        mut message: AppendMessage,
         assign_queue_offset: bool,
-    ) -> SequencedMessageAppend {
+    ) -> Result<SequencedMessageAppend, PutMessageResult> {
+        let prepared = match MessagePreparation::prepare(&mut message, &self.processor.message_store_config) {
+            Ok(prepared) => prepared,
+            Err(status) => {
+                return Ok(SequencedMessageAppend {
+                    message,
+                    result: PutMessageResult::rejected_before_append(status),
+                })
+            }
+        };
         let queue_offset = self.resolve_queue_offset(&message);
         if let Some(guard) = self.inline_append_guard() {
             let request = AppendRequest::Message {
@@ -134,7 +145,7 @@ impl CommitLogAppendPort {
                 queue_offset,
                 completion: MessageCompletion::Inline,
             };
-            return self.processor.append_inline(request, guard);
+            return Ok(self.processor.append_inline(request, guard));
         }
         let (completion, response) = oneshot::channel();
         let request = Box::new(AppendRequest::Message {
@@ -152,23 +163,20 @@ impl CommitLogAppendPort {
             self.queued.fetch_sub(1, Ordering::AcqRel);
             (*request).reject(PutMessageResult::rejected_before_append(Self::admission_status(reason)));
         }
-        response.await.unwrap_or_else(|response_error| {
+        response.await.map_err(|response_error| {
             error!(error = %response_error, "CommitLog append worker dropped a message response");
-            SequencedMessageAppend {
-                message: MessageExtBrokerInner::default(),
-                result: PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable),
-            }
+            PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable)
         })
     }
 
     pub(super) async fn append_batch(
         &self,
-        batch: MessageExtBatch,
+        batch: AppendBatch,
         prepared: PreparedPayload,
         context: PutMessageContext,
-    ) -> SequencedBatchAppend {
+    ) -> Result<SequencedBatchAppend, PutMessageResult> {
         let (completion, response) = oneshot::channel();
-        let queue_offset = self.resolve_queue_offset(&batch.message_ext_broker_inner);
+        let queue_offset = self.resolve_queue_offset(batch.message());
         let request = Box::new(AppendRequest::Batch {
             batch,
             prepared,
@@ -184,12 +192,9 @@ impl CommitLogAppendPort {
             self.queued.fetch_sub(1, Ordering::AcqRel);
             (*request).reject(PutMessageResult::rejected_before_append(Self::admission_status(reason)));
         }
-        response.await.unwrap_or_else(|response_error| {
+        response.await.map_err(|response_error| {
             error!(error = %response_error, "CommitLog append worker dropped a batch response");
-            SequencedBatchAppend {
-                batch: MessageExtBatch::default(),
-                result: PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable),
-            }
+            PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable)
         })
     }
 
@@ -207,12 +212,12 @@ impl CommitLogAppendPort {
 
     /// Resolves the queue offset slot in the caller's task, so the writer lock only reads and
     /// advances it. The consume queue lookup and key formatting stay out of the critical section.
-    fn resolve_queue_offset(&self, message: &MessageExtBrokerInner) -> Option<QueueOffsetHandle> {
-        if !takes_queue_offset(message.sys_flag()) {
+    fn resolve_queue_offset(&self, message: &AppendMessage) -> Option<QueueOffsetHandle> {
+        if !takes_queue_offset(message.sys_flag().bits()) {
             return None;
         }
         self.queue_offsets
-            .resolve_queue_offset(message.get_topic(), message.queue_id())
+            .resolve_queue_offset(message.topic(), message.queue_id())
     }
 
     pub(super) fn close(&self) {
@@ -307,16 +312,66 @@ impl MessageCompletion {
     }
 }
 
+enum MessagePreparation {
+    Encoded(PreparedPayload),
+    InnerBatch { metadata_bytes: usize, count: i16 },
+}
+
+impl MessagePreparation {
+    fn prepare(message: &mut AppendMessage, config: &Arc<MessageStoreConfig>) -> Result<Self, PutMessageStatus> {
+        if !MessageSysFlag::check(message.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG) {
+            return crate::base::message_encoder_pool::prepare_message_with_pool(message, config).map(Self::Encoded);
+        }
+        // Producer batches contain raw child frames. Compression is supported for ordinary
+        // messages in a BatchCQ, but the Java producer never compresses the batch envelope.
+        if message.message().body_slice().len() > config.max_message_size as usize
+            || MessageSysFlag::check(message.sys_flag().bits(), MessageSysFlag::COMPRESSED_FLAG)
+        {
+            return Err(PutMessageStatus::MessageIllegal);
+        }
+        // A client-supplied value is discarded even if its length would make a prepared frame
+        // oversized. Indexed properties may still retain the original source bytes after removal.
+        message.message_mut().clear_property(MessageConst::PROPERTY_INNER_BASE);
+        let properties = message
+            .message()
+            .properties()
+            .as_wire()
+            .map_err(|_| PutMessageStatus::MessageIllegal)?;
+        let count = properties
+            .get(MessageConst::PROPERTY_INNER_NUM)
+            .and_then(|num| num.parse::<i16>().ok())
+            .filter(|num| *num > 0)
+            .ok_or(PutMessageStatus::MessageIllegal)?;
+        let body = message.message().get_body().ok_or(PutMessageStatus::MessageIllegal)?;
+        if rocketmq_protocol::common::message::message_decoder::validated_inner_batch_count(body) != Some(count) {
+            return Err(PutMessageStatus::MessageIllegal);
+        }
+        let metadata_bytes = properties
+            .retained_storage_bytes()
+            .saturating_add(message.topic().len())
+            .saturating_add(std::mem::size_of::<AppendMessage>());
+        Ok(Self::InnerBatch { metadata_bytes, count })
+    }
+
+    fn retained_bytes(&self, body_len: usize) -> usize {
+        let encoded_or_metadata = match self {
+            Self::Encoded(prepared) => prepared.retained_bytes(),
+            Self::InnerBatch { metadata_bytes, .. } => *metadata_bytes,
+        };
+        encoded_or_metadata.saturating_add(body_len)
+    }
+}
+
 enum AppendRequest {
     Message {
-        message: MessageExtBrokerInner,
-        prepared: PreparedPayload,
+        message: AppendMessage,
+        prepared: MessagePreparation,
         assign_queue_offset: bool,
         queue_offset: Option<QueueOffsetHandle>,
         completion: MessageCompletion,
     },
     Batch {
-        batch: MessageExtBatch,
+        batch: AppendBatch,
         prepared: PreparedPayload,
         context: PutMessageContext,
         queue_offset: Option<QueueOffsetHandle>,
@@ -327,10 +382,10 @@ enum AppendRequest {
 impl AppendRequest {
     fn retained_bytes(&self) -> usize {
         match self {
-            Self::Message { message, prepared, .. } => prepared.retained_bytes().saturating_add(message.body_len()),
+            Self::Message { message, prepared, .. } => prepared.retained_bytes(message.message().body_slice().len()),
             Self::Batch { batch, prepared, .. } => prepared
                 .retained_bytes()
-                .saturating_add(batch.message_ext_broker_inner.body_len()),
+                .saturating_add(batch.message().message().body_slice().len()),
         }
     }
 
@@ -359,10 +414,12 @@ impl AppendRequest {
                 completion,
             } => {
                 if !duplication_enable {
-                    message.message_ext_inner.store_timestamp =
-                        rocketmq_runtime::common::time_utils::current_millis() as i64;
+                    message.set_store_timestamp(rocketmq_runtime::common::time_utils::current_millis() as i64);
                 }
-                let message_count = append_callback.message_num(&message);
+                let message_count = match &prepared {
+                    MessagePreparation::Encoded(_) => append_callback.message_num(&message),
+                    MessagePreparation::InnerBatch { count, .. } => *count,
+                };
                 ReadyAppend::Message {
                     message,
                     prepared,
@@ -379,8 +436,9 @@ impl AppendRequest {
                 queue_offset,
                 completion,
             } => {
-                batch.message_ext_broker_inner.message_ext_inner.store_timestamp =
-                    rocketmq_runtime::common::time_utils::current_millis() as i64;
+                batch
+                    .message_mut()
+                    .set_store_timestamp(rocketmq_runtime::common::time_utils::current_millis() as i64);
                 let message_count = prepared.message_count();
                 ReadyAppend::Batch {
                     batch,
@@ -398,15 +456,15 @@ impl AppendRequest {
 /// An admitted append whose stable encoding and sequencer-owned runtime fields are ready.
 enum ReadyAppend {
     Message {
-        message: MessageExtBrokerInner,
-        prepared: PreparedPayload,
+        message: AppendMessage,
+        prepared: MessagePreparation,
         assign_queue_offset: bool,
         queue_offset: Option<QueueOffsetHandle>,
         message_count: i16,
         completion: MessageCompletion,
     },
     Batch {
-        batch: MessageExtBatch,
+        batch: AppendBatch,
         prepared: PreparedPayload,
         context: PutMessageContext,
         queue_offset: Option<QueueOffsetHandle>,
@@ -417,13 +475,13 @@ enum ReadyAppend {
 
 enum CompletedAppend {
     Message {
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
         result: PutMessageResult,
         completion: MessageCompletion,
         unlock_segment: Option<Arc<DefaultMappedFile>>,
     },
     Batch {
-        batch: MessageExtBatch,
+        batch: AppendBatch,
         result: PutMessageResult,
         completion: oneshot::Sender<SequencedBatchAppend>,
         unlock_segment: Option<Arc<DefaultMappedFile>>,
@@ -471,7 +529,7 @@ impl CompletedAppend {
                 }
                 if result.put_message_status() == PutMessageStatus::PutOk {
                     if let Some(append_result) = result.append_message_result() {
-                        processor.record_put_message_stats(batch.message_ext_broker_inner.topic(), append_result);
+                        processor.record_put_message_stats(batch.message().topic(), append_result);
                     }
                 }
             }
@@ -574,7 +632,7 @@ impl CommitLogAppendProcessor {
             CompletedAppend::Batch { batch, .. } => {
                 error!("CommitLog inline append received a batch request");
                 SequencedMessageAppend {
-                    message: batch.message_ext_broker_inner,
+                    message: batch.into_message(),
                     result: PutMessageResult::new_default(PutMessageStatus::UnknownError),
                 }
             }
@@ -665,9 +723,9 @@ impl CommitLogAppendProcessor {
         }
     }
 
-    /// Performs only logical-offset reservation and mapped CommitLog writes while the global
-    /// writer lock is held. Encoding, timestamp binding, stats, segment unlock, flush wake-up, and
-    /// result delivery stay outside this critical section.
+    /// Reserves logical offsets and writes mapped CommitLog records under the global
+    /// writer lock. Inner batches must also encode their assigned logical base as a
+    /// decimal property. All other messages retain the payload encoded before taking the lock.
     fn append_ready(&self, request: ReadyAppend) -> CompletedAppend {
         match request {
             ReadyAppend::Message {
@@ -683,13 +741,13 @@ impl CommitLogAppendProcessor {
                 }
                 let mut queue_offset = message.queue_offset();
                 if matches!(
-                    MessageSysFlag::get_transaction_value(message.sys_flag()),
+                    MessageSysFlag::get_transaction_value(message.sys_flag().bits()),
                     MessageSysFlag::TRANSACTION_PREPARED_TYPE | MessageSysFlag::TRANSACTION_ROLLBACK_TYPE
                 ) {
                     queue_offset = 0;
                 }
                 let (result, unlock_segment) =
-                    self.append_message(&mut message, &prepared, queue_offset, i32::from(message_count));
+                    self.append_message(&mut message, &prepared, queue_offset, message_count);
                 if result.put_message_status() == PutMessageStatus::PutOk {
                     self.increase_offset(&message, &mut offset_slot, message_count);
                 }
@@ -708,10 +766,10 @@ impl CommitLogAppendProcessor {
                 message_count,
                 completion,
             } => {
-                self.assign_offset(&mut batch.message_ext_broker_inner, &mut offset_slot);
+                self.assign_offset(batch.message_mut(), &mut offset_slot);
                 let (result, unlock_segment) = self.append_batch(&mut batch, &prepared, &mut context);
                 if result.put_message_status() == PutMessageStatus::PutOk {
-                    self.increase_offset(&batch.message_ext_broker_inner, &mut offset_slot, message_count);
+                    self.increase_offset(batch.message(), &mut offset_slot, message_count);
                 }
                 CompletedAppend::Batch {
                     batch,
@@ -723,13 +781,49 @@ impl CommitLogAppendProcessor {
         }
     }
 
+    fn prepare_inner_batch(
+        &self,
+        message: &mut AppendMessage,
+        queue_offset: i64,
+        message_num: i16,
+    ) -> Result<PreparedPayload, PutMessageStatus> {
+        if queue_offset < 0 || queue_offset.checked_add(i64::from(message_num)).is_none() {
+            return Err(PutMessageStatus::MessageIllegal);
+        }
+        // Java persists the assigned base as an unpadded decimal property. Its length becomes
+        // known under the writer lock and contributes to the final frame size and checksum.
+        message
+            .message_mut()
+            .try_put_property(
+                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_BASE),
+                cheetah_from_integer(queue_offset),
+            )
+            .map_err(|error| match error {
+                rocketmq_model::message::PropertyError::TooLong => PutMessageStatus::PropertiesSizeExceeded,
+                rocketmq_model::message::PropertyError::InvalidName
+                | rocketmq_model::message::PropertyError::InvalidValue => PutMessageStatus::MessageIllegal,
+            })?;
+        crate::base::message_encoder_pool::prepare_message_with_pool(message, &self.message_store_config)
+    }
+
     fn append_message(
         &self,
-        message: &mut MessageExtBrokerInner,
-        prepared: &PreparedPayload,
+        message: &mut AppendMessage,
+        prepared: &MessagePreparation,
         queue_offset: i64,
-        message_num: i32,
+        message_num: i16,
     ) -> (PutMessageResult, Option<Arc<DefaultMappedFile>>) {
+        let inner_prepared;
+        let payload = match prepared {
+            MessagePreparation::Encoded(payload) => payload,
+            MessagePreparation::InnerBatch { .. } => {
+                inner_prepared = match self.prepare_inner_batch(message, queue_offset, message_num) {
+                    Ok(payload) => payload,
+                    Err(status) => return (PutMessageResult::rejected_before_append(status), None),
+                };
+                &inner_prepared
+            }
+        };
         let initial = self.append.get_last_mapped_file(0, false);
         let outcome = CommitLogAppendAttempt::run(
             initial,
@@ -741,18 +835,18 @@ impl CommitLogAppendProcessor {
                     mapped_file.get_file_from_offset() as i64,
                     mapped_file.as_ref(),
                     message,
-                    prepared,
+                    payload,
                     queue_offset,
-                    message_num,
+                    i32::from(message_num),
                 )
             },
         );
-        self.resolve_append(outcome, message.topic(), message.born_host())
+        self.resolve_append(outcome, message.topic(), message.born_host().into())
     }
 
     fn append_batch(
         &self,
-        batch: &mut MessageExtBatch,
+        batch: &mut AppendBatch,
         prepared: &PreparedPayload,
         context: &mut PutMessageContext,
     ) -> (PutMessageResult, Option<Arc<DefaultMappedFile>>) {
@@ -772,11 +866,7 @@ impl CommitLogAppendProcessor {
                 )
             },
         );
-        self.resolve_append(
-            outcome,
-            batch.message_ext_broker_inner.topic(),
-            batch.message_ext_broker_inner.born_host(),
-        )
+        self.resolve_append(outcome, batch.message().topic(), batch.message().born_host().into())
     }
 
     fn resolve_append(
@@ -879,8 +969,8 @@ impl CommitLogAppendProcessor {
 
     /// Assigns the queue offset from the slot resolved at submission, falling back to a lookup
     /// under the lock only when the store was gone at submission.
-    fn assign_offset(&self, message: &mut MessageExtBrokerInner, offset_slot: &mut Option<QueueOffsetHandle>) {
-        if !takes_queue_offset(message.sys_flag()) {
+    fn assign_offset(&self, message: &mut AppendMessage, offset_slot: &mut Option<QueueOffsetHandle>) {
+        if !takes_queue_offset(message.sys_flag().bits()) {
             return;
         }
         match offset_slot {
@@ -891,11 +981,11 @@ impl CommitLogAppendProcessor {
 
     fn increase_offset(
         &self,
-        message: &MessageExtBrokerInner,
+        message: &AppendMessage,
         offset_slot: &mut Option<QueueOffsetHandle>,
         message_count: i16,
     ) {
-        if !takes_queue_offset(message.sys_flag()) {
+        if !takes_queue_offset(message.sys_flag().bits()) {
             return;
         }
         match offset_slot {

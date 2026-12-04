@@ -17,10 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::append::AppendMessage;
 use parking_lot::Mutex;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_store_api::{StoreComponent, StoreError, StoreOperation, TimerEngineId};
 use rocketmq_store_rocksdb::timer::timeline_index::RocksDbTimelineIndex;
 
@@ -103,13 +102,8 @@ impl TimelineAdmissionController {
     }
 
     /// Validates a canonical Extended Timer before the source CommitLog append is acknowledged.
-    pub(crate) fn check(
-        &self,
-        message: &MessageExtBrokerInner,
-        now_ms: i64,
-    ) -> Result<TimelineAdmissionDecision, StoreError> {
-        if message.property(MessageConst::TIMER_ENGINE_TYPE).as_deref()
-            != Some(TimerEngineId::ExtendedTimeline.as_str())
+    pub(crate) fn check(&self, message: &AppendMessage, now_ms: i64) -> Result<TimelineAdmissionDecision, StoreError> {
+        if message.message().property(MessageConst::TIMER_ENGINE_TYPE) != Some(TimerEngineId::ExtendedTimeline.as_str())
         {
             return Ok(TimelineAdmissionDecision::Accepted);
         }
@@ -117,8 +111,9 @@ impl TimelineAdmissionController {
             return Ok(TimelineAdmissionDecision::RoleInactive);
         }
         let Some(due_time_ms) = message
+            .message()
             .property(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS)
-            .or_else(|| message.property(MessageConst::PROPERTY_TIMER_DELIVER_MS))
+            .or_else(|| message.message().property(MessageConst::PROPERTY_TIMER_DELIVER_MS))
             .and_then(|value| value.parse::<i64>().ok())
         else {
             return Ok(TimelineAdmissionDecision::MalformedTimer);
@@ -133,12 +128,15 @@ impl TimelineAdmissionController {
             return Ok(TimelineAdmissionDecision::HorizonExceeded);
         }
         let Some(real_topic) = message
+            .message()
             .property(MessageConst::PROPERTY_REAL_TOPIC)
             .filter(|topic| !topic.is_empty())
         else {
             return Ok(TimelineAdmissionDecision::MalformedTimer);
         };
-        let encoded_bytes = estimated_payload_bytes(message, &real_topic);
+        let Some(encoded_bytes) = estimated_payload_bytes(message, real_topic) else {
+            return Ok(TimelineAdmissionDecision::MalformedTimer);
+        };
         if encoded_bytes > self.config.payload_record_bytes as u64 {
             return Ok(TimelineAdmissionDecision::RecordTooLarge);
         }
@@ -163,7 +161,7 @@ impl TimelineAdmissionController {
             return Ok(TimelineAdmissionDecision::GlobalCapacity);
         }
 
-        let keys = usage_summary_keys(&real_topic, due_time_ms);
+        let keys = usage_summary_keys(real_topic, due_time_ms);
         let topic = self.summary(&keys.topic)?;
         let tenant = self.summary(&keys.tenant)?;
         let bucket = self.summary(&keys.bucket)?;
@@ -235,14 +233,17 @@ fn admission_io_error(source: std::io::Error) -> StoreError {
         .with_source(source)
 }
 
-fn estimated_payload_bytes(message: &MessageExtBrokerInner, real_topic: &str) -> u64 {
-    let body = message.get_body().map_or(0usize, |body| body.len());
-    u64::try_from(
-        body.saturating_add(message.properties_string.len())
-            .saturating_add(real_topic.len())
-            .saturating_add(RECORD_OVERHEAD_RESERVE as usize),
+fn estimated_payload_bytes(message: &AppendMessage, real_topic: &str) -> Option<u64> {
+    let body = message.message().get_body().map_or(0usize, |body| body.len());
+    let properties = message.message().properties().as_wire().ok()?;
+    Some(
+        u64::try_from(
+            body.saturating_add(properties.encoded_len())
+                .saturating_add(real_topic.len())
+                .saturating_add(RECORD_OVERHEAD_RESERVE as usize),
+        )
+        .unwrap_or(u64::MAX),
     )
-    .unwrap_or(u64::MAX)
 }
 
 pub(crate) struct UsageSummaryKeys {

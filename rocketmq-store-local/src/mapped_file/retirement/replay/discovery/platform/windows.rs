@@ -362,9 +362,9 @@ pub(super) fn enumerate_directory(directory: &File, maximum: usize) -> Result<Ve
                 storage.as_mut_ptr().cast::<c_void>(),
                 DIRECTORY_BUFFER_LENGTH as u32,
                 FileIdExtdDirectoryInformation,
-                false,
+                0,
                 None,
-                restart,
+                u8::from(restart),
             )
         };
         restart = false;

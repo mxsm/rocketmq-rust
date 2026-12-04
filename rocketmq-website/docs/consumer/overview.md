@@ -43,7 +43,7 @@ These models can support retries and duplicate delivery. None, by itself, create
 
 Inject an application-owned `Arc<ClientRuntime>` into the chosen builder. Configure subscriptions and listeners before startup, then keep the application running while it owns work. Bound worker concurrency and retained batches so a slow dependency does not turn the client into an unbounded memory queue.
 
-The zero-copy LitePull path returns owned `Arc<MessageExt>` values. Keeping those values alive retains their underlying data. Zero-copy changes copying and ownership costs; it does not remove memory accounting or business backpressure.
+The zero-copy LitePull path returns owned `Arc<StoredMessage>` values. Keeping those values alive retains their underlying data. Zero-copy changes copying and ownership costs; it does not remove memory accounting or business backpressure.
 
 When stopping, stop accepting new business work, resolve the work already accepted according to its retry policy, and close the consumer before the shared client runtime and runtime owner. An interrupt should not silently translate unfinished work into successful consumption.
 

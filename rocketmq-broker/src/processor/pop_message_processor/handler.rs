@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
@@ -31,11 +30,13 @@ use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_transport::api::error_response as remoting_error_response;
 use rocketmq_transport::api::DeferredResponderTakeResult;
+use rocketmq_transport::api::EmbeddedCaller;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
+use rocketmq_transport::api::SessionView;
 #[cfg(feature = "rocksdb_store")]
 use tracing::error;
 use tracing::warn;
@@ -45,6 +46,7 @@ use super::resume::PopStoreReadRequest;
 use super::resume::PopStoreReadResult;
 use super::PopMessageProcessor;
 use crate::filter::expression_message_filter::ExpressionMessageFilter;
+use crate::long_polling::pop_deferred::deadline::{LongPollingDeadline, PopWaitDecision};
 use crate::long_polling::pop_deferred::service::PopDeferredPreparationStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredPrepareError;
 use crate::long_polling::pop_deferred::service::PopDeferredPrepareRejection;
@@ -98,13 +100,22 @@ where
         if request.original_identity().is_one_way() {
             return self.invalid_reply(request.original_identity().original_opaque());
         }
-        let effective_peer = match request.origin() {
-            RequestOrigin::Network { peer } => peer.address(),
-            _ => {
-                return self.invalid_reply(request.original_identity().original_opaque());
+        let caller = match (request.origin(), request.session()) {
+            (RequestOrigin::Network { peer }, SessionView::Network { .. }) => PopCallerHost::Network(peer.address()),
+            (
+                RequestOrigin::Embedded {
+                    caller: EmbeddedCaller::BrokerProxy,
+                    client_addr: Some(peer),
+                },
+                SessionView::Embedded { .. },
+            ) => {
+                return self
+                    .process_embedded_pop(request, PopCallerHost::EmbeddedClient(*peer))
+                    .await
             }
+            _ => return self.invalid_reply(request.original_identity().original_opaque()),
         };
-        let pop_initial_request_decision = self.execute_pop_initial(request.command_mut(), effective_peer).await?;
+        let pop_initial_request_decision = self.execute_pop_initial(request.command_mut(), caller).await?;
         match pop_initial_request_decision {
             PopInitialRequestDecision::Reply(parts) => parts.into_response_action(),
             PopInitialRequestDecision::Suspend(suspension) => {
@@ -140,10 +151,76 @@ where
         }
     }
 
+    async fn process_embedded_pop(
+        &self,
+        request: &mut RemotingRequest,
+        caller: PopCallerHost<'_>,
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
+        let control = request.control().clone();
+        let opaque = request.original_identity().original_opaque();
+        normalize_born_time(request.command_mut());
+        let Ok(header) = request
+            .command()
+            .decode_command_custom_header::<PopMessageRequestHeader>()
+        else {
+            return self.invalid_reply(opaque);
+        };
+        let target = header
+            .topic_request_header
+            .as_ref()
+            .and_then(|topic| topic.rpc.as_ref())
+            .and_then(|rpc| rpc.broker_name.as_ref());
+        if target != Some(&self.context.policy.snapshot().broker_name) {
+            return self.invalid_reply(opaque);
+        }
+        let deadline = LongPollingDeadline::checked(
+            header.born_time,
+            header.poll_time,
+            current_millis(),
+            tokio::time::Instant::now(),
+        );
+        let wait = match deadline {
+            Ok(PopWaitDecision::Pending(deadline)) => {
+                let arrivals = self.embedded_arrivals.get_or_init(Default::default);
+                let retries = self
+                    .retry_policy_for_group(&header.consumer_group)
+                    .read_topics(&header.topic, &header.consumer_group);
+                Some((
+                    arrivals.listen(&header.topic, &header.consumer_group, header.queue_id, retries),
+                    deadline,
+                ))
+            }
+            Ok(PopWaitDecision::Immediate) => None,
+            Err(_) => return self.invalid_reply(opaque),
+        };
+
+        loop {
+            if control.is_cancelled() {
+                return self.reply_with_code(ResponseCode::PollingTimeout, "embedded POP request expired");
+            }
+            match self.execute_pop_initial(request.command_mut(), caller).await? {
+                PopInitialRequestDecision::Reply(parts) => return parts.into_response_action(),
+                PopInitialRequestDecision::Suspend(suspension) => {
+                    let mut head = suspension.head;
+                    head.set_code_ref(ResponseCode::PollingTimeout);
+                    if let Some((arrival, deadline)) = &wait {
+                        tokio::select! {
+                            biased;
+                            _ = control.cancelled() => {}
+                            _ = tokio::time::sleep_until(deadline.protocol_at()) => {}
+                            _ = arrival.notified() => continue,
+                        }
+                    }
+                    return BrokerResponseParts::command(head)?.into_response_action();
+                }
+            }
+        }
+    }
+
     pub(super) async fn execute_pop_initial(
         &self,
         request: &mut RemotingCommand,
-        effective_peer: SocketAddr,
+        caller: PopCallerHost<'_>,
     ) -> crate::broker_error::BrokerResult<PopInitialRequestDecision> {
         normalize_born_time(request);
         let opaque = request.opaque();
@@ -362,7 +439,7 @@ where
                 &retry_policy,
                 subscription_group_config.priority_factor(),
                 message_filter.clone(),
-                PopCallerHost::Network(effective_peer),
+                caller,
                 opaque,
             ))
             .await?

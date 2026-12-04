@@ -22,12 +22,9 @@ use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
@@ -36,6 +33,7 @@ use rocketmq_protocol::protocol::LanguageCode;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
 use rocketmq_runtime::ShutdownReport;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::AdmissionController;
@@ -444,13 +442,12 @@ async fn arc_held_suspension_requires_injected_service_and_retains_one_sealed_le
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn stored_message() -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_static_str("topic-a"));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(b"broadcast-pull"));
-    message.set_wait_store_msg_ok(false);
-    message.properties_string = message_properties_to_string(message.get_properties());
+fn stored_message() -> AppendMessage {
+    let mut message = crate::test_support::append_message(
+        CheetahString::from_static_str("topic-a"),
+        Bytes::from_static(b"broadcast-pull"),
+    );
+    message.message_mut().set_wait_store_msg_ok(false);
     message
 }
 

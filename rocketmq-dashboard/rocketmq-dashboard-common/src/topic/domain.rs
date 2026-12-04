@@ -598,7 +598,7 @@ impl TopicConfigFieldsPatch {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct TopicConfigEditOutcome {
+pub struct TopicConfigEditReport {
     pub outcome: TopicMutationReport,
     /// Only version-conflicted targets with a complete new state can be
     /// explicitly rebased. Applied or unknown targets cannot be replayed.
@@ -657,7 +657,7 @@ pub enum TopicMutationGuarantee {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct TopicTargetOutcome {
+pub struct TopicTargetMutationReport {
     pub target: String,
     pub stage: TopicFailureStage,
     pub applied: bool,
@@ -665,10 +665,10 @@ pub struct TopicTargetOutcome {
     pub retryable: bool,
 }
 
-impl fmt::Debug for TopicTargetOutcome {
+impl fmt::Debug for TopicTargetMutationReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("TopicTargetOutcome")
+            .debug_struct("TopicTargetMutationReport")
             .field("stage", &self.stage)
             .field("applied", &self.applied)
             .field("failure", &self.failure)
@@ -682,7 +682,7 @@ pub struct TopicMutationReport {
     pub topic: TopicIdentity,
     pub kind: TopicMutationKind,
     pub guarantee: TopicMutationGuarantee,
-    pub targets: Vec<TopicTargetOutcome>,
+    pub targets: Vec<TopicTargetMutationReport>,
     pub reload_failed: bool,
 }
 
@@ -827,14 +827,14 @@ mod tests {
             kind: TopicMutationKind::Create,
             guarantee: TopicMutationGuarantee::PreflightBestEffort,
             targets: vec![
-                TopicTargetOutcome {
+                TopicTargetMutationReport {
                     target: "broker-a".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: true,
                     failure: None,
                     retryable: false,
                 },
-                TopicTargetOutcome {
+                TopicTargetMutationReport {
                     target: "broker-b".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: false,
@@ -854,7 +854,7 @@ mod tests {
             topic: TopicIdentity::parse("orders").unwrap(),
             kind: TopicMutationKind::Edit,
             guarantee: TopicMutationGuarantee::VersionCas,
-            targets: vec![TopicTargetOutcome {
+            targets: vec![TopicTargetMutationReport {
                 target: "broker-a".into(),
                 stage: TopicFailureStage::Mutation,
                 applied: true,

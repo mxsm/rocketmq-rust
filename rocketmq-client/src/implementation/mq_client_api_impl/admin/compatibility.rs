@@ -22,7 +22,7 @@ impl MqClientAdmin for MQClientAPIImpl {
         decompress_body: bool,
         request_header: QueryMessageRequestHeader,
         timeout_millis: u64,
-    ) -> ClientResult<Vec<MessageExt>> {
+    ) -> ClientResult<Vec<StoredMessage>> {
         let topic = request_header.topic.clone();
         let key = request_header.key.clone();
         let mut request = self.create_request_command(RequestCode::QueryMessage, request_header);
@@ -45,13 +45,15 @@ impl MqClientAdmin for MQClientAPIImpl {
         };
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
-                let Some(mut body) = response.take_body() else {
+                let Some(body) = response.take_body() else {
                     return Err(mq_client_err!("query_message response body is empty"));
                 };
-                Ok(MessageDecoder::decodes_batch(&mut body, true, decompress_body)
-                    .into_iter()
-                    .filter(|msg| admin_message_matches_query(&topic, &key, msg, unique_key_flag))
-                    .collect())
+                Ok(
+                    crate::implementation::decode_stored_batch(&body, true, decompress_body)?
+                        .into_iter()
+                        .filter(|msg| admin_message_matches_query(&topic, &key, msg, unique_key_flag))
+                        .collect(),
+                )
             }
             ResponseCode::QueryNotFound => Ok(Vec::new()),
             _ => Err(mq_client_err!(
@@ -434,7 +436,7 @@ impl MqClientAdmin for MQClientAPIImpl {
         address: &str,
         request_header: ViewMessageRequestHeader,
         timeout_millis: u64,
-    ) -> ClientResult<MessageExt> {
+    ) -> ClientResult<StoredMessage> {
         let request = self.create_request_command(RequestCode::ViewMessageById, request_header);
         let outcome = self.invoke_admin_request(address, request, timeout_millis).await;
         let response = match outcome {
@@ -450,9 +452,7 @@ impl MqClientAdmin for MQClientAPIImpl {
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.get_body() {
-                    let mut bytes = body.clone();
-                    MessageDecoder::decode(&mut bytes, true, true, false, false, false)
-                        .ok_or_else(|| mq_client_err!("view_message response body decode failed"))
+                    crate::implementation::decode_stored(body)
                 } else {
                     Err(mq_client_err!("view_message response body is empty"))
                 }

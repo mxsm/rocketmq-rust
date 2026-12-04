@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-const PRODUCER_SEND: &str =
-    include_str!("../../rocketmq-client/src/producer/producer_impl/default_mq_producer_impl/send.rs");
+const PRODUCER_SEND_PLAN: &str =
+    include_str!("../../rocketmq-client/src/producer/producer_impl/default_mq_producer_impl/send_plan.rs");
 const BROKER_SEND: &str = include_str!("../src/processor/send_message_processor.rs");
 const BROKER_SEND_CAPABILITY: &str = include_str!("../src/processor/send_message_processor/capability.rs");
 const BROKER_COMPOSITION: &str = include_str!("../src/broker_runtime/composition.rs");
@@ -24,7 +24,7 @@ const APPEND_SEQUENCER: &str = include_str!("../../rocketmq-store/src/log_file/c
 
 #[test]
 fn producer_broker_store_append_and_flush_use_one_explicit_telemetry_chain() {
-    assert!(PRODUCER_SEND.contains("inject_current_context_with_handle(telemetry_handle"));
+    assert!(PRODUCER_SEND_PLAN.contains("inject_current_context_into_message(client.telemetry_handle(),"));
     assert!(BROKER_SEND_CAPABILITY.contains("telemetry: TelemetryHandle"));
     assert!(BROKER_SEND.contains("trace::broker::receive_send_span("));
 

@@ -23,10 +23,9 @@ use std::time::Instant;
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
+
 use rocketmq_model::common::mix_all;
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
@@ -210,15 +209,18 @@ impl ConsumeMessageConcurrentlyService {
             return;
         };
 
-        let process_queue_table = default_mqpush_consumer_impl
+        let queues: Vec<_> = default_mqpush_consumer_impl
             .rebalance_impl
             .rebalance_impl_inner
             .process_queue_table
             .read()
-            .await;
-        for process_queue in process_queue_table.values() {
+            .await
+            .iter()
+            .map(|(queue, pq)| (queue.clone(), pq.clone()))
+            .collect();
+        for (queue, process_queue) in queues {
             process_queue
-                .clean_expired_msg(Some(default_mqpush_consumer_impl.clone()))
+                .clean_expired_msg(Some(default_mqpush_consumer_impl.clone()), &queue)
                 .await;
         }
     }
@@ -229,7 +231,7 @@ impl ConsumeMessageConcurrentlyService {
         status: ConsumeConcurrentlyStatus,
         context: &ConsumeConcurrentlyContext,
         consume_request: &mut ConsumeRequest,
-    ) -> Vec<Arc<MessageExt>> {
+    ) -> Vec<Arc<StoredMessage>> {
         self.process_consume_result_with(status, context, consume_request, |mut msg| async move {
             let sent = self.send_message_back(Arc::make_mut(&mut msg), context).await;
             (msg, sent)
@@ -242,10 +244,10 @@ impl ConsumeMessageConcurrentlyService {
         status: ConsumeConcurrentlyStatus,
         context: &ConsumeConcurrentlyContext,
         consume_request: &mut ConsumeRequest,
-        mut send_back: impl FnMut(Arc<MessageExt>) -> F,
-    ) -> Vec<Arc<MessageExt>>
+        mut send_back: impl FnMut(Arc<StoredMessage>) -> F,
+    ) -> Vec<Arc<StoredMessage>>
     where
-        F: Future<Output = (Arc<MessageExt>, bool)> + Send,
+        F: Future<Output = (Arc<StoredMessage>, bool)> + Send,
     {
         if consume_request.msgs.is_empty() {
             return Vec::new();
@@ -282,7 +284,7 @@ impl ConsumeMessageConcurrentlyService {
                     warn!(
                         "BROADCASTING, the message consume failed, drop it, topic={}, msgId={}, queueOffset={}",
                         msg.topic(),
-                        msg.msg_id(),
+                        msg.offset_msg_id(),
                         msg.queue_offset()
                     );
                 }
@@ -295,7 +297,7 @@ impl ConsumeMessageConcurrentlyService {
                             "Message is not found in its process queue; skip send-back-procedure, topic={}, \
                              brokerName={}, queueId={}, queueOffset={}",
                             msg.topic(),
-                            msg.broker_name(),
+                            consume_request.message_queue.broker_name(),
                             msg.queue_id(),
                             msg.queue_offset()
                         );
@@ -308,7 +310,7 @@ impl ConsumeMessageConcurrentlyService {
                         consume_request.msgs.push(msg);
                     } else {
                         let times = msg.reconsume_times() + 1;
-                        Arc::make_mut(&mut msg).set_reconsume_times(times);
+                        Arc::make_mut(&mut msg).meta.reconsume_times = times;
                         msg_back_failed.push(msg);
                     }
                 }
@@ -340,14 +342,14 @@ impl ConsumeMessageConcurrentlyService {
         msg_back_failed
     }
 
-    pub async fn send_message_back(&self, msg: &mut MessageExt, context: &ConsumeConcurrentlyContext) -> bool {
+    pub async fn send_message_back(&self, msg: &mut StoredMessage, context: &ConsumeConcurrentlyContext) -> bool {
         let delay_level = context.delay_level_when_next_consume;
         let mut client_config = (*self.client_config).clone();
-        msg.set_topic(client_config.with_namespace(msg.topic().as_str()));
+        msg.topic = client_config.with_namespace(msg.topic().as_str());
 
         let Some(default_mqpush_consumer_impl) = self.consumer_impl() else {
             error!(
-                "sendMessageBack skipped: DefaultMQPushConsumerImpl is not initialized, group: {} msg: {}",
+                "sendMessageBack skipped: DefaultMQPushConsumerImpl is not initialized, group: {} msg: {:?}",
                 self.consumer_group, msg
             );
             return false;
@@ -459,12 +461,11 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
 
     async fn consume_message_directly(
         &self,
-        mut msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult {
-        info!("consumeMessageDirectly receive new message: {}", msg);
-        msg.broker_name = broker_name.unwrap_or_default();
-        let mq = MessageQueue::from_parts(msg.topic().clone(), msg.broker_name.clone(), msg.queue_id());
+        info!("consumeMessageDirectly receive new message: {:?}", msg);
+        let mq = MessageQueue::from_parts(msg.topic().clone(), broker_name.unwrap_or_default(), msg.queue_id());
         let mut msgs = vec![Arc::new(msg)];
         if let Some(default_mqpush_consumer_impl) = self.consumer_impl() {
             default_mqpush_consumer_impl.reset_retry_and_namespace(msgs.as_mut_slice(), self.consumer_group.as_str());
@@ -484,7 +485,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
         let status =
             spawn_consume_listener_with_context(&self.service_context, "client.concurrent.consume_direct", move || {
                 let context = ConsumeConcurrentlyContext::new(mq);
-                let msgs_refs: Vec<&MessageExt> = msgs.iter().map(|m| m.as_ref()).collect();
+                let msgs_refs: Vec<&StoredMessage> = msgs.iter().map(|m| m.as_ref()).collect();
                 let process_span = crate::consumer::consumer_impl::observability::consumer_process_span(
                     &telemetry_handle,
                     msgs_refs.iter().copied(),
@@ -559,7 +560,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
     async fn submit_consume_request(
         &self,
         _this: Arc<Self>,
-        msgs: Vec<Arc<MessageExt>>,
+        msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -580,7 +581,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
         } else {
             for chunk in msgs
                 .chunks(consume_batch_size as usize)
-                .map(<[Arc<MessageExt>]>::to_vec)
+                .map(<[Arc<StoredMessage>]>::to_vec)
             {
                 self.schedule_consume_request(chunk, process_queue.clone(), message_queue.clone(), dispatch_to_consume)
                     .await;
@@ -591,7 +592,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
     async fn submit_pop_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     ) {
@@ -602,7 +603,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageConcurrentlyService {
 impl ConsumeMessageConcurrentlyService {
     async fn schedule_consume_request(
         &self,
-        msgs: Vec<Arc<MessageExt>>,
+        msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -635,7 +636,7 @@ impl ConsumeMessageConcurrentlyService {
 }
 
 struct ConsumeRequest {
-    msgs: Vec<Arc<MessageExt>>,
+    msgs: Vec<Arc<StoredMessage>>,
     message_listener: ArcMessageListenerConcurrently,
     process_queue: Arc<ProcessQueue>,
     message_queue: MessageQueue,
@@ -697,7 +698,12 @@ impl ConsumeRequest {
                 .await;
             let start_ts = CheetahString::from_string(start_timestamp.to_string());
             for msg in self.msgs.iter_mut() {
-                MessageAccessor::set_consume_start_time_stamp(Arc::make_mut(msg), start_ts.clone());
+                if let Err(error) = Arc::make_mut(msg)
+                    .properties
+                    .set(rocketmq_model::message::SystemKey::ConsumeStartTimestamp, &start_ts)
+                {
+                    tracing::warn!(%error, "could not attach local consume start time");
+                }
             }
 
             if has_hook {
@@ -726,7 +732,7 @@ impl ConsumeRequest {
                 "client.concurrent.consume",
                 move || {
                     let _entered = process_span_for_blocking.enter();
-                    let msgs_refs: Vec<&MessageExt> = msgs_for_blocking.iter().map(|m| m.as_ref()).collect();
+                    let msgs_refs: Vec<&StoredMessage> = msgs_for_blocking.iter().map(|m| m.as_ref()).collect();
                     match listener.consume_message(&msgs_refs, &context) {
                         Ok(s) => (Some(s), false, context),
                         Err(e) => {
@@ -905,7 +911,7 @@ pub async fn run_concurrent_clean_expire_lifecycle_probe(
     service_context: ChildServiceContext,
 ) -> ConcurrentCleanExpireLifecycleProbe {
     let listener: ArcMessageListenerConcurrently =
-        Arc::new(|_msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        Arc::new(|_msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
         });
     let service = ConsumeMessageConcurrentlyService::new(
@@ -965,7 +971,7 @@ mod tests {
     }
 
     fn listener() -> ArcMessageListenerConcurrently {
-        Arc::new(|_msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        Arc::new(|_msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
         })
     }
@@ -1037,7 +1043,7 @@ mod tests {
 
     fn consume_request(default_impl: Option<Arc<DefaultMQPushConsumerImpl>>) -> ConsumeRequest {
         ConsumeRequest {
-            msgs: vec![Arc::new(MessageExt::default())],
+            msgs: vec![Arc::new(StoredMessage::default())],
             message_listener: listener(),
             process_queue: Arc::new(ProcessQueue::new()),
             message_queue: message_queue(),
@@ -1050,7 +1056,7 @@ mod tests {
     #[tokio::test]
     async fn send_message_back_without_default_impl_returns_false() {
         let service = new_service(None);
-        let mut msg = MessageExt::default();
+        let mut msg = StoredMessage::default();
         let context = ConsumeConcurrentlyContext::new(message_queue());
 
         assert!(!service.send_message_back(&mut msg, &context).await);
@@ -1124,7 +1130,10 @@ mod tests {
         let service = new_service(None);
 
         let result = service
-            .consume_message_directly(MessageExt::default(), Some(CheetahString::from_static_str("broker-a")))
+            .consume_message_directly(
+                StoredMessage::default(),
+                Some(CheetahString::from_static_str("broker-a")),
+            )
             .await;
 
         assert!(matches!(result.consume_result(), Some(CMResult::CRSuccess)));
@@ -1220,7 +1229,7 @@ mod tests {
         let default_impl = new_default_impl();
         let service = new_service(Some(default_impl.clone()));
         let process_queue = Arc::new(ProcessQueue::new());
-        let msg = Arc::new(MessageExt::default());
+        let msg = Arc::new(StoredMessage::default());
         let messages = vec![msg.clone()];
         process_queue.put_message(&messages).await;
         let mut request = ConsumeRequest {
@@ -1254,8 +1263,8 @@ mod tests {
         let mut request = consume_request(Some(consumer));
         request.msgs = (10..13)
             .map(|offset| {
-                let mut msg = MessageExt::default();
-                msg.set_queue_offset(offset);
+                let mut msg = StoredMessage::default();
+                msg.meta.queue_offset = offset;
                 Arc::new(msg)
             })
             .collect();
@@ -1317,8 +1326,9 @@ mod tests {
         let consumer = new_default_impl();
         let service = new_service(Some(consumer.clone()));
         let mut request = consume_request(Some(consumer));
-        Arc::make_mut(&mut request.msgs[0]).broker_name =
-            format!("{}broker", mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX).into();
+        request
+            .message_queue
+            .set_broker_name(format!("{}broker", mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX).into());
         request.process_queue.put_message(&request.msgs).await;
         let original = request.msgs[0].clone();
         let context = ConsumeConcurrentlyContext::new(request.message_queue.clone());

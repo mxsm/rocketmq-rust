@@ -40,12 +40,13 @@ use std::sync::RwLock as StdRwLock;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::utils::store_util;
 use crate::utils::store_util::ensure_dir_ok;
 use crate::StoreResult;
 use arc_swap::ArcSwap;
-use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
@@ -54,11 +55,7 @@ use rocketmq_model::common::attribute::cleanup_policy::CleanupPolicy;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::is_lmq;
 use rocketmq_model::common::mix_all::is_sys_consumer_group_for_no_cold_read_limit;
@@ -553,7 +550,7 @@ pub(crate) struct TimerMessageWriteHandle {
 }
 
 impl TimerMessageWriteHandle {
-    pub(crate) async fn put_message(&self, mut msg: MessageExtBrokerInner) -> PutMessageResult {
+    pub(crate) async fn put_message(&self, mut msg: AppendMessage) -> PutMessageResult {
         if !self
             .lifecycle
             .is_available_for_io(self.shutdown.load(Ordering::Acquire))
@@ -576,10 +573,10 @@ impl TimerMessageWriteHandle {
         let lmq_dispatch_message_num = Self::lmq_dispatch_message_num(&msg);
 
         if msg
-            .message_ext_inner
+            .message()
             .properties()
             .contains_key(MessageConst::PROPERTY_INNER_NUM)
-            && !MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG)
+            && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
                 "[BUG]The message had property {} but is not an inner batch",
@@ -587,7 +584,7 @@ impl TimerMessageWriteHandle {
             );
             return PutMessageResult::new_default(PutMessageStatus::MessageIllegal);
         }
-        if MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG) {
+        if MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG) {
             let topic_config = self.topic_config_table.get(msg.topic()).as_deref().cloned();
             if !QueueTypeUtils::is_batch_cq_arc_mut(topic_config.as_ref()) {
                 error!("[BUG]The message is an inner batch but cq type is not batch cq");
@@ -620,11 +617,15 @@ impl TimerMessageWriteHandle {
         result
     }
 
-    fn prepare_lmq_dispatch(&self, msg: &mut MessageExtBrokerInner) -> Vec<String> {
+    fn prepare_lmq_dispatch(&self, msg: &mut AppendMessage) -> Vec<String> {
         if !self.message_store_config.enable_multi_dispatch {
             return Vec::new();
         }
-        let Some(multi_dispatch_queue) = msg.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
+        let Some(multi_dispatch_queue) = msg
+            .message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+        else {
             return Vec::new();
         };
         if multi_dispatch_queue.is_empty() {
@@ -635,7 +636,7 @@ impl TimerMessageWriteHandle {
         let mut unique_queue_keys = HashSet::new();
         let mut saw_queue = false;
         let mut is_all_lmq_dispatch = true;
-        for queue_name in multi_dispatch_queue.split_str(MULTI_DISPATCH_QUEUE_SPLITTER) {
+        for queue_name in multi_dispatch_queue.split(MULTI_DISPATCH_QUEUE_SPLITTER) {
             if queue_name.is_empty() {
                 is_all_lmq_dispatch = false;
                 continue;
@@ -651,7 +652,9 @@ impl TimerMessageWriteHandle {
             }
         }
         if msg
-            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+            .message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
             .is_some_and(|queue_offset| !queue_offset.is_empty())
         {
             return queue_keys;
@@ -671,7 +674,7 @@ impl TimerMessageWriteHandle {
                 self.consume_queue_store.get_lmq_queue_offset(queue_key.as_str())
             );
         }
-        msg.put_property(
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
             CheetahString::from_string(queue_offsets),
         );
@@ -700,8 +703,10 @@ impl TimerMessageWriteHandle {
             .map(Some)
     }
 
-    fn lmq_dispatch_message_num(msg: &MessageExtBrokerInner) -> i16 {
-        msg.property(MessageConst::PROPERTY_INNER_NUM)
+    fn lmq_dispatch_message_num(msg: &AppendMessage) -> i16 {
+        msg.message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_NUM)
             .and_then(|message_num| message_num.parse::<i16>().ok())
             .unwrap_or(1)
     }
@@ -1008,11 +1013,11 @@ impl MessageStoreEngine for LocalFileMessageStore {
         self.destroy_store();
     }
 
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult {
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
         self.put_message_shared(msg).await
     }
 
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
         self.put_messages_shared(message_ext_batch).await
     }
 
@@ -2079,7 +2084,7 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     ) {
@@ -2181,16 +2186,16 @@ impl MessageStoreEngine for LocalFileMessageStore {
         self.store_runtime_state.broker_role() == BrokerRole::SyncMaster
     }
 
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError> {
-        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag());
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
+        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag().bits());
         if tran_type == MessageSysFlag::TRANSACTION_NOT_TYPE || tran_type == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
             self.consume_queue_store.assign_queue_offset(msg);
         }
         Ok(())
     }
 
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
-        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag());
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
+        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag().bits());
         if tran_type == MessageSysFlag::TRANSACTION_NOT_TYPE || tran_type == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
             self.consume_queue_store.increase_queue_offset(msg, message_num);
         }
@@ -2349,14 +2354,13 @@ impl MessageStoreEngine for LocalFileMessageStore {
 
         let mut encoded_messages = BytesMut::with_capacity(size);
         for buffer_result in buffer_results {
-            let Some(mut bytes) = buffer_result.get_bytes() else {
+            let Ok(mut bytes) = buffer_result.try_get_buffer() else {
                 continue;
             };
-
-            for message in MessageDecoder::decodes_batch(&mut bytes, true, false) {
-                match MessageDecoder::encode_uniquely(&message, false) {
-                    Ok(encoded) => encoded_messages.extend_from_slice(encoded.as_ref()),
-                    Err(error) => warn!("skip uniquely encoding message while calculating checksum: {}", error),
+            while !bytes.is_empty() {
+                match rocketmq_protocol::message::frame::append_checksum_frame(bytes, &mut encoded_messages) {
+                    Ok(consumed) => bytes = &bytes[consumed..],
+                    Err(_) => break,
                 }
             }
         }

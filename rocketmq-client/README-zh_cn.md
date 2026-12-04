@@ -83,14 +83,14 @@ use rocketmq_client_rust::{
     ClientResult, ClientRuntime, ConsumeConcurrentlyContext, ConsumeConcurrentlyStatus,
     DefaultMQPushConsumer, MessageListenerConcurrently, MQPushConsumer,
 };
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 struct Listener;
 
 impl MessageListenerConcurrently for Listener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         println!("received {} messages", messages.len());
@@ -121,7 +121,7 @@ async fn consume_until_interrupt(
 
 - Push Consumer 支持并发或顺序监听器，以及 Tag 和 SQL92 订阅；Broker 必须支持所选过滤能力。
 - Lite Pull Consumer 提供轮询和位点管理。零拷贝轮询返回拥有所有权的
-  `Arc<MessageExt>`，可以保留到下一次轮询之后；消息存活期间底层数据仍被引用。
+  `Arc<StoredMessage>`，可以保留到下一次轮询之后；消息存活期间底层数据仍被引用。
   返回独立消息值的普通轮询路径会克隆消息。
 - 事务生产者、请求应答和队列选择的可运行示例位于 [rocketmq-example](../rocketmq-example)。
 

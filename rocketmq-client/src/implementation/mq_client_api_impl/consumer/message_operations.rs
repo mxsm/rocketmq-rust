@@ -20,6 +20,33 @@ use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::RequestDeadline;
 
+/// Decodes a POP response up to the first record that cannot be decoded. Receipts are matched to
+/// the Broker's offset lists by position, so the messages before that record keep valid receipts.
+/// The record and those after it get no receipt; the Broker makes them visible again after the
+/// invisible time and retries them, as the Java client's prefix decode leads to.
+fn decode_pop_messages(
+    body: &bytes::Bytes,
+    read_body: bool,
+    decompress_body: bool,
+    broker_name: &CheetahString,
+    topic: &CheetahString,
+) -> crate::ClientResult<Vec<StoredMessage>> {
+    let policy = rocketmq_protocol::message::frame::ReadPolicy {
+        read_body,
+        decompress_body,
+        check_crc: false,
+    };
+    let decoded = rocketmq_protocol::message::frame::decode_batch_until_invalid(body, policy)
+        .map_err(crate::ClientError::decode_stored_message)?;
+    if let Some(skipped) = decoded.skipped.first() {
+        warn!(
+            "stopped at an undecodable message in a POP response, broker={}, topic={}, record={}, queue_offset={:?},              not delivered after it={}, error={}",
+            broker_name, topic, skipped.index, skipped.queue_offset, decoded.unread, skipped.error
+        );
+    }
+    Ok(decoded.messages)
+}
+
 impl MQClientAPIImpl {
     pub async fn get_max_offset(
         &self,
@@ -571,7 +598,7 @@ impl MQClientAPIImpl {
     pub(super) fn process_pop_response(
         &self,
         broker_name: &CheetahString,
-        mut response: RemotingCommand,
+        response: RemotingCommand,
         topic: &CheetahString,
         is_order: bool,
     ) -> crate::ClientResult<PopResult> {
@@ -580,13 +607,15 @@ impl MQClientAPIImpl {
             ResponseCode::Success => {
                 let raw_response_code = response.code();
                 let body = response
-                    .get_body_mut()
+                    .get_body()
                     .ok_or_else(|| client_broker_err!(raw_response_code, "PopMessage response body is empty"))?;
-                let messages = MessageDecoder::decode_client_batch(
+                let messages = decode_pop_messages(
                     body,
                     self.client_config.decode_read_body,
                     self.client_config.decode_decompress_body,
-                );
+                    broker_name,
+                    topic,
+                )?;
                 (PopStatus::Found, messages)
             }
             ResponseCode::PollingFull => (PopStatus::PollingFull, vec![]),
@@ -635,7 +664,7 @@ impl MQClientAPIImpl {
             pop_result
                 .msg_found_list
                 .as_ref()
-                .map_or(&[] as &[MessageExt], |v| v.as_slice()),
+                .map_or(&[] as &[StoredMessage], |v| v.as_slice()),
         )?;
         // Every message of one response gets the same first-pop time and namespace-free topic.
         let first_pop_time = cheetah_from_integer(response_header.pop_time);
@@ -668,23 +697,22 @@ impl MQClientAPIImpl {
                     MessageConst::KEY_SEPARATOR,
                     cheetah_from_integer(message.queue_offset()).as_str(),
                 ]);
-                message.put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck);
+                message
+                    .properties
+                    .set(MessageConst::PROPERTY_POP_CK, pop_ck.as_str())
+                    .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
             } else {
-                let ck = message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK));
+                let ck = message.property(MessageConst::PROPERTY_POP_CK);
                 if ck.is_none() {
                     let dispatch = message
-                        .property(&CheetahString::from_static_str(
-                            MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-                        ))
+                        .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                         .unwrap_or_default();
                     if mix_all::is_lmq(Some(topic.as_str())) && message.reconsume_times() == 0 && !dispatch.is_empty() {
-                        let queues: Vec<&str> = dispatch.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+                        let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                         let data = message
-                            .property(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET,
-                            ))
+                            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
                             .unwrap_or_default();
-                        let queue_offsets: Vec<&str> = data.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+                        let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                         let Some(position) = queues.iter().position(|&q| q == topic.as_str()) else {
                             warn!(
                                 "LMQ dispatch queue does not contain topic={}, dispatch={}",
@@ -750,10 +778,10 @@ impl MQClientAPIImpl {
                             mix_all::LMQ_QUEUE_ID as i32,
                             msg_queue_offset,
                         );
-                        message.put_property(
-                            CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-                            extra_info,
-                        );
+                        message
+                            .properties
+                            .set(MessageConst::PROPERTY_POP_CK, extra_info.as_str())
+                            .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
                     } else {
                         ExtraInfoUtil::write_start_offset_info_map_key(
                             &mut queue_id_key,
@@ -800,10 +828,10 @@ impl MQClientAPIImpl {
                             message.queue_id(),
                             msg_queue_offset,
                         );
-                        message.put_property(
-                            CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-                            extra_info,
-                        );
+                        message
+                            .properties
+                            .set(MessageConst::PROPERTY_POP_CK, extra_info.as_str())
+                            .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
                     }
                     if is_order && !order_count_info.is_empty() {
                         let mut count = order_count_info.get(&queue_offset_key);
@@ -811,17 +839,17 @@ impl MQClientAPIImpl {
                             count = order_count_info.get(&queue_id_key);
                         }
                         if let Some(ct) = count.filter(|ct| **ct > 0) {
-                            message.set_reconsume_times(*ct);
+                            message.meta.reconsume_times = *ct;
                         }
                     }
                 }
             }
-            message.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
-                first_pop_time.clone(),
-            );
-            message.broker_name = broker_name.clone();
-            message.set_topic(topic_without_namespace.clone())
+            message
+                .properties
+                .set(MessageConst::PROPERTY_FIRST_POP_TIME, first_pop_time.as_str())
+                .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
+
+            message.topic = topic_without_namespace.clone();
         }
         Ok(pop_result)
     }
@@ -829,7 +857,7 @@ impl MQClientAPIImpl {
     pub(super) fn process_pop_lite_response(
         &self,
         broker_name: &CheetahString,
-        mut response: RemotingCommand,
+        response: RemotingCommand,
         topic: &CheetahString,
     ) -> crate::ClientResult<PopResult> {
         let response_code = ResponseCode::from(response.code());
@@ -837,13 +865,15 @@ impl MQClientAPIImpl {
             ResponseCode::Success => {
                 let raw_response_code = response.code();
                 let body = response
-                    .get_body_mut()
+                    .get_body()
                     .ok_or_else(|| client_broker_err!(raw_response_code, "PopLiteMessage response body is empty"))?;
-                let messages = MessageDecoder::decode_client_batch(
+                let messages = decode_pop_messages(
                     body,
                     self.client_config.decode_read_body,
                     self.client_config.decode_decompress_body,
-                );
+                    broker_name,
+                    topic,
+                )?;
                 (PopStatus::Found, messages)
             }
             ResponseCode::PollingFull => (PopStatus::PollingFull, vec![]),
@@ -873,17 +903,13 @@ impl MQClientAPIImpl {
         let first_pop_time = cheetah_from_integer(response_header.pop_time);
         for (index, message) in messages.iter_mut().enumerate() {
             let dispatch = message
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-                ))
+                .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                 .unwrap_or_default();
             let queue_offsets = message
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET,
-                ))
+                .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
                 .unwrap_or_default();
-            let queues = split_lite_dispatch_value(dispatch.as_str());
-            let offsets = split_lite_dispatch_value(queue_offsets.as_str());
+            let queues = split_lite_dispatch_value(dispatch);
+            let offsets = split_lite_dispatch_value(queue_offsets);
             if queues.len() != 1 || offsets.len() != 1 {
                 continue;
             }
@@ -900,28 +926,23 @@ impl MQClientAPIImpl {
                 0,
                 queue_offset,
             );
-            message.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-                extra_info,
-            );
-            if message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME))
-                .is_none()
-            {
-                message.put_property(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
-                    first_pop_time.clone(),
-                );
+            message
+                .properties
+                .set(MessageConst::PROPERTY_POP_CK, extra_info.as_str())
+                .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
+            if message.property(MessageConst::PROPERTY_FIRST_POP_TIME).is_none() {
+                message
+                    .properties
+                    .set(MessageConst::PROPERTY_FIRST_POP_TIME, first_pop_time.as_str())
+                    .map_err(|e| crate::ClientError::response_process_source("POP message properties", e))?;
             }
-            message.broker_name = broker_name.clone();
-            message.set_reconsume_times(
-                order_count_list
-                    .as_ref()
-                    .and_then(|counts| counts.get(index))
-                    .copied()
-                    .unwrap_or_default(),
-            );
-            message.set_queue_offset(queue_offset);
+
+            message.meta.reconsume_times = order_count_list
+                .as_ref()
+                .and_then(|counts| counts.get(index))
+                .copied()
+                .unwrap_or_default();
+            message.meta.queue_offset = queue_offset;
         }
         Ok(pop_result)
     }

@@ -29,6 +29,8 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::store_error::StoreComponent;
 use crate::store_error::StoreOperation;
@@ -44,11 +46,8 @@ use rocketmq_model::common::attribute::Attribute;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::running::running_stats::RunningStats;
@@ -1865,11 +1864,11 @@ fn decode_cq_bytes(bytes: Bytes) -> (i64, i32, i64) {
     (commit_log_offset, msg_size, tags_code)
 }
 
-fn build_test_message(topic: &CheetahString, body: Bytes) -> MessageExtBrokerInner {
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(topic.clone());
-    msg.message_ext_inner.set_queue_id(0);
-    msg.set_body(body);
+fn build_test_message(topic: &CheetahString, body: Bytes) -> AppendMessage {
+    let mut msg = crate::append::test_message();
+    msg.message_mut().set_topic(topic.clone());
+    msg.metadata_mut().queue_id = 0;
+    msg.message_mut().set_body(Some(body));
     msg
 }
 
@@ -1884,17 +1883,18 @@ fn encode_tiered_test_message(
     key: Option<CheetahString>,
 ) -> Bytes {
     let mut msg = build_test_message(topic, body);
-    msg.with_version(MessageVersion::V1);
-    msg.message_ext_inner.set_queue_offset(queue_offset);
-    msg.message_ext_inner.set_commit_log_offset(commit_log_offset);
-    msg.message_ext_inner.set_store_timestamp(store_timestamp);
+    msg.set_version(MessageVersion::V1);
+    msg.set_queue_offset(queue_offset);
+    msg.set_store_timestamp(store_timestamp);
     if let Some(key) = key {
-        msg.set_keys(key);
+        msg.message_mut().set_keys(key);
     }
 
     let mut encoder = MessageExtEncoder::new(store.message_store_config());
     assert!(encoder.encode(&msg).is_none());
-    Bytes::copy_from_slice(encoder.byte_buf().as_ref())
+    let mut encoded = encoder.byte_buf();
+    encoded[28..36].copy_from_slice(&commit_log_offset.to_be_bytes());
+    encoded.freeze()
 }
 
 async fn append_encoded_test_message(
@@ -1916,10 +1916,10 @@ async fn append_encoded_test_message_with_key(
     key: Option<CheetahString>,
 ) -> i32 {
     let mut msg = build_test_message(topic, body);
-    msg.with_version(MessageVersion::V1);
-    msg.message_ext_inner.set_store_timestamp(store_timestamp);
+    msg.set_version(MessageVersion::V1);
+    msg.set_store_timestamp(store_timestamp);
     if let Some(key) = key {
-        msg.set_keys(key);
+        msg.message_mut().set_keys(key);
     }
 
     let mut encoder = MessageExtEncoder::new(store.message_store_config());
@@ -1934,7 +1934,7 @@ async fn append_encoded_test_message_with_key(
     msg_size
 }
 
-fn build_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> MessageExtBatch {
+fn build_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> AppendBatch {
     let mut batch_body = BytesMut::new();
     for body in bodies {
         let record_size = 4 + 4 + 4 + 4 + 4 + body.len() + 2;
@@ -1947,16 +1947,12 @@ fn build_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> MessageExtBatch 
         batch_body.put_i16(0);
     }
 
-    let mut inner = MessageExtBrokerInner::default();
-    inner.set_topic(topic.clone());
-    inner.message_ext_inner.set_queue_id(0);
-    inner.set_body(batch_body.freeze());
+    let mut inner = crate::append::test_message();
+    inner.message_mut().set_topic(topic.clone());
+    inner.metadata_mut().queue_id = 0;
+    inner.message_mut().set_body(Some(batch_body.freeze()));
 
-    MessageExtBatch {
-        message_ext_broker_inner: inner,
-        is_inner_batch: false,
-        encoded_buff: None,
-    }
+    AppendBatch::new(inner)
 }
 
 #[test]
@@ -2321,6 +2317,218 @@ async fn init_allows_timer_rocksdb_backend_when_store_type_is_rocksdb() {
 }
 
 #[tokio::test]
+async fn inner_batch_persists_sequenced_bases_and_dispatches_every_logical_offset() {
+    use rocketmq_model::common::compression::compression_type::CompressionType;
+    use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+    use rocketmq_protocol::common::compression::compressor_factory::CompressorFactory;
+    use rocketmq_protocol::common::message::message_decoder;
+
+    let temp_dir = tempdir().unwrap();
+    let topic = CheetahString::from_static_str("inner-batch-offsets");
+    let open_store = || {
+        let store = new_configured_test_store(
+            &temp_dir,
+            MessageStoreConfig {
+                enabled_append_prop_crc: true,
+                force_verify_prop_crc: true,
+                flush_disk_type: FlushDiskType::AsyncFlush,
+                ha_listen_port: 0,
+                ..MessageStoreConfig::default()
+            },
+        );
+        let mut config = TopicConfig::new(topic.clone());
+        config.attributes.insert(
+            TopicAttributes::queue_type_attribute().name().clone(),
+            CQType::BatchCQ.to_string().into(),
+        );
+        store.topic_config_table.insert(topic.clone(), Arc::new(config));
+        store
+    };
+    let mut store = open_store();
+    store.init().await.unwrap();
+    assert!(store.load().await);
+    store.start().await.unwrap();
+
+    let batch = |count: i16| {
+        let child = build_test_message(&topic, Bytes::from_static(&[b'x'; 4096]));
+        let packed = message_decoder::encode_message(child.message()).unwrap();
+        let mut message = build_test_message(&topic, Bytes::from(packed.repeat(count as usize)));
+        message.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(
+            MessageSysFlag::INNER_BATCH_FLAG | MessageSysFlag::NEED_UNWRAP_FLAG,
+        );
+        message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_NUM.into(), count.to_string().into());
+        message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_BASE.into(), "999".into());
+        message
+    };
+    let log = store.get_commit_log();
+    let mut invalid = batch(1);
+    invalid
+        .message_mut()
+        .put_property(MessageConst::PROPERTY_INNER_NUM.into(), "bad".into());
+    assert_eq!(
+        log.put_message(invalid).await.put_message_status(),
+        PutMessageStatus::MessageIllegal
+    );
+    let mut wrong_count = batch(2);
+    wrong_count
+        .message_mut()
+        .put_property(MessageConst::PROPERTY_INNER_NUM.into(), "3".into());
+    assert_eq!(
+        log.put_message(wrong_count).await.put_message_status(),
+        PutMessageStatus::MessageIllegal
+    );
+    let mut compressed_parent = batch(1);
+    compressed_parent.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(
+        compressed_parent.sys_flag().bits() | MessageSysFlag::COMPRESSED_FLAG,
+    );
+    assert_eq!(
+        log.put_message(compressed_parent).await.put_message_status(),
+        PutMessageStatus::MessageIllegal
+    );
+    let mut overflow = batch(1);
+    overflow
+        .message_mut()
+        .put_property("F".into(), "p".repeat(32740).into());
+    assert_eq!(
+        log.put_message(overflow).await.put_message_status(),
+        PutMessageStatus::PropertiesSizeExceeded
+    );
+    let mut first = batch(10);
+    first.message_mut().put_property(
+        MessageConst::PROPERTY_INNER_BASE.into(),
+        "9".repeat(i16::MAX as usize).into(),
+    );
+    let first = log.put_message(first).await;
+    let plain = log
+        .put_message(build_test_message(&topic, Bytes::from_static(b"single")))
+        .await;
+    let compressed_body = CompressorFactory::get_compressor(CompressionType::Zlib)
+        .compress(b"compressed single", 5)
+        .unwrap();
+    let mut single = build_test_message(&topic, compressed_body.clone());
+    single.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(
+        MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE,
+    );
+    let compressed = log.put_message(single).await;
+    let mut second = batch(2);
+    // Hidden duplicates and malformed records remain in the received backing text after
+    // removing the untrusted base property. Admission must still account for these bytes.
+    let received = format!(
+        "malformed\u{2}INNER_BASE\u{1}{}\u{2}INNER_NUM\u{1}2\u{2}INNER_BASE\u{1}999\u{2}",
+        "9".repeat(6144)
+    );
+    *second.message_mut().properties_mut() = MessageProperties::from_encoded(Bytes::from(received));
+    let third = batch(3);
+    let bodies = second.message().body_slice().len() + third.message().body_slice().len();
+    let minimum_retained = bodies
+        + 2 * topic.len()
+        + second.message().properties().as_wire().unwrap().encoded_len()
+        + third.message().properties().as_wire().unwrap().encoded_len();
+    let guard = log.release_checkpoint_write_lock().lock_owned().await;
+    let (second, third, ()) = tokio::join!(log.put_message(second), log.put_message(third), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while log.append_sequencer_runtime_info().reserved_count < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("both contending inner batches should be admitted");
+        let retained = log.append_sequencer_runtime_info().retained_bytes;
+        assert!(retained >= minimum_retained);
+        assert!(
+            retained < minimum_retained + bodies,
+            "inner batch bodies were charged twice"
+        );
+        drop(guard);
+    });
+    let mut appends = [(first, 10), (plain, 1), (compressed, 1), (second, 2), (third, 3)].map(|(put, count)| {
+        assert_eq!(put.put_message_status(), PutMessageStatus::PutOk);
+        let append = put.append_message_result().unwrap();
+        (append.logics_offset, append.wrote_offset, append.wrote_bytes, count)
+    });
+    appends.sort_by_key(|(base, ..)| *base);
+    let mut next = 0;
+    for (base, physical, size, count) in &appends {
+        assert_eq!(*base, next);
+        let stored = store.look_stored_message_by_offset(*physical).unwrap();
+        assert_eq!(stored.meta.queue_offset, *base);
+        assert_eq!(stored.meta.commit_log_offset, *physical);
+        assert_eq!(stored.meta.store_size, *size);
+        if stored.meta.sys_flag.bits() & MessageSysFlag::COMPRESSED_FLAG != 0 {
+            assert_eq!(stored.body.as_ref(), Some(&compressed_body));
+        }
+        assert!(store
+            .look_stored_message_by_offset_with_size(*physical, *size - 1)
+            .is_none());
+        let mapped = store.select_one_message_by_offset(*physical).unwrap();
+        let mut bytes = mapped.get_bytes_ref().unwrap().clone();
+        let parsed = crate::log_file::commit_log::check_message_and_return_size(
+            &mut bytes,
+            true,
+            false,
+            true,
+            &store.message_store_config(),
+            0,
+            &Default::default(),
+        );
+        assert!(parsed.success);
+        assert!(bytes.is_empty());
+        assert_eq!(parsed.msg_size, *size);
+        assert_eq!(parsed.consume_queue_offset, *base);
+        assert_eq!(parsed.msg_base_offset, *base);
+        assert_eq!(parsed.batch_size, *count);
+        let props = parsed.properties_map.unwrap();
+        if *count == 1 {
+            assert!(props.get_str(MessageConst::PROPERTY_INNER_BASE).is_none());
+        } else {
+            assert_eq!(
+                props.get_str(MessageConst::PROPERTY_INNER_BASE),
+                Some(base.to_string().as_str())
+            );
+        }
+        assert!(props.contains_key(MessageConst::PROPERTY_CRC32));
+        next += i64::from(*count);
+    }
+    assert_eq!(next, 17);
+    store.reput_once().await;
+    let check_queue = |store: &LocalFileMessageStore| {
+        assert_eq!(store.get_max_offset_in_queue(&topic, 0), 17);
+        for (base, physical, _, count) in appends {
+            for offset in base..base + i64::from(count) {
+                assert_eq!(store.get_commit_log_offset_in_queue(&topic, 0, offset), physical);
+            }
+        }
+    };
+    check_queue(&store);
+    store.shutdown().await;
+    drop(store);
+    let mut reopened = open_store();
+    reopened.init().await.unwrap();
+    assert!(reopened.load().await);
+    check_queue(&reopened);
+    let physical = reopened.get_commit_log_offset_in_queue(&topic, 0, 11);
+    let stored = reopened
+        .select_one_message_by_offset(physical)
+        .unwrap()
+        .get_bytes()
+        .unwrap();
+    let decoded = rocketmq_protocol::message::frame::FrameView::parse(&stored)
+        .and_then(|view| {
+            view.materialize(rocketmq_protocol::message::frame::ReadPolicy {
+                read_body: true,
+                decompress_body: true,
+                check_crc: true,
+            })
+        })
+        .unwrap();
+    assert_eq!(decoded.body().unwrap().as_ref(), b"compressed single");
+}
+
+#[tokio::test]
 async fn compaction_topic_dispatches_and_reads_from_compaction_store() {
     let temp_dir = tempdir().unwrap();
     let topic = CheetahString::from_static_str("compaction-dispatch-topic");
@@ -2344,7 +2552,7 @@ async fn compaction_topic_dispatches_and_reads_from_compaction_store() {
     assert!(store.load().await, "load compaction-enabled store");
 
     let mut message = build_test_message(&topic, Bytes::from_static(b"compaction-fallback-body"));
-    message.put_property(
+    message.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_KEYS),
         CheetahString::from_static_str("compaction-key"),
     );
@@ -3097,8 +3305,8 @@ async fn started_store_reput_dispatches_schedule_topic_messages_after_normal_mes
     let schedule_queue_id = 2;
     let normal_message = build_test_message(&normal_topic, Bytes::from_static(b"normal-before-schedule-body"));
     let mut schedule_message = build_test_message(&schedule_topic, Bytes::from_static(b"scheduled-retry-body"));
-    schedule_message.message_ext_inner.set_queue_id(schedule_queue_id);
-    schedule_message.set_delay_time_level(3);
+    schedule_message.metadata_mut().queue_id = schedule_queue_id;
+    schedule_message.message_mut().set_delay_time_level(3);
 
     store.init().await.expect("init store");
     assert!(store.load().await, "load store");
@@ -3147,9 +3355,9 @@ async fn sync_flush_store_dispatches_wait_false_schedule_topic_messages() {
     let schedule_queue_id = 2;
     let normal_message = build_test_message(&normal_topic, Bytes::from_static(b"sync-flush-normal-body"));
     let mut schedule_message = build_test_message(&schedule_topic, Bytes::from_static(b"sync-flush-schedule-body"));
-    schedule_message.message_ext_inner.set_queue_id(schedule_queue_id);
-    schedule_message.set_delay_time_level(3);
-    schedule_message.set_wait_store_msg_ok(false);
+    schedule_message.metadata_mut().queue_id = schedule_queue_id;
+    schedule_message.message_mut().set_delay_time_level(3);
+    schedule_message.message_mut().set_wait_store_msg_ok(false);
 
     store.init().await.expect("init store");
     assert!(store.load().await, "load store");
@@ -3632,7 +3840,7 @@ async fn local_index_failure_sentinel_keeps_store_queries_unsafe_after_restart()
     let missing_key = CheetahString::from_static_str("missing-after-failure");
 
     let mut first = build_test_message(&topic, Bytes::from_static(b"indexed-before-failure-body"));
-    first.set_keys(first_key.clone());
+    first.message_mut().set_keys(first_key.clone());
     let first_result = store.put_message(first).await;
     let first_append = first_result.append_message_result().expect("first append");
     assert_eq!(store.index_service.initialize_dispatch_frontier(0), Some(0));
@@ -3647,7 +3855,7 @@ async fn local_index_failure_sentinel_keeps_store_queries_unsafe_after_restart()
     });
 
     let mut second = build_test_message(&topic, Bytes::from_static(b"missing-after-failure-body"));
-    second.set_keys(missing_key.clone());
+    second.message_mut().set_keys(missing_key.clone());
     let second_result = store.put_message(second).await;
     let second_append = second_result.append_message_result().expect("second append");
     store.running_flags.make_index_file_error();
@@ -3990,20 +4198,20 @@ fn assign_offset_and_increase_offset_delegate_to_consume_queue_store() {
     let store = new_test_store(&temp_dir);
     let topic = CheetahString::from_static_str("assign-offset-topic");
 
-    let mut first = MessageExtBrokerInner::default();
-    first.set_topic(topic.clone());
-    first.message_ext_inner.set_queue_id(2);
-    first.set_body(Bytes::from_static(b"first"));
+    let mut first = crate::append::test_message();
+    first.message_mut().set_topic(topic.clone());
+    first.metadata_mut().queue_id = 2;
+    first.message_mut().set_body(Some(Bytes::from_static(b"first")));
 
     store.assign_offset(&mut first).unwrap();
     assert_eq!(first.queue_offset(), 0);
 
     store.increase_offset(&first, 1);
 
-    let mut second = MessageExtBrokerInner::default();
-    second.set_topic(topic);
-    second.message_ext_inner.set_queue_id(2);
-    second.set_body(Bytes::from_static(b"second"));
+    let mut second = crate::append::test_message();
+    second.message_mut().set_topic(topic);
+    second.metadata_mut().queue_id = 2;
+    second.message_mut().set_body(Some(Bytes::from_static(b"second")));
 
     store.assign_offset(&mut second).unwrap();
     assert_eq!(second.queue_offset(), 1);
@@ -4171,7 +4379,7 @@ fn get_put_message_hook_list_returns_registered_hooks() {
             "test-hook"
         }
 
-        fn execute_before_put_message(&self, _msg: &mut dyn MessageTrait) -> Option<PutMessageResult> {
+        fn execute_before_put_message(&self, _msg: &mut AppendMessage) -> Option<PutMessageResult> {
             None
         }
     }
@@ -4297,20 +4505,20 @@ async fn default_local_path_supports_consume_queue_time_queries_and_estimation()
     let mut store = new_async_flush_test_store(&temp_dir);
     let topic = CheetahString::from_static_str("consume-queue-time-query-topic");
 
-    let mut first = MessageExtBrokerInner::default();
-    first.set_topic(topic.clone());
-    first.message_ext_inner.set_queue_id(0);
-    first.set_body(Bytes::from_static(b"first-body"));
+    let mut first = crate::append::test_message();
+    first.message_mut().set_topic(topic.clone());
+    first.metadata_mut().queue_id = 0;
+    first.message_mut().set_body(Some(Bytes::from_static(b"first-body")));
 
     let first_result = store.put_message(first).await;
     assert_eq!(first_result.put_message_status(), PutMessageStatus::PutOk);
 
     tokio::time::sleep(Duration::from_millis(5)).await;
 
-    let mut second = MessageExtBrokerInner::default();
-    second.set_topic(topic.clone());
-    second.message_ext_inner.set_queue_id(0);
-    second.set_body(Bytes::from_static(b"second-body"));
+    let mut second = crate::append::test_message();
+    second.message_mut().set_topic(topic.clone());
+    second.metadata_mut().queue_id = 0;
+    second.message_mut().set_body(Some(Bytes::from_static(b"second-body")));
 
     let second_result = store.put_message(second).await;
     assert_eq!(second_result.put_message_status(), PutMessageStatus::PutOk);
@@ -4432,10 +4640,10 @@ async fn get_message_returns_dispatched_messages_after_reput() {
     let group = CheetahString::from_static_str("test-group");
 
     for body in [Bytes::from_static(b"first-body"), Bytes::from_static(b"second-body")] {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(topic.clone());
-        msg.message_ext_inner.set_queue_id(0);
-        msg.set_body(body);
+        let mut msg = crate::append::test_message();
+        msg.message_mut().set_topic(topic.clone());
+        msg.metadata_mut().queue_id = 0;
+        msg.message_mut().set_body(Some(body));
 
         let result = store.put_message(msg).await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
@@ -4548,6 +4756,73 @@ async fn store_stats_records_batch_put_append_totals() {
     assert_eq!(append_result.msg_num, 3);
     assert_eq!(stats.get_put_message_times_total(), 3);
     assert_eq!(stats.get_put_message_size_total(), append_result.wrote_bytes as u64);
+}
+
+#[tokio::test]
+async fn property_crc_is_the_final_property_of_every_persisted_frame() {
+    use rocketmq_protocol::common::message::message_decoder;
+
+    let temp_dir = tempdir().unwrap();
+    let mut store = new_configured_test_store(
+        &temp_dir,
+        MessageStoreConfig {
+            enabled_append_prop_crc: true,
+            mapped_file_size_commit_log: 1024 * 1024,
+            ..MessageStoreConfig::default()
+        },
+    );
+    let topic = CheetahString::from_static_str("property-crc-roundtrip");
+    let mut single = build_test_message(&topic, Bytes::from_static(b"single"));
+    single.message_mut().put_property("UserKey".into(), "single".into());
+    let single_result = store.put_message(single).await;
+    assert_eq!(single_result.put_message_status(), PutMessageStatus::PutOk);
+
+    // The last child property can end at the producer record boundary. With no batch
+    // properties, the checksum is the only field the Broker appends after it.
+    let mut batch = build_test_batch(&topic, &[]);
+    let mut input = BytesMut::new();
+    for (body, fields) in [
+        (b"a".as_slice(), b"UserKey\x01first".as_slice()),
+        (b"b", b"UserKey\x01second\x02"),
+    ] {
+        input.put_i32((22 + body.len() + fields.len()) as i32);
+        input.put_i32(0);
+        input.put_i32(0);
+        input.put_i32(0);
+        input.put_i32(body.len() as i32);
+        input.put_slice(body);
+        input.put_i16(fields.len() as i16);
+        input.put_slice(fields);
+    }
+    batch.message_mut().message_mut().set_body(Some(input.freeze()));
+    let batch_result = store.put_messages(batch).await;
+    assert_eq!(batch_result.put_message_status(), PutMessageStatus::PutOk);
+
+    let mut offset = single_result.append_message_result().unwrap().wrote_offset;
+    for (body, value) in [(b"single".as_slice(), "single"), (b"a", "first"), (b"b", "second")] {
+        let message = store
+            .look_stored_message_by_offset(offset)
+            .expect("read persisted frame");
+        let mut raw = BytesMut::new();
+        assert!(store.get_data(offset, message.store_size(), &mut raw));
+        assert_eq!(i32::from_be_bytes(raw[..4].try_into().unwrap()), message.store_size());
+        assert_eq!(message.body().unwrap().as_ref(), body);
+        assert_eq!(message.property("UserKey"), Some(value));
+        let crc_start = raw.len() - crate::log_file::commit_log::CRC32_RESERVED_LEN as usize;
+        // Java writes ten decimal digits, least significant digit first.
+        let expected_crc: String = format!("{:010}", crc32(&raw[..crc_start])).chars().rev().collect();
+        assert_eq!(raw[crc_start - 1], message_decoder::PROPERTY_SEPARATOR as u8);
+        assert_eq!(
+            message.property(MessageConst::PROPERTY_CRC32),
+            Some(expected_crc.as_str())
+        );
+        assert_eq!(
+            &raw[crc_start..],
+            format!("{}\x01{expected_crc}\x02", MessageConst::PROPERTY_CRC32).as_bytes()
+        );
+        offset += i64::from(message.store_size());
+    }
+    assert_eq!(offset, store.get_max_phy_offset());
 }
 
 #[tokio::test]
@@ -4784,19 +5059,28 @@ async fn query_message_returns_each_physical_record_once_for_repeated_keys() {
     let mut store = new_async_flush_test_store(&temp_dir);
     let topic = CheetahString::from_static_str("repeated-query-key-topic");
     let key = CheetahString::from_static_str("repeated-key");
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(topic.clone());
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(b"single indexed record"));
-    message.set_keys("repeated-key repeated-key".into());
+    let mut message = crate::append::test_message();
+    message.message_mut().set_topic(topic.clone());
+    message.metadata_mut().queue_id = 0;
+    message
+        .message_mut()
+        .set_body(Some(Bytes::from_static(b"single indexed record")));
+    message.message_mut().set_keys("repeated-key repeated-key".into());
     assert_eq!(
         store.put_message(message).await.put_message_status(),
         PutMessageStatus::PutOk
     );
     store.reput_once().await;
     let result = store.query_message(&topic, &key, 10, 0, i64::MAX).await.unwrap();
-    let mut data = result.get_message_data().expect("indexed message bytes");
-    let messages = rocketmq_protocol::common::message::message_decoder::decodes_batch(&mut data, true, true);
+    let data = result.get_message_data().expect("indexed message bytes");
+    let messages = rocketmq_protocol::message::frame::decode_batch_with_policy(
+        &data,
+        rocketmq_protocol::message::frame::ReadPolicy {
+            decompress_body: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(messages.len(), 1, "repeated Keys must not repeat the physical record");
     assert_eq!(messages[0].body().unwrap().as_ref(), b"single indexed record");
 }
@@ -4813,11 +5097,13 @@ async fn query_message_returns_only_indexed_records_not_adjacent_commitlog_data(
         ("other-topic", "scoped-key", "different topic"),
         ("scoped-query-topic", "scoped-key", "second match"),
     ] {
-        let mut message = MessageExtBrokerInner::default();
-        message.set_topic(message_topic.into());
-        message.message_ext_inner.set_queue_id(0);
-        message.set_body(Bytes::copy_from_slice(body.as_bytes()));
-        message.set_keys(message_key.into());
+        let mut message = crate::append::test_message();
+        message.message_mut().set_topic(message_topic.into());
+        message.metadata_mut().queue_id = 0;
+        message
+            .message_mut()
+            .set_body(Some(Bytes::copy_from_slice(body.as_bytes())));
+        message.message_mut().set_keys(message_key.into());
         assert_eq!(
             store.put_message(message).await.put_message_status(),
             PutMessageStatus::PutOk
@@ -4825,13 +5111,20 @@ async fn query_message_returns_only_indexed_records_not_adjacent_commitlog_data(
     }
     store.reput_once().await;
     let result = store.query_message(&topic, &key, 10, 0, i64::MAX).await.unwrap();
-    let mut data = result.get_message_data().expect("indexed message bytes");
-    let messages = rocketmq_protocol::common::message::message_decoder::decodes_batch(&mut data, true, true);
+    let data = result.get_message_data().expect("indexed message bytes");
+    let messages = rocketmq_protocol::message::frame::decode_batch_with_policy(
+        &data,
+        rocketmq_protocol::message::frame::ReadPolicy {
+            decompress_body: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert_eq!(messages.len(), 2, "only the two indexed records may be returned");
     assert!(messages.iter().all(|message| message.topic() == &topic));
     assert_eq!(messages[0].body().unwrap().as_ref(), b"first match");
     assert_eq!(messages[1].body().unwrap().as_ref(), b"second match");
-    assert_ne!(messages[0].msg_id(), messages[1].msg_id());
+    assert_ne!(messages[0].offset_msg_id(), messages[1].offset_msg_id());
 }
 
 #[tokio::test]
@@ -4841,11 +5134,11 @@ async fn query_message_returns_indexed_message_after_reput() {
     let topic = CheetahString::from_static_str("query-message-after-reput-topic");
     let key = CheetahString::from_static_str("lookup-key");
 
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(topic.clone());
-    msg.message_ext_inner.set_queue_id(0);
-    msg.set_body(Bytes::from_static(b"query-body"));
-    msg.set_keys(key.clone());
+    let mut msg = crate::append::test_message();
+    msg.message_mut().set_topic(topic.clone());
+    msg.metadata_mut().queue_id = 0;
+    msg.message_mut().set_body(Some(Bytes::from_static(b"query-body")));
+    msg.message_mut().set_keys(key.clone());
 
     let put_result = store.put_message(msg).await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
@@ -4880,7 +5173,7 @@ async fn local_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_bla
     let topic = CheetahString::from_static_str("index-blank-roll-topic");
 
     let mut tail = build_test_message(&topic, Bytes::from(vec![1_u8; 245]));
-    tail.set_keys(CheetahString::from_static_str("tail-key"));
+    tail.message_mut().set_keys(CheetahString::from_static_str("tail-key"));
     let tail_result = store.put_message(tail).await;
     assert_eq!(tail_result.put_message_status(), PutMessageStatus::PutOk);
     let tail_append = tail_result.append_message_result().expect("tail append");
@@ -4888,7 +5181,7 @@ async fn local_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_bla
     assert!(tail_append.wrote_bytes < 512);
 
     let mut next = build_test_message(&topic, Bytes::from(vec![2_u8; 75]));
-    next.set_keys(CheetahString::from_static_str("next-key"));
+    next.message_mut().set_keys(CheetahString::from_static_str("next-key"));
     let next_result = store.put_message(next).await;
     assert_eq!(next_result.put_message_status(), PutMessageStatus::PutOk);
     let next_append = next_result.append_message_result().expect("next-file append");
@@ -5125,27 +5418,69 @@ fn do_recheck_reput_offset_from_dispatchers_respects_controller_epoch_start_offs
 }
 
 #[tokio::test]
+async fn calc_delta_checksum_preserves_historical_bytes_and_a_complete_prefix() {
+    // Fixed V1 host-layout fixture: queue 19, offset 11, body "abc", topic "T".
+    // Guava Hashing.murmur3_128(0) on the historical unique record (i16 topic
+    // length, original CRC and size, with store time and address omitted).
+    const FRAME: &[u8] = b"\x00\x00\x00\x5f\xda\xa3\x20\xa7\x35\x24\x41\xc2\x00\x00\x00\x13\x00\x00\
+        \x00\x07\x00\x00\x00\x00\x00\x00\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\
+        \x40\x00\x00\x02\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x01\x02\x03\x00\x00\
+        \x80\x00\x11\x12\x13\x14\x15\x16\x17\x18\xc0\x00\x02\x09\x00\x00\xff\xff\
+        \x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x63\x00\x00\x00\x03\x61\x62\
+        \x63\x01\x54\x00\x00";
+    const CHECKSUM: &[u8] = b"\x1d\xef\x93\x68\x86\x4b\x1c\x03\xc1\x72\xd3\x5e\x94\x3a\xd5\xad";
+    let temp_dir = tempdir().unwrap();
+    let mut store = new_async_flush_test_store(&temp_dir);
+    let mut bytes = FRAME.to_vec();
+    let mut empty = FRAME.to_vec();
+    empty.drain(88..91);
+    let empty_size = empty.len() as i32;
+    empty[..4].copy_from_slice(&empty_size.to_be_bytes());
+    empty[84..88].fill(0);
+    bytes.extend_from_slice(&empty);
+    bytes.extend_from_slice(&FRAME[..17]);
+    assert!(store
+        .append_replica_bytes(0, &bytes, 0, bytes.len() as i32)
+        .await
+        .unwrap());
+    let first_end = FRAME.len() as i64;
+    let empty_end = first_end + i64::from(empty_size);
+    assert_eq!(store.calc_delta_checksum(0, first_end), CHECKSUM);
+    assert!(store.calc_delta_checksum(first_end, empty_end).is_empty());
+    assert_eq!(store.calc_delta_checksum(0, bytes.len() as i64), CHECKSUM);
+    assert!(store.calc_delta_checksum(empty_end, bytes.len() as i64).is_empty());
+}
+
+#[tokio::test]
 async fn calc_delta_checksum_matches_truncated_range() {
     let temp_dir = tempdir().unwrap();
     let mut store = new_async_flush_test_store(&temp_dir);
     let topic = CheetahString::from_static_str("delta-checksum-truncate-topic");
 
-    let mut first = MessageExtBrokerInner::default();
-    first.set_topic(topic.clone());
-    first.message_ext_inner.set_queue_id(0);
-    first.set_keys(CheetahString::from_static_str("first-key"));
-    first.set_body(Bytes::from_static(b"first-checksum-body"));
+    let mut first = crate::append::test_message();
+    first.message_mut().set_topic(topic.clone());
+    first.metadata_mut().queue_id = 0;
+    first
+        .message_mut()
+        .set_keys(CheetahString::from_static_str("first-key"));
+    first
+        .message_mut()
+        .set_body(Some(Bytes::from_static(b"first-checksum-body")));
 
     let first_result = store.put_message(first).await;
     assert_eq!(first_result.put_message_status(), PutMessageStatus::PutOk);
     let first_append = first_result.append_message_result().expect("first append result");
     let first_end = first_append.wrote_offset + first_append.wrote_bytes as i64;
 
-    let mut second = MessageExtBrokerInner::default();
-    second.set_topic(topic);
-    second.message_ext_inner.set_queue_id(0);
-    second.set_keys(CheetahString::from_static_str("second-key"));
-    second.set_body(Bytes::from_static(b"second-checksum-body"));
+    let mut second = crate::append::test_message();
+    second.message_mut().set_topic(topic);
+    second.metadata_mut().queue_id = 0;
+    second
+        .message_mut()
+        .set_keys(CheetahString::from_static_str("second-key"));
+    second
+        .message_mut()
+        .set_body(Some(Bytes::from_static(b"second-checksum-body")));
 
     let second_result = store.put_message(second).await;
     assert_eq!(second_result.put_message_status(), PutMessageStatus::PutOk);
@@ -5214,11 +5549,12 @@ async fn truncate_files_keeps_checksum_boundary_consistent() {
     .into_iter()
     .enumerate()
     {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(topic.clone());
-        msg.message_ext_inner.set_queue_id(0);
-        msg.set_keys(CheetahString::from_string(format!("boundary-key-{index}")));
-        msg.set_body(body);
+        let mut msg = crate::append::test_message();
+        msg.message_mut().set_topic(topic.clone());
+        msg.metadata_mut().queue_id = 0;
+        msg.message_mut()
+            .set_keys(CheetahString::from_string(format!("boundary-key-{index}")));
+        msg.message_mut().set_body(Some(body));
 
         let result = store.put_message(msg).await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
@@ -5226,8 +5562,8 @@ async fn truncate_files_keeps_checksum_boundary_consistent() {
 
     let max_phy_offset_before_truncate = store.get_max_phy_offset();
     let first_message_end = store
-        .look_message_by_offset(0)
-        .map(|message| message.commit_log_offset + message.store_size as i64)
+        .look_stored_message_by_offset(0)
+        .map(|message| message.meta.commit_log_offset + i64::from(message.store_size()))
         .expect("first message");
 
     let full_checksum = store.calc_delta_checksum(0, max_phy_offset_before_truncate);
@@ -5259,11 +5595,12 @@ async fn put_message_with_multi_dispatch_properties_dispatches_lmq_queues_after_
     let lmq_alpha = CheetahString::from_static_str("%LMQ%alpha");
     let lmq_beta = CheetahString::from_static_str("%LMQ%beta");
 
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(source_topic);
-    msg.message_ext_inner.set_queue_id(0);
-    msg.set_body(Bytes::from_static(b"multi-dispatch-body"));
-    msg.put_property(
+    let mut msg = crate::append::test_message();
+    msg.message_mut().set_topic(source_topic);
+    msg.metadata_mut().queue_id = 0;
+    msg.message_mut()
+        .set_body(Some(Bytes::from_static(b"multi-dispatch-body")));
+    msg.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         CheetahString::from_static_str("%LMQ%alpha,%LMQ%beta"),
     );
@@ -5297,10 +5634,12 @@ async fn lmq_quota_counts_unique_names_and_leaves_no_rejected_offset() {
         },
     );
 
-    let mut first = MessageExtBrokerInner::default();
-    first.set_topic(CheetahString::from_static_str("lmq-quota-source"));
-    first.set_body(Bytes::from_static(b"first"));
-    first.put_property(
+    let mut first = crate::append::test_message();
+    first
+        .message_mut()
+        .set_topic(CheetahString::from_static_str("lmq-quota-source"));
+    first.message_mut().set_body(Some(Bytes::from_static(b"first")));
+    first.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         CheetahString::from_static_str("%LMQ%alpha,%LMQ%alpha"),
     );
@@ -5311,10 +5650,12 @@ async fn lmq_quota_counts_unique_names_and_leaves_no_rejected_offset() {
     assert_eq!(store.consume_queue_store.get_lmq_num(), 1);
     assert_eq!(store.consume_queue_store.get_lmq_queue_offset("%LMQ%alpha-0"), 1);
 
-    let mut rejected = MessageExtBrokerInner::default();
-    rejected.set_topic(CheetahString::from_static_str("lmq-quota-source"));
-    rejected.set_body(Bytes::from_static(b"rejected"));
-    rejected.put_property(
+    let mut rejected = crate::append::test_message();
+    rejected
+        .message_mut()
+        .set_topic(CheetahString::from_static_str("lmq-quota-source"));
+    rejected.message_mut().set_body(Some(Bytes::from_static(b"rejected")));
+    rejected.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         CheetahString::from_static_str("%LMQ%beta"),
     );
@@ -5341,10 +5682,12 @@ async fn disabled_lmq_quota_does_not_treat_zero_as_a_limit() {
             ..MessageStoreConfig::default()
         },
     );
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_static_str("lmq-quota-disabled"));
-    message.set_body(Bytes::from_static(b"allowed"));
-    message.put_property(
+    let mut message = crate::append::test_message();
+    message
+        .message_mut()
+        .set_topic(CheetahString::from_static_str("lmq-quota-disabled"));
+    message.message_mut().set_body(Some(Bytes::from_static(b"allowed")));
+    message.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         CheetahString::from_static_str("%LMQ%allowed"),
     );
@@ -5409,15 +5752,16 @@ async fn put_message_with_existing_multi_queue_offsets_still_updates_lmq_offsets
     );
     let source_topic = CheetahString::from_static_str("multi-dispatch-existing-offset-topic");
 
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(source_topic);
-    msg.message_ext_inner.set_queue_id(0);
-    msg.set_body(Bytes::from_static(b"multi-dispatch-existing-offset-body"));
-    msg.put_property(
+    let mut msg = crate::append::test_message();
+    msg.message_mut().set_topic(source_topic);
+    msg.metadata_mut().queue_id = 0;
+    msg.message_mut()
+        .set_body(Some(Bytes::from_static(b"multi-dispatch-existing-offset-body")));
+    msg.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         CheetahString::from_static_str("%LMQ%alpha,%LMQ%beta"),
     );
-    msg.put_property(
+    msg.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
         CheetahString::from_static_str("3,5"),
     );
@@ -5443,15 +5787,16 @@ async fn put_message_with_existing_mixed_multi_queue_offsets_updates_lmq_offsets
     );
     let source_topic = CheetahString::from_static_str("multi-dispatch-mixed-offset-topic");
 
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(source_topic);
-    msg.message_ext_inner.set_queue_id(0);
-    msg.set_body(Bytes::from_static(b"multi-dispatch-mixed-offset-body"));
-    msg.put_property(
+    let mut msg = crate::append::test_message();
+    msg.message_mut().set_topic(source_topic);
+    msg.metadata_mut().queue_id = 0;
+    msg.message_mut()
+        .set_body(Some(Bytes::from_static(b"multi-dispatch-mixed-offset-body")));
+    msg.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         CheetahString::from_static_str("%LMQ%alpha,normal-queue"),
     );
-    msg.put_property(
+    msg.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
         CheetahString::from_static_str("3,5"),
     );
@@ -6136,7 +6481,7 @@ async fn a_filtered_pull_skips_every_non_matching_message_in_the_filter_window()
     for index in 0..skipped + wanted {
         let mut message = build_test_message(&topic, Bytes::from(format!("filtered-body-{index}")));
         if index >= skipped {
-            message.put_property(
+            message.message_mut().put_property(
                 CheetahString::from_static_str(MessageConst::PROPERTY_TAGS),
                 CheetahString::from_static_str("wanted"),
             );
@@ -6149,8 +6494,9 @@ async fn a_filtered_pull_skips_every_non_matching_message_in_the_filter_window()
         wait_for_max_offset_in_queue(&store, &topic, skipped + wanted).await
     );
 
-    let filter: crate::filter::ArcMessageFilter =
-        Arc::new(TagFilter(MessageExtBrokerInner::tags_string_to_tags_code("wanted")));
+    let filter: crate::filter::ArcMessageFilter = Arc::new(TagFilter(
+        rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str("wanted") as i64,
+    ));
     let result = store
         .get_message(&group, &topic, 0, 0, 32, Some(filter))
         .await

@@ -16,18 +16,18 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::Result;
 
+use super::MessageFlag;
 use crate::common::message::message_body::MessageBody;
-use crate::common::message::message_flag::MessageFlag;
 use crate::common::message::message_property::MessageProperties;
-use crate::common::message::message_property::MessagePropertyKey;
 use crate::common::message::MessageConst;
+use crate::message::SystemKey;
 
 /// Builder for constructing messages.
 ///
 /// # Examples
 ///
 /// ```
-/// use rocketmq_model::common::message::message_builder::MessageBuilder;
+/// use rocketmq_model::message::MessageBuilder;
 ///
 /// let msg = MessageBuilder::new()
 ///     .topic("test-topic")
@@ -83,7 +83,7 @@ impl MessageBuilder {
     /// Sets the message tags.
     #[inline]
     pub fn tags(mut self, tags: impl Into<CheetahString>) -> Self {
-        self.properties.insert(MessagePropertyKey::Tags, tags.into());
+        self.properties.insert(SystemKey::Tags, tags.into());
         self
     }
 
@@ -92,7 +92,7 @@ impl MessageBuilder {
     pub fn keys(mut self, keys: Vec<String>) -> Self {
         if !keys.is_empty() {
             let keys_str = keys.join(MessageConst::KEY_SEPARATOR);
-            self.properties.insert(MessagePropertyKey::Keys, keys_str);
+            self.properties.insert(SystemKey::Keys, keys_str);
         }
         self
     }
@@ -100,7 +100,7 @@ impl MessageBuilder {
     /// Sets a single message key.
     #[inline]
     pub fn key(mut self, key: impl Into<CheetahString>) -> Self {
-        self.properties.insert(MessagePropertyKey::Keys, key.into());
+        self.properties.insert(SystemKey::Keys, key.into());
         self
     }
 
@@ -121,40 +121,35 @@ impl MessageBuilder {
     /// Sets the delay time level (1-18 for predefined levels).
     #[inline]
     pub fn delay_level(mut self, level: i32) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::DelayTimeLevel, level.to_string());
+        self.properties.insert(SystemKey::DelayTimeLevel, level.to_string());
         self
     }
 
     /// Sets the delay time in seconds.
     #[inline]
     pub fn delay_secs(mut self, secs: u64) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::DelayTimeSec, secs.to_string());
+        self.properties.insert(SystemKey::DelayTimeSec, secs.to_string());
         self
     }
 
     /// Sets the delay time in milliseconds.
     #[inline]
     pub fn delay_millis(mut self, millis: u64) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::DelayTimeMs, millis.to_string());
+        self.properties.insert(SystemKey::DelayTimeMs, millis.to_string());
         self
     }
 
     /// Sets the delivery time in milliseconds.
     #[inline]
     pub fn deliver_time_ms(mut self, time_ms: u64) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::DeliverTimeMs, time_ms.to_string());
+        self.properties.insert(SystemKey::DeliverTimeMs, time_ms.to_string());
         self
     }
 
     /// Sets the message priority.
     #[inline]
     pub fn priority(mut self, priority: u32) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::Priority, priority.to_string());
+        self.properties.insert(SystemKey::Priority, priority.to_string());
         self
     }
 
@@ -165,8 +160,7 @@ impl MessageBuilder {
                 "The priority must be greater than or equal to 0",
             ));
         }
-        self.properties
-            .insert(MessagePropertyKey::Priority, priority.to_string());
+        self.properties.insert(SystemKey::Priority, priority.to_string());
         Ok(self)
     }
 
@@ -174,7 +168,7 @@ impl MessageBuilder {
     #[inline]
     pub fn wait_store_msg_ok(mut self, wait: bool) -> Self {
         self.properties
-            .insert(MessagePropertyKey::WaitStoreMsgOk, if wait { "true" } else { "false" });
+            .insert(SystemKey::WaitStoreMsgOk, if wait { "true" } else { "false" });
         self
     }
 
@@ -188,31 +182,28 @@ impl MessageBuilder {
     /// Sets the buyer ID.
     #[inline]
     pub fn buyer_id(mut self, buyer_id: impl Into<CheetahString>) -> Self {
-        self.properties.insert(MessagePropertyKey::BuyerId, buyer_id.into());
+        self.properties.insert(SystemKey::BuyerId, buyer_id.into());
         self
     }
 
     /// Sets the instance ID.
     #[inline]
     pub fn instance_id(mut self, instance_id: impl Into<CheetahString>) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::InstanceId, instance_id.into());
+        self.properties.insert(SystemKey::InstanceId, instance_id.into());
         self
     }
 
     /// Sets the correlation ID.
     #[inline]
     pub fn correlation_id(mut self, correlation_id: impl Into<CheetahString>) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::CorrelationId, correlation_id.into());
+        self.properties.insert(SystemKey::CorrelationId, correlation_id.into());
         self
     }
 
     /// Sets the sharding key.
     #[inline]
     pub fn sharding_key(mut self, sharding_key: impl Into<CheetahString>) -> Self {
-        self.properties
-            .insert(MessagePropertyKey::ShardingKey, sharding_key.into());
+        self.properties.insert(SystemKey::ShardingKey, sharding_key.into());
         self
     }
 
@@ -220,34 +211,32 @@ impl MessageBuilder {
     #[inline]
     pub fn trace_switch(mut self, enabled: bool) -> Self {
         self.properties
-            .insert(MessagePropertyKey::TraceSwitch, if enabled { "true" } else { "false" });
+            .insert(SystemKey::TraceSwitch, if enabled { "true" } else { "false" });
         self
     }
 
-    /// Sets a custom property directly using MessagePropertyKey.
+    /// Sets a custom property directly using SystemKey.
     #[inline]
-    pub fn property(mut self, key: MessagePropertyKey, value: impl Into<CheetahString>) -> Self {
+    pub fn property(mut self, key: SystemKey, value: impl Into<CheetahString>) -> Self {
         self.properties.insert(key, value.into());
         self
     }
 
-    /// Sets a raw property with string key (for advanced use).
+    /// Sets a user property by name. An empty value removes the property.
     ///
     /// # Errors
     ///
-    /// Returns an error if the property name is reserved by the system.
+    /// Returns an error for an empty or reserved name, a wire separator in the name or value,
+    /// or property text exceeding 65,535 bytes.
     pub fn raw_property(mut self, key: impl Into<CheetahString>, value: impl Into<CheetahString>) -> Result<Self> {
-        let key = key.into();
+        let key =
+            crate::message::UserKey::new(key).map_err(|error| crate::error::invalid_property(error.to_string()))?;
         let value = value.into();
-
-        // Validate not a reserved key
-        if crate::common::message::STRING_HASH_SET.contains(key.as_str()) {
-            return Err(crate::error::invalid_property(format!(
-                "The Property<{key}> is used by system, input another please"
-            )));
-        }
-
-        self.properties.as_map_mut().insert(key, value);
+        key.validate_value(&value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        self.properties
+            .try_put(key.into_inner(), value)
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
         Ok(self)
     }
 
@@ -255,16 +244,20 @@ impl MessageBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if required fields (topic) are not set.
-    pub fn build(mut self) -> Result<super::message_single::Message> {
+    /// Returns an error if the topic is missing or the complete properties, including the
+    /// default wait-store flag, cannot be encoded.
+    pub fn build(mut self) -> Result<super::Message> {
         let topic = self
             .topic
             .ok_or_else(|| crate::error::invalid_property("Topic is required for message"))?;
-        if self.properties.get(MessagePropertyKey::WaitStoreMsgOk).is_none() {
-            self.properties.insert(MessagePropertyKey::WaitStoreMsgOk, "true");
+        if self.properties.get(SystemKey::WaitStoreMsgOk).is_none() {
+            self.properties.insert(SystemKey::WaitStoreMsgOk, "true");
         }
 
-        Ok(super::message_single::Message::from_builder(
+        self.properties
+            .as_wire()
+            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        Ok(super::Message::from_builder(
             topic,
             self.body,
             self.properties,
@@ -273,11 +266,13 @@ impl MessageBuilder {
         ))
     }
 
-    /// Builds the message, panicking if validation fails.
+    /// Builds the message when the caller knows the input is valid.
     ///
-    /// This is convenient for test code where you know the message is valid.
+    /// # Panics
+    ///
+    /// Panics if [`Self::build`] would return an error.
     #[track_caller]
-    pub fn build_unchecked(self) -> super::message_single::Message {
+    pub fn build_unchecked(self) -> super::Message {
         self.build().expect("message validation failed")
     }
 }
@@ -295,7 +290,7 @@ mod tests {
 
         assert_eq!(msg.topic().as_str(), "test-topic");
         assert_eq!(msg.body_slice(), b"hello world");
-        assert_eq!(msg.properties().get(MessagePropertyKey::WaitStoreMsgOk), Some("true"));
+        assert_eq!(msg.properties().get(SystemKey::WaitStoreMsgOk), Some("true"));
     }
 
     #[test]
@@ -331,7 +326,7 @@ mod tests {
             .build_unchecked();
 
         assert_eq!(msg.priority(), 7);
-        assert_eq!(msg.properties().get(MessagePropertyKey::Priority), Some("7"));
+        assert_eq!(msg.properties().get(SystemKey::Priority), Some("7"));
     }
 
     #[test]
@@ -368,10 +363,7 @@ mod tests {
             .wait_store_msg_ok(true)
             .build_unchecked();
         assert!(wait_msg.wait_store_msg_ok());
-        assert_eq!(
-            wait_msg.properties().get(MessagePropertyKey::WaitStoreMsgOk),
-            Some("true")
-        );
+        assert_eq!(wait_msg.properties().get(SystemKey::WaitStoreMsgOk), Some("true"));
 
         let no_wait_msg = MessageBuilder::new()
             .topic("test-topic")
@@ -379,9 +371,6 @@ mod tests {
             .wait_store_msg_ok(false)
             .build_unchecked();
         assert!(!no_wait_msg.wait_store_msg_ok());
-        assert_eq!(
-            no_wait_msg.properties().get(MessagePropertyKey::WaitStoreMsgOk),
-            Some("false")
-        );
+        assert_eq!(no_wait_msg.properties().get(SystemKey::WaitStoreMsgOk), Some("false"));
     }
 }

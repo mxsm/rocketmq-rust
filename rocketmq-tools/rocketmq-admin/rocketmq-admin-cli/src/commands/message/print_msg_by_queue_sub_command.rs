@@ -14,7 +14,7 @@
 
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
@@ -121,7 +121,7 @@ impl CommandExecute for PrintMsgByQueueSubCommand {
             client_runtime,
             |event| {
                 match event {
-                    MessagePullEvent::Messages { messages } => print_messages(&messages, &charset_name, print_body),
+                    MessagePullEvent::Messages { messages, .. } => print_messages(&messages, &charset_name, print_body),
                     MessagePullEvent::PullError { error } => eprintln!("Pull message error: {}", error),
                     MessagePullEvent::TagCounts(tag_counts) => print_calculate_by_tag(tag_counts),
                     _ => {}
@@ -139,7 +139,7 @@ fn print_calculate_by_tag(tag_counts: Vec<(String, i64)>) {
     }
 }
 
-fn print_messages(msgs: &[MessageExt], _charset_name: &str, print_body: bool) {
+fn print_messages(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
     for msg in msgs {
         let body_str = if print_body {
             if let Some(body) = msg.body() {
@@ -150,7 +150,7 @@ fn print_messages(msgs: &[MessageExt], _charset_name: &str, print_body: bool) {
         } else {
             "NOT PRINT BODY".to_string()
         };
-        let msg_ref: &MessageExt = msg;
-        println!("MSGID: {} {} BODY: {}", msg.msg_id(), msg_ref, body_str);
+        let msg_ref: &StoredMessage = msg;
+        println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body_str);
     }
 }

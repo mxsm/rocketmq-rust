@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **refactor(sre):** Name the HTTP-status-to-audit-result mapping helper explicitly ([#13489](https://github.com/mxsm/rocketmq-rust/issues/13489)).
+
+### Added
+
+- **feat(protocol):** Decode a batch of CommitLog frames into `StoredMessage` with shared body and property bytes. `FrameView` exposes validated V1 and V2 fields and lets callers select CRC checks and decompression. CommitLog readers now reject out-of-range host ports that previously truncated to a different port ([#13464](https://github.com/mxsm/rocketmq-rust/issues/13464)).
+
 ### Fixed
 
+- **fix(proxy):** gRPC pull consumers no longer re-pull the same offset forever when a pull response holds a record that cannot be decoded. The cluster and local Proxy now log and leave out that record and return the others with the next offset; a response whose record sizes are broken still fails ([#13563](https://github.com/mxsm/rocketmq-rust/issues/13563)).
+- **fix(client):** POP and POP lite consumers, and the local Proxy POP path, now stop at the first record of a POP response that cannot be decoded and deliver the messages before it with their receipts, instead of failing the whole response. The undecodable record and the records after it are retried by the Broker after the invisible time ([#13554](https://github.com/mxsm/rocketmq-rust/issues/13554)).
+- **fix(client):** Push and lite-pull consumers now log and skip a pull-response record that cannot be decoded, such as a body that cannot be decompressed or an out-of-range host port, and move past it instead of re-pulling the same offset forever. A response whose record sizes are broken is still rejected and retried ([#13552](https://github.com/mxsm/rocketmq-rust/issues/13552)).
+- **fix(proxy):** Local consumers can wait for an incoming message, acknowledge its POP receipt, and forward it to the dead-letter queue using its client ID. Both Proxy providers resolve the exact receipt position before forwarding ([#13466](https://github.com/mxsm/rocketmq-rust/issues/13466)).
+
+- **fix(store):** Keep ordinary messages and inner batches readable on batch consume queues. Store the assigned batch base in new CommitLog frames and recover it from the header of older Rust frames ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
+- **fix(store):** Derive CommitLog IPv6 flags from the born and store hosts for single and batch messages ([#13459](https://github.com/mxsm/rocketmq-rust/issues/13459)).
+- **fix(model):** Decode message properties with Java's empty-value and duplicate-key semantics consistently across model and protocol readers ([#13456](https://github.com/mxsm/rocketmq-rust/issues/13456)).
+- **fix(protocol):** Consumers now see each unpacked inner message's own flag and consecutive queue offset. Decoding a compressed body clears the compressed bit and preserves the compression type ([#13457](https://github.com/mxsm/rocketmq-rust/issues/13457)).
 - **fix(protocol):** Reject physical message IDs whose encoded port is outside the socket port range ([#13319](https://github.com/mxsm/rocketmq-rust/issues/13319)).
 - **fix(client):** Reuse the IPv6 Broker connection when looking up messages by physical ID ([#13289](https://github.com/mxsm/rocketmq-rust/issues/13289)).
 - **fix(client):** Send full Admin direct-consume requests to the Broker that served the message ID, even when the stored message advertises a different address ([#13277](https://github.com/mxsm/rocketmq-rust/issues/13277)).
@@ -20,6 +37,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **refactor(sre):** Name the stream cancellation error helper for its condition ([#13487](https://github.com/mxsm/rocketmq-rust/issues/13487)).
+
+- **refactor(model)!:** Remove the legacy message extension types, parallel message models and map-based property codec entry points. Use `StoredMessage` or `FrameView` to read records, `AppendMessage` and `AppendBatch` to write them, and `Properties` with `SystemKey` for property access ([#13472](https://github.com/mxsm/rocketmq-rust/issues/13472)).
+
+- **refactor(client)!:** Producers accept `Message` and `MessageBatch` through `Outgoing`. Queue selectors and local transaction listeners receive `&Message`. A retried send keeps its original message IDs, encoded properties and compressed body. Enabling automatic batching now starts the accumulator and preserves a separate send receipt for each member ([#13470](https://github.com/mxsm/rocketmq-rust/issues/13470)).
+
+- **refactor(proxy)!:** Proxy message property accessors now expose `Properties`. Use `get` or `iter` to read properties and handle errors from `put_property` when writing. Remoting and gRPC adapters retain the encoded properties across Broker handoffs ([#13471](https://github.com/mxsm/rocketmq-rust/issues/13471)).
+
+- **refactor(client)!** Consumer listeners now receive `&[&StoredMessage]`. Pull, POP, transaction checks and Admin reads expose the same message type. Read the body and properties by reference, use `client_msg_id()` or `offset_msg_id()` for the appropriate ID, and obtain the Broker name from the listener's message queue ([#13465](https://github.com/mxsm/rocketmq-rust/issues/13465)).
+
+- **refactor(admin)!:** Rename `TopicConfigFieldsTargetOutcome` to `TopicConfigFieldsTargetReport` for the per-broker entries of `TopicConfigFieldsPatchReport` ([#13453](https://github.com/mxsm/rocketmq-rust/issues/13453)).
+- **refactor(store)!:** Store writes now accept checked `AppendMessage` and `AppendBatch` requests. Use `AppendMessage::resend` for a stored record that is being delivered again. Ordinary batch members keep their own message ID, keys and tag when the Broker writes them to the CommitLog ([#13468](https://github.com/mxsm/rocketmq-rust/issues/13468), [#13469](https://github.com/mxsm/rocketmq-rust/issues/13469)).
+- **refactor(broker)!:** Remove the writable `MessageExtBrokerInner::properties_string` and its refresh method. Broker-generated messages and CommitLog frames now encode the message's properties directly, including CRC-enabled batches ([#13462](https://github.com/mxsm/rocketmq-rust/issues/13462)).
+- **refactor(model)!:** Property accessors such as `property_ref` now borrow `&str`. Use key updates in place of mutable map access. The protocol batch encoders `encode_message`, `encode_messages`, and `encode_message_into` now return `Result` for invalid properties or frames that exceed the wire size limits ([#13461](https://github.com/mxsm/rocketmq-rust/issues/13461)).
+- **refactor(sre)!:** Rename `DriverDispatchOutcome` to `DriverActionReport` for the sanitized report shared by action dispatch and compensation ([#13437](https://github.com/mxsm/rocketmq-rust/issues/13437)).
+- **refactor(proxy):** Rename the benchmark `Outcome` struct to `ConnectionSendStats` in the gRPC send benchmark example ([#13454](https://github.com/mxsm/rocketmq-rust/issues/13454)).
 - **refactor(client):** Use the same checked Java `long` conversions for Admin timestamps and Broker response fields throughout the Rust client ([#13321](https://github.com/mxsm/rocketmq-rust/issues/13321)).
 - **refactor(client):** Share the timestamp-based consumer offset reset between the full and mutation Admin APIs ([#13291](https://github.com/mxsm/rocketmq-rust/issues/13291)).
 - Advance the shared Cargo workspace and its internal dependency requirements to `1.2.0` for development.

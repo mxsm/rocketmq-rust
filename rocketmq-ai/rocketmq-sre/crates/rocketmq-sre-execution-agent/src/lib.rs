@@ -52,7 +52,7 @@ pub use drivers::CredentialRotationClient;
 pub use drivers::CredentialRotationHandler;
 pub use drivers::CredentialRotationParameters;
 pub use drivers::CredentialRotationState;
-pub use drivers::DriverDispatchOutcome;
+pub use drivers::DriverActionReport;
 pub use drivers::DriverFuture;
 pub use drivers::LoggerLevelControlClient;
 pub use drivers::LoggerLevelState;

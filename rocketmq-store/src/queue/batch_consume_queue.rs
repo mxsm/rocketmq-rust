@@ -18,10 +18,10 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_store_local::consume_queue::batch::correct_batch_min_offsets;
 use rocketmq_store_local::consume_queue::batch::find_batch_record_in_files;
 use rocketmq_store_local::consume_queue::batch::find_first_batch_record;
@@ -727,16 +727,16 @@ impl ConsumeQueueTrait for BatchConsumeQueue {
     fn increase_queue_offset(
         &self,
         queue_offset_assigner: &QueueOffsetOperator,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         message_num: i16,
     ) {
         queue_offset_assigner.increase_batch_queue_offset(&topic_queue_key(msg.topic(), msg.queue_id()), message_num);
     }
 
     #[inline]
-    fn assign_queue_offset(&self, queue_offset_operator: &QueueOffsetOperator, msg: &mut MessageExtBrokerInner) {
+    fn assign_queue_offset(&self, queue_offset_operator: &QueueOffsetOperator, msg: &mut AppendMessage) {
         let queue_offset = queue_offset_operator.get_batch_queue_offset(&topic_queue_key(msg.topic(), msg.queue_id()));
-        msg.message_ext_inner.queue_offset = queue_offset;
+        msg.set_queue_offset(queue_offset);
     }
 
     #[inline]

@@ -37,16 +37,12 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use parking_lot::Mutex as ParkingMutex;
 use rocketmq_error::SharedError;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::message_single;
+
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -62,6 +58,7 @@ use rocketmq_runtime::ScheduledTaskSnapshot;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_runtime::TaskKind;
+use rocketmq_store::append::{AppendError, AppendMessage};
 use rocketmq_store::get_delay_offset_store_path;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerWriteStore;
@@ -1045,57 +1042,31 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         true
     }
 
-    fn message_time_up(msg_ext: MessageExt) -> MessageExtBrokerInner {
-        let mut inner = MessageExtBrokerInner::default();
-        let sys_flag = msg_ext.sys_flag();
-        let born_timestamp = msg_ext.born_timestamp();
-        let born_host = msg_ext.born_host();
-        let store_host = msg_ext.store_host();
-        let reconsume_times = msg_ext.reconsume_times();
-        let message = msg_ext.message;
-        let message_properties = message.properties().as_map().clone();
-        if let Some(body) = message.get_body() {
-            inner.set_body(body.clone());
+    fn message_time_up(source: &StoredMessage) -> std::result::Result<AppendMessage, AppendError> {
+        let topic = source
+            .properties
+            .get(MessageConst::PROPERTY_REAL_TOPIC)
+            .filter(|topic| !topic.is_empty() && topic.len() <= i16::MAX as usize)
+            .ok_or(AppendError::InvalidTopic)?;
+        let mut append = AppendMessage::resend(source)?;
+        let message = append.message_mut();
+        message.set_topic(CheetahString::from_slice(topic));
+        message.set_wait_store_msg_ok(false);
+        for property in [
+            MessageConst::PROPERTY_DELAY_TIME_LEVEL,
+            MessageConst::PROPERTY_TIMER_DELIVER_MS,
+            MessageConst::PROPERTY_TIMER_DELAY_SEC,
+        ] {
+            message.clear_property(property);
         }
-        inner.set_flag(message.flag());
-        MessageAccessor::set_properties(&mut inner, message_properties);
-        let topic_filter_type = message_single::parse_topic_filter_type(inner.sys_flag());
-        let tags_code = MessageExtBrokerInner::tags_string2tags_code(
-            &topic_filter_type,
-            inner.tags().as_ref().unwrap_or(&CheetahString::empty()),
-        );
-        inner.tags_code = tags_code;
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
-        inner.message_ext_inner.sys_flag = sys_flag;
-        inner.message_ext_inner.born_timestamp = born_timestamp;
-        inner.message_ext_inner.born_host = born_host;
-        inner.message_ext_inner.store_host = store_host;
-        inner.message_ext_inner.reconsume_times = reconsume_times;
-        inner.set_wait_store_msg_ok(false);
-        MessageAccessor::clear_property(&mut inner, MessageConst::PROPERTY_DELAY_TIME_LEVEL);
-        MessageAccessor::clear_property(&mut inner, MessageConst::PROPERTY_TIMER_DELIVER_MS);
-        MessageAccessor::clear_property(&mut inner, MessageConst::PROPERTY_TIMER_DELAY_SEC);
-        let topic = inner.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC));
-        if let Some(topic) = topic {
-            inner.set_topic(topic);
-        }
-        let queue_id = inner.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID));
-        if let Some(queue_id_str) = queue_id {
-            match queue_id_str.parse::<i32>() {
-                Ok(qid) => {
-                    inner.message_ext_inner.queue_id = qid;
-                }
-                Err(e) => {
-                    error!(
-                        "Failed to parse queue_id '{}': {}. Using default queue_id=0",
-                        queue_id_str, e
-                    );
-                    inner.message_ext_inner.queue_id = 0;
-                }
-            }
-        }
-
-        inner
+        let metadata = append.metadata_mut();
+        metadata.prepared_transaction_offset = 0;
+        metadata.queue_id = source
+            .properties
+            .get(MessageConst::PROPERTY_REAL_QUEUE_ID)
+            .and_then(|queue| queue.parse::<i32>().ok())
+            .unwrap_or(0);
+        Ok(append)
     }
 
     pub(crate) async fn load_async(&self) -> Result<bool> {
@@ -1463,7 +1434,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
 
             // Look up the actual message
             let msg_ext = match delivery_runtime.with_message_store(|message_store| {
-                message_store.look_message_by_offset_with_size(physical_offset, physical_size)
+                message_store.look_stored_message_by_offset_with_size(physical_offset, physical_size)
             }) {
                 Some(msg) => msg,
                 None => {
@@ -1474,15 +1445,16 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
                     continue;
                 }
             };
-            let msg_id = msg_ext.msg_id().clone();
+            let msg_id = CheetahString::from_slice(msg_ext.offset_msg_id().as_str());
             // Process the message for delivery
-            let msg_inner = ScheduleMessageService::<MS>::message_time_up(msg_ext);
+            let msg_inner = ScheduleMessageService::<MS>::message_time_up(&msg_ext)
+                .map_err(crate::broker_error::storage_read_source)?;
 
             // Check for transaction half messages which should be discarded
-            if msg_inner.get_topic() == TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC {
+            if msg_inner.topic() == TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC {
                 error!(
                     "[BUG] the real topic of schedule msg is {}, discard the msg. msg={:?}",
-                    msg_inner.get_topic(),
+                    msg_inner.topic(),
                     msg_inner
                 );
                 continue;
@@ -1548,7 +1520,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     /// Deliver a message synchronously
     async fn sync_deliver(
         &self,
-        msg_inner: MessageExtBrokerInner,
+        msg_inner: AppendMessage,
         msg_id: CheetahString,
         offset: i64,
         offset_py: i64,
@@ -1574,7 +1546,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     /// Deliver a message asynchronously
     async fn async_deliver(
         &self,
-        msg_inner: MessageExtBrokerInner,
+        msg_inner: AppendMessage,
         msg_id: CheetahString,
         offset: i64,
         offset_py: i64,
@@ -1649,7 +1621,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     /// Deliver a message and return a process to track the result
     async fn deliver_message(
         &self,
-        msg_inner: MessageExtBrokerInner,
+        msg_inner: AppendMessage,
         msg_id: CheetahString,
         offset: i64,
         offset_py: i64,
@@ -1658,7 +1630,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     ) -> Result<PutResultProcess<MS>> {
         // Create a channel for the async result
 
-        let topic = msg_inner.get_topic().clone();
+        let topic = msg_inner.topic().clone();
         let schedule_service = self
             .schedule_service
             .upgrade()
@@ -1873,11 +1845,18 @@ impl<MS: BrokerWriteStore> PutResultProcess<MS> {
         };
         // Look up the message and resend it
         match escape_bridge.with_message_store(|message_store| {
-            message_store.look_message_by_offset_with_size(self.physic_offset, self.physic_size)
+            message_store.look_stored_message_by_offset_with_size(self.physic_offset, self.physic_size)
         }) {
             Some(msg_ext) => {
                 // Convert to inner message
-                let msg_inner = ScheduleMessageService::<MS>::message_time_up(msg_ext);
+                let Ok(msg_inner) = ScheduleMessageService::<MS>::message_time_up(&msg_ext) else {
+                    self.status.store(if self.need2_skip() {
+                        ProcessStatus::Skip
+                    } else {
+                        ProcessStatus::Exception
+                    });
+                    return false;
+                };
 
                 // Try to put the message
                 let result = escape_bridge.put_message(msg_inner).await;
@@ -2165,6 +2144,48 @@ mod tests {
     use super::*;
     use crate::broker_runtime::BrokerRuntime;
     use crate::schedule::delay_offset_serialize_wrapper::DelayOffsetSerializeWrapper;
+
+    #[tokio::test]
+    async fn delay_level_delivery_persists_edited_properties_to_commit_log() {
+        let runtime = BrokerRuntime::new_commit_log_readback_test("schedule-property-readback").await;
+        let admin = runtime.admin_runtime_for_test();
+        let mut source =
+            crate::test_support::stored_message("SCHEDULE_TOPIC_XXXX".into(), bytes::Bytes::from_static(b"scheduled"));
+        source.meta.prepared_transaction_offset = 721;
+        for (key, value) in [
+            ("OrderId", "A-17"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "OrderTopic"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "1"),
+            (MessageConst::PROPERTY_DELAY_TIME_LEVEL, "1"),
+            (MessageConst::PROPERTY_TIMER_DELIVER_MS, "1000"),
+            (MessageConst::PROPERTY_TIMER_DELAY_SEC, "1"),
+        ] {
+            source.properties.set(key, value).unwrap();
+        }
+        let message =
+            ScheduleMessageService::<crate::broker_runtime::BrokerMessageStore>::message_time_up(&source).unwrap();
+        let append = admin.put_message(message).await.unwrap();
+        let offset = append.append_message_result().unwrap().wrote_offset;
+        let stored = admin
+            .message_store()
+            .unwrap()
+            .look_stored_message_by_offset(offset)
+            .unwrap();
+        assert_eq!(stored.topic.as_str(), "OrderTopic");
+        assert_eq!(stored.meta.queue_id, 1);
+        assert_eq!(stored.meta.prepared_transaction_offset, 0);
+        assert_eq!(
+            stored.properties.iter().collect::<HashMap<_, _>>(),
+            HashMap::from([
+                ("OrderId", "A-17"),
+                (MessageConst::PROPERTY_REAL_TOPIC, "OrderTopic"),
+                (MessageConst::PROPERTY_REAL_QUEUE_ID, "1"),
+                (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
+            ])
+        );
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
 
     #[test]
     fn schedule_offset_state_advances_version_on_exact_threshold() {

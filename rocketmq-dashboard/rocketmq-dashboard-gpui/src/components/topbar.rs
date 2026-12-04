@@ -19,6 +19,7 @@ use std::fmt;
 
 use rocketmq_dashboard_common::{AdminSessionStatus, ConnectionScope, EndpointAvailability};
 
+use crate::i18n::{tr, tr_format};
 use crate::services::{GlobalConnectionState, SessionState};
 
 /// The fixed height shared by every Topbar layout branch.
@@ -29,6 +30,9 @@ pub const TOPBAR_HEIGHT: Pixels = px(56.);
 pub struct ConnectionSummary {
     /// Persisted configuration generation rendered independently of endpoint values.
     pub revision: u64,
+    nameserver_configured: bool,
+    scope_configured: bool,
+    signed_in: bool,
     /// Selected NameServer or explicit absence.
     pub nameserver: String,
     /// Active NameServer/Proxy query scope.
@@ -48,10 +52,10 @@ impl fmt::Debug for ConnectionSummary {
         formatter
             .debug_struct("ConnectionSummary")
             .field("revision", &self.revision)
-            .field("nameserver_configured", &(self.nameserver != "Not configured"))
-            .field("scope_configured", &!self.scope.contains("not configured"))
+            .field("nameserver_configured", &self.nameserver_configured)
+            .field("scope_configured", &self.scope_configured)
             .field("tls", &self.tls)
-            .field("signed_in", &(self.session == "Signed in"))
+            .field("signed_in", &self.signed_in)
             .field("admin_session", &self.admin_session)
             .field("health", &self.health)
             .finish()
@@ -65,20 +69,21 @@ impl ConnectionSummary {
             .config
             .current_nameserver
             .clone()
-            .unwrap_or_else(|| "Not configured".into());
+            .unwrap_or_else(|| tr("Not configured").into());
         let scope = match state.config.scope {
-            ConnectionScope::NameServer => "Scope: NameServer".into(),
+            ConnectionScope::NameServer => tr("Scope: NameServer").into(),
             ConnectionScope::Proxy => state.config.current_proxy.as_ref().map_or_else(
-                || "Scope: Proxy not configured".into(),
-                |proxy| format!("Proxy: {proxy}"),
+                || tr("Scope: Proxy not configured").into(),
+                |proxy| tr_format!("Proxy: %{proxy}", proxy = proxy),
             ),
         };
+        let signed_in = state.config.auth.enabled && session.is_authenticated();
         let session = if !state.config.auth.enabled {
-            "Auth off".into()
-        } else if session.is_authenticated() {
-            "Signed in".into()
+            tr("Auth off").into()
+        } else if signed_in {
+            tr("Signed in").into()
         } else {
-            "Signed out".into()
+            tr("Signed out").into()
         };
         let health = match state.health.as_ref().map(|health| health.availability) {
             None if state.session.status == AdminSessionStatus::Failed => "Unavailable",
@@ -88,13 +93,16 @@ impl ConnectionSummary {
         };
         Self {
             revision: state.config.revision,
+            nameserver_configured: state.config.current_nameserver.is_some(),
+            scope_configured: state.config.scope == ConnectionScope::NameServer || state.config.current_proxy.is_some(),
+            signed_in,
             nameserver,
             scope,
-            tls: if state.config.transport.use_tls {
+            tls: tr(if state.config.transport.use_tls {
                 "TLS on"
             } else {
                 "TLS off"
-            },
+            }),
             session,
             admin_session: state.session.status.clone(),
             health,
@@ -102,23 +110,23 @@ impl ConnectionSummary {
     }
 
     /// Concise lifecycle label used by the Topbar without formatting the full state.
-    pub const fn admin_session_label(&self) -> &'static str {
-        match self.admin_session {
+    pub fn admin_session_label(&self) -> &'static str {
+        tr(match self.admin_session {
             AdminSessionStatus::NotConfigured => "Admin: Not configured",
             AdminSessionStatus::Connecting => "Admin: Connecting",
             AdminSessionStatus::Connected => "Admin: Ready",
             AdminSessionStatus::Failed => "Admin: Failed",
             AdminSessionStatus::Closed => "Admin: Closed",
-        }
+        })
     }
 
     /// Concise status projection for narrow windows; all three values remain real state.
     pub fn compact_label(&self) -> String {
-        format!(
-            "Rev {} · {} · {}",
-            self.revision,
-            self.admin_session_label(),
-            self.health
+        tr_format!(
+            "Rev %{revision} · %{admin} · %{health}",
+            revision = self.revision,
+            admin = self.admin_session_label(),
+            health = tr(self.health)
         )
     }
 }

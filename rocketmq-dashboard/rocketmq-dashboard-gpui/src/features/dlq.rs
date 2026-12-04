@@ -14,6 +14,8 @@
 
 //! Group-scoped DLQ pages with body-free selection and a shared bounded inspector.
 
+use crate::components::table_columns::TableColumns;
+use crate::i18n::{placeholder, tr};
 #[path = "dlq_actions.rs"]
 mod actions;
 #[path = "dlq_render.rs"]
@@ -49,7 +51,7 @@ use rocketmq_dashboard_common::{
 use std::collections::BTreeSet;
 
 struct DlqTable {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<DlqRow>,
     selected: BTreeSet<MessageIdentity>,
     selectable: BTreeSet<MessageIdentity>,
@@ -64,7 +66,11 @@ impl TableDelegate for DlqTable {
         self.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
+    }
+
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
     }
     fn loading(&self, _: &App) -> bool {
         self.loading
@@ -77,7 +83,8 @@ impl TableDelegate for DlqTable {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row];
-        if column == 0 {
+        let key = self.columns.column(column).key.as_ref();
+        if key == "select" {
             let owner = self.owner.clone();
             let identity = item.metadata.identity.clone();
             return div()
@@ -96,12 +103,12 @@ impl TableDelegate for DlqTable {
                 )
                 .into_any_element();
         }
-        if column == 1 {
+        if key == "actions" {
             let owner = self.owner.clone();
             return div()
                 .child(
                     Button::new(("dlq-open", row))
-                        .label("Open")
+                        .label(tr("Open"))
                         .outline()
                         .small()
                         .disabled(self.loading)
@@ -112,24 +119,25 @@ impl TableDelegate for DlqTable {
                 )
                 .into_any_element();
         }
-        let value = match column {
-            2 => item.metadata.identity.message_id.clone(),
-            3 => item.target.as_ref().map_or_else(
-                |error| error.summary().to_string(),
+        let value = match key {
+            "id" => item.metadata.identity.message_id.clone(),
+            "topic" => item.target.as_ref().map_or_else(
+                |error| tr(error.summary()).to_owned(),
                 |target| target.original().topic.clone(),
             ),
-            4 => item
+            "tags" => item
                 .metadata
                 .tags
                 .as_ref()
                 .map_or_else(|| "-".into(), |value| value.display()),
-            5 => item
+            "keys" => item
                 .metadata
                 .keys
                 .as_ref()
                 .map_or_else(|| "-".into(), |value| value.display()),
-            6 => item.metadata.reconsume_times.to_string(),
-            _ => format_time(item.metadata.store_timestamp),
+            "retries" => item.metadata.reconsume_times.to_string(),
+            "stored" => format_time(item.metadata.store_timestamp),
+            _ => String::new(),
         };
         div()
             .text_sm()
@@ -142,7 +150,7 @@ impl TableDelegate for DlqTable {
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
         div()
             .p_4()
-            .child("No dead-letter messages returned for the applied page.")
+            .child(tr("No dead-letter messages returned for the applied page."))
     }
 }
 
@@ -165,7 +173,7 @@ pub(crate) struct DlqView {
     batch_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
     export_epoch: u64,
-    status: Option<String>,
+    status: Option<crate::i18n::Message>,
     _subscriptions: Vec<Subscription>,
 }
 impl DlqView {
@@ -175,7 +183,9 @@ impl DlqView {
     }
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
         let now = chrono::Utc::now();
-        let group = cx.new(|cx| InputState::new(window, cx).placeholder("Consumer Group (manual fallback)"));
+        let group = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Consumer Group (manual fallback)", window, cx))
+        });
         let group_picker =
             cx.new(|cx| SelectState::new(SearchableVec::new(Vec::<String>::new()), None, window, cx).searchable(true));
         let begin = cx.new(|cx| {
@@ -186,23 +196,27 @@ impl DlqView {
             )
         });
         let end = cx.new(|cx| InputState::new(window, cx).default_value(now.format("%Y-%m-%d %H:%M:%S").to_string()));
-        let message_id =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Optional physical or producer Message ID"));
+        let message_id = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Optional physical or producer Message ID", window, cx))
+        });
         let page_size = cx.new(|cx| InputState::new(window, cx).default_value("20"));
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
             TableState::new(
                 DlqTable {
-                    columns: vec![
-                        Column::new("select", "Select").width(px(50.)),
-                        Column::new("actions", "Actions").width(px(65.)),
-                        Column::new("id", "DLQ Message ID").width(px(210.)),
-                        Column::new("topic", "Original Topic").width(px(180.)),
-                        Column::new("tags", "Tags").width(px(100.)),
-                        Column::new("keys", "Keys").width(px(120.)),
-                        Column::new("retries", "Retries").width(px(65.)),
-                        Column::new("stored", "Stored UTC").width(px(165.)),
-                    ],
+                    columns: TableColumns::new(
+                        [
+                            ("select", "Select", 50.),
+                            ("actions", "Actions", 65.),
+                            ("id", "DLQ Message ID", 210.),
+                            ("topic", "Original Topic", 180.),
+                            ("tags", "Tags", 100.),
+                            ("keys", "Keys", 120.),
+                            ("retries", "Retries", 65.),
+                            ("stored", "Stored UTC", 165.),
+                        ],
+                        cx,
+                    ),
                     rows: Vec::new(),
                     selected: BTreeSet::new(),
                     selectable: BTreeSet::new(),
@@ -223,6 +237,7 @@ impl DlqView {
                 })
             })
             .collect::<Vec<_>>();
+        subscriptions.extend(TableColumns::observe(&table, |delegate| &mut delegate.columns, cx));
         subscriptions.push(cx.subscribe_in(&group_picker, window, |view, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(group)) = event {
                 view.group
@@ -472,7 +487,7 @@ impl DlqView {
         window.open_sheet(cx, move |sheet, _, _| {
             let owner = owner.clone();
             sheet
-                .title("Dead-letter message details")
+                .title(tr("Dead-letter message details"))
                 .size(px(680.))
                 .child(detail.clone())
                 .on_close(move |_, _, cx| {

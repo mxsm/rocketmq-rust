@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use rocketmq_model::common::message::MessageTrait;
+use crate::append::AppendMessage;
 
 use crate::base::message_result::PutMessageResult;
 
@@ -33,7 +33,7 @@ pub trait PutMessageHook {
     /// # Returns
     ///
     /// The result of putting the message
-    fn execute_before_put_message(&self, msg: &mut dyn MessageTrait) -> Option<PutMessageResult>;
+    fn execute_before_put_message(&self, msg: &mut AppendMessage) -> Option<PutMessageResult>;
 }
 
 /// Alias for a boxed hook, used by the public `BrokerStorePort` adapter.

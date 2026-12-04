@@ -35,7 +35,7 @@ pub struct DispatchRequest {
     pub sys_flag: i32,
     pub prepared_transaction_offset: i64,
     /// The message properties as stored. They keep the stored text and are looked up by key;
-    /// [`MessageProperties::as_map`] builds the whole map only for a reader that needs it.
+    /// Readers can iterate the logical entries without materializing a map.
     pub properties_map: Option<MessageProperties>,
     pub bit_map: Option<Vec<u8>>,
     pub buffer_size: i32,

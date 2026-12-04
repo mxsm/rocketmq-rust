@@ -28,14 +28,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_store_api::TimerRecallRegistration;
 use rocketmq_store_api::TimerRecallRequest;
@@ -280,14 +279,6 @@ impl MessageStoreReader for MessageStore {
         )
     }
 
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        delegate_store!(self, look_message_by_offset(commit_log_offset))
-    }
-
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        delegate_store!(self, look_message_by_offset_with_size(commit_log_offset, size))
-    }
-
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
         delegate_store!(self, select_one_message_by_offset(commit_log_offset))
     }
@@ -400,11 +391,11 @@ macro_rules! message_store_methods {
         delegate_store!(self, destroy());
     }
 
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult {
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
         delegate_store_async!(self, put_message(msg))
     }
 
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
         delegate_store_async!(self, put_messages(message_ext_batch))
     }
 
@@ -578,7 +569,7 @@ macro_rules! message_store_methods {
 
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     ) {
@@ -679,11 +670,11 @@ macro_rules! message_store_methods {
         delegate_store!(self, is_sync_master())
     }
 
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError> {
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
         delegate_store!(self, assign_offset(msg))
     }
 
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
         delegate_store!(self, increase_offset(msg, message_num));
     }
 

@@ -21,11 +21,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
+
 use rocketmq_model::common::mix_all;
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
@@ -197,10 +196,10 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
 
     async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult {
-        info!("consumeMessageDirectly receive new message: {}", msg);
+        info!("consumeMessageDirectly receive new message: {:?}", msg);
 
         let mq = MessageQueue::from_parts(msg.topic().clone(), broker_name.unwrap_or_default(), msg.queue_id());
         let mut msgs = vec![Arc::new(msg)];
@@ -218,14 +217,14 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
         let begin_timestamp = Instant::now();
 
         let listener = self.message_listener.clone();
-        let msgs_cloned: Vec<MessageExt> = msgs.iter().map(|m| m.as_ref().clone()).collect();
+        let msgs_cloned: Vec<StoredMessage> = msgs.iter().map(|m| m.as_ref().clone()).collect();
         let group_for_span = self.consumer_group.clone();
         let telemetry_handle = self.telemetry_handle.clone();
         let status_result = spawn_consume_listener_with_context(
             &self.service_context,
             "client.pop_concurrent.consume_direct",
             move || {
-                let msgs_refs: Vec<&MessageExt> = msgs_cloned.iter().collect();
+                let msgs_refs: Vec<&StoredMessage> = msgs_cloned.iter().collect();
                 let process_span = crate::consumer::consumer_impl::observability::consumer_process_span(
                     &telemetry_handle,
                     msgs_refs.iter().copied(),
@@ -300,7 +299,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
     async fn submit_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<Arc<MessageExt>>,
+        msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -311,12 +310,12 @@ impl ConsumeMessageServiceTrait for ConsumeMessagePopConcurrentlyService {
     async fn submit_pop_consume_request(
         &self,
         _this: Arc<Self>,
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: &PopProcessQueue,
         message_queue: &MessageQueue,
     ) {
         let consume_batch_size = self.consumer_config.consume_message_batch_max_size.max(1);
-        for chunk in msgs.chunks(consume_batch_size as usize).map(<[MessageExt]>::to_vec) {
+        for chunk in msgs.chunks(consume_batch_size as usize).map(<[StoredMessage]>::to_vec) {
             let request = ConsumeRequest::new(
                 chunk,
                 Arc::new(process_queue.clone()),
@@ -386,7 +385,7 @@ impl ConsumeMessagePopConcurrentlyService {
                             "pop consume ACK failed and will rely on redelivery: group={}, mq={}, msg_id={}, error={}",
                             self.consumer_group,
                             consume_request.message_queue,
-                            acked_messages[entry_index].msg_id,
+                            acked_messages[entry_index].offset_msg_id(),
                             error
                         );
                     }
@@ -405,7 +404,7 @@ impl ConsumeMessagePopConcurrentlyService {
         for i in (ack_index + 1) as usize..consume_request.msgs.len() {
             let msg = &consume_request.msgs[i];
             consume_request.process_queue.ack();
-            if msg.reconsume_times >= self.get_max_reconsume_times() {
+            if msg.meta.reconsume_times >= self.get_max_reconsume_times() {
                 self.check_need_ack_or_delay(msg).await;
                 continue;
             }
@@ -416,19 +415,22 @@ impl ConsumeMessagePopConcurrentlyService {
         }
     }
 
-    async fn check_need_ack_or_delay(&self, message: &MessageExt) {
+    async fn check_need_ack_or_delay(&self, message: &StoredMessage) {
         let Some(default_mqpush_consumer_impl) = self.consumer_impl() else {
             warn!(
-                "pop consume retry handling skipped: DefaultMQPushConsumerImpl is not initialized, group={}, msg={}",
+                "pop consume retry handling skipped: DefaultMQPushConsumerImpl is not initialized, group={}, msg={:?}",
                 self.consumer_group, message
             );
             return;
         };
         let delay_level_table = default_mqpush_consumer_impl.pop_delay_level.clone();
         let delay_time = i64::from(delay_level_table[delay_level_table.len() - 1]) * 1000 * 2;
-        let msg_delay_time = java_signed_elapsed_millis(current_millis(), message.born_timestamp);
+        let msg_delay_time = java_signed_elapsed_millis(current_millis(), message.meta.born_timestamp);
         if msg_delay_time > delay_time {
-            warn!("Consume too many times, ack message async. message {}", message);
+            warn!(
+                "Consume too many times, ack message async. message ID {}",
+                message.offset_msg_id()
+            );
             default_mqpush_consumer_impl
                 .ack_async(message, &self.consumer_group)
                 .await;
@@ -441,7 +443,7 @@ impl ConsumeMessagePopConcurrentlyService {
                 }
                 delay_level -= 1;
             }
-            let keys = message.get_keys().unwrap_or_default();
+            let keys = message.keys().unwrap_or_default();
             let consumer_group = self.consumer_group.clone();
             self.change_pop_invisible_time(message, &consumer_group, delay_level)
                 .await;
@@ -455,16 +457,16 @@ impl ConsumeMessagePopConcurrentlyService {
 
     async fn change_pop_invisible_time(
         &self,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &CheetahString,
         mut delay_level: i32,
     ) {
         if delay_level == 0 {
-            delay_level = message.reconsume_times;
+            delay_level = message.meta.reconsume_times;
         }
         let Some(default_mqpush_consumer_impl) = self.consumer_impl() else {
             warn!(
-                "changePopInvisibleTime skipped: DefaultMQPushConsumerImpl is not initialized, group={} msg={}",
+                "changePopInvisibleTime skipped: DefaultMQPushConsumerImpl is not initialized, group={} msg={:?}",
                 consumer_group, message
             );
             return;
@@ -475,7 +477,7 @@ impl ConsumeMessagePopConcurrentlyService {
         } else {
             delay_level_table[delay_level as usize]
         };
-        let extra_info = message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK));
+        let extra_info = message.property(MessageConst::PROPERTY_POP_CK);
 
         struct DefaultAckCallback;
 
@@ -491,7 +493,7 @@ impl ConsumeMessagePopConcurrentlyService {
             .change_pop_invisible_time_async(
                 message.topic(),
                 consumer_group,
-                &extra_info.unwrap_or_default(),
+                extra_info.unwrap_or_default(),
                 (delay_second * 1000) as u64,
                 DefaultAckCallback,
             )
@@ -499,7 +501,7 @@ impl ConsumeMessagePopConcurrentlyService {
 
         if let Err(e) = result {
             error!(
-                "changePopInvisibleTimeAsync fail, group:{} msg:{} errorInfo:{}",
+                "changePopInvisibleTimeAsync fail, group:{} msg:{:?} errorInfo:{}",
                 consumer_group, message, e
             );
         }
@@ -507,7 +509,7 @@ impl ConsumeMessagePopConcurrentlyService {
 }
 
 struct ConsumeRequest {
-    msgs: Vec<Arc<MessageExt>>,
+    msgs: Vec<Arc<StoredMessage>>,
     process_queue: Arc<PopProcessQueue>,
     message_queue: MessageQueue,
     pop_time: u64,
@@ -519,7 +521,7 @@ struct ConsumeRequest {
 
 impl ConsumeRequest {
     pub fn new(
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: Arc<PopProcessQueue>,
         message_queue: MessageQueue,
         consumer_group: CheetahString,
@@ -530,8 +532,8 @@ impl ConsumeRequest {
         let mut invisible_time = 0u64;
 
         if let Some(first) = msgs.first() {
-            if let Some(extra_info) = first.property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK)) {
-                let extra_info_strs = ExtraInfoUtil::split(&extra_info);
+            if let Some(extra_info) = first.property(MessageConst::PROPERTY_POP_CK) {
+                let extra_info_strs = ExtraInfoUtil::split(extra_info);
                 if let Ok(pt) = ExtraInfoUtil::get_pop_time(&extra_info_strs) {
                     pop_time = pt as u64;
                 }
@@ -541,7 +543,7 @@ impl ConsumeRequest {
             }
         }
 
-        let msgs_arc: Vec<Arc<MessageExt>> = msgs.into_iter().map(Arc::new).collect();
+        let msgs_arc: Vec<Arc<StoredMessage>> = msgs.into_iter().map(Arc::new).collect();
 
         Self {
             msgs: msgs_arc,
@@ -624,10 +626,12 @@ impl ConsumeRequest {
 
         if !self.msgs.is_empty() {
             for msg in self.msgs.iter_mut() {
-                MessageAccessor::set_consume_start_time_stamp(
-                    Arc::make_mut(msg),
-                    CheetahString::from_string(current_millis().to_string()),
-                );
+                if let Err(error) = Arc::make_mut(msg).properties.set(
+                    rocketmq_model::message::SystemKey::ConsumeStartTimestamp,
+                    &current_millis().to_string(),
+                ) {
+                    tracing::warn!(%error, "could not attach local consume start time");
+                }
             }
         }
 
@@ -668,7 +672,7 @@ impl ConsumeRequest {
             "client.pop_concurrent.consume",
             move || {
                 let _entered = process_span_for_blocking.enter();
-                let msgs_refs: Vec<&MessageExt> = msgs_for_blocking.iter().map(|message| message.as_ref()).collect();
+                let msgs_refs: Vec<&StoredMessage> = msgs_for_blocking.iter().map(|message| message.as_ref()).collect();
                 let result = listener.consume_message(&msgs_refs, &context);
                 (result, context)
             },
@@ -849,7 +853,7 @@ mod tests {
     }
 
     fn listener() -> ArcMessageListenerConcurrently {
-        Arc::new(|_msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        Arc::new(|_msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
         })
     }
@@ -900,14 +904,13 @@ mod tests {
         consumer
     }
 
-    fn pop_message() -> MessageExt {
-        let mut message = MessageExt::default();
+    fn pop_message() -> StoredMessage {
+        let mut message = StoredMessage::default();
         let extra_info = ExtraInfoUtil::build_extra_info(0, current_millis() as i64, 60_000, 0, "topic", "broker-a", 0);
-        MessageAccessor::put_property(
-            &mut message,
-            CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-            CheetahString::from_string(extra_info),
-        );
+        message
+            .properties
+            .set(MessageConst::PROPERTY_POP_CK, &extra_info)
+            .unwrap();
         message
     }
 

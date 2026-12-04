@@ -16,17 +16,17 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::processor::send_message_processor::append_from_send_request;
+use crate::processor::send_message_processor::enrich_send_message_properties;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Properties;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
@@ -393,12 +393,28 @@ where
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let policy = self.inner.context.policy.snapshot();
-        let mut request_header = parse_request_header(request)?;
-        let request_properties = MessageDecoder::string_to_message_properties(request_header.properties.as_ref());
-        let mut send_message_context = self
-            .inner
-            .build_msg_context_at(&policy, inbound_peer, &mut request_header, request, request_properties)
-            .0;
+        let request_header = parse_request_header(request)?;
+        let request_properties = Properties::from_frame(request_header.properties.clone().unwrap_or_default())
+            .and_then(|wire| {
+                let mut properties = MessageProperties::from(wire);
+                enrich_send_message_properties(&mut properties, policy.region_id.clone(), policy.trace_on)?;
+                Ok(properties)
+            });
+        let request_properties = match request_properties {
+            Ok(properties) => properties,
+            Err(error) => {
+                let response = self
+                    .inner
+                    .context
+                    .command_factory
+                    .create_response_command_with_code_remark(ResponseCode::MessageIllegal, error.to_string())
+                    .set_opaque(original_opaque);
+                return BrokerResponseParts::from_command(response)?.into_response_action();
+            }
+        };
+        let mut send_message_context =
+            self.inner
+                .build_msg_context_at(&policy, inbound_peer, &request_header, request, &request_properties);
         self.inner.execute_send_message_hook_before(&send_message_context);
 
         let mut response = self
@@ -437,7 +453,24 @@ where
         if queue_id < 0 {
             queue_id = self.inner.random_queue_id(topic_config.write_queue_nums) as i32;
         }
-        let mut message = self.build_msg_inner(&policy, inbound_peer, request, &request_header, queue_id);
+        let mut message = match append_from_send_request(
+            &policy,
+            inbound_peer,
+            request,
+            &request_header,
+            request_properties,
+            queue_id,
+        ) {
+            Ok(message) => message,
+            Err(error) => {
+                return self.finish_reply(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                    send_message_context,
+                )
+            }
+        };
         let store_host = policy.store_host;
         if !self.inner.check_broker_permission(&policy, &mut response) {
             return self.finish_reply(response, send_message_context);
@@ -447,9 +480,25 @@ where
         let mut push_port = BrokerReplyPushPort {
             sessions: self.inner.context.producer_reply_sessions.clone(),
         };
-        let mut push_result =
-            push_reply_message(&mut push_port, inbound_peer, store_host, &request_header, &mut message).await;
-        message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
+        let mut push_result = match push_reply_message(
+            &mut push_port,
+            inbound_peer,
+            store_host,
+            &request_header,
+            message.message_mut(),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                return self.finish_reply(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                    send_message_context,
+                )
+            }
+        };
         let mut response_header = SendMessageResponseHeader::default();
         Self::handle_push_reply_result(&mut push_result, &mut response, &mut response_header, queue_id);
 
@@ -510,34 +559,6 @@ where
         self.inner
             .execute_send_message_hook_after(Some(&mut response), &mut send_message_context);
         BrokerResponseParts::from_command(response)?.into_response_action()
-    }
-
-    // Build MessageExtBrokerInner to improve readability
-    fn build_msg_inner(
-        &self,
-        policy: &SendMessagePolicy,
-        inbound_peer: SocketAddr,
-        request: &RemotingCommand,
-        request_header: &SendMessageRequestHeader,
-        queue_id_int: i32,
-    ) -> MessageExtBrokerInner {
-        let mut msg_inner = MessageExtBrokerInner::default();
-        msg_inner.set_topic(request_header.topic().to_owned());
-        msg_inner.message_ext_inner.queue_id = queue_id_int;
-        if let Some(body) = request.body() {
-            msg_inner.set_body(body.clone());
-        }
-        msg_inner.set_flag(request_header.flag);
-        MessageAccessor::set_properties(
-            &mut msg_inner,
-            MessageDecoder::string_to_message_properties(request_header.properties.as_ref()),
-        );
-        msg_inner.properties_string = request_header.properties.clone().unwrap_or_default();
-        msg_inner.message_ext_inner.born_timestamp = request_header.born_timestamp;
-        msg_inner.message_ext_inner.born_host = inbound_peer;
-        msg_inner.message_ext_inner.store_host = policy.store_host;
-        msg_inner.message_ext_inner.reconsume_times = request_header.reconsume_times.unwrap_or(0);
-        msg_inner
     }
 
     fn handle_put_message_result(
@@ -613,101 +634,109 @@ where
     }
 }
 
-async fn push_reply_message<P: ReplyPushPort, M: MessageTrait>(
+async fn push_reply_message<P: ReplyPushPort>(
     port: &mut P,
     inbound_peer: SocketAddr,
     store_host: SocketAddr,
     request_header: &SendMessageRequestHeader,
-    msg: &mut M,
-) -> PushReplyResult {
-    let sender_id = msg.property(&CheetahString::from_static_str(
-        MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT,
-    ));
+    msg: &mut rocketmq_model::message::Message,
+) -> Result<PushReplyResult, rocketmq_model::message::PropertyError> {
+    msg.properties().as_wire()?;
+    let sender_id = msg
+        .properties()
+        .get_owned(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT);
 
     let Some(sender_id) = sender_id else {
         warn!(
             "{} is null, can not reply message",
             MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT
         );
-        return PushReplyResult::failure(format!(
+        return Ok(PushReplyResult::failure(format!(
             "reply message properties[{}] is null",
             MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT
-        ));
+        )));
     };
 
     let target = match port.acquire(sender_id.as_str()) {
         Ok(target) => target,
         Err(ReplyPushPortError::SessionNotFound) => {
             warn!("typed reply push target session was not found");
-            return PushReplyResult::failure(format!(
+            return Ok(PushReplyResult::failure(format!(
                 "push reply message fail, session of <{}> not found.",
                 sender_id
-            ));
+            )));
         }
         Err(ReplyPushPortError::Rejected) => {
-            return PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()));
+            return Ok(PushReplyResult::failure(push_reply_call_failed_remark(
+                sender_id.as_str(),
+            )));
         }
         Err(ReplyPushPortError::Call { .. }) => {
-            return PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()));
+            return Ok(PushReplyResult::failure(push_reply_call_failed_remark(
+                sender_id.as_str(),
+            )));
         }
         #[cfg(test)]
         Err(ReplyPushPortError::TestCall) => {
-            return PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()));
+            return Ok(PushReplyResult::failure(push_reply_call_failed_remark(
+                sender_id.as_str(),
+            )));
         }
     };
 
     // Add PROPERTY_PUSH_REPLY_TIME to message properties BEFORE building header
-    msg.put_property(
+    msg.try_put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_PUSH_REPLY_TIME),
         CheetahString::from_string(current_millis().to_string()),
-    );
+    )?;
 
     // Build reply message request header with properties (including PROPERTY_PUSH_REPLY_TIME)
-    let reply_message_request_header = build_reply_request_header(inbound_peer, store_host, request_header, msg);
-    match port
-        .push(
-            target,
-            reply_message_request_header,
-            msg.get_body().cloned(),
-            PUSH_REPLY_MESSAGE_TO_CLIENT_TIMEOUT_MILLIS,
-        )
-        .await
-    {
-        Ok(response) if response.code() == ResponseCode::Success as i32 => PushReplyResult::success(),
-        Ok(response) => {
-            let code = response.code();
-            warn!(code, "typed reply push returned a failure response");
-            // Reuse extracted values to avoid duplicate format
-            PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
-        }
-        Err(ReplyPushPortError::SessionNotFound) => {
-            PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
-        }
-        Err(ReplyPushPortError::Rejected) => {
-            PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
-        }
-        Err(ReplyPushPortError::Call { source }) => {
-            warn!(code = ?source.code(), condition = ?source.condition(), "typed reply push failed");
-            // Use compact error message to reduce allocation
-            PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
-        }
-        #[cfg(test)]
-        Err(ReplyPushPortError::TestCall) => {
-            PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
-        }
-    }
+    let properties_string = msg.properties().as_wire()?.to_wire_string();
+    let reply_message_request_header =
+        build_reply_request_header(inbound_peer, store_host, request_header, properties_string);
+    Ok(
+        match port
+            .push(
+                target,
+                reply_message_request_header,
+                msg.get_body().cloned(),
+                PUSH_REPLY_MESSAGE_TO_CLIENT_TIMEOUT_MILLIS,
+            )
+            .await
+        {
+            Ok(response) if response.code() == ResponseCode::Success as i32 => PushReplyResult::success(),
+            Ok(response) => {
+                let code = response.code();
+                warn!(code, "typed reply push returned a failure response");
+                // Reuse extracted values to avoid duplicate format
+                PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
+            }
+            Err(ReplyPushPortError::SessionNotFound) => {
+                PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
+            }
+            Err(ReplyPushPortError::Rejected) => {
+                PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
+            }
+            Err(ReplyPushPortError::Call { source }) => {
+                warn!(code = ?source.code(), condition = ?source.condition(), "typed reply push failed");
+                // Use compact error message to reduce allocation
+                PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
+            }
+            #[cfg(test)]
+            Err(ReplyPushPortError::TestCall) => {
+                PushReplyResult::failure(push_reply_call_failed_remark(sender_id.as_str()))
+            }
+        },
+    )
 }
 
 // Build ReplyMessageRequestHeader with message properties
-fn build_reply_request_header<M: MessageTrait>(
+fn build_reply_request_header(
     inbound_peer: SocketAddr,
     store_host: SocketAddr,
     request_header: &SendMessageRequestHeader,
-    msg: &M,
+    properties_string: CheetahString,
 ) -> ReplyMessageRequestHeader {
-    // Use message properties directly (PROPERTY_PUSH_REPLY_TIME already added)
-    let properties_string = MessageDecoder::message_properties_to_string(msg.get_properties());
-
     // Cache addresses to avoid repeated .to_string() calls
     let born_host = CheetahString::from_string(inbound_peer.to_string());
     let store_host = CheetahString::from_string(store_host.to_string());

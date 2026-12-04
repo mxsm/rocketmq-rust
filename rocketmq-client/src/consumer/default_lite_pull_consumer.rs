@@ -22,9 +22,9 @@ use crate::ClientResult;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::consumer_running_info::ConsumerRunningInfo;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
@@ -355,22 +355,22 @@ impl DefaultLitePullConsumer {
     }
 
     /// Polls messages without cloning message payloads.
-    pub async fn poll_zero_copy(&self) -> Vec<Arc<MessageExt>> {
+    pub async fn poll_zero_copy(&self) -> Vec<Arc<StoredMessage>> {
         <Self as MessagePoll>::poll_zero_copy(self).await
     }
 
     /// Polls messages without cloning message payloads with a custom timeout.
-    pub async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<Arc<MessageExt>> {
+    pub async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<Arc<StoredMessage>> {
         <Self as MessagePoll>::poll_with_timeout_zero_copy(self, timeout).await
     }
 
     /// Polls messages and returns owned copies.
-    pub async fn poll(&self) -> Vec<MessageExt> {
+    pub async fn poll(&self) -> Vec<StoredMessage> {
         <Self as MessagePoll>::poll(self).await
     }
 
     /// Polls messages with a custom timeout and returns owned copies.
-    pub async fn poll_with_timeout(&self, timeout: u64) -> Vec<MessageExt> {
+    pub async fn poll_with_timeout(&self, timeout: u64) -> Vec<StoredMessage> {
         <Self as MessagePoll>::poll_with_timeout(self, timeout).await
     }
 
@@ -807,12 +807,37 @@ impl DefaultLitePullConsumer {
     ) -> ClientResult<QueryResult> {
         let topic = self.with_namespace(topic);
         self.try_impl_()?
-            .query_message(topic.as_str(), key, max_num, begin, end)
+            .query_message_projected(topic.as_str(), key, max_num, begin..=end, |_, message| message)
+            .await
+    }
+
+    /// Queries messages by key and pairs each record with the queue on the broker that returned it.
+    ///
+    /// The broker name comes from the topic route used for the query, including after failover.
+    /// Records with the same queue ID on different brokers retain distinct queues.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same route, query and decoding errors as [`Self::query_message`].
+    pub async fn query_message_with_queues(
+        &self,
+        topic: &str,
+        key: &str,
+        max_num: i32,
+        begin: u64,
+        end: u64,
+    ) -> ClientResult<rocketmq_model::result::QueryResult<(MessageQueue, StoredMessage)>> {
+        let topic = self.with_namespace(topic);
+        self.try_impl_()?
+            .query_message_projected(topic.as_str(), key, max_num, begin..=end, |broker_name, message| {
+                let queue = MessageQueue::from_parts(message.topic().clone(), broker_name.clone(), message.queue_id());
+                (queue, message)
+            })
             .await
     }
 
     /// Views a message by offset message id or Java-compatible unique message id.
-    pub async fn view_message(&self, topic: &str, msg_id: &str) -> ClientResult<MessageExt> {
+    pub async fn view_message(&self, topic: &str, msg_id: &str) -> ClientResult<StoredMessage> {
         let topic = self.with_namespace(topic);
         let impl_ = self.try_impl_()?;
         if MessageDecoder::decode_message_id(msg_id).is_ok() {
@@ -1455,7 +1480,7 @@ impl AssignmentControl for DefaultLitePullConsumer {
 
 impl MessagePoll for DefaultLitePullConsumer {
     /// Zero-copy implementation.
-    async fn poll_zero_copy(&self) -> Vec<Arc<MessageExt>> {
+    async fn poll_zero_copy(&self) -> Vec<Arc<StoredMessage>> {
         let poll_timeout_millis = self.consumer_config.load().poll_timeout_millis;
         match self.try_impl_() {
             Ok(impl_) => match impl_.poll(poll_timeout_millis).await {
@@ -1473,7 +1498,7 @@ impl MessagePoll for DefaultLitePullConsumer {
     }
 
     /// Zero-copy implementation with custom timeout.
-    async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<Arc<MessageExt>> {
+    async fn poll_with_timeout_zero_copy(&self, timeout: u64) -> Vec<Arc<StoredMessage>> {
         match self.try_impl_() {
             Ok(impl_) => match impl_.poll_with_timeout(timeout).await {
                 Ok(messages) => messages,
@@ -1490,7 +1515,7 @@ impl MessagePoll for DefaultLitePullConsumer {
     }
 
     /// Delegates to zero-copy implementation and creates owned message copies.
-    async fn poll(&self) -> Vec<MessageExt> {
+    async fn poll(&self) -> Vec<StoredMessage> {
         self.poll_zero_copy()
             .await
             .into_iter()
@@ -1499,7 +1524,7 @@ impl MessagePoll for DefaultLitePullConsumer {
     }
 
     /// Delegates to zero-copy implementation with timeout and creates owned message copies.
-    async fn poll_with_timeout(&self, timeout: u64) -> Vec<MessageExt> {
+    async fn poll_with_timeout(&self, timeout: u64) -> Vec<StoredMessage> {
         self.poll_with_timeout_zero_copy(timeout)
             .await
             .into_iter()
@@ -1817,11 +1842,16 @@ impl MQConsumer for DefaultLitePullConsumer {
         DefaultLitePullConsumer::query_message(self, topic, key, max_num, begin, end).await
     }
 
-    async fn view_message(&mut self, topic: &str, msg_id: &str) -> ClientResult<MessageExt> {
+    async fn view_message(&mut self, topic: &str, msg_id: &str) -> ClientResult<StoredMessage> {
         DefaultLitePullConsumer::view_message(self, topic, msg_id).await
     }
 
-    async fn send_message_back(&mut self, _msg: MessageExt, _delay_level: i32, _broker_name: &str) -> ClientResult<()> {
+    async fn send_message_back(
+        &mut self,
+        _msg: StoredMessage,
+        _delay_level: i32,
+        _broker_name: &str,
+    ) -> ClientResult<()> {
         // Lite pull consumer doesn't support send message back
         // This is typically used in push consumer for retry
         Err(crate::mq_client_err!(

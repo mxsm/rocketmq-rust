@@ -266,7 +266,7 @@ pub(super) fn remove_abort_marker(root: &File) -> io::Result<()> {
         ));
     }
 
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: marker is a live handle opened with DELETE access. disposition is a correctly
     // sized immutable FILE_DISPOSITION_INFO buffer that remains valid for the call.
     let result = unsafe {

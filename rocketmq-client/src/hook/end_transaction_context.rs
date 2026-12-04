@@ -13,14 +13,30 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::{Message, MessageView, StoredMessage};
 
 use crate::producer::local_transaction_state::LocalTransactionState;
+
+/// Message observed when ending a local transaction or answering a broker check.
+#[derive(Clone, Copy)]
+pub enum EndTransactionMessage<'a> {
+    Outgoing(&'a Message),
+    Stored(&'a StoredMessage),
+}
+
+impl<'a> EndTransactionMessage<'a> {
+    pub(crate) fn as_view(self) -> &'a (dyn MessageView + Send + Sync) {
+        match self {
+            Self::Outgoing(message) => message,
+            Self::Stored(message) => message,
+        }
+    }
+}
 
 pub struct EndTransactionContext<'a> {
     pub producer_group: CheetahString,
     pub broker_addr: CheetahString,
-    pub message: &'a Message,
+    pub message: &'a (dyn MessageView + Send + Sync),
     pub msg_id: CheetahString,
     pub transaction_id: CheetahString,
     pub transaction_state: LocalTransactionState,

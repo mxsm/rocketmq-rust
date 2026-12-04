@@ -29,9 +29,8 @@ use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::Message;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_sre_probe::ProbeAclConfig;
 use rocketmq_sre_probe::ProbePlan;
 use rocketmq_sre_probe::cleanup::ProbeCleanupResult;
@@ -163,7 +162,7 @@ impl RocketMqScenarioDriver {
                     .body_slice(&payload)
                     .build_unchecked();
                 producer
-                    .send_message_in_transaction::<(), _>(message, None)
+                    .send_message_in_transaction::<()>(message, None)
                     .await
                     .map_err(ProbeDriverError::transaction_send_failed)?;
                 accepted += 1;
@@ -269,13 +268,13 @@ struct CommitTransactionListener;
 impl TransactionListener for CommitTransactionListener {
     fn execute_local_transaction(
         &self,
-        _message: &dyn MessageTrait,
+        _message: &Message,
         _argument: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _message: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _message: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::CommitMessage
     }
 }
@@ -290,15 +289,15 @@ struct CountingListener {
 impl MessageListenerConcurrently for CountingListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         let matched = messages
             .iter()
             .filter(|message| {
                 message
-                    .get_keys_ref()
-                    .is_some_and(|keys| contains_expected_key(keys.as_str(), self.expected_key_prefix.as_ref()))
+                    .keys()
+                    .is_some_and(|keys| contains_expected_key(keys, self.expected_key_prefix.as_ref()))
             })
             .count();
         if matched > 0 {

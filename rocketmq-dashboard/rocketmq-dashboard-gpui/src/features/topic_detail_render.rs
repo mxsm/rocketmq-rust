@@ -14,6 +14,10 @@
 
 //! Canonical Topic detail tab and resource-state rendering.
 
+use crate::features::topics::{
+    category_label, message_type_label, permission_label, topic_failure_code_label, topic_failure_stage_label,
+};
+use crate::i18n::{tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, div};
 use gpui_component::{
@@ -29,9 +33,9 @@ impl TopicDetail {
     fn render_overview(&self, cx: &mut Context<Self>) -> gpui::Div {
         let partial = !self.store.selected.inventory_completeness.is_complete();
         let empty_message = if partial {
-            "The Topic was not observed in the partial inventory; presence remains unverified."
+            tr("The Topic was not observed in the partial inventory; presence remains unverified.")
         } else {
-            "The Topic is absent from the authoritative inventory."
+            tr("The Topic is absent from the authoritative inventory.")
         };
         let resource = render_resource(
             &self.store.overview.state,
@@ -49,7 +53,9 @@ impl TopicDetail {
                     div()
                         .id("topic-inventory-partial-evidence")
                         .debug_selector(|| "topic-inventory-partial-evidence".to_owned())
-                        .child("Inventory verification is partial; mutations remain disabled until a complete reload.")
+                        .child(tr(
+                            "Inventory verification is partial; mutations remain disabled until a complete reload.",
+                        ))
                         .child(render_completeness(
                             self.store.selected.inventory_completeness,
                             &self.store.selected.inventory_failures,
@@ -70,7 +76,7 @@ impl TopicDetail {
             .flex()
             .flex_col()
             .child(key_value::render(
-                "Category",
+                tr("Category"),
                 category_label(item.category),
                 theme.foreground,
                 theme.muted_foreground,
@@ -82,7 +88,7 @@ impl TopicDetail {
                     .gap_2()
                     .child(
                         Button::new("send-topic-message")
-                            .label("Send message")
+                            .label(tr("Send message"))
                             .outline()
                             .disabled(!mutable)
                             .debug_selector(|| "topic-overview-send".to_owned())
@@ -92,7 +98,7 @@ impl TopicDetail {
                     )
                     .child(
                         Button::new("delete-topic")
-                            .label("Delete Topic")
+                            .label(tr("Delete Topic"))
                             .danger()
                             .disabled(!mutable)
                             .debug_selector(|| "topic-overview-delete".to_owned())
@@ -105,21 +111,21 @@ impl TopicDetail {
                     ),
             )
             .child(key_value::render(
-                "Message type",
+                tr("Message type"),
                 message_type_label(item.message_type),
                 theme.foreground,
                 theme.muted_foreground,
                 theme.border,
             ))
             .child(key_value::render(
-                "Clusters",
+                tr("Clusters"),
                 item.clusters.join(", "),
                 theme.foreground,
                 theme.muted_foreground,
                 theme.border,
             ))
             .child(key_value::render(
-                "Brokers",
+                tr("Brokers"),
                 item.brokers.join(", "),
                 theme.foreground,
                 theme.muted_foreground,
@@ -131,7 +137,7 @@ impl TopicDetail {
         render_resource(
             &self.store.stats.state,
             TopicTab::Stats,
-            "No queue offsets were returned.",
+            tr("No queue offsets were returned."),
             cx,
             |stats, cx| self.render_stats_ready(stats, cx),
         )
@@ -148,7 +154,7 @@ impl TopicDetail {
             .flex_col()
             .gap_2()
             .child(key_value::render(
-                "Message count",
+                tr("Message count"),
                 stats.total_message_count.to_string(),
                 theme.foreground,
                 theme.muted_foreground,
@@ -156,13 +162,17 @@ impl TopicDetail {
             ))
             .children(stats.offsets.iter().map(|offset| {
                 key_value::render(
-                    format!("{} · queue {}", offset.broker_name, offset.queue_id),
-                    format!(
-                        "min {} · max {} · count {} · activity {}",
-                        offset.min_offset,
-                        offset.max_offset,
-                        offset.message_count(),
-                        offset.last_update_timestamp
+                    tr_format!(
+                        "%{broker} · queue %{queue}",
+                        broker = offset.broker_name,
+                        queue = offset.queue_id,
+                    ),
+                    tr_format!(
+                        "min %{minimum} · max %{maximum} · count %{count} · activity %{timestamp}",
+                        minimum = offset.min_offset,
+                        maximum = offset.max_offset,
+                        count = offset.message_count(),
+                        timestamp = offset.last_update_timestamp,
                     ),
                     theme.foreground,
                     theme.muted_foreground,
@@ -176,7 +186,7 @@ impl TopicDetail {
         render_resource(
             &self.store.route.state,
             TopicTab::Route,
-            "No route targets were returned.",
+            tr("No route targets were returned."),
             cx,
             |route, cx| self.render_route_ready(route, cx),
         )
@@ -195,9 +205,10 @@ impl TopicDetail {
             .children(route.brokers.iter().map(|broker| {
                 key_value::render(
                     format!("{} · {}", broker.cluster_name, broker.broker_name),
-                    format!(
-                        "{} address(es) · acting master {}",
-                        broker.address_count, broker.acting_master
+                    tr_format!(
+                        "%{count} address(es) · acting master %{master}",
+                        count = broker.address_count,
+                        master = broker.acting_master,
                     ),
                     theme.foreground,
                     theme.muted_foreground,
@@ -206,12 +217,12 @@ impl TopicDetail {
             }))
             .children(route.queues.iter().map(|queue| {
                 key_value::render(
-                    format!("{} queues", queue.broker_name),
-                    format!(
-                        "read {} · write {} · permission {}",
-                        queue.read_queue_count,
-                        queue.write_queue_count,
-                        permission_label(queue.permission)
+                    tr_format!("%{broker} queues", broker = queue.broker_name,),
+                    tr_format!(
+                        "read %{read} · write %{write} · permission %{permission}",
+                        read = queue.read_queue_count,
+                        write = queue.write_queue_count,
+                        permission = permission_label(queue.permission),
                     ),
                     theme.foreground,
                     theme.muted_foreground,
@@ -224,7 +235,7 @@ impl TopicDetail {
         render_resource(
             &self.store.configuration.state,
             TopicTab::Configuration,
-            "No exact Broker configuration targets were returned.",
+            tr("No exact Broker configuration targets were returned."),
             cx,
             |config, cx| self.render_configuration_ready(config, cx),
         )
@@ -236,14 +247,14 @@ impl TopicDetail {
             .flex_col()
             .gap_3()
             .when(!config.inconsistent_fields.is_empty(), |this| {
-                this.child(format!(
-                    "Inconsistent fields: {}",
-                    config
+                this.child(tr_format!(
+                    "Inconsistent fields: %{fields}",
+                    fields = config
                         .inconsistent_fields
                         .iter()
                         .map(config_field_label)
                         .collect::<Vec<_>>()
-                        .join(", ")
+                        .join(", "),
                 ))
             })
             .children(
@@ -284,17 +295,17 @@ impl TopicDetail {
                 target.target.cluster_name(),
                 target.target.broker_name()
             ))
-            .child(format!(
-                "read {} · write {} · permission {} · {} · {} · version {}",
-                read_queue_count,
-                write_queue_count,
-                permission_label(target.permission),
-                if target.ordered { "ordered" } else { "unordered" },
-                message_type_label(target.message_type),
-                target.version
+            .child(tr_format!(
+                "read %{read} · write %{write} · permission %{permission} · %{ordered} · %{message_type} · version %{version}",
+                read = read_queue_count,
+                write = write_queue_count,
+                permission = permission_label(target.permission),
+                ordered = if target.ordered { tr("ordered") } else { tr("unordered") },
+                message_type = message_type_label(target.message_type),
+                version = target.version,
             ))
             .when(target.editable_values().is_none(), |this| {
-                this.child("Editing unavailable: the permission or message contract is outside the supported supervised fields.")
+                this.child(tr("Editing unavailable: the permission or message contract is outside the supported supervised fields."))
             })
             .child(
                 div()
@@ -302,7 +313,7 @@ impl TopicDetail {
                     .gap_2()
                     .child(
                         Button::new(("edit-topic-config-target", index))
-                            .label("Edit Topic")
+                            .label(tr("Edit Topic"))
                             .outline()
                             .disabled(!mutable || target.editable_values().is_none())
                             .debug_selector(move || format!("topic-config-edit-{index}"))
@@ -315,7 +326,7 @@ impl TopicDetail {
                     )
                     .child(
                         Button::new(("delete-topic-broker", index))
-                            .label("Delete from Broker")
+                            .label(tr("Delete from Broker"))
                             .danger()
                             .disabled(!mutable)
                             .debug_selector(move || format!("topic-config-delete-broker-{index}"))
@@ -333,7 +344,7 @@ impl TopicDetail {
         render_resource(
             &self.store.consumers.state,
             TopicTab::Consumers,
-            "No consumers are currently associated with this Topic.",
+            tr("No consumers are currently associated with this Topic."),
             cx,
             |consumers, cx| self.render_consumers_ready(consumers, cx),
         )
@@ -350,7 +361,7 @@ impl TopicDetail {
             .flex_col()
             .gap_2()
             .when(consumers.items.is_empty(), |this| {
-                this.child("No consumer rows were returned by the successful targets.")
+                this.child(tr("No consumer rows were returned by the successful targets."))
             })
             .children(consumers.items.iter().enumerate().map(|(index, consumer)| {
                 let group = consumer.consumer_group.clone();
@@ -369,9 +380,11 @@ impl TopicDetail {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(format!(
-                        "{} · lag {} · inflight {}",
-                        consumer.consumer_group, consumer.total_diff, consumer.inflight_diff
+                    .child(tr_format!(
+                        "%{group} · lag %{lag} · inflight %{inflight}",
+                        group = consumer.consumer_group,
+                        lag = consumer.total_diff,
+                        inflight = consumer.inflight_diff,
                     ))
                     .child(
                         div()
@@ -379,7 +392,7 @@ impl TopicDetail {
                             .gap_2()
                             .child(
                                 Button::new(("reset-topic-offset", index))
-                                    .label("Reset offset")
+                                    .label(tr("Reset offset"))
                                     .outline()
                                     .disabled(!mutable)
                                     .debug_selector(move || format!("topic-consumer-reset-{index}"))
@@ -393,7 +406,7 @@ impl TopicDetail {
                             )
                             .child(
                                 Button::new(("skip-topic-accumulated", index))
-                                    .label("Skip accumulated")
+                                    .label(tr("Skip accumulated"))
                                     .danger()
                                     .disabled(!mutable)
                                     .debug_selector(move || format!("topic-consumer-skip-{index}"))
@@ -407,7 +420,7 @@ impl TopicDetail {
                             )
                             .child(
                                 Button::new(("open-topic-consumer", index))
-                                    .label("Open Consumer")
+                                    .label(tr("Open Consumer"))
                                     .outline()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         if let Ok(group) = RouteKey::parse(group.clone()) {
@@ -448,17 +461,17 @@ impl Render for TopicDetail {
             .when(self.store.selected.stale, |this| {
                 match self.store.selected.inventory_completeness {
                     TopicCompleteness::Complete => {
-                        this.child("Stale — this Topic is missing from the current complete inventory")
+                        this.child(tr("Stale — this Topic is missing from the current complete inventory"))
                     }
                     TopicCompleteness::Partial { .. } => this.child(
-                        "Unverified — the current inventory is partial; absence is not authoritative and mutations are disabled",
+                        tr("Unverified — the current inventory is partial; absence is not authoritative and mutations are disabled"),
                     ),
                 }
             })
             .child(
                 TabBar::new("topic-detail-tabs")
                     .selected_index(selected)
-                    .children(["Overview", "Stats", "Route", "Configuration", "Consumers"])
+                    .children([tr("Overview"), tr("Stats"), tr("Route"), tr("Configuration"), tr("Consumers")])
                     .on_click(cx.listener(|detail, index, _, cx| {
                         let tab = match *index {
                             0 => TopicTab::Overview,
@@ -482,17 +495,17 @@ fn render_resource<T>(
     render_ready: impl Fn(&T, &mut Context<TopicDetail>) -> gpui::Div,
 ) -> gpui::Div {
     match state {
-        Loadable::Idle | Loadable::InitialLoading => resource_status("Loading…", tab, false, cx),
+        Loadable::Idle | Loadable::InitialLoading => resource_status(tr("Loading…"), tab, false, cx),
         Loadable::Empty => resource_status(empty_message, tab, true, cx),
         Loadable::Ready(value) => render_ready(value, cx),
         Loadable::Refreshing(value) => div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(resource_status("Refreshing…", tab, false, cx))
+            .child(resource_status(tr("Refreshing…"), tab, false, cx))
             .child(render_ready(value, cx)),
         Loadable::Failed { previous, error } => {
-            let status = resource_status(error.summary(), tab, true, cx);
+            let status = resource_status(error.localized_summary(), tab, true, cx);
             if let Some(value) = previous {
                 div()
                     .flex()
@@ -521,7 +534,7 @@ fn resource_status(message: impl Into<String>, tab: TopicTab, retry: bool, cx: &
         .when(retry, |this| {
             this.child(
                 Button::new(retry_button_id(tab))
-                    .label("Retry")
+                    .label(tr("Retry"))
                     .outline()
                     .on_click(move |_, _, cx| {
                         let _ = owner.update(cx, |detail, cx| detail.retry(tab, cx));
@@ -546,12 +559,14 @@ fn render_completeness(
     cx: &mut Context<TopicDetail>,
 ) -> gpui::Div {
     let label = match completeness {
-        TopicCompleteness::Complete => "Completeness: complete".to_owned(),
+        TopicCompleteness::Complete => tr("Completeness: complete").to_owned(),
         TopicCompleteness::Partial {
             successful_target_count,
             failed_target_count,
-        } => format!(
-            "Completeness: partial · {successful_target_count} successful target(s) · {failed_target_count} failed target(s)"
+        } => tr_format!(
+            "Completeness: partial · %{successful_target_count} successful target(s) · %{failed_target_count} failed target(s)",
+            successful_target_count = successful_target_count,
+            failed_target_count = failed_target_count,
         ),
     };
     div()
@@ -565,82 +580,22 @@ fn render_completeness(
         .text_sm()
         .child(label)
         .children(failures.iter().map(|failure| {
-            format!(
-                "{} · stage={} · code={} · retryable={}",
-                failure.target,
-                failure_stage_label(failure.stage),
-                failure_code_label(failure.code),
-                failure.retryable
+            tr_format!(
+                "%{target} · stage=%{stage} · code=%{code} · retryable=%{retryable}",
+                target = failure.target,
+                stage = topic_failure_stage_label(failure.stage),
+                code = topic_failure_code_label(failure.code),
+                retryable = failure.retryable,
             )
         }))
 }
 
-const fn failure_stage_label(stage: TopicFailureStage) -> &'static str {
-    match stage {
-        TopicFailureStage::CatalogConfig => "catalog_config",
-        TopicFailureStage::CatalogRoute => "catalog_route",
-        TopicFailureStage::Stats => "stats",
-        TopicFailureStage::Configuration => "configuration",
-        TopicFailureStage::Consumer => "consumer",
-        TopicFailureStage::Mutation => "mutation",
-        TopicFailureStage::Reload => "reload",
-    }
-}
-
-const fn failure_code_label(code: TopicFailureCode) -> &'static str {
-    match code {
-        TopicFailureCode::NotFound => "not_found",
-        TopicFailureCode::InvalidData => "invalid_data",
-        TopicFailureCode::Unavailable => "unavailable",
-        TopicFailureCode::Conflict => "conflict",
-        TopicFailureCode::Unconfirmed => "outcome unknown; refresh before retrying",
-    }
-}
-
-fn category_label(category: TopicCategory) -> &'static str {
-    match category {
-        TopicCategory::Application => "Application",
-        TopicCategory::Retry => "Retry",
-        TopicCategory::Dlq => "DLQ",
-        TopicCategory::System => "System",
-        TopicCategory::Unknown => "Unknown",
-    }
-}
-
-fn message_type_label(message_type: TopicMessageType) -> &'static str {
-    match message_type {
-        TopicMessageType::Normal => "Normal",
-        TopicMessageType::Delay => "Delay",
-        TopicMessageType::Fifo => "FIFO",
-        TopicMessageType::Transaction => "Transaction",
-        TopicMessageType::Retry => "Retry",
-        TopicMessageType::Dlq => "DLQ",
-        TopicMessageType::System => "System",
-        TopicMessageType::Unspecified => "Unspecified",
-        TopicMessageType::Unknown => "Unknown",
-    }
-}
-
-fn permission_label(permission: Option<TopicPermission>) -> String {
-    permission.map_or_else(
-        || "Unknown".into(),
-        |permission| {
-            format!(
-                "{}{}{}",
-                if permission.can_read() { "R" } else { "-" },
-                if permission.can_write() { "W" } else { "-" },
-                if permission.inherits() { "I" } else { "-" }
-            )
-        },
-    )
-}
-
 fn config_field_label(field: &TopicConfigField) -> &'static str {
     match field {
-        TopicConfigField::ReadQueues => "read queues",
-        TopicConfigField::WriteQueues => "write queues",
-        TopicConfigField::Permission => "permission",
-        TopicConfigField::Ordered => "ordered",
-        TopicConfigField::MessageType => "message type",
+        TopicConfigField::ReadQueues => tr("read queues"),
+        TopicConfigField::WriteQueues => tr("write queues"),
+        TopicConfigField::Permission => tr("permission"),
+        TopicConfigField::Ordered => tr("ordered"),
+        TopicConfigField::MessageType => tr("message type"),
     }
 }

@@ -15,13 +15,11 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::timer::source::decode_timer_frame;
 use bytes::Bytes;
-use cheetah_string::CheetahString;
 use parking_lot::Mutex;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_store_api::DerivedCheckpoint;
 use rocketmq_store_api::DerivedCursor;
 use rocketmq_store_api::DerivedEngine;
@@ -550,11 +548,9 @@ struct FinalTimerFact {
 }
 
 impl FinalTimerFact {
-    fn from_message(message: &MessageExt) -> Result<Option<Self>, TimelineCompletionError> {
-        Self::from_parts(message.topic().as_str(), |key| {
-            message
-                .property(&CheetahString::from_static_str(key))
-                .map(|value| value.to_string())
+    fn from_message(message: &StoredMessage) -> Result<Option<Self>, TimelineCompletionError> {
+        Self::from_parts(message.topic.as_str(), |key| {
+            message.properties.get(key).map(|value| value.to_string())
         })
     }
 
@@ -617,9 +613,8 @@ fn append_cursor(batch: &mut RocksDbWriteBatch, next_cursor: i64) -> Result<(), 
 }
 
 /// Decodes a frame's topic and properties; the body is not needed for a final fact.
-fn decode_message(frame: Bytes) -> Result<MessageExt, TimelineCompletionError> {
-    MessageDecoder::decode(&mut frame.clone(), false, false, false, false, false)
-        .ok_or(TimelineCompletionError::MalformedFrame)
+fn decode_message(frame: Bytes) -> Result<StoredMessage, TimelineCompletionError> {
+    decode_timer_frame(&frame, false).map_err(|_| TimelineCompletionError::MalformedFrame)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -656,15 +651,14 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
+    use crate::append::AppendMessage;
     use bytes::Bytes;
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
     use rocketmq_model::common::message::message_property::MessageProperties;
+    use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
-    use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
     use rocketmq_store_api::TimerEngineId;
     use rocketmq_store_api::TimerStoreMode;
 
@@ -768,21 +762,20 @@ mod tests {
         assert_eq!(feed.uncovered_limit(4_096, 8_192), Some(8_192));
     }
 
-    fn plain_message(index: usize) -> MessageExtBrokerInner {
-        let mut message = MessageExtBrokerInner::default();
+    fn plain_message(index: usize) -> AppendMessage {
+        let mut message = Message::default();
         message.set_topic(CheetahString::from_static_str(REAL_TOPIC));
-        message.message_ext_inner.queue_id = 0;
-        message.set_body(Bytes::from(format!("plain-{index}")));
-        message.properties_string = message_properties_to_string(message.get_properties());
-        message
+        message.set_body(Some(Bytes::from(format!("plain-{index}"))));
+        AppendMessage::from_request(message, Default::default()).unwrap()
     }
 
-    fn final_message(timer_id: u128) -> MessageExtBrokerInner {
+    fn final_message(timer_id: u128) -> AppendMessage {
         let mut message = plain_message(0);
         for (key, value) in final_fact_properties(timer_id) {
-            message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+            message
+                .message_mut()
+                .put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
         }
-        message.properties_string = message_properties_to_string(message.get_properties());
         message
     }
 

@@ -15,6 +15,137 @@
 use super::callback_executor::ClientCallbackExecutor;
 use super::*;
 
+use rocketmq_model::message::Outgoing;
+use rocketmq_protocol::protocol::command_custom_header::CommandCustomHeader;
+use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
+use rocketmq_protocol::protocol::header::message_operation_header::TopicRequestHeaderTrait;
+
+pub(crate) struct AsyncRetryTarget {
+    pub(crate) addr: CheetahString,
+    pub(crate) broker_name: CheetahString,
+    pub(crate) queue: MessageQueue,
+}
+
+impl AsyncRetryTarget {
+    fn set_header_route<T>(&self, request: &mut RemotingCommand) -> crate::ClientResult<()>
+    where
+        T: TopicRequestHeaderTrait + CommandCustomHeader + Clone + 'static,
+    {
+        // The previous transport attempt may still own its typed header. Replacing the header
+        // keeps that attempt immutable and shares the frozen property text and body.
+        let mut header = request.try_read_custom_header_ref::<T>()?.clone();
+        header.set_queue_id(self.queue.queue_id());
+        header.set_broker_name(self.broker_name.clone());
+        request.set_command_custom_header_ref(header);
+        Ok(())
+    }
+
+    pub(super) fn apply(
+        self,
+        request: &mut RemotingCommand,
+        addr: &mut CheetahString,
+        broker_name: &mut CheetahString,
+        hook: &mut Option<AsyncSendHookContext>,
+        vip_channel_enabled: bool,
+    ) -> crate::ClientResult<()> {
+        match RequestCode::from(request.code()) {
+            RequestCode::SendMessage | RequestCode::SendReplyMessage => {
+                self.set_header_route::<SendMessageRequestHeader>(request)?;
+            }
+            RequestCode::SendMessageV2 | RequestCode::SendReplyMessageV2 | RequestCode::SendBatchMessage => {
+                self.set_header_route::<SendMessageRequestHeaderV2>(request)?;
+            }
+            _ => {
+                return Err(ClientError::illegal_argument(
+                    "unexpected asynchronous send request code",
+                ))
+            }
+        }
+        *addr = if vip_channel_enabled {
+            mix_all::broker_vip_channel(true, self.addr.as_str())
+        } else {
+            self.addr
+        };
+        *broker_name = self.broker_name;
+        if let Some(hook) = hook {
+            hook.broker_addr = Some(addr.clone());
+            hook.mq = Some(self.queue);
+        }
+        Ok(())
+    }
+}
+
+/// IDs that remain available after the async send releases the caller's message.
+pub(super) struct SendResultIds {
+    envelope_id: Option<CheetahString>,
+    member_ids: Option<CheetahString>,
+}
+
+impl SendResultIds {
+    pub(super) fn from_outgoing(message: &Outgoing) -> Self {
+        let key = MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX;
+        let envelope_id = message.message().properties().get_owned(key);
+        let member_ids = match message {
+            Outgoing::Single(_) => None,
+            Outgoing::Batch(batch) => {
+                let mut combined = String::new();
+                for id in batch
+                    .messages
+                    .iter()
+                    .filter_map(|member| member.property(key))
+                    .filter(|id| !id.is_empty())
+                {
+                    if !combined.is_empty() {
+                        combined.push(',');
+                    }
+                    combined.push_str(id);
+                }
+                (!combined.is_empty()).then(|| CheetahString::from_string(combined))
+            }
+        };
+        Self {
+            envelope_id,
+            member_ids,
+        }
+    }
+
+    pub(super) fn build_result(
+        &self,
+        topic: &CheetahString,
+        namespace: Option<&CheetahString>,
+        broker: &CheetahString,
+        send_status: SendStatus,
+        header: &SendMessageResponseHeader,
+        response: &RemotingCommand,
+    ) -> crate::ClientResult<SendResult> {
+        let id = if header.batch_uniq_id().is_none() {
+            self.member_ids.as_ref().or(self.envelope_id.as_ref())
+        } else {
+            self.envelope_id.as_ref()
+        };
+        let region = response
+            .ext_fields()
+            .and_then(|fields| fields.get(MessageConst::PROPERTY_MSG_REGION))
+            .map_or(mix_all::DEFAULT_TRACE_REGION_ID, |region| region.as_str());
+        Ok(SendResult {
+            send_status,
+            msg_id: id.cloned(),
+            offset_msg_id: Some(header.msg_id().to_string()),
+            message_queue: Some(MessageQueue::from_parts(
+                send_result_topic(topic, namespace),
+                broker.clone(),
+                header.queue_id(),
+            )),
+            queue_offset: java_long_to_u64_field("sendMessage", "queueOffset", header.queue_offset())?,
+            transaction_id: header.transaction_id().map(str::to_owned),
+            recall_handle: header.recall_handle().map(str::to_owned),
+            region_id: Some(region.to_owned()),
+            trace_on: trace_on_from_ext_fields(response.ext_fields()),
+            ..Default::default()
+        })
+    }
+}
+
 impl MQClientAPIImpl {
     pub(super) fn select_async_retry_queue(
         mq_fault_strategy: &MQFaultStrategy,
@@ -34,8 +165,9 @@ impl MQClientAPIImpl {
         mq_fault_strategy: &MQFaultStrategy,
         topic_publish_info: &mut Option<Arc<TopicPublishInfo>>,
         instance: Option<&Arc<MQClientInstance>>,
-        current_broker_name: &mut CheetahString,
-        current_addr: &mut CheetahString,
+        current_broker_name: &CheetahString,
+        current_addr: &CheetahString,
+        pending_target: &mut Option<AsyncRetryTarget>,
         retry_request: &mut AsyncRetryRequest,
         retry_count: &mut u32,
         last_error: &mut Option<ClientError>,
@@ -84,7 +216,7 @@ impl MQClientAPIImpl {
                 topic_publish_info,
                 instance,
                 current_broker_name,
-                current_addr,
+                pending_target,
                 deadline,
                 msg_topic,
             )
@@ -126,8 +258,8 @@ impl MQClientAPIImpl {
         mq_fault_strategy: &MQFaultStrategy,
         topic_publish_info: &mut Option<Arc<TopicPublishInfo>>,
         instance: Option<&Arc<MQClientInstance>>,
-        current_broker_name: &mut CheetahString,
-        current_addr: &mut CheetahString,
+        current_broker_name: &CheetahString,
+        pending_target: &mut Option<AsyncRetryTarget>,
         deadline: RequestDeadline,
         msg_topic: &CheetahString,
     ) -> Result<bool, RetryInput> {
@@ -140,20 +272,21 @@ impl MQClientAPIImpl {
                 }
             }
             RetryAction::RefreshRoute => {
-                Self::refresh_async_retry_route(
-                    mq_fault_strategy,
-                    topic_publish_info,
-                    instance,
-                    current_broker_name,
-                    current_addr,
-                    deadline,
-                    msg_topic,
-                )
-                .await?;
+                *pending_target = Some(
+                    Self::refresh_async_retry_route(
+                        mq_fault_strategy,
+                        topic_publish_info,
+                        instance,
+                        current_broker_name,
+                        deadline,
+                        msg_topic,
+                    )
+                    .await?,
+                );
             }
             RetryAction::RefreshLeader => return Ok(false),
             RetryAction::SwitchBroker => {
-                let Some((retry_addr, retry_broker_name)) = Self::select_async_retry_target(
+                let Some(target) = Self::select_async_retry_target(
                     mq_fault_strategy,
                     topic_publish_info.as_deref(),
                     instance,
@@ -163,8 +296,7 @@ impl MQClientAPIImpl {
                 else {
                     return Ok(false);
                 };
-                *current_addr = retry_addr;
-                *current_broker_name = retry_broker_name;
+                *pending_target = Some(target);
             }
         }
         Ok(!deadline.is_expired())
@@ -174,25 +306,23 @@ impl MQClientAPIImpl {
         mq_fault_strategy: &MQFaultStrategy,
         topic_publish_info: &mut Option<Arc<TopicPublishInfo>>,
         instance: Option<&Arc<MQClientInstance>>,
-        current_broker_name: &mut CheetahString,
-        current_addr: &mut CheetahString,
+        current_broker_name: &CheetahString,
         deadline: RequestDeadline,
         msg_topic: &CheetahString,
-    ) -> Result<(), RetryInput> {
+    ) -> Result<AsyncRetryTarget, RetryInput> {
         let instance = instance.ok_or(RetryInput::BusinessError(ClientError::not_started()))?;
         let Some(refreshed) = instance.refresh_topic_route_info_once(msg_topic, deadline).await? else {
             return Err(RetryInput::RouteUnavailable);
         };
         *topic_publish_info = Some(Arc::new(refreshed));
-        let mq = Self::select_async_retry_queue(mq_fault_strategy, topic_publish_info.as_deref(), current_broker_name)
-            .ok_or(RetryInput::RouteUnavailable)?;
-        let broker_name = instance.get_broker_name_from_message_queue(&mq).await;
-        let broker_addr = instance
-            .find_broker_address_in_publish(broker_name.as_ref())
-            .ok_or(RetryInput::RouteUnavailable)?;
-        *current_addr = broker_addr;
-        *current_broker_name = broker_name;
-        Ok(())
+        Self::select_async_retry_target(
+            mq_fault_strategy,
+            topic_publish_info.as_deref(),
+            Some(instance),
+            current_broker_name,
+        )
+        .await
+        .ok_or(RetryInput::RouteUnavailable)
     }
 
     #[allow(
@@ -268,12 +398,16 @@ impl MQClientAPIImpl {
         topic_publish_info: Option<&TopicPublishInfo>,
         instance: Option<&Arc<MQClientInstance>>,
         broker_name: &CheetahString,
-    ) -> Option<(CheetahString, CheetahString)> {
+    ) -> Option<AsyncRetryTarget> {
         let mq_chosen = Self::select_async_retry_queue(mq_fault_strategy, topic_publish_info, broker_name)?;
         let instance = instance?;
         let retry_broker_name = instance.get_broker_name_from_message_queue(&mq_chosen).await;
         let retry_addr = instance.find_broker_address_in_publish(retry_broker_name.as_ref())?;
-        Some((retry_addr, retry_broker_name))
+        Some(AsyncRetryTarget {
+            addr: retry_addr,
+            broker_name: retry_broker_name,
+            queue: mq_chosen,
+        })
     }
 
     pub(super) fn execute_async_send_hook_after(
@@ -358,16 +492,13 @@ impl MQClientAPIImpl {
         let _ = callback_executor.execute(async { callback.on_exception(error) }).await;
     }
 
-    pub(super) fn process_send_response<T>(
+    pub(super) fn process_send_response(
         &self,
         broker_name: &CheetahString,
-        msg: &T,
+        msg: &Outgoing,
         response: &RemotingCommand,
         addr: &CheetahString,
-    ) -> crate::ClientResult<SendResult>
-    where
-        T: MessageTrait,
-    {
+    ) -> crate::ClientResult<SendResult> {
         let response_code = ResponseCode::from(response.code());
         let send_status = match response_code {
             ResponseCode::FlushDiskTimeout => SendStatus::FlushDiskTimeout,
@@ -383,52 +514,14 @@ impl MQClientAPIImpl {
             }
         };
         let response_header = response.decode_command_custom_header_fast::<SendMessageResponseHeader>()?;
-        let message_queue = MessageQueue::from_parts(
-            send_result_topic(msg.topic(), self.client_config.get_namespace_v2()),
-            broker_name.clone(),
-            response_header.queue_id(),
-        );
-        let mut uniq_msg_id = MessageClientIDSetter::get_uniq_id(msg);
-        let msgs = msg.as_any().downcast_ref::<MessageBatch>();
-
-        if let (Some(msgs), true) = (msgs, response_header.batch_uniq_id().is_none()) {
-            let mut sb = String::new();
-            for msg in &msgs.messages {
-                if let Some(uniq_id) = MessageClientIDSetter::get_uniq_id(msg) {
-                    if !sb.is_empty() {
-                        sb.push(',');
-                    }
-                    sb.push_str(uniq_id.as_str());
-                } else {
-                    warn!(
-                        "skip empty uniq id while building batch send result for topic={}",
-                        msg.topic()
-                    );
-                }
-            }
-            if !sb.is_empty() {
-                uniq_msg_id = Some(CheetahString::from_string(sb));
-            }
-        }
-
-        let region_id = response
-            .ext_fields()
-            .and_then(|fields| fields.get(MessageConst::PROPERTY_MSG_REGION))
-            .map_or(mix_all::DEFAULT_TRACE_REGION_ID.to_string(), |s| s.to_string());
-        let trace_on = trace_on_from_ext_fields(response.ext_fields());
-        let queue_offset = java_long_to_u64_field("sendMessage", "queueOffset", response_header.queue_offset())?;
-        Ok(SendResult {
+        SendResultIds::from_outgoing(msg).build_result(
+            msg.message().topic(),
+            self.client_config.get_namespace_v2(),
+            broker_name,
             send_status,
-            msg_id: uniq_msg_id,
-            offset_msg_id: Some(response_header.msg_id().to_string()),
-            message_queue: Some(message_queue),
-            queue_offset,
-            transaction_id: response_header.transaction_id().map(|s| s.to_string()),
-            recall_handle: response_header.recall_handle().map(|s| s.to_string()),
-            region_id: Some(region_id),
-            trace_on,
-            ..Default::default()
-        })
+            &response_header,
+            response,
+        )
     }
 }
 
@@ -447,6 +540,165 @@ pub(super) fn send_result_topic(topic: &CheetahString, namespace: Option<&Cheeta
 #[cfg(test)]
 mod send_result_topic_tests {
     use super::*;
+
+    #[test]
+    fn async_retry_routes_on_wire_preserve_frozen_contents_and_update_the_hook_target() {
+        use rocketmq_protocol::protocol::EncodedFrame;
+
+        fn decode_wire(command: RemotingCommand) -> (RemotingCommand, SendMessageRequestHeader) {
+            let wire = EncodedFrame::from_command(command).unwrap().into_bytes();
+            let command = RemotingCommand::decode(&mut bytes::BytesMut::from(wire.as_ref()))
+                .unwrap()
+                .unwrap();
+            let header = match RequestCode::from(command.code()) {
+                RequestCode::SendMessage | RequestCode::SendReplyMessage => command
+                    .decode_command_custom_header_fast::<SendMessageRequestHeader>()
+                    .unwrap(),
+                _ => {
+                    let compact = command
+                        .decode_command_custom_header_fast::<SendMessageRequestHeaderV2>()
+                        .unwrap();
+                    assert_eq!(compact.n.as_ref(), compact.broker_name());
+                    compact.into_send_message_request_header_v1()
+                }
+            };
+            (command, header)
+        }
+
+        let properties = "UNIQ_KEY\x01stable-client-id\x02TAGS\x01gold\x02";
+        let body = bytes::Bytes::from_static(b"prepared wire payload");
+        for code in [
+            RequestCode::SendMessage,
+            RequestCode::SendMessageV2,
+            RequestCode::SendReplyMessage,
+            RequestCode::SendReplyMessageV2,
+            RequestCode::SendBatchMessage,
+        ] {
+            let mut header = SendMessageRequestHeader {
+                producer_group: "orders-producer".into(),
+                topic: "Orders".into(),
+                default_topic: "TBW102".into(),
+                queue_id: 1,
+                sys_flag: 1,
+                born_timestamp: 44888,
+                properties: Some(properties.into()),
+                ..Default::default()
+            };
+            let mut broker: CheetahString = "broker-a".into();
+            let mut addr: CheetahString = "127.0.0.1:10909".into();
+            header.set_broker_name(broker.clone());
+            let request = match code {
+                RequestCode::SendMessage | RequestCode::SendReplyMessage => {
+                    RemotingCommand::create_request_command(code, header)
+                }
+                _ => RemotingCommand::create_request_command(
+                    code,
+                    SendMessageRequestHeaderV2::create_send_message_request_header_v2_with_move(header),
+                ),
+            }
+            .set_body(body.clone());
+            let mut request = AsyncRetryRequest::new(request);
+            let first = request.next_attempt(true);
+            let mut hook = Some(AsyncSendHookContext {
+                mq: Some(MessageQueue::from_parts("Orders", "broker-a", 1)),
+                broker_addr: Some(addr.clone()),
+                ..Default::default()
+            });
+            let selected_queue = MessageQueue::from_parts("Orders", "broker-b", 7);
+            let target = AsyncRetryTarget {
+                addr: "127.0.0.2:10911".into(),
+                broker_name: "broker-b".into(),
+                queue: selected_queue.clone(),
+            };
+            target
+                .apply(request.template_mut(), &mut addr, &mut broker, &mut hook, true)
+                .unwrap();
+            request.set_retry_opaque(RemotingCommand::create_new_request_id());
+            let second = request.next_attempt(false);
+            assert_eq!(first.body().unwrap().as_ptr(), second.body().unwrap().as_ptr());
+            assert_ne!(first.opaque(), second.opaque());
+
+            let (first_command, first) = decode_wire(first);
+            let (second_command, second) = decode_wire(second);
+            assert_eq!((first.queue_id, first.broker_name().unwrap().as_str()), (1, "broker-a"));
+            assert_eq!(
+                (second.queue_id, second.broker_name().unwrap().as_str()),
+                (7, "broker-b")
+            );
+            for (command, header) in [(first_command, first), (second_command, second)] {
+                assert_eq!(command.code(), code.to_i32());
+                assert_eq!(command.body(), Some(&body));
+                assert_eq!(header.properties.unwrap().as_str(), properties);
+                assert_eq!((header.born_timestamp, header.sys_flag), (44888, 1));
+            }
+
+            assert_eq!(addr.as_str(), "127.0.0.2:10909");
+            let hook = hook.unwrap();
+            assert_eq!(hook.broker_addr.as_ref(), Some(&addr));
+            assert_eq!(hook.mq.as_ref(), Some(&selected_queue));
+        }
+    }
+
+    #[test]
+    fn batch_result_keeps_nonempty_member_ids_and_broker_offset_ids_separate() {
+        use rocketmq_model::message::{Message, MessageBatch};
+
+        fn message(id: Option<&str>) -> Message {
+            let mut msg = Message::default();
+            if let Some(id) = id {
+                msg.properties_mut()
+                    .try_put(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(), id.into())
+                    .unwrap();
+            }
+            msg
+        }
+        let topic: CheetahString = "ns%Orders".into();
+        let mut batch = MessageBatch {
+            final_message: message(Some("envelope")),
+            messages: vec![
+                message(None),
+                message(Some("child-a")),
+                message(Some("")),
+                message(Some("child-b")),
+                message(None),
+            ],
+        };
+        batch.final_message.set_topic(topic.clone());
+        let ids = SendResultIds::from_outgoing(&Outgoing::Batch(batch));
+        let response = RemotingCommand::create_response_command_with_code(ResponseCode::Success);
+        for (batch_id, expected) in [(None, "child-a,child-b"), (Some("broker-batch".into()), "envelope")] {
+            let header = SendMessageResponseHeader::new("physical-a,physical-b".into(), 2, 7, None, batch_id, None);
+            let result = ids
+                .build_result(
+                    &topic,
+                    Some(&"ns".into()),
+                    &"broker".into(),
+                    SendStatus::SendOk,
+                    &header,
+                    &response,
+                )
+                .unwrap();
+            assert_eq!(result.msg_id.as_deref(), Some(expected));
+            assert_eq!(result.offset_msg_id.as_deref(), Some("physical-a,physical-b"));
+            assert_eq!(result.queue_offset, 7);
+            let queue = result.message_queue.unwrap();
+            assert_eq!(queue.topic_str(), "Orders");
+            assert_eq!(queue.queue_id(), 2);
+        }
+        let empty = Outgoing::Batch(MessageBatch {
+            final_message: message(Some("envelope")),
+            messages: vec![message(None), message(Some(""))],
+        });
+        let ids = SendResultIds::from_outgoing(&empty);
+        let header = SendMessageResponseHeader::new("physical".into(), 0, 0, None, None, None);
+        assert_eq!(
+            ids.build_result(&topic, None, &"broker".into(), SendStatus::SendOk, &header, &response)
+                .unwrap()
+                .msg_id
+                .as_deref(),
+            Some("envelope")
+        );
+    }
 
     #[test]
     fn send_result_topic_strips_only_a_configured_namespace() {

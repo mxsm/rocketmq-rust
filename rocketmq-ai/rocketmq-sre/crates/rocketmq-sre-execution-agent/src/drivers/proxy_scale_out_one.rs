@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::AgentActionHandler;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 use super::ProxyScaleClient;
 use super::ProxyScaleOutOneWrite;
@@ -136,7 +136,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -156,7 +156,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "proxy_scaled_out_one".to_owned(),
                 sanitized_summary: "Proxy workload desired replicas increased by exactly one".to_owned(),
@@ -214,7 +214,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -229,7 +229,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "proxy_replicas_restored".to_owned(),
                 sanitized_summary: "Proxy workload restored to the recorded original replica count".to_owned(),

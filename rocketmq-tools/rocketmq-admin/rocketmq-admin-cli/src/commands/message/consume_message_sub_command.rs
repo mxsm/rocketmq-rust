@@ -15,7 +15,7 @@
 use chrono::NaiveDateTime;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_runtime::common::time_utils::YYYY_MM_DD_HH_MM_SS_SSS;
 use rocketmq_runtime::common::time_utils::parse_date_to_millis;
 
@@ -90,14 +90,14 @@ impl ConsumeMessageSubCommand {
         )))
     }
 
-    fn print_messages(msgs: &[MessageExt]) {
+    fn print_messages(msgs: &[StoredMessage]) {
         for msg in msgs {
             let body_str = match msg.body() {
                 Some(body) => String::from_utf8(body.to_vec()).unwrap_or_else(|_| "BINARY".to_string()),
                 None => "EMPTY".to_string(),
             };
-            let msg_ref: &MessageExt = msg;
-            println!("MSGID: {} {} BODY: {}", msg.msg_id(), msg_ref, body_str);
+            let msg_ref: &StoredMessage = msg;
+            println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body_str);
         }
     }
 }
@@ -128,7 +128,7 @@ impl CommandExecute for ConsumeMessageSubCommand {
         MessageService::consume_messages_by_request_with_credentials(request, credentials, client_runtime, |event| {
             match event {
                 MessagePullEvent::ConsumeOk => println!("Consume ok"),
-                MessagePullEvent::Messages { messages } => Self::print_messages(&messages),
+                MessagePullEvent::Messages { messages, .. } => Self::print_messages(&messages),
                 MessagePullEvent::NoMatched { mq, status, offset } => {
                     println!("{} no matched msg. status={}, offset={}", mq, status, offset)
                 }

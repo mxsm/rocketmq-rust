@@ -26,11 +26,9 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
+use crate::timer::source::decode_timer_frame;
 use bytes::Bytes;
-use cheetah_string::CheetahString;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::StoreComponent;
 use rocketmq_store_api::StoreError;
@@ -281,13 +279,12 @@ fn source_of(
         ))
     })?;
     let payload = payloads.read(record.payload)?;
-    let mut frame = Bytes::from(payload.frame);
-    let message = MessageDecoder::decode(&mut frame.clone(), true, false, false, false, false)
-        .ok_or_else(|| migration_error("a payload copy of the Extended Timeline does not decode"))?;
+    let frame = Bytes::from(payload.frame);
+    let message = decode_timer_frame(&frame, false)
+        .map_err(|_| migration_error("a payload copy of the Extended Timeline does not decode"))?;
     let unique_key = message
-        .property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ))
+        .properties
+        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .map(|key| key.to_string())
         .unwrap_or_default();
     let size = i32::try_from(frame.len())
@@ -301,7 +298,7 @@ fn source_of(
         real_topic: payload.real_topic,
         real_queue_id: payload.real_queue_id,
         kind: NativeSourceKind::Timer { unique_key },
-        frame: std::mem::take(&mut frame),
+        frame,
     })
 }
 

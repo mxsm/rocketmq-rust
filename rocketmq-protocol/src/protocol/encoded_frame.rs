@@ -259,9 +259,7 @@ mod tests {
             sys_flag: 4,
             born_timestamp: 1_762_243_200_123,
             flag: 7,
-            properties: Some(CheetahString::from_static_str(
-                "KEYS\u{1}order-1\u{2}TAGS\u{1}\"quoted\"\u{2}",
-            )),
+            properties: Some("KEYS\u{1}order-1\u{2}TAGS\u{1}\"quoted\"\u{2}".into()),
             reconsume_times: Some(2),
             unit_mode: Some(false),
             batch: Some(true),

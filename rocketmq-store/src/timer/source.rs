@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use bytes::Bytes;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_protocol::message::frame::{FrameError, FrameView, ReadPolicy};
 
 use crate::log_file::commit_log::CommitLogReadHandle;
 use crate::timer::payload_cursor::TimerPayloadCursor;
@@ -28,7 +28,12 @@ use crate::timer::payload_cursor::TimerPayloadCursorViolation;
 )]
 pub(crate) enum TimerSourceRead {
     /// The frame and its message, decoded without the body.
-    Frame { bytes: Bytes, message: MessageExt },
+    Frame {
+        bytes: Bytes,
+        message: StoredMessage,
+        /// Validated wire body for an overdue timer that must be resent directly from this scan.
+        body: std::ops::Range<usize>,
+    },
     /// The locator is empty or negative, or the frame does not fit the byte budget.
     InvalidLocator,
     /// The CommitLog no longer holds the frame.
@@ -110,9 +115,25 @@ pub(crate) fn read_timer_source_frames(
 }
 
 fn decode_frame(bytes: Bytes) -> TimerSourceRead {
-    let mut unread = bytes.clone();
-    match MessageDecoder::decode(&mut unread, false, false, false, false, false) {
-        Some(message) => TimerSourceRead::Frame { bytes, message },
-        None => TimerSourceRead::Undecodable,
+    let Ok(view) = FrameView::parse(&bytes) else {
+        return TimerSourceRead::Undecodable;
+    };
+    let body = view.layout().body.clone();
+    match view.materialize(timer_read_policy(false)) {
+        Ok(message) => TimerSourceRead::Frame { bytes, message, body },
+        Err(_) => TimerSourceRead::Undecodable,
+    }
+}
+
+/// Read the stored body without inflating it. A resend preserves the original compression flag.
+pub(super) fn decode_timer_frame(bytes: &Bytes, read_body: bool) -> Result<StoredMessage, FrameError> {
+    FrameView::parse(bytes)?.materialize(timer_read_policy(read_body))
+}
+
+fn timer_read_policy(read_body: bool) -> ReadPolicy {
+    ReadPolicy {
+        read_body,
+        decompress_body: false,
+        check_crc: false,
     }
 }

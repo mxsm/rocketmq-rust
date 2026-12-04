@@ -48,7 +48,7 @@ pub struct AuthState {
 
 /// Internal login result. The token is consumed only to construct `Set-Cookie`
 /// and is deliberately absent from the browser-facing session DTO.
-pub(crate) struct LoginOutcome {
+pub(crate) struct LoginSession {
     pub(crate) session: SessionView,
     pub(crate) token: Option<String>,
 }
@@ -160,9 +160,9 @@ pub async fn session_view(state: &AppState, actor: Option<&AuthenticatedActor>) 
     })
 }
 
-pub(crate) async fn login(state: &AppState, request: LoginRequest) -> Result<LoginOutcome, DashboardError> {
+pub(crate) async fn login(state: &AppState, request: LoginRequest) -> Result<LoginSession, DashboardError> {
     if !state.auth_state.login_required() {
-        return Ok(LoginOutcome {
+        return Ok(LoginSession {
             session: session_view(state, Some(&state.auth_state.local_actor())).await?,
             token: None,
         });
@@ -213,7 +213,7 @@ pub(crate) async fn login(state: &AppState, request: LoginRequest) -> Result<Log
                 error.into()
             }
         })?;
-    Ok(LoginOutcome {
+    Ok(LoginSession {
         session: SessionView {
             login_required: true,
             authenticated: true,

@@ -26,6 +26,7 @@ mod error;
 
 pub mod code;
 pub mod common;
+pub mod message;
 pub mod protocol;
 pub mod rpc;
 pub mod trace;

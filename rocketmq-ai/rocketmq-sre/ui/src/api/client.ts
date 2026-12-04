@@ -70,7 +70,7 @@ import type {
   ModelProfileLifecycleView,
   ModelProfileRollbackRequest,
   OnboardClusterRequest,
-  OnboardOutcome,
+  ClusterOnboardingResponse,
   OperationsAnalyticsQuery,
   OperationsAnalyticsReport,
   OperationsReport,
@@ -452,7 +452,7 @@ export interface SreApi extends KnowledgeSreApi {
   onboardCluster: (
     input: OnboardClusterRequest,
     signal?: AbortSignal,
-  ) => Promise<OnboardOutcome>;
+  ) => Promise<ClusterOnboardingResponse>;
   listAssets: (
     clusterId: string,
     signal?: AbortSignal,
@@ -799,7 +799,7 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         signal,
       ),
     onboardCluster: (input, signal) =>
-      post<OnboardOutcome>("/v1/clusters/onboard", input, signal),
+      post<ClusterOnboardingResponse>("/v1/clusters/onboard", input, signal),
     listAssets: async (clusterId, signal) =>
       collection(
         await get<CollectionEnvelope<AssetSnapshot> | AssetSnapshot[]>(

@@ -49,6 +49,15 @@ pub fn check(
     mq_all: &[MessageQueue],
     cid_all: &[CheetahString],
 ) -> Result<bool> {
+    Ok(validated_consumer_index(consumer_group, current_cid, mq_all, cid_all)?.is_some())
+}
+
+fn validated_consumer_index(
+    consumer_group: &CheetahString,
+    current_cid: &CheetahString,
+    mq_all: &[MessageQueue],
+    cid_all: &[CheetahString],
+) -> Result<Option<usize>> {
     if current_cid.is_empty() {
         return Err(crate::error::invalid_argument("currentCID is empty"));
     }
@@ -58,15 +67,15 @@ pub fn check(
     if cid_all.is_empty() {
         return Err(crate::error::invalid_argument("cidAll is null or cidAll empty"));
     }
-    if !cid_all.iter().any(|cid| cid == current_cid) {
+    let index = cid_all.iter().position(|cid| cid == current_cid);
+    if index.is_none() {
         info!(
             consumer_group = %consumer_group,
             current_cid = %current_cid,
             "consumer id is not present in the allocation set"
         );
-        return Ok(false);
     }
-    Ok(true)
+    Ok(index)
 }
 
 /// Allocates contiguous queue ranges as evenly as possible.
@@ -80,10 +89,9 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueAveragely {
         mq_all: &[MessageQueue],
         cid_all: &[CheetahString],
     ) -> Result<Vec<MessageQueue>> {
-        if !check(consumer_group, current_cid, mq_all, cid_all)? {
+        let Some(index) = validated_consumer_index(consumer_group, current_cid, mq_all, cid_all)? else {
             return Ok(Vec::new());
-        }
-        let index = cid_all.iter().position(|cid| cid == current_cid).unwrap_or(0);
+        };
         let remainder = mq_all.len() % cid_all.len();
         let average = if mq_all.len() <= cid_all.len() {
             1
@@ -116,10 +124,9 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueAveragelyByCircle {
         mq_all: &[MessageQueue],
         cid_all: &[CheetahString],
     ) -> Result<Vec<MessageQueue>> {
-        if !check(consumer_group, current_cid, mq_all, cid_all)? {
+        let Some(index) = validated_consumer_index(consumer_group, current_cid, mq_all, cid_all)? else {
             return Ok(Vec::new());
-        }
-        let index = cid_all.iter().position(|cid| cid == current_cid).unwrap_or(0);
+        };
         Ok(mq_all
             .iter()
             .enumerate()
@@ -179,10 +186,9 @@ impl AllocateMessageQueueStrategy for AllocateMessageQueueByMachineRoom {
         mq_all: &[MessageQueue],
         cid_all: &[CheetahString],
     ) -> Result<Vec<MessageQueue>> {
-        if !check(consumer_group, current_cid, mq_all, cid_all)? {
+        let Some(index) = validated_consumer_index(consumer_group, current_cid, mq_all, cid_all)? else {
             return Ok(Vec::new());
-        }
-        let index = cid_all.iter().position(|cid| cid == current_cid).unwrap_or(0);
+        };
         let queues: Vec<_> = mq_all
             .iter()
             .filter(|queue| {

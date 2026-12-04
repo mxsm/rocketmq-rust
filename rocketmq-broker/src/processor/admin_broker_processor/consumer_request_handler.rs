@@ -1014,8 +1014,6 @@ mod tests {
     use bytes::Bytes;
     use cheetah_string::CheetahString;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::admin::consume_stats_list::ConsumeStatsList;
@@ -1101,12 +1099,10 @@ mod tests {
         admin: &mut crate::broker::broker_admin_runtime::BrokerAdminRuntime<MS>,
         topic: &str,
     ) -> String {
-        let mut message = MessageExtBrokerInner::default();
-        message.set_topic(CheetahString::from_string(topic.to_string()));
-        message.set_body(Bytes::from_static(b"hello-admin"));
-        message.message_ext_inner.queue_id = 0;
-        message.message_ext_inner.born_host = "127.0.0.1:10000".parse::<SocketAddr>().expect("parse born host");
-        message.message_ext_inner.store_host = "127.0.0.1:10911".parse::<SocketAddr>().expect("parse store host");
+        let mut message =
+            crate::test_support::append_message(CheetahString::from_slice(topic), Bytes::from_static(b"hello-admin"));
+        message.metadata_mut().born_host = "127.0.0.1:10000".parse::<SocketAddr>().unwrap().into();
+        message.metadata_mut().store_host = "127.0.0.1:10911".parse::<SocketAddr>().unwrap().into();
 
         let put_result = admin.put_message(message).await.expect("message store should exist");
         assert!(put_result.is_ok(), "put test message should succeed");

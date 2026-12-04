@@ -25,6 +25,7 @@ use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::mix_all;
 use rocketmq_observability::TelemetryHandle;
+use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
@@ -318,12 +319,26 @@ impl EmbeddedBroker {
         client_addr: Option<SocketAddr>,
         timeout: Duration,
     ) -> crate::broker_error::BrokerResult<EmbeddedDispatchResult> {
-        self.process_request_with_deadline(request, client_addr, RequestDeadline::after(timeout))
+        let deadline = RequestDeadline::after(timeout);
+        if RequestCode::from(request.code()) == RequestCode::PopMessage {
+            // The embedded dispatch may outlive its caller. Tie only this POP to a
+            // cancellable child scope so a disconnected client cannot claim a later arrival.
+            let owner = self
+                .local_request_tasks
+                .try_child("embedded-pop")
+                .map_err(|error| crate::broker_error::internal("embedded_pop_scope", error))?;
+            let _cancel_on_drop = owner.cancellation_token().drop_guard();
+            return self
+                .process_request_with_deadline(&owner, request, client_addr, deadline)
+                .await;
+        }
+        self.process_request_with_deadline(&self.local_request_tasks, request, client_addr, deadline)
             .await
     }
 
     async fn process_request_with_deadline(
         &self,
+        owner: &TaskGroup,
         mut request: rocketmq_protocol::protocol::remoting_command::RemotingCommand,
         client_addr: Option<SocketAddr>,
         deadline: RequestDeadline,
@@ -335,7 +350,7 @@ impl EmbeddedBroker {
             .ok_or_else(embedded_broker_request_processor_not_ready)?;
         let result = dispatcher
             .dispatch_embedded_wait_response_for_client(
-                &self.local_request_tasks,
+                owner,
                 Principal::new("broker-proxy"),
                 client_addr,
                 Some(deadline),

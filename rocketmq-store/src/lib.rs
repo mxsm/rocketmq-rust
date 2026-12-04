@@ -29,6 +29,7 @@
 /// Result returned by storage composition operations.
 pub type StoreResult<T> = std::result::Result<T, rocketmq_store_api::StoreError>;
 
+pub mod append;
 mod base;
 mod capability;
 mod config;

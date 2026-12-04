@@ -21,14 +21,13 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::TimerFileFormat;
 use rocketmq_store_local::timer::java_format::java_timer_wheel_len;
@@ -125,11 +124,10 @@ async fn close_store(mut store: LocalFileMessageStore, timer_store: Arc<TimerMes
     store.shutdown().await;
 }
 
-fn timer_message(deliver_ms: u64, unique_key: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn timer_message(deliver_ms: u64, unique_key: &str) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"java-format-body"));
+    message.set_body(Some(Bytes::from_static(b"java-format-body")));
     for (key, value) in [
         (MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC.to_owned()),
         (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
@@ -141,23 +139,21 @@ fn timer_message(deliver_ms: u64, unique_key: &str) -> MessageExtBrokerInner {
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
-    message
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 /// A recall of `unique_key` as Java writes it.
-fn tombstone(deliver_ms: u64, unique_key: &str) -> MessageExtBrokerInner {
+fn tombstone(deliver_ms: u64, unique_key: &str) -> AppendMessage {
     let mut message = timer_message(deliver_ms, &format!("{unique_key}-recall"));
-    message.set_body(Bytes::from_static(b"0"));
-    message.put_property(
+    message.message_mut().set_body(Some(Bytes::from_static(b"0")));
+    message.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
         build_delete_key(REAL_TOPIC, unique_key),
     );
-    message.properties_string = message_properties_to_string(message.get_properties());
     message
 }
 
-async fn put_all(store: &mut LocalFileMessageStore, messages: Vec<MessageExtBrokerInner>) {
+async fn put_all(store: &mut LocalFileMessageStore, messages: Vec<AppendMessage>) {
     for message in messages {
         assert!(store.put_message(message).await.is_ok());
     }

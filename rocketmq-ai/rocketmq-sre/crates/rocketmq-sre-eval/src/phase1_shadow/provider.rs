@@ -184,7 +184,7 @@ pub(super) fn invoke_provider(
         ..InvocationMetadata::default()
     };
     match router.invoke(request, &requirements, &metadata) {
-        Ok(outcome) => Ok(outcome),
+        Ok(model_routing_result) => Ok(model_routing_result),
         Err(ProviderOperationFailure::Operational(error)) => Err(ShadowEvalFailure::Provider(error)),
         Err(rejection @ ProviderOperationFailure::Rejected { .. }) => {
             Ok(ModelRoutingResult::RulesOnly(RulesOnlyResult {

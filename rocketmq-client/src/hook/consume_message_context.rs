@@ -18,8 +18,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 
 use crate::base::access_channel::AccessChannel;
 
@@ -46,7 +46,7 @@ pub struct ConsumeMessageContext<'a> {
     /// Consumer group name
     pub consumer_group: CheetahString,
     /// List of messages being consumed
-    pub msg_list: &'a [Arc<MessageExt>],
+    pub msg_list: &'a [Arc<StoredMessage>],
     /// Target message queue
     pub mq: Option<MessageQueue>,
     /// Whether consumption succeeded
@@ -66,7 +66,7 @@ pub struct ConsumeMessageContext<'a> {
 impl<'a> ConsumeMessageContext<'a> {
     /// Creates a new consumption context.
     #[inline]
-    pub fn new(consumer_group: CheetahString, msg_list: &'a [Arc<MessageExt>]) -> Self {
+    pub fn new(consumer_group: CheetahString, msg_list: &'a [Arc<StoredMessage>]) -> Self {
         Self {
             consumer_group,
             msg_list,
@@ -179,7 +179,9 @@ mod tests {
     #[test]
     fn consume_message_context_new() {
         let group = CheetahString::from("test_group");
-        let msg_list = vec![Arc::new(MessageExt::default())];
+        let msg_list = vec![Arc::new(
+            crate::consumer::consumer_impl::process_queue::fixture_message(0),
+        )];
         let context = ConsumeMessageContext::new(group.clone(), &msg_list);
 
         assert_eq!(context.consumer_group, group);

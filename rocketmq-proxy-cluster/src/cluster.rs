@@ -44,17 +44,17 @@ use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
 use rocketmq_model::common::lite::LiteSubscriptionDTO;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_id::MessageId;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+
 use rocketmq_model::common::mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX;
 use rocketmq_model::common::mix_all::MASTER_ID;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::result::PullStatus;
 use rocketmq_model::result::SendResult;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -129,8 +129,7 @@ use rocketmq_security_api::OutboundSigner;
 
 use crate::config::ClusterConfig;
 use crate::config::ClusterExecutionDiagnostics;
-use crate::message::message_ext_to_core;
-use crate::message::message_from_core;
+use rocketmq_proxy_core::ProxyMessageExt;
 
 #[path = "cluster_admission.rs"]
 mod cluster_admission;
@@ -353,14 +352,14 @@ trait ClusterClientIo: Send + Sync {
         broker_addr: &str,
         request: PullMessageRequestHeader,
         timeout_millis: u64,
-    ) -> Result<rocketmq_model::result::PullResponse<MessageExt>, CanonicalError>;
+    ) -> Result<rocketmq_model::result::PullResponse<StoredMessage>, CanonicalError>;
 
     #[allow(clippy::too_many_arguments, reason = "mirrors the RocketMQ send-back wire contract")]
     async fn consumer_send_message_back(
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -643,7 +642,7 @@ impl ClusterClientIo for ClientInstanceHandle {
         broker_addr: &str,
         request: PullMessageRequestHeader,
         timeout_millis: u64,
-    ) -> Result<rocketmq_model::result::PullResponse<MessageExt>, CanonicalError> {
+    ) -> Result<rocketmq_model::result::PullResponse<StoredMessage>, CanonicalError> {
         self.pull_response_from_broker(broker_addr, request, timeout_millis)
             .await
             .map_err(ClientError::into_error)
@@ -653,7 +652,7 @@ impl ClusterClientIo for ClientInstanceHandle {
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -1960,9 +1959,9 @@ fn compatible_batch_entries(entries: &[SendMessageEntry]) -> bool {
             entry.topic == first.topic
                 && entry.queue_id == first.queue_id
                 && entry.broker_name == first.broker_name
-                && !entry.message.properties().keys().any(|key| {
+                && !entry.message.properties().iter().any(|(key, _)| {
                     matches!(
-                        key.as_str(),
+                        key,
                         MessageConst::PROPERTY_SHARDING_KEY
                             | MessageConst::PROPERTY_TIMER_DELIVER_MS
                             | MessageConst::PROPERTY_TRANSACTION_PREPARED
@@ -1975,7 +1974,7 @@ fn compatible_batch_entries(entries: &[SendMessageEntry]) -> bool {
 
 async fn send_compatible_batch(
     producer: &mut dyn ClusterProducerIo,
-    entries: Vec<SendMessageEntry>,
+    mut entries: Vec<SendMessageEntry>,
     timeout: u64,
 ) -> Vec<SendMessageResultEntry> {
     let queue = match resolve_target_queue(producer, &entries[0]).await {
@@ -1983,47 +1982,20 @@ async fn send_compatible_batch(
         Err(error) => return entries.iter().map(|_| failure_send_result_entry(&error)).collect(),
     };
     let messages = entries
-        .iter()
-        .map(|entry| message_from_core(&entry.message))
+        .iter_mut()
+        .map(|entry| std::mem::take(&mut entry.message).into_message())
         .collect::<Vec<_>>();
     let result = match queue {
         Some(queue) => producer.send_batch_to_queue(messages, queue, timeout).await,
         None => producer.send_batch(messages, timeout).await,
     };
     match result {
-        Ok(result) => split_batch_send_result(result, &entries),
+        Ok(result) => SendMessageResultEntry::from_batch(result, &entries),
         Err(error) => {
             let error = ProxyError::from_client_error(error);
             entries.iter().map(|_| failure_send_result_entry(&error)).collect()
         }
     }
-}
-
-fn split_batch_send_result(result: SendResult, entries: &[SendMessageEntry]) -> Vec<SendMessageResultEntry> {
-    let broker_ids = result
-        .msg_id
-        .as_ref()
-        .map(|value| value.split_char(',').map(str::to_owned).collect::<Vec<_>>())
-        .filter(|ids| ids.len() == entries.len());
-    entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let mut item = result.clone();
-            item.queue_offset = result.queue_offset.saturating_add(index as u64);
-            item.msg_id = Some(CheetahString::from(
-                broker_ids
-                    .as_ref()
-                    .and_then(|ids| ids.get(index))
-                    .map(String::as_str)
-                    .unwrap_or(entry.client_message_id.as_str()),
-            ));
-            SendMessageResultEntry {
-                status: ProxyStatusMapper::from_send_result_payload(&item),
-                send_result: Some(item),
-            }
-        })
-        .collect()
 }
 
 async fn recall_message_inner(
@@ -2154,7 +2126,12 @@ async fn receive_message_inner(
         )
         .await?;
 
-    Ok(build_receive_plan(pop_result))
+    let queue = MessageQueue::from_parts(
+        request.target.topic.to_cheetah_string(),
+        broker_target.broker_name,
+        request.target.queue_id,
+    );
+    Ok(build_receive_plan(pop_result, &queue))
 }
 
 async fn pull_message_inner(
@@ -2184,7 +2161,10 @@ async fn pull_message_inner(
     let pull_result = client
         .pull_response_from_broker(broker_target.broker_addr.as_str(), request_header, timeout_ms)
         .await?;
-    Ok(build_pull_plan(pull_result))
+    Ok(build_pull_plan(
+        pull_result,
+        &build_message_queue(&request.target, &broker_target.broker_name),
+    ))
 }
 
 async fn ack_message_inner(
@@ -2873,7 +2853,7 @@ fn build_message_queue(target: &MessageQueueTarget, broker_name: &CheetahString)
     MessageQueue::from_parts(target.topic.to_cheetah_string(), broker_name.clone(), target.queue_id)
 }
 
-fn build_receive_plan(pop_result: PopResult) -> ReceiveMessagePlan {
+fn build_receive_plan(pop_result: PopResult, queue: &MessageQueue) -> ReceiveMessagePlan {
     let delivery_timestamp_ms = (pop_result.pop_time > 0).then_some(pop_result.pop_time as i64);
     let invisible_duration = Duration::from_millis(pop_result.invisible_time.max(1));
     match pop_result.pop_status {
@@ -2883,7 +2863,7 @@ fn build_receive_plan(pop_result: PopResult) -> ReceiveMessagePlan {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|message| ReceivedMessage {
-                    message: message_ext_to_core(&message),
+                    message: ProxyMessageExt::from_stored(message, queue),
                     invisible_duration,
                 })
                 .collect::<Vec<_>>();
@@ -2911,7 +2891,10 @@ fn build_receive_plan(pop_result: PopResult) -> ReceiveMessagePlan {
     }
 }
 
-fn build_pull_plan(pull_result: rocketmq_model::result::PullResponse<MessageExt>) -> PullMessagePlan {
+fn build_pull_plan(
+    pull_result: rocketmq_model::result::PullResponse<StoredMessage>,
+    queue: &MessageQueue,
+) -> PullMessagePlan {
     let next_offset = pull_result.next_begin_offset() as i64;
     let min_offset = pull_result.min_offset() as i64;
     let max_offset = pull_result.max_offset() as i64;
@@ -2925,7 +2908,7 @@ fn build_pull_plan(pull_result: rocketmq_model::result::PullResponse<MessageExt>
                 .into_messages()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|message| message_ext_to_core(&message))
+                .map(|message| ProxyMessageExt::from_stored(message, queue))
                 .collect(),
         },
         PullStatus::NoNewMsg | PullStatus::NoMatchedMsg => PullMessagePlan {
@@ -3048,10 +3031,10 @@ async fn send_message_entry_inner(
     entry: SendMessageEntry,
     timeout: u64,
 ) -> ProxyResult<SendResult> {
-    let mut message = message_from_core(&entry.message);
+    let queue = resolve_target_queue(producer, &entry).await?;
+    let mut message = entry.message.into_message();
     let producer_group = producer.producer_group();
     attach_transaction_producer_group(&mut message, producer_group.as_str());
-    let queue = resolve_target_queue(producer, &entry).await?;
     let result = if let Some(queue) = queue {
         producer.send_to_queue(message, queue, timeout).await?
     } else {
@@ -3119,9 +3102,7 @@ fn attach_transaction_producer_group(message: &mut Message, producer_group: &str
 
 fn is_transaction_prepared(message: &Message) -> bool {
     message
-        .property_ref(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED,
-        ))
+        .property(MessageConst::PROPERTY_TRANSACTION_PREPARED)
         .and_then(|value| value.parse().ok())
         .unwrap_or(false)
 }
@@ -3158,11 +3139,6 @@ fn decode_end_transaction_message_id(message_id: &str) -> ProxyResult<MessageId>
             error,
         )))
     })
-}
-
-fn decode_broker_message_id(message_id: &str) -> ProxyResult<MessageId> {
-    MessageDecoder::decode_message_id(&CheetahString::from(message_id))
-        .map_err(|error| ProxyError::from(canonical::message_id_invalid_with_source(MessageIdDecodeError(error))))
 }
 
 #[derive(Debug)]
@@ -3278,14 +3254,12 @@ mod tests {
     use super::compatible_batch_entries;
     use super::convert_subscription_group;
     use super::convert_topic_message_type;
-    use super::decode_broker_message_id;
     use super::decode_end_transaction_message_id;
     use super::master_broker_addrs;
     use super::run_cluster_lane;
     use super::select_auth_metadata_broker_addr;
     use super::select_master_broker_addr;
     use super::single_broker_and_topic;
-    use super::split_batch_send_result;
     use super::test_client_runtime;
     use super::CachedValue;
     use super::ClusterCommand;
@@ -3313,25 +3287,12 @@ mod tests {
     }
 
     #[test]
-    fn message_id_decode_failures_keep_typed_sources() {
-        let cases = [
-            (
-                decode_broker_message_id("not-a-message-id"),
-                &rocketmq_error::PROXY_MESSAGE_ID_INVALID,
-            ),
-            (
-                decode_end_transaction_message_id("not-a-message-id"),
-                &rocketmq_error::PROXY_TRANSACTION_ID_INVALID,
-            ),
-        ];
-
-        for (result, descriptor) in cases {
-            let error = result.expect_err("invalid message id must fail");
-            assert_eq!(error.descriptor(), descriptor);
-            let canonical = std::error::Error::source(&error).expect("Proxy error keeps canonical source");
-            let decoder = canonical.source().expect("canonical error keeps decoder source");
-            assert!(decoder.downcast_ref::<MessageIdDecodeError>().is_some());
-        }
+    fn transaction_message_id_decode_failure_keeps_its_typed_source() {
+        let error = decode_end_transaction_message_id("not-a-message-id").expect_err("invalid message id must fail");
+        assert_eq!(error.descriptor(), &rocketmq_error::PROXY_TRANSACTION_ID_INVALID);
+        let canonical = std::error::Error::source(&error).expect("Proxy error keeps canonical source");
+        let decoder = canonical.source().expect("canonical error keeps decoder source");
+        assert!(decoder.downcast_ref::<MessageIdDecodeError>().is_some());
     }
 
     #[test]
@@ -3342,7 +3303,8 @@ mod tests {
         let mut fifo = entries.clone();
         fifo[0]
             .message
-            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "group");
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "group")
+            .unwrap();
         assert!(!compatible_batch_entries(&fifo));
     }
 
@@ -3409,24 +3371,32 @@ mod tests {
         let entries = vec![batch_entry("client-a"), batch_entry("client-b")];
         let result = SendResult::new(
             SendStatus::SendOk,
-            Some(CheetahString::from("broker-a,broker-b")),
-            None,
+            Some(CheetahString::from("client-a,client-b")),
+            Some("broker-a,broker-b".to_owned()),
             None,
             41,
         );
 
-        let split = split_batch_send_result(result, &entries);
+        let split = super::SendMessageResultEntry::from_batch(result, &entries);
 
         assert_eq!(split.len(), 2);
         assert_eq!(
             split[0].send_result.as_ref().expect("first result").msg_id.as_deref(),
-            Some("broker-a")
+            Some("client-a")
         );
         assert_eq!(
             split[1].send_result.as_ref().expect("second result").msg_id.as_deref(),
-            Some("broker-b")
+            Some("client-b")
         );
         assert_eq!(split[1].send_result.as_ref().expect("second result").queue_offset, 42);
+        assert_eq!(
+            split[0].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-a")
+        );
+        assert_eq!(
+            split[1].send_result.as_ref().unwrap().offset_msg_id.as_deref(),
+            Some("broker-b")
+        );
     }
 
     #[test]

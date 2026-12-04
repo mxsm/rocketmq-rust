@@ -31,7 +31,7 @@ use super::CredentialOverlapRestore;
 use super::CredentialOverlapWrite;
 use super::CredentialRotationClient;
 use super::CredentialRotationState;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 
 /// Exact parameters accepted by `security.credential_rotate_overlap.v1`.
@@ -145,7 +145,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -163,7 +163,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "credential_overlap_started".to_owned(),
                 sanitized_summary: "candidate credential activated with the previous version retained".to_owned(),
@@ -219,7 +219,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -232,7 +232,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "credential_overlap_rolled_back".to_owned(),
                 sanitized_summary: "previous credential restored from the durable overlap snapshot".to_owned(),

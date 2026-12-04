@@ -15,7 +15,7 @@
 use cheetah_string::CheetahString;
 use rocketmq_model::common::hasher::string_hasher::JavaStringHasher;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::MessageView;
 
 use crate::producer::message_queue_selector::MessageQueueSelector;
 
@@ -136,7 +136,7 @@ impl SelectMessageQueueByHash {
 
 impl<M, A> MessageQueueSelector<M, A> for SelectMessageQueueByHash
 where
-    M: MessageTrait,
+    M: MessageView,
     A: JavaHashCode,
 {
     /// Selects a message queue by hashing the argument.

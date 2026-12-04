@@ -45,11 +45,10 @@ use rocketmq_model::common::base::plain_access_config::PlainAccessConfig;
 use rocketmq_model::common::base::service_state::ServiceState;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_builder::MessageBuilder;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::StoredMessage;
 
 #[test]
 fn query_message_header_preserves_index_type_and_last_key() {
@@ -598,13 +597,12 @@ fn producer_connection_with_entries_represents_online_group() {
 #[test]
 #[allow(deprecated)]
 fn resolve_consumed_track_type_marks_filtered_subscription() {
-    let message = MessageBuilder::new()
-        .topic("TopicTest")
-        .body_slice(b"payload")
-        .tags("TagA")
-        .build_unchecked();
-    let mut message_ext = MessageExt::default();
-    message_ext.set_message_inner(message);
+    let mut message_ext = StoredMessage {
+        topic: "TopicTest".into(),
+        body: Some(bytes::Bytes::from_static(b"payload")),
+        ..Default::default()
+    };
+    message_ext.properties.set("TAGS", "TagA").unwrap();
 
     let mut subscription = SubscriptionData {
         topic: CheetahString::from("TopicTest"),
@@ -625,15 +623,14 @@ fn resolve_consumed_track_type_marks_filtered_subscription() {
 
 #[test]
 fn is_message_consumed_returns_true_when_offset_has_advanced_on_master() {
-    let message = MessageBuilder::new()
-        .topic("TopicTest")
-        .body_slice(b"payload")
-        .build_unchecked();
-    let mut message_ext = MessageExt::default();
-    message_ext.set_message_inner(message);
-    message_ext.set_queue_id(1);
-    message_ext.set_queue_offset(10);
-    message_ext.set_store_host("127.0.0.1:10911".parse().expect("store host"));
+    let mut message_ext = StoredMessage {
+        topic: "TopicTest".into(),
+        body: Some(bytes::Bytes::from_static(b"payload")),
+        ..Default::default()
+    };
+    message_ext.meta.queue_id = 1;
+    message_ext.meta.queue_offset = 10;
+    message_ext.meta.store_host = rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911);
 
     let mut consume_stats = ConsumeStats::new();
     let mut offset_wrapper = OffsetWrapper::default();

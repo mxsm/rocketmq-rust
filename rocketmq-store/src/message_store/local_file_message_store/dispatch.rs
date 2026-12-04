@@ -161,20 +161,25 @@ impl LocalFileMessageStore {
         delete_count
     }
 
-    pub(super) fn prepare_lmq_dispatch(&self, msg: &mut MessageExtBrokerInner) -> Vec<String> {
+    pub(super) fn prepare_lmq_dispatch(&self, msg: &mut AppendMessage) -> Vec<String> {
         if !self.message_store_config.enable_multi_dispatch {
             return Vec::new();
         }
-        let Some(multi_dispatch_queue) = msg.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
+        let Some(multi_dispatch_queue) = msg
+            .message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+        else {
             return Vec::new();
         };
         if multi_dispatch_queue.is_empty() {
             return Vec::new();
         }
-        let (queue_keys, is_all_lmq_dispatch) =
-            self.collect_lmq_dispatch_queue_keys_from_value(multi_dispatch_queue.as_str());
+        let (queue_keys, is_all_lmq_dispatch) = self.collect_lmq_dispatch_queue_keys_from_value(multi_dispatch_queue);
         if msg
-            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+            .message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
             .is_some_and(|queue_offset| !queue_offset.is_empty())
         {
             return queue_keys;
@@ -194,7 +199,7 @@ impl LocalFileMessageStore {
                 self.consume_queue_store.get_lmq_queue_offset(queue_key.as_str())
             );
         }
-        msg.put_property(
+        msg.message_mut().put_property(
             CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
             CheetahString::from_string(queue_offsets),
         );
@@ -257,8 +262,10 @@ impl LocalFileMessageStore {
             .map(Some)
     }
 
-    pub(super) fn get_lmq_dispatch_message_num(&self, msg: &MessageExtBrokerInner) -> i16 {
-        msg.property(MessageConst::PROPERTY_INNER_NUM)
+    pub(super) fn get_lmq_dispatch_message_num(&self, msg: &AppendMessage) -> i16 {
+        msg.message()
+            .properties()
+            .get_str(MessageConst::PROPERTY_INNER_NUM)
             .and_then(|message_num| message_num.parse::<i16>().ok())
             .unwrap_or(1)
     }

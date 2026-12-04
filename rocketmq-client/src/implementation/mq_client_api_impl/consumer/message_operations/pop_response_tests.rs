@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use rocketmq_model::message::StoreMeta;
+use rocketmq_protocol::message::frame::encode_frame;
+
 use super::*;
 
 #[tokio::test]
@@ -77,12 +80,17 @@ async fn pop_found_without_start_offsets_builds_receipts_per_topic_queue() {
     ];
     let mut body = bytes::BytesMut::new();
     for (topic, queue_id, queue_offset) in queues {
-        let mut message = MessageExt::default();
-        message.set_topic(CheetahString::from_static_str(topic));
-        message.set_queue_id(queue_id);
-        message.set_queue_offset(queue_offset);
-        message.message.set_body(Some(bytes::Bytes::from_static(b"body")));
-        body.extend_from_slice(&MessageDecoder::encode(&message, false).expect("message should encode"));
+        let message = StoredMessage {
+            topic: topic.into(),
+            body: Some(bytes::Bytes::from_static(b"body")),
+            meta: StoreMeta {
+                queue_id,
+                queue_offset,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        encode_frame(&message, &mut body).expect("message should encode");
     }
     let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
         pop_time: 1_700_000_000_123,
@@ -114,20 +122,15 @@ async fn pop_found_without_start_offsets_builds_receipts_per_topic_queue() {
     ];
     assert_eq!(messages.len(), expected.len());
     for (message, expected) in messages.iter().zip(expected) {
+        assert_eq!(message.property(MessageConst::PROPERTY_POP_CK), Some(expected.as_str()));
         assert_eq!(
-            message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                .as_deref(),
-            Some(expected.as_str())
-        );
-        assert_eq!(
-            message
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME))
-                .as_deref(),
+            message.property(MessageConst::PROPERTY_FIRST_POP_TIME),
             Some("1700000000123")
         );
         assert_eq!(message.topic().as_str(), "TopicA");
-        assert_eq!(message.broker_name.as_str(), "broker-a");
+        let receipt =
+            ExtraInfoUtil::parse_ack_extra_info(message.property(MessageConst::PROPERTY_POP_CK).unwrap()).unwrap();
+        assert_eq!(receipt.broker_name, "broker-a");
     }
 }
 
@@ -151,18 +154,26 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
         ("%RETRY%group_%LMQ%orders", 0, 7, 1, "98"),
         ("%RETRY%group+%LMQ%orders", 0, 8, 2, "99"),
     ] {
-        let mut message = MessageExt::default();
-        message.set_topic(topic.into());
-        message.set_queue_id(queue_id);
-        message.set_queue_offset(queue_offset);
-        message.set_reconsume_times(retries);
-        message.put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), lmq.into());
-        message.put_property(
-            MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(),
-            dispatch_offset.into(),
-        );
-        message.message.set_body(Some(bytes::Bytes::from_static(b"body")));
-        body.extend_from_slice(&MessageDecoder::encode(&message, false).unwrap());
+        let mut message = StoredMessage {
+            topic: topic.into(),
+            body: Some(bytes::Bytes::from_static(b"body")),
+            meta: StoreMeta {
+                queue_id,
+                queue_offset,
+                reconsume_times: retries,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        message
+            .properties
+            .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, lmq)
+            .unwrap();
+        message
+            .properties
+            .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, dispatch_offset)
+            .unwrap();
+        encode_frame(&message, &mut body).unwrap();
     }
     let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
         pop_time: 1_700_000_000_123,
@@ -185,16 +196,78 @@ async fn pop_lmq_receipts_use_retry_queue_offsets_on_redelivery() {
     let expected = [("0", 99, 100), ("1", 6, 7), ("2", 7, 8)];
     assert_eq!(messages.len(), expected.len());
     for (message, receipt_fields) in messages.iter().zip(expected) {
-        let ck = message
-            .property(&MessageConst::PROPERTY_POP_CK.into())
-            .expect("POP receipt");
-        let receipt = ExtraInfoUtil::parse_ack_extra_info(&ck).unwrap();
+        let ck = message.property(MessageConst::PROPERTY_POP_CK).expect("POP receipt");
+        let receipt = ExtraInfoUtil::parse_ack_extra_info(ck).unwrap();
         assert_eq!(
             (receipt.retry, receipt.ck_queue_offset, receipt.queue_offset),
             receipt_fields
         );
         assert_eq!(message.topic().as_str(), lmq);
     }
+}
+
+// Receipts are matched to the Broker's offset list by position. Skipping the bad record would
+// give the message after it the bad record's offset, so decoding stops there instead.
+#[tokio::test]
+async fn pop_stops_at_an_undecodable_message_so_earlier_receipts_keep_their_offsets() {
+    let runtime = crate::runtime::test_client_runtime("pop-undecodable-record");
+    let instance = MQClientInstance::new_arc(
+        ClientConfig::default(),
+        0,
+        "pop-undecodable-record-client",
+        None,
+        runtime.component("instance"),
+        runtime.telemetry_handle().clone(),
+        runtime.pool().request_future_holder(),
+    );
+    let api = instance.get_mq_client_api_impl().expect("client API");
+    let compressed = rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag::COMPRESSED_FLAG
+        | rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+    let mut body = bytes::BytesMut::new();
+    for (queue_offset, sys_flag) in [(5, 0), (6, compressed), (7, 0)] {
+        let message = StoredMessage {
+            topic: "TopicA".into(),
+            body: Some(bytes::Bytes::from_static(b"not a zlib stream")),
+            meta: StoreMeta {
+                queue_id: 1,
+                queue_offset,
+                sys_flag: rocketmq_model::message::SysFlag::from_bits(sys_flag),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        encode_frame(&message, &mut body).expect("message should encode");
+    }
+    let mut start = String::new();
+    ExtraInfoUtil::build_start_offset_info(&mut start, "TopicA", 1, 5);
+    let mut offsets = String::new();
+    ExtraInfoUtil::build_msg_offset_info(&mut offsets, "TopicA", 1, &[5, 6, 7]);
+    let mut response = RemotingCommand::create_success_response_command_with_header(PopMessageResponseHeader {
+        pop_time: 1_700_000_000_123,
+        invisible_time: 30_000,
+        revive_qid: 2,
+        start_offset_info: Some(start.into()),
+        msg_offset_info: Some(offsets.into()),
+        ..Default::default()
+    })
+    .set_body(body.freeze());
+    response.make_custom_header_to_net();
+
+    let result = api.process_pop_response(&"broker-a".into(), response, &"TopicA".into(), false);
+    assert!(api.shutdown_graceful(Duration::from_secs(1)).await);
+    drop(api);
+    drop(instance);
+    assert!(runtime.shutdown().await.is_healthy());
+
+    let messages = result
+        .expect("an undecodable record must not fail the whole response")
+        .msg_found_list
+        .expect("Found carries messages");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].queue_offset(), 5);
+    let receipt =
+        ExtraInfoUtil::parse_ack_extra_info(messages[0].property(MessageConst::PROPERTY_POP_CK).unwrap()).unwrap();
+    assert_eq!(receipt.queue_offset, 5);
 }
 
 #[tokio::test]

@@ -67,7 +67,7 @@ required-features = ["bench-support"]
 libc = "0.2.186"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
 ] }

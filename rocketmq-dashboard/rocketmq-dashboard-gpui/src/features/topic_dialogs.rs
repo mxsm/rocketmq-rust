@@ -19,6 +19,7 @@
 mod edit;
 #[path = "topic_dialog_render.rs"]
 mod render;
+use crate::i18n::{Message, tr, tr_format};
 pub use edit::TopicEditDraft;
 use edit::TopicEditInputs;
 
@@ -27,8 +28,7 @@ use std::fmt;
 use gpui::{AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
 use gpui_component::{input::InputState, radio::Radio};
 use rocketmq_dashboard_common::{
-    TopicConfigFieldsPatch, TopicFailureCode, TopicFailureStage, TopicIdentity, TopicMessageType, TopicMutationReport,
-    TopicPermission, TopicTargetIdentity,
+    TopicConfigFieldsPatch, TopicIdentity, TopicMessageType, TopicMutationReport, TopicPermission, TopicTargetIdentity,
 };
 
 use crate::{
@@ -275,17 +275,44 @@ enum TopicDialogInputs {
     Confirmation,
 }
 
+enum TopicFormStatus {
+    Notice(Message),
+    ResolvedConflict {
+        previous: TopicMutationReport,
+        adopted: bool,
+    },
+}
+
+impl TopicFormStatus {
+    fn display(&self) -> String {
+        match self {
+            Self::Notice(message) => message.to_string(),
+            Self::ResolvedConflict { previous, adopted } => tr_format!(
+                "%{previous_outcome}. %{choice}. Only conflicted Brokers remain selected; review every field and confirm again.",
+                previous_outcome = render::format_outcome(tr("Previous attempt"), previous),
+                choice = if *adopted {
+                    tr("Adopted authoritative values")
+                } else {
+                    tr("Kept changed draft fields on the authoritative versions")
+                },
+            ),
+        }
+    }
+}
+
 pub struct TopicDialogForm {
     pub state: TopicDialogState,
     inputs: TopicDialogInputs,
-    status: Option<String>,
+    status: Option<TopicFormStatus>,
 }
 
 impl TopicDialogForm {
     pub fn new(kind: TopicDialogKind, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inputs = match &kind {
             TopicDialogKind::Create(draft) => TopicDialogInputs::Create {
-                topic: cx.new(|cx| InputState::new(window, cx).placeholder("Topic name")),
+                topic: cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(crate::i18n::placeholder("Topic name", window, cx))
+                }),
                 read_queues: number_input(draft.read_queue_count, "Read queues", window, cx),
                 write_queues: number_input(draft.write_queue_count, "Write queues", window, cx),
                 selected_targets: vec![false; draft.targets.len()],
@@ -295,9 +322,17 @@ impl TopicDialogForm {
             },
             TopicDialogKind::Edit(draft) => TopicDialogInputs::Edit(TopicEditInputs::new(draft, window, cx)),
             TopicDialogKind::Send(_) => TopicDialogInputs::Send {
-                key: cx.new(|cx| InputState::new(window, cx).placeholder("Optional key")),
-                tag: cx.new(|cx| InputState::new(window, cx).placeholder("Optional tag")),
-                body: cx.new(|cx| InputState::new(window, cx).multi_line(true).placeholder("Message body")),
+                key: cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(crate::i18n::placeholder("Optional key", window, cx))
+                }),
+                tag: cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(crate::i18n::placeholder("Optional tag", window, cx))
+                }),
+                body: cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .multi_line(true)
+                        .placeholder(crate::i18n::placeholder("Message body", window, cx))
+                }),
             },
             TopicDialogKind::ResetOffset {
                 clusters, timestamp, ..
@@ -306,7 +341,13 @@ impl TopicDialogForm {
                 selected_cluster: single_cluster(clusters),
             },
             TopicDialogKind::DeleteTopic { .. } => TopicDialogInputs::DeleteTopic {
-                confirmation: cx.new(|cx| InputState::new(window, cx).placeholder("Type the complete Topic name")),
+                confirmation: cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(crate::i18n::placeholder(
+                        "Type the complete Topic name",
+                        window,
+                        cx,
+                    ))
+                }),
             },
             TopicDialogKind::SkipAccumulated { clusters, .. } => TopicDialogInputs::OffsetConfirmation {
                 selected_cluster: single_cluster(clusters),
@@ -453,8 +494,8 @@ impl TopicDialogForm {
         }
     }
 
-    pub fn set_status(&mut self, status: impl Into<String>, cx: &mut Context<Self>) {
-        self.status = Some(status.into());
+    pub fn set_status(&mut self, status: impl Into<Message>, cx: &mut Context<Self>) {
+        self.status = Some(TopicFormStatus::Notice(status.into()));
         cx.notify();
     }
 
@@ -601,7 +642,7 @@ impl TopicDialogForm {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_sm().child("Exact cluster"))
+                .child(div().text_sm().child(tr("Exact cluster")))
                 .children(clusters.iter().enumerate().map(|(index, cluster)| {
                     let owner = cx.entity().downgrade();
                     let selected = selected_cluster == Some(cluster.as_str());
@@ -630,39 +671,41 @@ impl TopicDialogForm {
     fn submission_summary(&self) -> Option<String> {
         match &self.state.submission {
             TopicSubmissionState::Idle => None,
-            TopicSubmissionState::Submitting(_) => Some("Submitting once; duplicate submission is disabled.".into()),
-            TopicSubmissionState::Succeeded => Some("Operation completed.".into()),
+            TopicSubmissionState::Submitting(_) => {
+                Some(tr("Submitting once; duplicate submission is disabled.").into())
+            }
+            TopicSubmissionState::Succeeded => Some(tr("Operation completed.").into()),
             TopicSubmissionState::PartiallySucceeded(TopicMutationResult::Applied { outcome, .. }) => {
-                Some(render::format_outcome("Partial outcome", outcome))
+                Some(render::format_outcome(tr("Partial outcome"), outcome))
             }
             TopicSubmissionState::AppliedReloadFailed(TopicMutationResult::AppliedReloadFailed {
                 outcome,
                 error,
                 ..
-            }) => Some(format!(
-                "{}; reload failed: {}",
-                render::format_outcome("Applied outcome", outcome),
-                error.summary()
+            }) => Some(tr_format!(
+                "%{result}; reload failed: %{error}",
+                result = render::format_outcome(tr("Applied outcome"), outcome),
+                error = error.localized_summary(),
             )),
             TopicSubmissionState::Rejected(TopicMutationResult::Rejected(outcome)) => {
-                Some(render::format_outcome("Rejected", outcome))
+                Some(render::format_outcome(tr("Rejected"), outcome))
             }
             TopicSubmissionState::FieldsCompleted {
                 result,
                 submitted_patch,
             } => Some(format!(
                 "{}{} {}",
-                render::format_outcome("Edit outcome", &result.edit.outcome),
-                result
-                    .reload_error
-                    .as_ref()
-                    .map_or(String::new(), |error| format!("; reload failed: {}", error.summary())),
+                render::format_outcome(tr("Edit outcome"), &result.edit.outcome),
+                result.reload_error.as_ref().map_or(String::new(), |error| tr_format!(
+                    "; reload failed: %{error}",
+                    error = error.localized_summary(),
+                )),
                 edit::conflict_comparison(&result.edit.conflicts, *submitted_patch),
             )),
-            TopicSubmissionState::Failed(error) => Some(error.summary().to_owned()),
+            TopicSubmissionState::Failed(error) => Some(error.localized_summary().to_owned()),
             TopicSubmissionState::PartiallySucceeded(_)
             | TopicSubmissionState::AppliedReloadFailed(_)
-            | TopicSubmissionState::Rejected(_) => Some("Unexpected typed Topic outcome state.".into()),
+            | TopicSubmissionState::Rejected(_) => Some(tr("Unexpected typed Topic outcome state.").into()),
         }
     }
 
@@ -673,48 +716,48 @@ impl TopicDialogForm {
 
 fn topic_dialog_description(kind: &TopicDialogKind) -> String {
     match kind {
-        TopicDialogKind::Create(draft) => format!(
-            "{} exact Broker target(s) available from catalog generation {}. This is preflight + best effort; the protocol has no create-if-absent CAS.",
-            draft.targets.len(),
-            draft.catalog_epoch
+        TopicDialogKind::Create(draft) => tr_format!(
+                        "%{count} exact Broker target(s) available from catalog generation %{generation}. This is preflight + best effort; the protocol has no create-if-absent CAS.",
+                        count = draft.targets.len(),
+                        generation = draft.catalog_epoch,
+                    ),
+        TopicDialogKind::Edit(_) => tr("Change queue counts, permissions, ordering, and message type on selected exact Brokers. Only changed fields are written, with each Broker's reviewed version. Requires the supervised state protocol; older Brokers reject the request. NameServer ordering uses a preflight comparison and can fail separately.").into(),
+        TopicDialogKind::DeleteTopic { topic, clusters } => tr_format!(
+            "Delete %{topic} from exact cluster set: %{clusters}. This is preflight + best effort, not CAS.",
+            topic = topic.as_str(),
+            clusters = clusters.join(", "),
         ),
-        TopicDialogKind::Edit(_) => "Change queue counts, permissions, ordering, and message type on selected exact Brokers. Only changed fields are written, with each Broker's reviewed version. Requires the supervised state protocol; older Brokers reject the request. NameServer ordering uses a preflight comparison and can fail separately.".into(),
-        TopicDialogKind::DeleteTopic { topic, clusters } => format!(
-            "Delete {} from exact cluster set: {}. This is preflight + best effort, not CAS.",
-            topic.as_str(),
-            clusters.join(", ")
+        TopicDialogKind::DeleteBroker { topic, target } => tr_format!(
+            "Delete %{topic} from exact Broker %{cluster} / %{broker}. This is preflight + best effort, not CAS.",
+            topic = topic.as_str(),
+            cluster = target.cluster_name(),
+            broker = target.broker_name(),
         ),
-        TopicDialogKind::DeleteBroker { topic, target } => format!(
-            "Delete {} from exact Broker {} / {}. This is preflight + best effort, not CAS.",
-            topic.as_str(),
-            target.cluster_name(),
-            target.broker_name()
-        ),
-        TopicDialogKind::Send(draft) => format!(
-            "Send one ephemeral message to {}. The body is cleared when this dialog closes.",
-            draft.topic.as_str()
+        TopicDialogKind::Send(draft) => tr_format!(
+            "Send one ephemeral message to %{topic}. The body is cleared when this dialog closes.",
+            topic = draft.topic.as_str(),
         ),
         TopicDialogKind::ResetOffset {
             topic,
             consumer_group,
             clusters,
             ..
-        } => format!(
-            "Reset exact Topic {} / consumer group {} in one selected cluster from [{}] to the supplied timestamp.",
-            topic.as_str(),
-            consumer_group,
-            clusters.join(", ")
+        } => tr_format!(
+            "Reset exact Topic %{topic} / consumer group %{group} in one selected cluster from [%{clusters}] to the supplied timestamp.",
+            topic = topic.as_str(),
+            group = consumer_group,
+            clusters = clusters.join(", "),
         ),
         TopicDialogKind::SkipAccumulated {
             topic,
             consumer_group,
             clusters,
             ..
-        } => format!(
-            "Skip accumulated messages for exact Topic {} / consumer group {} in one selected cluster from [{}]; this advances offsets to latest.",
-            topic.as_str(),
-            consumer_group,
-            clusters.join(", ")
+        } => tr_format!(
+            "Skip accumulated messages for exact Topic %{topic} / consumer group %{group} in one selected cluster from [%{clusters}]; this advances offsets to latest.",
+            topic = topic.as_str(),
+            group = consumer_group,
+            clusters = clusters.join(", "),
         ),
     }
 }
@@ -728,7 +771,7 @@ fn number_input(
     let value = value.to_string();
     cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder(placeholder)
+            .placeholder(crate::i18n::placeholder(placeholder, window, cx))
             .default_value(value)
     })
 }
@@ -799,6 +842,7 @@ mod tests {
 
     use gpui::AppContext as _;
     use gpui_component::Root;
+    use rocketmq_dashboard_common::TopicFailureStage;
 
     use crate::state::UiErrorCode;
 
@@ -906,7 +950,7 @@ mod tests {
     #[gpui::test]
     fn edit_conflict_keeps_field_intent_across_divergent_authoritative_targets(cx: &mut gpui::TestAppContext) {
         use rocketmq_dashboard_common::{
-            TopicConfigEditOutcome, TopicConfigTargetView, TopicConfigValues, TopicMutationGuarantee, TopicMutationKind,
+            TopicConfigEditReport, TopicConfigTargetView, TopicConfigValues, TopicMutationGuarantee, TopicMutationKind,
         };
         cx.update(gpui_component::init);
         let initial = TopicConfigTargetView {
@@ -978,7 +1022,7 @@ mod tests {
                 form.state.submission = TopicSubmissionState::FieldsCompleted {
                     submitted_patch: command.patch,
                     result: TopicFieldsPatchResult {
-                        edit: TopicConfigEditOutcome {
+                        edit: TopicConfigEditReport {
                             outcome: TopicMutationReport {
                                 topic: command.topic,
                                 kind: TopicMutationKind::Edit,
@@ -1068,7 +1112,7 @@ mod tests {
             topic: topic.clone(),
             kind: rocketmq_dashboard_common::TopicMutationKind::DeleteTopic,
             guarantee: rocketmq_dashboard_common::TopicMutationGuarantee::PreflightBestEffort,
-            targets: vec![rocketmq_dashboard_common::TopicTargetOutcome {
+            targets: vec![rocketmq_dashboard_common::TopicTargetMutationReport {
                 target: "broker-a".into(),
                 stage: TopicFailureStage::Mutation,
                 applied: true,
@@ -1124,14 +1168,14 @@ mod tests {
                 kind,
                 guarantee: rocketmq_dashboard_common::TopicMutationGuarantee::PreflightBestEffort,
                 targets: vec![
-                    rocketmq_dashboard_common::TopicTargetOutcome {
+                    rocketmq_dashboard_common::TopicTargetMutationReport {
                         target: "broker-a / queue 0".into(),
                         stage: TopicFailureStage::Mutation,
                         applied: true,
                         failure: None,
                         retryable: false,
                     },
-                    rocketmq_dashboard_common::TopicTargetOutcome {
+                    rocketmq_dashboard_common::TopicTargetMutationReport {
                         target: "broker-a / queue 1".into(),
                         stage: TopicFailureStage::Mutation,
                         applied: false,

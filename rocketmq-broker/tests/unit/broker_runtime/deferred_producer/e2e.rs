@@ -21,18 +21,16 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::notification_request_header::NotificationRequestHeader;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ShutdownDeadline;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::CqExtUnit;
 use rocketmq_store::FlushDiskType;
@@ -152,15 +150,11 @@ async fn wait_until(mut condition: impl FnMut() -> bool, label: &'static str) {
     .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
 }
 
-fn tagged_message(topic: &str, tag: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_slice(topic));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from(format!("{topic}-{tag}")));
-    message.set_wait_store_msg_ok(false);
-    message.set_tags(CheetahString::from_slice(tag));
-    message.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(tag);
-    message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
+fn tagged_message(topic: &str, tag: &str) -> AppendMessage {
+    let mut message =
+        crate::test_support::append_message(CheetahString::from_slice(topic), Bytes::from(format!("{topic}-{tag}")));
+    message.message_mut().set_wait_store_msg_ok(false);
+    message.message_mut().set_tags(CheetahString::from_slice(tag));
     message
 }
 
@@ -331,8 +325,8 @@ async fn store_replay_workers_resume_three_canonical_sessions_exactly_once_and_r
                     .expect("deferred lifecycle")
                     .pop,
             ),
-            filter: Arc::new(FrozenPopTagFilter(MessageExtBrokerInner::tags_string_to_tags_code(
-                MATCH_TAG,
+            filter: Arc::new(FrozenPopTagFilter(i64::from(
+                rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(MATCH_TAG),
             ))),
         },
         Arc::clone(&controller),

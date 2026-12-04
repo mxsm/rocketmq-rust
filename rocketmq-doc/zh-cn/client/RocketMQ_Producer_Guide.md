@@ -42,33 +42,35 @@
 
 ### 1. 基本发送方法
 
+以下示例使用应用持有的 `Arc<ClientRuntime>`。每次发送都会接管消息所有权。消息类型来自 `rocketmq_model::message::{Message, MessageBatch, MessageQueue, Outgoing, StoredMessage}`，结果和回调类型来自 `rocketmq_client_rust::{ClientError, ClientResult, SendResult}`。
+
 #### 同步发送
 
 ```rust
 // 使用示例
-use rocketmq_client_rust::producer::DefaultMQProducer;
+use rocketmq_client_rust::DefaultMQProducer;
+use rocketmq_model::message::Message;
 
 let mut producer = DefaultMQProducer::builder(client_runtime.clone())
     .producer_group("my_producer_group")
-    .namesrv_addr("localhost:9876")
-    .build()
-    .await?;
+    .name_server_addr("localhost:9876")
+    .build();
+producer.start().await?;
 
 // 发送单条消息（同步）
 let msg = Message::builder()
     .topic("test_topic")
     .body("Hello RocketMQ")
-    .build()
-    .unwrap();
+    .build()?;
 
 let send_result = producer.send(msg).await?;
 ```
 
 **方法签名**:
 ```rust
-pub async fn send<M>(&mut self, msg: M) -> ClientResult<Option<SendResult>>
+pub async fn send<M>(&self, msg: M) -> ClientResult<Option<SendResult>>
 where
-    M: MessageTrait + Send + Sync
+    M: Into<Outgoing> + Send + Sync
 ```
 
 #### 异步发送（带回调）
@@ -88,52 +90,51 @@ producer.send_with_callback(msg, |result, error| {
 **方法签名**:
 ```rust
 pub async fn send_with_callback<M, F>(
-    &mut self,
+    &self,
     msg: M,
     send_callback: F,
 ) -> ClientResult<()>
 where
-    M: MessageTrait + Send + Sync,
-    F: Fn(Option<&SendResult>, Option<&dyn std::error::Error>) + Send + Sync + 'static
+    M: Into<Outgoing> + Send + Sync,
+    F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static
 ```
 
 #### 单向发送
 
 ```rust
-let send_result = producer.send_oneway(msg).await?;
+producer.send_oneway(msg).await?;
 ```
 
 **方法签名**:
 ```rust
-pub async fn send_oneway<M>(&mut self, msg: M) -> ClientResult<()>
+pub async fn send_oneway<M>(&self, msg: M) -> ClientResult<()>
 where
-    M: MessageTrait + Send + Sync
+    M: Into<Outgoing> + Send + Sync
 ```
 
 ### 2. 发送到指定队列
 
 ```rust
-use rocketmq_client_rust::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::MessageQueue;
 
 // 发送到指定队列
-let mq = MessageQueue::new();
-// 设置队列属性...
+let mq = MessageQueue::from_parts("test_topic", "broker-a", 0);
 
 let send_result = producer.send_to_queue(msg, mq).await?;
 ```
 
 **方法签名**:
 ```rust
-pub async fn send_to_queue<M>(&mut self, msg: M, mq: MessageQueue) -> ClientResult<Option<SendResult>>
+pub async fn send_to_queue<M>(&self, msg: M, mq: MessageQueue) -> ClientResult<Option<SendResult>>
 where
-    M: MessageTrait + Send + Sync
+    M: Into<Outgoing> + Send + Sync
 ```
 
 ### 3. 基于选择器的发送
 
 ```rust
 // 使用自定义选择器进行队列选择
-let selector = |queues: &[MessageQueue], _msg: &dyn MessageTrait, _arg: &dyn std::any::Any| {
+let selector = |queues: &[MessageQueue], _msg: &Message, _arg: &i32| {
     // 自定义选择逻辑
     queues.first().cloned()
 };
@@ -144,14 +145,15 @@ let send_result = producer.send_with_selector(msg, selector, 1).await?;
 **方法签名**:
 ```rust
 pub async fn send_with_selector<M, S, T>(
-    &mut self,
+    &self,
     msg: M,
     selector: S,
     arg: T,
 ) -> ClientResult<Option<SendResult>>
 where
-    M: MessageTrait + Send + Sync,
-    S: Fn(&[MessageQueue], &dyn MessageTrait, &dyn std::any::Any) -> Option<MessageQueue>
+    M: Into<Outgoing> + Send + Sync,
+    S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
+    T: Send + Sync,
 ```
 
 ## 批量发送
@@ -165,12 +167,7 @@ let send_result = producer.send_batch(msgs).await?;
 
 **方法签名**:
 ```rust
-pub async fn send_batch<M>(
-    &mut self,
-    msgs: Vec<M>,
-) -> ClientResult<SendResult>
-where
-    M: MessageTrait + Send + Sync
+pub async fn send_batch(&self, msgs: Vec<Message>) -> ClientResult<SendResult>
 ```
 
 ### 批量异步发送
@@ -184,7 +181,7 @@ producer.send_batch_with_callback(msgs, |result, error| {
 ### 批量发送到指定队列
 
 ```rust
-let mq = MessageQueue::new();
+let mq = MessageQueue::from_parts("test_topic", "broker-a", 0);
 producer.send_batch_to_queue_with_callback(msgs, mq, callback).await?;
 ```
 
@@ -205,30 +202,28 @@ producer.send_batch_to_queue_with_callback(msgs, mq, callback).await?;
 ### 同步请求
 
 ```rust
-use std::time::Duration;
-
-// 发送请求并等待响应
-let response_msg = producer.request_with_timeout(
-    msg,
-    Duration::from_secs(3)
-).await?;
+let response_msg = producer.request(msg, 3_000).await?;
 ```
 
 **方法签名**:
 ```rust
-pub async fn request_with_timeout<M>(
-    &mut self,
-    msg: M,
-    timeout: u64,
-) -> ClientResult<Box<dyn MessageTrait>>
+pub async fn request(&self, msg: Message, timeout: u64) -> ClientResult<Box<StoredMessage>>
 ```
+
+超时单位为毫秒。返回的应答消息携带存储元数据。
 
 ### 异步请求
 
 ```rust
 producer.request_with_callback(msg, |response, error| {
     // 处理响应
-}, timeout).await?;
+}, 3_000).await?;
+```
+
+```rust
+pub async fn request_with_callback<F>(&self, msg: Message, request_callback: F, timeout: u64) -> ClientResult<()>
+where
+    F: Fn(Option<&StoredMessage>, Option<&ClientError>) + Send + Sync + 'static,
 ```
 
 ## 其他功能
@@ -240,7 +235,7 @@ producer.request_with_callback(msg, |response, error| {
 producer.start().await?;
 
 // 关闭 Producer
-producer.shutdown().await?;
+producer.shutdown().await;
 ```
 
 ### 消息撤回
@@ -267,53 +262,32 @@ let result = producer.recall_message("test_topic", "recall_handle_123").await?;
 
 ### 使用示例
 
+监听器使用 `&Message` 执行本地事务，Broker 回查时收到 `&StoredMessage`。仍有待回查的事务时，应保持生产者运行。[事务监听器示例](../01-transaction-producer.md)
+
 ```rust
-use cheetah_string::CheetahString;
-use rocketmq_client_rust::producer::transaction_mq_producer::TransactionMQProducer;
-use rocketmq_client_rust::producer::transaction_listener::TransactionListener;
+use std::sync::Arc;
 
-// 1. 创建事务监听器（可选）
-struct MyTransactionListener;
+use rocketmq_client_rust::{ClientResult, ClientRuntime, TransactionListener, TransactionMQProducer, TransactionSendResult};
+use rocketmq_model::message::Message;
 
-impl TransactionListener for MyTransactionListener {
-    // 实现事务监听器接口
+async fn send_transaction(
+    client_runtime: Arc<ClientRuntime>,
+    listener: impl TransactionListener,
+) -> ClientResult<TransactionSendResult> {
+    let msg = Message::builder()
+        .topic("transaction_topic")
+        .body("Hello Transactional MQ!")
+        .build()?;
+    let mut producer = TransactionMQProducer::builder(client_runtime)
+        .producer_group("my_transaction_producer_group")
+        .name_server_addr("localhost:9876")
+        .transaction_listener(listener)
+        .build();
+    producer.start().await?;
+    let result = producer.send_message_in_transaction(msg, Some("transaction_arg")).await;
+    producer.shutdown().await;
+    result
 }
-
-// 2. 构建 TransactionMQProducer
-let mut producer = TransactionMQProducer::builder(client_runtime.clone())
-    .producer_group("my_transaction_producer_group")
-    .namesrv_addr("localhost:9876")
-    .transaction_listener(MyTransactionListener)
-    .build()
-    .await?;
-
-// 3. 启动 Producer
-producer.start().await?;
-
-// 4. 发送事务消息
-let msg = Message::builder()
-    .topic("transaction_topic")
-    .body("Hello Transactional MQ!")
-    .build()
-    .unwrap();
-
-let send_result = producer.send_message_in_transaction(
-    msg,
-    "transaction_arg" // 事务参数
-).await?;
-
-// 5. 处理事务结果
-match send_result {
-    Ok(result) => {
-        println!("事务消息发送成功: {:?}", result);
-    }
-    Err(e) => {
-        eprintln!("事务消息发送失败: {}", e);
-    }
-}
-
-// 6. 关闭 Producer
-producer.shutdown().await?;
 ```
 
 ### TransactionMQProducer 配置
@@ -386,9 +360,8 @@ producer.shutdown().await?;
 - 使用泛型: `Collection<Message>`
 
 **Rust 版本**:
-- 使用 Trait: `MessageTrait`
-- 使用泛型约束: `M: MessageTrait + Send + Sync`
-- 使用 `Vec<T>` 而非集合类
+- 普通发送方法通过 `Into<Outgoing>` 接受 `Message` 或 `MessageBatch`。
+- 批量方法接受 `Vec<Message>`，请求应答和事务发送接受单条 `Message`。
 
 ### 4. 可变性
 
@@ -397,7 +370,7 @@ producer.shutdown().await?;
 - 使用 `volatile` 关键字保证可见性
 
 **Rust 版本**:
-- 使用 `&mut self` 表示可变借用
+- 发送和请求使用 `&self`，启动和关闭生产者使用 `&mut self`。
 - 编译时保证线程安全
 
 ---

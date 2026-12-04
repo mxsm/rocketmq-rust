@@ -1,0 +1,139 @@
+// Copyright 2026 The RocketMQ Rust Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Property handling in `SendMessageProcessor::process_send_message` and `send_message`
+//! for a single send without hooks, through writing the store frame's property field.
+//! Keep the timed path and reserved keys in sync when the Broker receive path changes.
+
+use std::hint::black_box;
+
+use bytes::BufMut;
+use bytes::BytesMut;
+use cheetah_string::{CheetahString, CheetahText};
+use criterion::criterion_group;
+use criterion::criterion_main;
+use criterion::BenchmarkId;
+use criterion::Criterion;
+use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
+use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::Properties;
+use rocketmq_protocol::common::message::message_decoder::NAME_VALUE_SEPARATOR;
+use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
+use rocketmq_store::append::AppendMessage;
+
+const USER_PROPERTIES: [(&str, &str); 4] = [
+    ("bizType", "order"),
+    ("tenant", "t-001"),
+    ("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
+    ("region-hint", "cn-east"),
+];
+
+fn request_header(user_properties: usize) -> CheetahText {
+    let mut header = String::new();
+    let mut add = |name: &str, value: &str| {
+        header.push_str(name);
+        header.push(NAME_VALUE_SEPARATOR);
+        header.push_str(value);
+        header.push(PROPERTY_SEPARATOR);
+    };
+    add(MessageConst::PROPERTY_TAGS, "TagA");
+    add(MessageConst::PROPERTY_KEYS, "order-1001");
+    add(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "true");
+    add(
+        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+        &MessageClientIDSetter::create_uniq_id(),
+    );
+    for &(name, value) in USER_PROPERTIES.iter().take(user_properties) {
+        add(name, value);
+    }
+    for index in USER_PROPERTIES.len()..user_properties {
+        add(&format!("userKey{index:02}"), &format!("value-{index}"));
+    }
+    CheetahText::from(header)
+}
+
+fn is_broker_reserved_property(name: &str) -> bool {
+    matches!(
+        name,
+        MessageConst::PROPERTY_POP_CK
+            | MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS
+            | MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN
+            | MessageConst::PROPERTY_TIMER_ID
+            | MessageConst::PROPERTY_TIMER_OWNER_EPOCH
+            | MessageConst::PROPERTY_TIMER_LANE
+            | MessageConst::PROPERTY_TIMER_GENERATION
+            | MessageConst::TIMER_ENGINE_TYPE
+            | MessageConst::PROPERTY_TIMER_FORMAT_VERSION
+            | MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT
+    )
+}
+
+fn receive(header: &CheetahText, region: &CheetahString, cluster: &CheetahString, frame: &mut BytesMut) {
+    let mut wire = Properties::from_frame(header.clone()).unwrap();
+    wire.remove_base_where(is_broker_reserved_property);
+    let mut properties = MessageProperties::from(wire);
+    properties
+        .try_put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
+            region.clone(),
+        )
+        .unwrap();
+    properties
+        .try_put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
+            CheetahString::from_static_str("true"),
+        )
+        .unwrap();
+
+    let create_uniq_key = properties
+        .get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .is_none_or(|value| value.is_empty());
+    let transactional = properties
+        .get_str(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+        .is_some_and(|value| value.parse().unwrap_or(false));
+    let mut message = Message::default();
+    message.set_topic(CheetahString::from_static_str("receive-topic"));
+    *message.properties_mut() = properties;
+    let mut inner = AppendMessage::from_request(message, Default::default()).unwrap();
+    let properties = inner.message_mut().properties_mut();
+    properties.put(
+        CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
+        cluster.clone(),
+    );
+    let wire = properties.as_wire().unwrap();
+
+    frame.clear();
+    frame.put_u16(wire.encoded_len() as u16);
+    wire.encode_into(frame);
+    black_box((create_uniq_key, transactional, frame.as_ref(), inner));
+}
+
+fn broker_receive_properties(c: &mut Criterion) {
+    let mut group = c.benchmark_group("broker_receive_properties");
+    let region = CheetahString::from_slice("DefaultRegion");
+    let cluster = CheetahString::from_slice("DefaultCluster");
+    for user_properties in [0, 4, 32, 64] {
+        let header = request_header(user_properties);
+        let mut frame = BytesMut::with_capacity(4096);
+        group.bench_with_input(BenchmarkId::new("header", user_properties + 4), &header, |b, header| {
+            b.iter(|| receive(black_box(header), &region, &cluster, &mut frame));
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, broker_receive_properties);
+criterion_main!(benches);

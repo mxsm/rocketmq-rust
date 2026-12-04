@@ -24,7 +24,7 @@ use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use tracing::info;
 
@@ -64,7 +64,7 @@ pub struct MyMessageListener;
 impl MessageListenerConcurrently for MyMessageListener {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         for msg in msgs {

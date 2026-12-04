@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::admin::topic_stats_table::TopicStatsTable;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
@@ -63,7 +63,7 @@ pub trait MqClientAdmin: Sync {
     ///
     /// # Returns
     ///
-    /// A result containing a vector of `MessageExt` or an error.
+    /// A result containing a vector of `StoredMessage` or an error.
     async fn query_message(
         &self,
         address: &str,
@@ -71,7 +71,7 @@ pub trait MqClientAdmin: Sync {
         decompress_body: bool,
         request_header: QueryMessageRequestHeader,
         timeout_millis: u64,
-    ) -> crate::ClientResult<Vec<MessageExt>>;
+    ) -> crate::ClientResult<Vec<StoredMessage>>;
 
     /// Retrieves topic statistics information.
     ///
@@ -262,13 +262,13 @@ pub trait MqClientAdmin: Sync {
     ///
     /// # Returns
     ///
-    /// A result containing `MessageExt` or an error.
+    /// A result containing `StoredMessage` or an error.
     async fn view_message(
         &self,
         address: &str,
         request_header: ViewMessageRequestHeader,
         timeout_millis: u64,
-    ) -> crate::ClientResult<MessageExt>;
+    ) -> crate::ClientResult<StoredMessage>;
 
     /// Retrieves broker cluster information.
     ///

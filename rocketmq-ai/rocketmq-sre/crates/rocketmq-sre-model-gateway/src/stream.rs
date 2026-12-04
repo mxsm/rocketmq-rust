@@ -235,14 +235,14 @@ impl AsyncBoundedModelStream {
     /// error without retaining the rejected event.
     pub async fn recv(&mut self) -> Result<Option<ModelStreamEvent>, ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
-            return Err(cancelled_outcome());
+            return Err(stream_cancellation_failure());
         }
         if self.terminated {
             return Ok(None);
         }
         let cancellation = self.cancellation.clone();
         let event = tokio::select! {
-            () = cancellation.cancelled() => return Err(cancelled_outcome()),
+            () = cancellation.cancelled() => return Err(stream_cancellation_failure()),
             event = self.source.next_event() => event?,
         };
         let Some(event) = event else {
@@ -322,7 +322,7 @@ impl BoundedModelStream {
     /// cannot yield an event.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<ModelStreamEvent, ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
-            return Err(cancelled_outcome());
+            return Err(stream_cancellation_failure());
         }
         self.receiver.recv_timeout(timeout).map_err(|error| match error {
             RecvTimeoutError::Timeout => ProviderError::timeout("timed out waiting for a model stream event").into(),
@@ -347,7 +347,7 @@ fn validate_bounds(bounds: StreamBounds) -> Result<(), ProviderOperationFailure>
     Ok(())
 }
 
-fn cancelled_outcome() -> ProviderOperationFailure {
+fn stream_cancellation_failure() -> ProviderOperationFailure {
     ProviderOperationFailure::rejected(ProviderRejection::Cancelled)
 }
 

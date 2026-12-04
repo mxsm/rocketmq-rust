@@ -22,8 +22,8 @@ use rocketmq_dashboard_common::{
     AuditEvent, AuditFilter, BrokerConfigPatch, BrokerIdentity, ConsumerAclClassification, ConsumerConfigEntries,
     ConsumerCreateCommand, ConsumerFailureCode, ConsumerFailureStage, ConsumerIdentity, ConsumerInventory,
     ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservationState,
-    ConsumerTargetIdentity, ConsumerTargetOutcome, TopicFailureCode, TopicFailureStage, TopicIdentity,
-    TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicTargetOutcome,
+    ConsumerTargetIdentity, ConsumerTargetMutationReport, TopicFailureCode, TopicFailureStage, TopicIdentity,
+    TopicMutationGuarantee, TopicMutationKind, TopicMutationReport, TopicTargetMutationReport,
 };
 use rocketmq_runtime::{ChildServiceContext, ProcessMemoryLimit, RuntimeConfig, RuntimeOwner};
 
@@ -412,14 +412,14 @@ fn audit_topic_send_and_consumer_partial_use_real_service_hooks_and_never_persis
         guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
         reload_failed: false,
         targets: vec![
-            ConsumerTargetOutcome {
+            ConsumerTargetMutationReport {
                 target: "applied".into(),
                 stage: ConsumerFailureStage::Mutation,
                 applied: true,
                 failure: None,
                 retryable: false,
             },
-            ConsumerTargetOutcome {
+            ConsumerTargetMutationReport {
                 target: "unknown".into(),
                 stage: ConsumerFailureStage::Mutation,
                 applied: false,
@@ -504,7 +504,7 @@ fn audit_domain_projection_distinguishes_rejection_unknown_partial_and_refresh_f
         kind: TopicMutationKind::Create,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
         reload_failed: false,
-        targets: vec![TopicTargetOutcome {
+        targets: vec![TopicTargetMutationReport {
             target: "broker-a".into(),
             stage: TopicFailureStage::Mutation,
             applied: false,

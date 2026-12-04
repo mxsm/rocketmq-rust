@@ -25,9 +25,9 @@ use crate::config::transaction::ConfigUpdateTransaction;
 use crate::config::validated::ConfigGeneration;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::DataVersion;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerStats;
 use rocketmq_store::BrokerStatsManager;
@@ -292,7 +292,7 @@ impl<MS: BrokerAdminStore> BrokerAdminRuntime<MS> {
 
     pub(crate) async fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         let message_store = self.message_store_provider.upgrade().ok_or(MessageStoreUnavailable)?;
         message_store.put_message_to_local_store(message).await

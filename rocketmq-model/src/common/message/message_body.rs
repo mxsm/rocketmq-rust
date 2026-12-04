@@ -81,12 +81,6 @@ impl MessageBody {
         &mut self.compressed
     }
 
-    /// Sets the compressed body.
-    #[inline]
-    pub(crate) fn set_compressed(&mut self, compressed: Bytes) {
-        self.compressed = Some(compressed);
-    }
-
     /// Returns whether the body is compressed.
     #[inline]
     pub fn is_compressed(&self) -> bool {

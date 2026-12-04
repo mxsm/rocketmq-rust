@@ -14,6 +14,7 @@
 
 //! Typed Consumer clients, queue progress and per-Broker configuration presentation.
 use super::{ConsumerDetail, loading_or_empty, observation_state_label};
+use crate::i18n::{Language, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{Context, InteractiveElement as _, ParentElement as _, Styled as _, Window, div};
 use gpui_component::{
@@ -46,10 +47,12 @@ impl ConsumerDetail {
                             .flex_col()
                             .gap_2()
                             .child(
-                                detail_text(format!("Client ID: {}", client.identity.as_str()))
+                                detail_text(tr_format!("Client ID: %{client}", client = client.identity.as_str(),))
                                     .debug_selector(move || format!("consumer-client-identity-{index}")),
                             )
-                            .child(detail_text(format!("Address: {}", client.address)))
+                            .child(detail_text(
+                                tr_format!("Address: %{address}", address = client.address,),
+                            ))
                             .child(detail_text(format!(
                                 "{} · {} (v{})",
                                 client.language, client.version_description, client.version
@@ -63,7 +66,7 @@ impl ConsumerDetail {
                                     .gap_2()
                                     .child(
                                         Button::new(("copy-consumer-client", index))
-                                            .label("Copy client ID")
+                                            .label(tr("Copy client ID"))
                                             .small()
                                             .outline()
                                             .debug_selector(move || format!("consumer-copy-client-{index}"))
@@ -80,7 +83,7 @@ impl ConsumerDetail {
                                     )
                                     .child(
                                         Button::new(("copy-consumer-address", index))
-                                            .label("Copy address")
+                                            .label(tr("Copy address"))
                                             .small()
                                             .outline()
                                             .on_click(cx.listener(move |detail, _, window, cx| {
@@ -105,7 +108,7 @@ impl ConsumerDetail {
                                     .child(
                                         Button::new(("running-info", index))
                                             .debug_selector(move || format!("consumer-running-info-{index}"))
-                                            .label("Running Info · Direct")
+                                            .label(tr("Running Info · Direct"))
                                             .disabled(
                                                 self.capabilities.diagnostics
                                                     != rocketmq_dashboard_common::CapabilityAvailability::Available,
@@ -123,7 +126,7 @@ impl ConsumerDetail {
                                     .child(
                                         Button::new(("jstack", index))
                                             .debug_selector(move || format!("consumer-jstack-{index}"))
-                                            .label("JStack · Direct")
+                                            .label(tr("JStack · Direct"))
                                             .disabled(
                                                 self.capabilities.diagnostics
                                                     != rocketmq_dashboard_common::CapabilityAvailability::Available,
@@ -141,7 +144,7 @@ impl ConsumerDetail {
                             ),
                     );
                 }
-                body = body.child("Subscriptions");
+                body = body.child(tr("Subscriptions"));
                 for subscription in &clients.subscriptions {
                     body = body.child(detail_text(format!(
                         "{} · {} · {}",
@@ -150,11 +153,11 @@ impl ConsumerDetail {
                 }
             }
         } else {
-            body = body.child("Loading clients…");
+            body = body.child(tr("Loading clients…"));
         }
         if let Some(payload) = self.store.diagnostic.state.value() {
             body = body
-                .child(div().w_full().min_w_0().child("Running Info subscriptions").children(
+                .child(div().w_full().min_w_0().child(tr("Running Info subscriptions")).children(
                     payload.subscriptions().iter().map(|subscription| {
                         detail_text(format!(
                             "{} · {} · {}",
@@ -162,18 +165,18 @@ impl ConsumerDetail {
                         ))
                     }),
                 ))
-                .child(div().w_full().min_w_0().child("Process queues (bounded)").children(
+                .child(div().w_full().min_w_0().child(tr("Process queues (bounded)")).children(
                     payload.process_queues().iter().map(|queue| {
-                        detail_text(format!(
-                            "{} / {} / q{} · cached={} ({} MiB) · commit={} · dropped={} · last consume={} ms",
-                            queue.topic,
-                            queue.broker_name,
-                            queue.queue_id,
-                            queue.cached_message_count,
-                            queue.cached_message_size_in_mib,
-                            queue.commit_offset,
-                            queue.dropped,
-                            queue.last_consume_timestamp
+                        detail_text(tr_format!(
+                            "%{topic} / %{broker} / q%{queue} · cached=%{cached} (%{size} MiB) · commit=%{commit} · dropped=%{dropped} · last consume=%{last} ms",
+                            topic = queue.topic,
+                            broker = queue.broker_name,
+                            queue = queue.queue_id,
+                            cached = queue.cached_message_count,
+                            size = queue.cached_message_size_in_mib,
+                            commit = queue.commit_offset,
+                            dropped = queue.dropped,
+                            last = queue.last_consume_timestamp,
                         ))
                     }),
                 ));
@@ -191,9 +194,9 @@ impl ConsumerDetail {
                     .flex_col()
                     .gap_2()
                     .child(if payload.truncated() {
-                        "Diagnostic output (truncated)"
+                        tr("Diagnostic output (truncated)")
                     } else {
-                        "Diagnostic output"
+                        tr("Diagnostic output")
                     })
                     .child(
                         div()
@@ -247,17 +250,20 @@ impl ConsumerDetail {
                     .gap_2()
                     .child(observation_state_label(observation));
                 if let Some(progress) = observation.value() {
-                    body = body.child(format!("Signed total lag: {}. Negative lag means the consumer offset is ahead of the observed Broker offset.", progress.total_delta));
+                    body = body.child(tr_format!(
+                        "Signed total lag: %{delta}. Negative lag means the consumer offset is ahead of the observed Broker offset.",
+                        delta = progress.total_delta,
+                    ));
                     for (index, row) in progress.rows.iter().enumerate() {
-                        let mut item = div().w_full().min_w_0().flex().flex_col().gap_1().child(format!(
-                            "{} / {} / queue {} · broker={} consumer={} delta={} · last queue timestamp={} ms",
-                            row.topic,
-                            row.broker_name,
-                            row.queue_id,
-                            row.broker_offset,
-                            row.consumer_offset,
-                            row.delta,
-                            row.last_timestamp
+                        let mut item = div().w_full().min_w_0().flex().flex_col().gap_1().child(tr_format!(
+                            "%{topic} / %{broker} / queue %{queue} · broker=%{broker_offset} consumer=%{consumer_offset} delta=%{delta} · last queue timestamp=%{timestamp} ms",
+                            topic = row.topic,
+                            broker = row.broker_name,
+                            queue = row.queue_id,
+                            broker_offset = row.broker_offset,
+                            consumer_offset = row.consumer_offset,
+                            delta = row.delta,
+                            timestamp = row.last_timestamp,
                         ));
                         if actions
                             && self.capabilities.offset_actions
@@ -276,7 +282,7 @@ impl ConsumerDetail {
                                     .child(
                                         Button::new(("consumer-reset-offset", index))
                                             .debug_selector(move || format!("consumer-reset-offset-{index}"))
-                                            .label("Reset offset")
+                                            .label(tr("Reset offset"))
                                             .small()
                                             .outline()
                                             .on_click(cx.listener(move |detail, _, window, cx| {
@@ -292,7 +298,7 @@ impl ConsumerDetail {
                                     .child(
                                         Button::new(("consumer-skip-offset", index))
                                             .debug_selector(move || format!("consumer-skip-offset-{index}"))
-                                            .label("Skip accumulated")
+                                            .label(tr("Skip accumulated"))
                                             .small()
                                             .outline()
                                             .on_click(cx.listener(move |detail, _, window, cx| {
@@ -312,12 +318,12 @@ impl ConsumerDetail {
                 }
                 if actions {
                     body = body.child(
-                        "Each action reuses the D4 exact Topic/group/one-cluster coordinator; detailed broker/queue outcomes remain partial and are never broadly replayed.",
+                        tr("Each action reuses the D4 exact Topic/group/one-cluster coordinator; detailed broker/queue outcomes remain partial and are never broadly replayed."),
                     );
                 }
                 body
             }
-            None => div().child("Loading progress…"),
+            None => div().child(tr("Loading progress…")),
         }
     }
 
@@ -332,15 +338,20 @@ impl ConsumerDetail {
             .flex()
             .flex_col()
             .gap_3()
-            .child(format!(
-                "Broker Direct configuration · {:?} · {} observed target(s)",
-                configuration.observation,
-                configuration.snapshots.len()
+            .child(tr_format!(
+                "Broker Direct configuration · %{observation} · %{count} observed target(s)",
+                observation = match configuration.observation {
+                    rocketmq_dashboard_common::ConsumerObservationState::Complete => tr("Complete"),
+                    rocketmq_dashboard_common::ConsumerObservationState::Partial =>
+                        Language::current().partial_observation(),
+                    rocketmq_dashboard_common::ConsumerObservationState::Unknown => tr("Unknown"),
+                },
+                count = configuration.snapshots.len(),
             ))
             .child(if differences.is_empty() {
-                "No differences among observed targets. Missing or failed targets are not assumed equal.".to_owned()
+                tr("No differences among observed targets. Missing or failed targets are not assumed equal.").to_owned()
             } else {
-                format!("Cross-Broker differences: {}", differences.join(", "))
+                tr_format!("Cross-Broker differences: %{fields}", fields = differences.join(", "),)
             });
         for failure in &configuration.failures {
             body = body.child(div().child(format!("{} · {:?} · {:?}", failure.target, failure.stage, failure.code)));
@@ -352,34 +363,66 @@ impl ConsumerDetail {
             let read_only = &snapshot.read_only;
             let policy = match &read_only.retry_policy {
                 rocketmq_dashboard_common::ConsumerRetryPolicy::DefaultCustomized => {
-                    "Default customized retry policy".to_owned()
+                    tr("Default customized retry policy").to_owned()
                 }
                 rocketmq_dashboard_common::ConsumerRetryPolicy::DefaultFallback => {
-                    "Exponential selected without settings; Broker default fallback".to_owned()
+                    tr("Exponential selected without settings; Broker default fallback").to_owned()
                 }
                 rocketmq_dashboard_common::ConsumerRetryPolicy::Customized { delays_ms } => {
-                    format!("Customized retry delays (ms): {delays_ms:?}")
+                    tr_format!(
+                        "Customized retry delays (ms): %{delays_ms}",
+                        delays_ms = format!("{:?}", delays_ms),
+                    )
                 }
                 rocketmq_dashboard_common::ConsumerRetryPolicy::Exponential {
                     initial_ms,
                     maximum_ms,
                     multiplier,
-                } => format!(
-                    "Exponential retry: initial={initial_ms} ms, maximum={maximum_ms} ms, multiplier={multiplier}"
+                } => tr_format!(
+                    "Exponential retry: initial=%{initial_ms} ms, maximum=%{maximum_ms} ms, multiplier=%{multiplier}",
+                    initial_ms = initial_ms,
+                    maximum_ms = maximum_ms,
+                    multiplier = multiplier,
                 ),
             };
             body = body.child(div().w_full().min_w_0().p_3().rounded_md().border_1().border_color(cx.theme().border).flex().flex_col().gap_2()
-                .child(format!("{} / {} / {} · version {}",snapshot.identity.target.cluster_name(),snapshot.identity.target.broker_name(),snapshot.identity.target.broker_address(),snapshot.generation))
-                .child(format!("Consumption: enabled={} · from minimum={} · broadcast={} · orderly={}",values.consume_enable,values.consume_from_min_enable,values.consume_broadcast_enable,values.consume_message_orderly))
-                .child(format!("Retry/routing: max={} · queues={} · timeout={} min · Broker ID={} · slow Broker ID={}",values.retry_max_times,values.retry_queue_nums,values.consume_timeout_minutes,values.broker_id,values.which_broker_when_consume_slowly))
-                .child(format!("Read only: notify IDs changed={} · system flag={}",values.notify_consumer_ids_changed_enable,values.group_sys_flag))
-                .child(policy).child(format!("Subscribed Topics: {}",if read_only.subscribed_topics.is_empty() {"None reported".to_owned()} else {read_only.subscribed_topics.join(", ")}))
+                .child(tr_format!(
+                    "%{cluster} / %{broker} / %{address} · version %{version}",
+                    cluster = snapshot.identity.target.cluster_name(),
+                    broker = snapshot.identity.target.broker_name(),
+                    address = snapshot.identity.target.broker_address(),
+                    version = snapshot.generation,
+                ))
+                .child(tr_format!(
+                    "Consumption: enabled=%{enabled} · from minimum=%{minimum} · broadcast=%{broadcast} · orderly=%{orderly}",
+                    enabled = values.consume_enable,
+                    minimum = values.consume_from_min_enable,
+                    broadcast = values.consume_broadcast_enable,
+                    orderly = values.consume_message_orderly,
+                ))
+                .child(tr_format!(
+                    "Retry/routing: max=%{maximum} · queues=%{queues} · timeout=%{timeout} min · Broker ID=%{broker} · slow Broker ID=%{slow_broker}",
+                    maximum = values.retry_max_times,
+                    queues = values.retry_queue_nums,
+                    timeout = values.consume_timeout_minutes,
+                    broker = values.broker_id,
+                    slow_broker = values.which_broker_when_consume_slowly,
+                ))
+                .child(tr_format!(
+                    "Read only: notify IDs changed=%{notify} · system flag=%{flag}",
+                    notify = values.notify_consumer_ids_changed_enable,
+                    flag = values.group_sys_flag,
+                ))
+                .child(policy).child(tr_format!(
+                    "Subscribed Topics: %{topics}",
+                    topics = if read_only.subscribed_topics.is_empty() {tr("None reported").to_owned()} else {read_only.subscribed_topics.join(", ")},
+                ))
                 .children(read_only.attributes.iter().map(|(key,value)| div().child(format!("{key}: {value}"))))
-                .when(read_only.truncated,|card| card.child("Read-only details truncated to the display budget."))
+                .when(read_only.truncated,|card| card.child(tr("Read-only details truncated to the display budget.")))
                 .when(editable,|card| card.child(Button::new(("consumer-edit-config",index)).debug_selector(move || format!("consumer-edit-config-{index}"))
-                    .label("Edit this Broker").small().outline().disabled(self.mutation_task.is_some())
+                    .label(tr("Edit this Broker")).small().outline().disabled(self.mutation_task.is_some())
                     .on_click(cx.listener(move |detail,_,window,cx| detail.open_config_dialog(selected.clone(),window,cx)))))
-                .when(!editable,|card| card.child("Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate.")));
+                .when(!editable,|card| card.child(tr("Read only in the configured connection scope. Choose NameServer Direct in connection settings to mutate."))));
         }
         body
     }

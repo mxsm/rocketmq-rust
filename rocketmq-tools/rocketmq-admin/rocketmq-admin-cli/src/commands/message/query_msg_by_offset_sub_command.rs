@@ -14,7 +14,7 @@
 
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::MessageService;
@@ -72,7 +72,7 @@ impl CommandExecute for QueryMsgByOffsetSubCommand {
         .await?;
 
         if let Some(msg) = result.message {
-            let msg: &MessageExt = &msg;
+            let msg: &StoredMessage = &msg;
             let body_format = self.body_format.as_deref().map(str::trim).unwrap_or("UTF-8");
             let body = match msg.body() {
                 Some(bytes) => {
@@ -101,7 +101,7 @@ impl CommandExecute for QueryMsgByOffsetSubCommand {
                 }
                 None => "EMPTY".to_string(),
             };
-            println!("MSGID: {} {} BODY: {}", msg.msg_id(), msg, body);
+            println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg, body);
         }
 
         Ok(())

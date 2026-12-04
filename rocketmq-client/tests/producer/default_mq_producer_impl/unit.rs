@@ -61,6 +61,14 @@ struct ProducerRoutePreparationProcessor {
     primary_responses: std::sync::Mutex<std::collections::VecDeque<RemotingCommand>>,
     topics: std::sync::Mutex<Vec<CheetahString>>,
     primary_sends: AtomicUsize,
+    send_requests: std::sync::Mutex<Vec<RemotingCommand>>,
+    batch_ack_gate: std::sync::Mutex<Option<Arc<BatchAckGate>>>,
+}
+
+#[derive(Default)]
+struct BatchAckGate {
+    received: tokio::sync::Notify,
+    release: tokio::sync::Notify,
 }
 
 impl rocketmq_transport::test_support::SessionProcessor for ProducerRoutePreparationProcessor {
@@ -73,13 +81,24 @@ impl rocketmq_transport::test_support::SessionProcessor for ProducerRoutePrepara
         Box::pin(async move {
             if request.code() != rocketmq_protocol::code::request_code::RequestCode::GetRouteinfoByTopic.to_i32() {
                 self.primary_sends.fetch_add(1, Ordering::SeqCst);
+                let gate = self.batch_ack_gate.lock().unwrap().clone();
+                if let Some(gate) = gate {
+                    assert_eq!(
+                        request.code(),
+                        rocketmq_protocol::code::request_code::RequestCode::SendBatchMessage.to_i32()
+                    );
+                    gate.received.notify_one();
+                    gate.release.notified().await;
+                }
                 let response = self
                     .primary_responses
                     .lock()
                     .expect("primary responses lock")
                     .pop_front()
                     .ok_or_else(|| ClientError::illegal_argument("unexpected primary send"))?;
-                return Ok(response.set_opaque(request.opaque()));
+                let response = response.set_opaque(request.opaque());
+                self.send_requests.lock().unwrap().push(request);
+                return Ok(response);
             }
             let header = request.decode_command_custom_header::<
                 rocketmq_protocol::protocol::header::client_request_header::GetRouteInfoRequestHeader,
@@ -96,14 +115,18 @@ impl rocketmq_transport::test_support::SessionProcessor for ProducerRoutePrepara
     }
 }
 
-fn producer_default_route_response(write_queues: u32, broker_addr: &CheetahString) -> RemotingCommand {
+fn producer_route_response(
+    broker_name: &'static str,
+    write_queues: u32,
+    broker_addr: &CheetahString,
+) -> RemotingCommand {
     use rocketmq_model::common::constant::PermName;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::route::route_data_view::QueueData;
     use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
     use rocketmq_protocol::protocol::RemotingSerializable;
 
-    let broker_name = CheetahString::from_static_str("broker-a");
+    let broker_name = CheetahString::from_static_str(broker_name);
     let route = TopicRouteData {
         queue_datas: vec![QueueData::new(
             broker_name.clone(),
@@ -439,13 +462,13 @@ struct PanicTransactionListener;
 impl TransactionListener for PanicTransactionListener {
     fn execute_local_transaction(
         &self,
-        _msg: &dyn MessageTrait,
+        _msg: &Message,
         _arg: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         std::panic::panic_any(String::from("local transaction boom"));
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 }
@@ -455,13 +478,13 @@ struct NoopTransactionListener;
 impl TransactionListener for NoopTransactionListener {
     fn execute_local_transaction(
         &self,
-        _msg: &dyn MessageTrait,
+        _msg: &Message,
         _arg: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 }
@@ -473,14 +496,14 @@ struct ThreadRecordingTransactionListener {
 impl TransactionListener for ThreadRecordingTransactionListener {
     fn execute_local_transaction(
         &self,
-        _msg: &dyn MessageTrait,
+        _msg: &Message,
         _arg: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         *self.thread_id.lock().expect("thread id lock should not be poisoned") = Some(std::thread::current().id());
         LocalTransactionState::CommitMessage
     }
 
-    fn check_local_transaction(&self, _msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, _msg: &StoredMessage) -> LocalTransactionState {
         LocalTransactionState::Unknown
     }
 }
@@ -601,10 +624,10 @@ async fn producer_state_wait_uses_state_change_notification() {
 #[tokio::test]
 async fn producer_selector_paths_without_client_return_error_instead_of_panicking() {
     let producer = running_producer_without_client();
-    let mut msg = Message::builder().topic("TopicTest").empty_body().build_unchecked();
+    let msg = Message::builder().topic("TopicTest").empty_body().build_unchecked();
 
     let selector_result = producer
-        .invoke_message_queue_selector(&mut msg, |_queues, _msg, _arg| None, &(), 3000)
+        .invoke_message_queue_selector(&msg, |_queues, _msg, _arg| None, &(), 3000)
         .await;
     assert!(selector_result.is_err());
 
@@ -665,7 +688,7 @@ fn selector_helper_uses_user_topic_and_restores_namespace_like_java() {
     let mut client_config = ClientConfig::default();
     client_config.set_namespace(CheetahString::from_static_str("ns-a"));
     let queues = vec![MessageQueue::from_parts("TopicTest", "broker-a", 0)];
-    let mut msg = Message::builder()
+    let msg = Message::builder()
         .topic("ns-a%TopicTest")
         .empty_body()
         .build_unchecked();
@@ -674,7 +697,7 @@ fn selector_helper_uses_user_topic_and_restores_namespace_like_java() {
     let selected = DefaultMQProducerImpl::select_message_queue_with_user_message(
         &client_config,
         &queues,
-        &mut msg,
+        &msg,
         &|queues, msg, _arg| {
             *seen_topic.lock().expect("seen topic lock should not be poisoned") = Some(msg.topic().clone());
             queues.first().cloned()
@@ -692,6 +715,35 @@ fn selector_helper_uses_user_topic_and_restores_namespace_like_java() {
     );
     assert_eq!(msg.topic(), "ns-a%TopicTest");
     assert_eq!(selected.topic(), "ns-a%TopicTest");
+}
+
+#[test]
+fn backpressure_covers_the_encoded_batch_before_assigning_member_ids() {
+    let producer = DefaultMQProducerImpl::new(test_runtime(), ClientConfig::default(), ProducerConfig::default(), None);
+    let mut messages = [b"one".as_slice(), b"twice".as_slice()]
+        .into_iter()
+        .map(|body| Message::builder().topic("topic").body_slice(body).build_unchecked())
+        .collect::<Vec<_>>();
+    messages[0]
+        .properties_mut()
+        .try_put("large".into(), "x".repeat(4096).into())
+        .unwrap();
+    messages[0]
+        .properties_mut()
+        .try_put(
+            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
+            "existing-id".into(),
+        )
+        .unwrap();
+    let batch = rocketmq_model::message::MessageBatch::try_from(messages).unwrap();
+    assert!(batch.final_message.body().is_none());
+    let mut outgoing = Outgoing::Batch(batch);
+    let reserved = DefaultMQProducerImpl::message_body_len_for_backpressure(&outgoing);
+    let plan = producer
+        .prepare_plan(&mut outgoing, &producer.runtime_snapshot())
+        .unwrap();
+    assert!(reserved >= plan.body.len());
+    assert!(reserved - plan.body.len() <= rocketmq_model::message::MessageIdText::MAX_LEN + 1);
 }
 
 #[test]
@@ -742,7 +794,7 @@ async fn zero_retry_producer_prepares_route_then_executes_one_primary_send() {
         .responses
         .lock()
         .expect("route responses lock")
-        .push_back(producer_default_route_response(8, &name_server_addr));
+        .push_back(producer_route_response("broker-a", 8, &name_server_addr));
     let mut primary_response = RemotingCommand::create_success_response_command_with_header(
         rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader::new(
             CheetahString::from_static_str("message-id"),
@@ -797,10 +849,12 @@ async fn zero_retry_producer_prepares_route_then_executes_one_primary_send() {
         1
     );
 
-    let mut message = Message::builder()
-        .topic("new-topic")
-        .body_slice(b"body")
-        .build_unchecked();
+    let mut message = Outgoing::Single(
+        Message::builder()
+            .topic("new-topic")
+            .body_slice(b"body")
+            .build_unchecked(),
+    );
     let result = producer
         .send_with_retry(
             &mut message,
@@ -828,17 +882,17 @@ async fn zero_retry_producer_prepares_route_then_executes_one_primary_send() {
         message_queue_list: vec![MessageQueue::from_parts("new-topic", "broker-a", 0)],
         ..TopicPublishInfo::new()
     });
-    let (selected_addr, selected_broker) =
-        crate::implementation::mq_client_api_impl::MQClientAPIImpl::select_async_retry_target(
-            &strategy,
-            Some(same_broker.as_ref()),
-            Some(&instance),
-            &CheetahString::from_static_str("broker-a"),
-        )
-        .await
-        .expect("a selected same-broker queue with a matching address remains valid");
-    assert_eq!(selected_broker, "broker-a");
-    assert_eq!(selected_addr, name_server_addr);
+    let target = crate::implementation::mq_client_api_impl::MQClientAPIImpl::select_async_retry_target(
+        &strategy,
+        Some(same_broker.as_ref()),
+        Some(&instance),
+        &CheetahString::from_static_str("broker-a"),
+    )
+    .await
+    .expect("a selected same-broker queue with a matching address remains valid");
+    assert_eq!(target.broker_name, "broker-a");
+    assert_eq!(target.addr, name_server_addr);
+    assert_eq!(target.queue, same_broker.message_queue_list[0]);
 
     let mut missing_alternate = TopicPublishInfo::new();
     missing_alternate.message_queue_list = vec![
@@ -881,10 +935,12 @@ async fn zero_retry_producer_prepares_route_then_executes_one_primary_send() {
     }
 
     let sends_before_sync = processor.primary_sends.load(Ordering::SeqCst);
-    let mut sync_message = Message::builder()
-        .topic("new-topic")
-        .body_slice(b"sync-go-away")
-        .build_unchecked();
+    let mut sync_message = Outgoing::Single(
+        Message::builder()
+            .topic("new-topic")
+            .body_slice(b"sync-go-away")
+            .build_unchecked(),
+    );
     let sync_error = producer
         .send_with_retry(
             &mut sync_message,
@@ -908,10 +964,12 @@ async fn zero_retry_producer_prepares_route_then_executes_one_primary_send() {
         }
     });
     let sends_before_async = processor.primary_sends.load(Ordering::SeqCst);
-    let mut async_message = Message::builder()
-        .topic("new-topic")
-        .body_slice(b"async-go-away")
-        .build_unchecked();
+    let mut async_message = Outgoing::Single(
+        Message::builder()
+            .topic("new-topic")
+            .body_slice(b"async-go-away")
+            .build_unchecked(),
+    );
     assert!(producer
         .send_with_retry(
             &mut async_message,
@@ -1198,7 +1256,7 @@ async fn send_oneway_with_message_queue_does_not_reject_topic_mismatch_before_ke
     let msg = Message::builder().topic("TopicA").body_slice(b"body").build_unchecked();
     let mq = MessageQueue::from_parts("TopicB", "broker-a", 0);
 
-    let result = producer.send_oneway_with_message_queue(msg, mq).await;
+    let result = producer.send_oneway_with_message_queue(msg.into(), mq).await;
 
     let error = result.expect_err("kernel path should fail without a client instance");
     assert!(client_exception(&error)
@@ -1216,7 +1274,7 @@ async fn sync_send_to_queue_topic_mismatch_uses_java_error_message() {
     let mq = MessageQueue::from_parts("TopicB", "broker-a", 0);
 
     let error = producer
-        .sync_send_with_message_queue_timeout(msg, mq, 3_000)
+        .sync_send_with_message_queue_timeout(msg.into(), mq, 3_000)
         .await
         .expect_err("topic mismatch should fail before broker lookup");
 
@@ -1244,7 +1302,7 @@ async fn async_send_to_queue_validates_message_before_kernel_like_java() {
     let mq = MessageQueue::from_parts("TopicTest", "broker-a", 0);
 
     producer
-        .async_send_batch_to_queue_with_callback_timeout(msg, mq, Some(callback), 3_000)
+        .async_send_batch_to_queue_with_callback_timeout(msg.into(), mq, Some(callback), 3_000)
         .await
         .expect("async send should schedule validation");
     tokio::time::timeout(Duration::from_secs(1), notify.notified())
@@ -1280,7 +1338,7 @@ async fn async_send_to_queue_topic_mismatch_uses_java_callback_error_message() {
     let mq = MessageQueue::from_parts("TopicB", "broker-a", 0);
 
     producer
-        .async_send_batch_to_queue_with_callback_timeout(msg, mq, Some(callback), 3_000)
+        .async_send_batch_to_queue_with_callback_timeout(msg.into(), mq, Some(callback), 3_000)
         .await
         .expect("async send should schedule mismatch validation");
     tokio::time::timeout(Duration::from_secs(1), notify.notified())
@@ -1319,7 +1377,7 @@ async fn async_send_with_callback_reports_kernel_error_to_callback() {
         .build_unchecked();
 
     producer
-        .async_send_with_callback_timeout(msg, Some(callback), 3_000)
+        .async_send_with_callback_timeout(msg.into(), Some(callback), 3_000)
         .await
         .expect("async send should schedule kernel send");
     tokio::time::timeout(Duration::from_secs(1), notify.notified())
@@ -1357,7 +1415,7 @@ async fn invoke_selector_uses_user_message_and_returns_namespaced_queue_like_jav
             ..Default::default()
         }),
     );
-    let mut msg = Message::builder()
+    let msg = Message::builder()
         .topic("ns-a%TopicTest")
         .body_slice(b"selector")
         .build_unchecked();
@@ -1365,7 +1423,7 @@ async fn invoke_selector_uses_user_message_and_returns_namespaced_queue_like_jav
 
     let selected = producer
         .invoke_message_queue_selector(
-            &mut msg,
+            &msg,
             |queues, msg, seen| {
                 let mut seen = seen.lock().expect("seen lock should not be poisoned");
                 seen.0 = Some(msg.topic().clone());
@@ -1450,6 +1508,53 @@ fn latency_updates_publish_one_coherent_runtime_snapshot() {
 }
 
 #[test]
+fn batch_limit_includes_member_headers_and_properties_before_updating_the_envelope() {
+    use rocketmq_model::message::MessageBatch;
+    use rocketmq_protocol::code::response_code::ResponseCode;
+    use rocketmq_protocol::common::message::message_decoder;
+
+    let mut member = Message::builder()
+        .topic("TopicTest")
+        .body_slice(b"one")
+        .build_unchecked();
+    member.put_property(
+        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
+        "fixed".into(),
+    );
+    let messages = vec![member.clone(), member];
+    let wire = message_decoder::encode_messages(&messages).unwrap();
+    let make_producer = |limit| {
+        let configured = DefaultMQProducer::builder(test_runtime())
+            .max_message_size(limit)
+            .build();
+        DefaultMQProducerImpl::new(
+            test_runtime(),
+            ClientConfig::default(),
+            configured.producer_config_snapshot().as_ref().clone(),
+            None,
+        )
+    };
+    let mut outgoing = Outgoing::Batch(MessageBatch::try_from(messages).unwrap());
+    let limit = u32::try_from(wire.len()).unwrap();
+    let producer = make_producer(limit - 1);
+    let error = producer
+        .prepare_plan(&mut outgoing, &producer.runtime_snapshot())
+        .err()
+        .unwrap();
+    assert_eq!(
+        client_exception(&error).response_code(),
+        ResponseCode::MessageIllegal as i32
+    );
+    assert!(outgoing.message().body().is_none());
+
+    let producer = make_producer(limit);
+    let plan = producer
+        .prepare_plan(&mut outgoing, &producer.runtime_snapshot())
+        .unwrap();
+    assert_eq!(plan.body, wire);
+}
+
+#[test]
 fn compression_below_threshold_does_not_access_compressor() {
     COUNTING_COMPRESSOR.calls.store(0, Ordering::Relaxed);
     let configured = DefaultMQProducer::builder(test_runtime())
@@ -1463,14 +1568,151 @@ fn compression_below_threshold_does_not_access_compressor() {
         configured.producer_config_snapshot().as_ref().clone(),
         None,
     );
-    let mut msg = Message::builder()
+    let msg = Message::builder()
         .topic("TopicTest")
         .body(vec![b'a'; 128])
         .build_unchecked();
 
     let runtime = producer.runtime_snapshot();
-    assert!(!producer.try_to_compress_message(&mut msg, &runtime.send_config));
+    let plan = producer.prepare_plan(&mut Outgoing::Single(msg), &runtime).unwrap();
+    assert_eq!(plan.body.as_ref(), &[b'a'; 128]);
     assert_eq!(COUNTING_COMPRESSOR.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn retry_headers_share_wire_fields_and_compress_only_once() {
+    static COMPRESSOR: CountingCompressor = CountingCompressor {
+        calls: AtomicUsize::new(0),
+    };
+    let configured = DefaultMQProducer::builder(test_runtime())
+        .producer_group("retry-compress-group")
+        .compress_msg_body_over_howmuch(1)
+        .compressor(&COMPRESSOR)
+        .build();
+    let producer = DefaultMQProducerImpl::new(
+        test_runtime(),
+        ClientConfig::default(),
+        configured.producer_config_snapshot().as_ref().clone(),
+        None,
+    );
+    let runtime = producer.runtime_snapshot();
+    let mut message = Message::builder()
+        .topic("TopicTest")
+        .body_slice(b"same payload")
+        .build_unchecked();
+    message
+        .properties_mut()
+        .set(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+        .unwrap();
+    let mut outgoing = Outgoing::Single(message);
+    let plan = producer.prepare_plan(&mut outgoing, &runtime).unwrap();
+    let id = outgoing
+        .message()
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .unwrap();
+    let first = MessageQueue::from_parts("TopicTest", "broker-a", 2);
+    let second = MessageQueue::from_parts("TopicTest", "broker-b", 4);
+    let header = |mq: &MessageQueue| {
+        plan.header(
+            send_plan::Attempt {
+                queue: mq,
+                broker_name: mq.broker_name(),
+            },
+            &runtime.send_config,
+        )
+    };
+    let a = header(&first);
+    let b = header(&second);
+    assert_eq!((a.queue_id, b.queue_id), (2, 4));
+    assert_ne!(
+        a.topic_request_header
+            .as_ref()
+            .unwrap()
+            .rpc_request_header
+            .as_ref()
+            .unwrap()
+            .broker_name,
+        b.topic_request_header
+            .as_ref()
+            .unwrap()
+            .rpc_request_header
+            .as_ref()
+            .unwrap()
+            .broker_name
+    );
+    assert_ne!(a.sys_flag & MessageSysFlag::COMPRESSED_FLAG, 0);
+    assert_ne!(a.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE, 0);
+    let left = a.properties.as_ref().unwrap();
+    let right = b.properties.as_ref().unwrap();
+    assert!(left.as_str().contains(id));
+    assert_eq!(left.as_bytes().as_ptr(), right.as_bytes().as_ptr());
+    let factory =
+        rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory::new(Default::default());
+    let first_request = plan.build_request(a, factory);
+    let second_request = plan.build_request(b, factory);
+    assert_eq!(
+        first_request.get_body().unwrap().as_ptr(),
+        second_request.get_body().unwrap().as_ptr()
+    );
+    assert_eq!(COMPRESSOR.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn batch_plan_encodes_each_members_body_properties_and_id_in_order() {
+    let configured = DefaultMQProducer::builder(test_runtime())
+        .producer_group("batch-plan")
+        .build();
+    let producer = DefaultMQProducerImpl::new(
+        test_runtime(),
+        ClientConfig::default(),
+        configured.producer_config_snapshot().as_ref().clone(),
+        None,
+    );
+    let runtime = producer.runtime_snapshot();
+    let mut first = Message::builder()
+        .topic("TopicTest")
+        .body_slice(b"first")
+        .build_unchecked();
+    first
+        .properties_mut()
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "already-assigned")
+        .unwrap();
+    let mut second = Message::builder()
+        .topic("TopicTest")
+        .body_slice(b"second")
+        .build_unchecked();
+    second.properties_mut().set("member", "two").unwrap();
+    let mut outgoing = Outgoing::Batch(MessageBatch::try_from(vec![first, second]).unwrap());
+    DefaultMQProducerImpl::validate_outgoing(&outgoing, runtime.producer_config.as_ref()).unwrap();
+    let plan = producer.prepare_plan(&mut outgoing, &runtime).unwrap();
+    assert_eq!(
+        plan.request_code,
+        rocketmq_protocol::code::request_code::RequestCode::SendBatchMessage
+    );
+    assert_eq!(plan.sys_flag & MessageSysFlag::COMPRESSED_FLAG, 0);
+    let decoded = rocketmq_protocol::message::batch_codec::decode_batch_members(&plan.body)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].body.as_ref(), b"first");
+    assert_eq!(decoded[1].body.as_ref(), b"second");
+    assert_eq!(decoded[1].properties.get("member"), Some("two"));
+    assert_eq!(
+        decoded[0]
+            .properties
+            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        Some("already-assigned")
+    );
+    let second_id = decoded[1]
+        .properties
+        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .unwrap();
+    let envelope_id = outgoing
+        .message()
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .unwrap();
+    assert!(!second_id.is_empty());
+    assert_ne!(second_id, envelope_id);
 }
 
 #[tokio::test]
@@ -1645,6 +1887,30 @@ async fn transaction_send_without_impl_listener_fails_before_send_like_java() {
 }
 
 #[test]
+fn transaction_response_preserves_broker_and_client_ids_for_the_listener() {
+    let key = CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_ID);
+    let mut msg = Message::default();
+    msg.put_property(
+        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
+        "client-id".into(),
+    );
+    assert!(msg.put_user_property(key.clone(), "user-value".into()).is_err());
+
+    DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, Some("broker-id")).unwrap();
+    assert_eq!(msg.property(key.as_str()), Some("broker-id"));
+    assert_eq!(msg.transaction_id(), Some("client-id"));
+
+    DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, None).unwrap();
+    assert_eq!(msg.property(key.as_str()), Some("broker-id"));
+    for id in ["", "bad\u{2}id"] {
+        let error = DefaultMQProducerImpl::apply_transaction_response_ids(&mut msg, Some(id)).unwrap_err();
+        assert!(error.is(&rocketmq_error::PROTOCOL_MESSAGE_PROPERTY_INVALID));
+        assert_eq!(msg.property(key.as_str()), Some("broker-id"));
+        assert_eq!(msg.transaction_id(), Some("client-id"));
+    }
+}
+
+#[test]
 fn transaction_send_future_is_send() {
     fn assert_send<T: Send>(_: T) {}
 
@@ -1815,4 +2081,50 @@ fn transaction_check_end_header_maps_local_transaction_state() {
 
         assert_eq!(end_header.commit_or_rollback, expected_flag);
     }
+}
+
+#[test]
+fn broker_check_hook_uses_the_producer_transaction_id_without_a_prepared_marker() {
+    use crate::hook::end_transaction_context::EndTransactionMessage;
+    use rocketmq_model::message::StoredMessage;
+
+    struct Capture(Arc<std::sync::Mutex<Vec<CheetahString>>>);
+    impl EndTransactionHook for Capture {
+        fn hook_name(&self) -> &'static str {
+            "capture-transaction-id"
+        }
+
+        fn end_transaction(&self, ctx: &EndTransactionContext) {
+            assert!(ctx.from_transaction_check);
+            self.0.lock().unwrap().push(ctx.transaction_id.clone());
+        }
+    }
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let producer = DefaultMQProducerImpl::new(test_runtime(), ClientConfig::default(), ProducerConfig::default(), None);
+    producer.register_end_transaction_hook(Arc::new(Capture(seen.clone())));
+    producer.freeze_hook_lists();
+    let mut stored = StoredMessage::default();
+    stored
+        .properties
+        .set(MessageConst::PROPERTY_TRANSACTION_ID, "broker-tx")
+        .unwrap();
+    let run = |stored: &StoredMessage| {
+        producer.do_execute_end_transaction_hook(
+            EndTransactionMessage::Stored(stored),
+            &"physical-id".into(),
+            &"broker".into(),
+            LocalTransactionState::Unknown,
+            true,
+        )
+    };
+    run(&stored);
+    stored
+        .properties
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "producer-id")
+        .unwrap();
+    run(&stored);
+    let ids = seen.lock().unwrap();
+    assert!(ids[0].is_empty());
+    assert_eq!(ids[1], "producer-id");
 }

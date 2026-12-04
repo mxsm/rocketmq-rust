@@ -42,6 +42,40 @@ pub(crate) mod broker_error;
 pub mod test_support {
     use std::collections::HashSet;
     use std::path::Path;
+    #[cfg(test)]
+    pub(crate) fn stored_message(topic: CheetahString, body: bytes::Bytes) -> rocketmq_model::message::StoredMessage {
+        use rocketmq_model::message::{HostAddr, StoreMeta, StoredMessage};
+        let host = HostAddr::V4([127, 0, 0, 1], 10911);
+        StoredMessage {
+            topic,
+            body: Some(body),
+            properties: Default::default(),
+            meta: StoreMeta {
+                store_size: 0,
+                body_crc: 0,
+                queue_id: 0,
+                flag: 0,
+                queue_offset: 0,
+                commit_log_offset: 0,
+                sys_flag: Default::default(),
+                born_timestamp: 0,
+                born_host: host,
+                store_timestamp: 0,
+                store_host: host,
+                reconsume_times: 0,
+                prepared_transaction_offset: 0,
+            },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn append_message(topic: CheetahString, body: bytes::Bytes) -> rocketmq_store::append::AppendMessage {
+        let mut message = rocketmq_model::common::message::message_single::Message::default();
+        message.set_topic(topic);
+        message.set_body(Some(body));
+        rocketmq_store::append::AppendMessage::from_request(message, Default::default()).unwrap()
+    }
+
     #[cfg(feature = "rocksdb_store")]
     use std::sync::Arc;
 

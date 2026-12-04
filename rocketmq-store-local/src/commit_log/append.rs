@@ -16,6 +16,8 @@ use std::fmt::Display;
 use std::net::SocketAddr;
 
 use cheetah_string::CheetahString;
+use rocketmq_model::message::id::format_offset_msg_id;
+use rocketmq_model::message::MessageIdText;
 
 pub mod finalized_append;
 pub mod micro_batch;
@@ -59,24 +61,20 @@ pub enum MessageIdSource {
 }
 
 impl MessageIdSource {
-    /// The longest ID: a 16-byte IPv6 address, a 4-byte port and an 8-byte offset, in hexadecimal.
-    const MAX_ID_LEN: usize = (16 + 4 + 8) * 2;
-
     /// Builds the message ID text.
     pub fn to_message_id(&self) -> String {
         match self {
             Self::Single { store_host, offset } => {
-                let mut text = [0; Self::MAX_ID_LEN];
-                Self::id_text(*store_host, *offset, &mut text).to_owned()
+                format_offset_msg_id((*store_host).into(), *offset).as_str().to_owned()
             }
             Self::Batch { store_host, offsets } => {
-                let mut ids = String::with_capacity(offsets.len() * (Self::MAX_ID_LEN + 1));
-                let mut text = [0; Self::MAX_ID_LEN];
+                let store_host = (*store_host).into();
+                let mut ids = String::with_capacity(offsets.len() * (MessageIdText::MAX_LEN + 1));
                 for (index, offset) in offsets.iter().enumerate() {
                     if index > 0 {
                         ids.push(',');
                     }
-                    ids.push_str(Self::id_text(*store_host, *offset, &mut text));
+                    ids.push_str(format_offset_msg_id(store_host, *offset).as_str());
                 }
                 ids
             }
@@ -87,38 +85,10 @@ impl MessageIdSource {
     pub fn to_message_id_cheetah(&self) -> CheetahString {
         match self {
             Self::Single { store_host, offset } => {
-                let mut text = [0; Self::MAX_ID_LEN];
-                CheetahString::from_slice(Self::id_text(*store_host, *offset, &mut text))
+                CheetahString::from_slice(format_offset_msg_id((*store_host).into(), *offset).as_str())
             }
             Self::Batch { .. } => CheetahString::from_string(self.to_message_id()),
         }
-    }
-
-    /// Writes the uppercase hexadecimal of the store host address, its port as a big-endian
-    /// `i32`, and `offset` as a big-endian `i64`, the layout of a stored message's host fields.
-    fn id_text(store_host: SocketAddr, offset: i64, text: &mut [u8; Self::MAX_ID_LEN]) -> &str {
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        let mut raw = [0u8; 28];
-        let ip_len = match store_host {
-            SocketAddr::V4(address) => {
-                raw[..4].copy_from_slice(&address.ip().octets());
-                4
-            }
-            SocketAddr::V6(address) => {
-                raw[..16].copy_from_slice(&address.ip().octets());
-                16
-            }
-        };
-        raw[ip_len..ip_len + 4].copy_from_slice(&i32::from(store_host.port()).to_be_bytes());
-        raw[ip_len + 4..ip_len + 12].copy_from_slice(&offset.to_be_bytes());
-        let raw = &raw[..ip_len + 12];
-        let text = &mut text[..raw.len() * 2];
-        for (pair, byte) in text.chunks_exact_mut(2).zip(raw) {
-            pair[0] = HEX[usize::from(byte >> 4)];
-            pair[1] = HEX[usize::from(byte & 0x0f)];
-        }
-        // Hexadecimal digits are ASCII.
-        std::str::from_utf8(text).unwrap_or_default()
     }
 }
 

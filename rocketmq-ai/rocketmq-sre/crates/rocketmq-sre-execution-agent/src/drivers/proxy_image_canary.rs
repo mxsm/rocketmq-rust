@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::AgentActionHandler;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 use super::ProxyImageCanaryClient;
 use super::ProxyImageCanaryRestore;
@@ -139,7 +139,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -157,7 +157,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "proxy_image_canary_started".to_owned(),
                 sanitized_summary: "one Proxy canary was started with an immutable image digest".to_owned(),
@@ -218,7 +218,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -233,7 +233,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "proxy_image_canary_rolled_back".to_owned(),
                 sanitized_summary: "Proxy image was restored from the durable rollout snapshot".to_owned(),

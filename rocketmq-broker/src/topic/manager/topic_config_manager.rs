@@ -61,6 +61,7 @@ pub(crate) struct TopicConfigManager {
     supervised_dirty_topics: DashMap<CheetahString, u64>,
     persist_lock: Arc<parking_lot::Mutex<()>>,
     config_file_path: String,
+    cluster_reply_topic: Option<CheetahString>,
     real_time_persist_rocksdb_config: AtomicBool,
     broker_metrics_manager: Option<Arc<BrokerMetricsManager>>,
     #[cfg(feature = "rocksdb_store")]
@@ -186,6 +187,7 @@ impl TopicConfigManager {
             supervised_dirty_topics: DashMap::new(),
             persist_lock: Arc::new(parking_lot::Mutex::new(())),
             config_file_path: get_topic_config_path(broker_config.store_path_root_dir.as_str()),
+            cluster_reply_topic: None,
             real_time_persist_rocksdb_config: AtomicBool::new(message_store_config.real_time_persist_rocksdb_config),
             broker_metrics_manager,
             #[cfg(feature = "rocksdb_store")]
@@ -306,12 +308,11 @@ impl TopicConfigManager {
         }
 
         {
-            let topic = format!(
-                "{}_{}",
-                broker_config.broker_identity.broker_name,
-                mix_all::REPLY_TOPIC_POSTFIX
-            );
-            TopicValidator::add_system_topic(topic.as_str());
+            let topic = CheetahString::from(mix_all::get_reply_topic(
+                &broker_config.broker_identity.broker_cluster_name,
+            ));
+            self.cluster_reply_topic = Some(topic.clone());
+            TopicValidator::add_system_topic(topic.clone());
             self.put_topic_config(TopicConfig::with_queues(topic, 1, 1));
         }
 
@@ -1016,9 +1017,15 @@ impl TopicConfigManager {
 
     fn replace_topic_config_table(
         &self,
-        topic_config_table: HashMap<CheetahString, TopicConfig>,
+        mut topic_config_table: HashMap<CheetahString, TopicConfig>,
         data_version: &DataVersion,
     ) {
+        // Older files and RocksDB snapshots may contain only a broker-named reply topic.
+        if let Some(topic) = &self.cluster_reply_topic {
+            topic_config_table
+                .entry(topic.clone())
+                .or_insert_with_key(|name| TopicConfig::with_queues(name.clone(), 1, 1));
+        }
         let mut current_version = self.metadata_transition.lock();
         self.install_topic_config_table_locked(topic_config_table);
         current_version.assign_new_one(data_version);
@@ -1578,6 +1585,31 @@ mod tests {
             .expect("decoded topic should be visible through snapshot");
         assert_eq!(config.read_queue_nums, 6);
         assert_eq!(config.write_queue_nums, 7);
+    }
+
+    #[test]
+    fn cluster_reply_topic_survives_loading_legacy_and_configured_routes() {
+        let mut broker = BrokerConfig::default();
+        broker.broker_identity.broker_name = "ReplyBrokerA".into();
+        broker.broker_identity.broker_cluster_name = "ReplyRouteCluster".into();
+        let manager = TopicConfigManager::new(&broker, &MessageStoreConfig::default(), true, None);
+        let cluster_topic = CheetahString::from("ReplyRouteCluster_REPLY_TOPIC");
+        let broker_topic = CheetahString::from("ReplyBrokerA_REPLY_TOPIC");
+        assert!(TopicValidator::is_system_topic(&cluster_topic));
+        assert!(manager.select_topic_config(&cluster_topic).is_some());
+        assert!(manager.select_topic_config(&broker_topic).is_none());
+
+        let (_dir, persisted) = test_topic_config_manager();
+        persisted.put_topic_config(TopicConfig::with_queues(broker_topic.clone(), 2, 2));
+        manager.decode(&persisted.encode_pretty(false));
+        let required = manager.select_topic_config(&cluster_topic).unwrap();
+        assert_eq!((required.read_queue_nums, required.write_queue_nums), (1, 1));
+        assert_eq!(manager.select_topic_config(&broker_topic).unwrap().write_queue_nums, 2);
+
+        persisted.put_topic_config(TopicConfig::with_queues(cluster_topic.clone(), 3, 4));
+        manager.decode(&persisted.encode_pretty(false));
+        let configured = manager.select_topic_config(&cluster_topic).unwrap();
+        assert_eq!((configured.read_queue_nums, configured.write_queue_nums), (3, 4));
     }
 
     #[test]

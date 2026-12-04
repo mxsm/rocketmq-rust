@@ -15,10 +15,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::frame_properties;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_store::CqExtUnit;
 use rocketmq_store::MessageFilter;
@@ -160,14 +159,10 @@ impl MessageFilter for ExpressionMessageFilter {
             return true;
         }
 
-        let decoded_properties = match (properties, msg_buffer) {
-            (None, Some(bytes)) => {
-                let mut bytes_ = Bytes::copy_from_slice(bytes);
-                MessageDecoder::decode_properties(&mut bytes_)
-            }
-            _ => None,
+        let context = match properties {
+            Some(map) => MessageEvaluationContext::new(Some(map)),
+            None => MessageEvaluationContext::from_wire(msg_buffer.and_then(|bytes| frame_properties(bytes).ok())),
         };
-        let context = MessageEvaluationContext::new(properties.or(decoded_properties.as_ref()));
         if let Some(filter) = real_filter_data.compiled_expression() {
             match filter.evaluate(&context) {
                 Ok(rocketmq_filter::expression::Value::Boolean(b)) => b,
@@ -193,10 +188,8 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-    use rocketmq_model::common::message::MessageTrait;
-    use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
     use rocketmq_protocol::protocol::filter::filter_api::FilterAPI;
+    use rocketmq_store::append::AppendMessage;
     use rocketmq_store::BrokerReadStore;
     use rocketmq_store::BrokerReplicationStore;
     use rocketmq_store::BrokerStorePort;
@@ -253,14 +246,10 @@ mod tests {
         store
     }
 
-    fn build_tagged_message(topic: &CheetahString, tag: &str, body: &'static [u8]) -> MessageExtBrokerInner {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(topic.clone());
-        msg.message_ext_inner.set_queue_id(0);
-        msg.set_body(Bytes::from_static(body));
-        msg.set_wait_store_msg_ok(false);
-        msg.set_tags(CheetahString::from_string(tag.to_string()));
-        msg.properties_string = message_properties_to_string(msg.get_properties());
+    fn build_tagged_message(topic: &CheetahString, tag: &str, body: &'static [u8]) -> AppendMessage {
+        let mut msg = crate::test_support::append_message(topic.clone(), Bytes::from_static(body));
+        msg.message_mut().set_wait_store_msg_ok(false);
+        msg.message_mut().set_tags(CheetahString::from_slice(tag));
         msg
     }
 
@@ -319,6 +308,23 @@ mod tests {
 
         assert!(filter.requires_commit_log_payload());
         assert!(filter.is_matched_by_commit_log(Some(&[]), Some(&properties)));
+        let mut message = rocketmq_model::message::StoredMessage {
+            topic: "TopicTest".into(),
+            body: Some(Bytes::new()),
+            properties: rocketmq_model::message::Properties::from_text(
+                "ignored\u{2}color\u{1}red\u{2}empty\u{1}\u{2}color\u{1}blue".into(),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let mut frame = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).unwrap();
+        assert!(filter.is_matched_by_commit_log(Some(&frame), None));
+        assert!(!filter.is_matched_by_commit_log(Some(&frame[..8]), None));
+        message.properties.remove("color");
+        frame.clear();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut frame).unwrap();
+        assert!(!filter.is_matched_by_commit_log(Some(&frame), None));
     }
 
     #[test]
@@ -370,11 +376,11 @@ mod tests {
         assert!(store.load().await, "load store");
 
         let first_put = store
-            .put_message(build_tagged_message(&topic, "red", b"phase6-red"))
+            .append_message(build_tagged_message(&topic, "red", b"phase6-red"))
             .await;
         assert_eq!(first_put.put_message_status(), PutMessageStatus::PutOk);
         let second_put = store
-            .put_message(build_tagged_message(&topic, "blue", b"phase6-blue"))
+            .append_message(build_tagged_message(&topic, "blue", b"phase6-blue"))
             .await;
         assert_eq!(second_put.put_message_status(), PutMessageStatus::PutOk);
         // Reput must return when the next CommitLog record is not complete yet.

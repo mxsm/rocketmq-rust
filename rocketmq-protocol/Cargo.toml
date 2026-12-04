@@ -53,7 +53,7 @@ zstd = "0.14"
 criterion = { version = "0.8", features = ["html_reports"] }
 serde_json.workspace = true
 sysinfo.workspace = true
-trybuild = "=1.0.125"
+trybuild = "=1.0.126"
 
 [[bench]]
 name = "request_header_codec"
@@ -61,4 +61,8 @@ harness = false
 
 [[bench]]
 name = "remoting_command_hot_paths"
+harness = false
+
+[[bench]]
+name = "message_model"
 harness = false

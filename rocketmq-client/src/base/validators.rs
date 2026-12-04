@@ -14,12 +14,11 @@
 
 use std::collections::HashMap;
 
-use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::{Message, Properties};
 use rocketmq_protocol::code::response_code::ResponseCode;
 
 use crate::producer::default_mq_producer::ProducerConfig;
@@ -53,47 +52,44 @@ impl Validators {
         Ok(())
     }
 
-    pub fn check_message<M>(msg: Option<&M>, producer_config: &ProducerConfig) -> crate::ClientResult<()>
-    where
-        M: MessageTrait,
-    {
-        let Some(msg) = msg else {
-            return Err(mq_client_err!(
-                ResponseCode::MessageIllegal as i32,
-                "the message is null".to_string()
-            ));
-        };
+    pub(crate) fn check_properties(msg: &Message) -> crate::ClientResult<&Properties> {
+        msg.properties()
+            .as_wire()
+            .and_then(Properties::validate_outgoing)
+            .map_err(Self::invalid_properties)
+    }
+
+    pub(crate) fn invalid_properties(error: rocketmq_model::message::PropertyError) -> crate::ClientError {
+        mq_client_err!(ResponseCode::MessageIllegal as i32, error.to_string())
+    }
+
+    pub(crate) fn body_too_large(max_message_size: u32) -> crate::ClientError {
+        mq_client_err!(
+            ResponseCode::MessageIllegal as i32,
+            format!("the message body size over max value, MAX: {max_message_size}")
+        )
+    }
+
+    pub fn check_message(msg: &Message, producer_config: &ProducerConfig) -> crate::ClientResult<()> {
         Self::check_topic(msg.topic())?;
         Self::is_not_allowed_send_topic(msg.topic())?;
 
-        let Some(body) = msg.get_body() else {
-            return Err(mq_client_err!(
-                ResponseCode::MessageIllegal as i32,
-                "the message body is null".to_string()
-            ));
-        };
-
-        let length = body.len();
+        let length = msg.body_slice().len();
         if length == 0 {
-            return Err(mq_client_err!(
-                ResponseCode::MessageIllegal as i32,
-                "the message body length is zero".to_string()
-            ));
+            let reason = if msg.body().is_none() {
+                "the message body is null"
+            } else {
+                "the message body length is zero"
+            };
+            return Err(mq_client_err!(ResponseCode::MessageIllegal as i32, reason.to_string()));
         }
 
         if length > producer_config.max_message_size() as usize {
-            return Err(mq_client_err!(
-                ResponseCode::MessageIllegal as i32,
-                format!(
-                    "the message body size over max value, MAX: {}",
-                    producer_config.max_message_size()
-                )
-            ));
+            return Err(Self::body_too_large(producer_config.max_message_size()));
         }
 
-        let lmq_path = msg.user_property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-        ));
+        Self::check_properties(msg)?;
+        let lmq_path = msg.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH);
         if let Some(value) = lmq_path {
             if value.contains(std::path::MAIN_SEPARATOR) {
                 return Err(mq_client_err!(
@@ -184,9 +180,8 @@ mod tests {
     use std::collections::HashMap;
 
     use bytes::Bytes;
+    use cheetah_string::CheetahString;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_accessor::MessageAccessor;
-    use rocketmq_model::common::message::message_single::Message;
 
     use super::*;
 
@@ -209,17 +204,19 @@ mod tests {
             .body(Bytes::from(vec![0_u8; max_message_size + 1]))
             .build_unchecked();
 
-        assert!(Validators::check_message(Some(&exact), &producer_config).is_ok());
-        assert!(Validators::check_message(Some(&oversized), &producer_config).is_err());
+        assert!(Validators::check_message(&exact, &producer_config).is_ok());
+        assert!(Validators::check_message(&oversized, &producer_config).is_err());
     }
 
     #[test]
-    fn check_message_rejects_absent_message() {
-        let producer_config = ProducerConfig::default();
-
-        let error =
-            Validators::check_message(None::<&Message>, &producer_config).expect_err("absent message is rejected");
-
+    fn imported_properties_over_the_wire_text_limit_are_rejected_locally() {
+        let mut msg = Message::builder()
+            .topic("TopicTest")
+            .body_slice(b"body")
+            .build()
+            .unwrap();
+        msg.set_properties(HashMap::from([("k".into(), "x".repeat(65_533).into())]));
+        let error = Validators::check_message(&msg, &ProducerConfig::default()).unwrap_err();
         assert_eq!(
             client_exception(&error).response_code(),
             ResponseCode::MessageIllegal as i32
@@ -231,7 +228,7 @@ mod tests {
         let producer_config = ProducerConfig::default();
 
         let no_body = Message::builder().topic("TopicTest").build_unchecked();
-        let error = Validators::check_message(Some(&no_body), &producer_config).expect_err("missing body is rejected");
+        let error = Validators::check_message(&no_body, &producer_config).expect_err("missing body is rejected");
         assert_eq!(
             client_exception(&error).response_code(),
             ResponseCode::MessageIllegal as i32
@@ -241,11 +238,32 @@ mod tests {
             .topic("TopicTest")
             .body(Bytes::new())
             .build_unchecked();
-        let error = Validators::check_message(Some(&empty_body), &producer_config).expect_err("empty body is rejected");
+        let error = Validators::check_message(&empty_body, &producer_config).expect_err("empty body is rejected");
         assert_eq!(
             client_exception(&error).response_code(),
             ResponseCode::MessageIllegal as i32
         );
+    }
+
+    #[test]
+    fn producer_rejects_embedded_separators_in_legacy_user_map_inputs() {
+        let mut message = Message::builder()
+            .topic("orders")
+            .body(Bytes::from_static(b"body"))
+            .build()
+            .unwrap();
+        message.set_properties(std::collections::HashMap::from([(
+            "app".into(),
+            "left\u{1}right".into(),
+        )]));
+        assert_eq!(message.properties().get_str("app"), Some("left\u{1}right"));
+        let error = Validators::check_properties(&message).unwrap_err();
+        assert_eq!(
+            client_exception(&error).response_code(),
+            ResponseCode::MessageIllegal as i32
+        );
+        message.properties_mut().put("app".into(), "repaired".into());
+        assert!(Validators::check_properties(&message).is_ok());
     }
 
     #[test]
@@ -256,13 +274,14 @@ mod tests {
             .body(Bytes::from_static(b"body"))
             .build_unchecked();
         let separator = std::path::MAIN_SEPARATOR;
-        MessageAccessor::put_property(
-            &mut msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-            CheetahString::from_string(format!("queue-a{separator}queue-b")),
-        );
+        msg.properties_mut()
+            .try_put(
+                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
+                CheetahString::from_string(format!("queue-a{separator}queue-b")),
+            )
+            .unwrap();
 
-        let error = Validators::check_message(Some(&msg), &producer_config)
+        let error = Validators::check_message(&msg, &producer_config)
             .expect_err("multi-dispatch value containing the path separator is rejected");
 
         assert_eq!(
@@ -279,18 +298,20 @@ mod tests {
             .topic("TopicTest")
             .body(Bytes::from_static(b"body"))
             .build_unchecked();
-        assert!(Validators::check_message(Some(&plain), &producer_config).is_ok());
+        assert!(Validators::check_message(&plain, &producer_config).is_ok());
 
         let mut with_property = Message::builder()
             .topic("TopicTest")
             .body(Bytes::from_static(b"body"))
             .build_unchecked();
-        MessageAccessor::put_property(
-            &mut with_property,
-            CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-            CheetahString::from_static_str("queue-a,queue-b"),
-        );
-        assert!(Validators::check_message(Some(&with_property), &producer_config).is_ok());
+        with_property
+            .properties_mut()
+            .try_put(
+                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
+                CheetahString::from_static_str("queue-a,queue-b"),
+            )
+            .unwrap();
+        assert!(Validators::check_message(&with_property, &producer_config).is_ok());
     }
 
     #[test]

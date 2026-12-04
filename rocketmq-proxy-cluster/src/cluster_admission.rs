@@ -745,15 +745,7 @@ impl ClusterCommand {
                             resource_identity_bytes(&entry.topic)
                                 + entry.client_message_id.len()
                                 + option_string_bytes(entry.broker_name.as_ref())
-                                + entry.message.topic().len()
-                                + entry.message.body().map_or(0, <[u8]>::len)
-                                + entry
-                                    .message
-                                    .properties()
-                                    .iter()
-                                    .map(|(key, value)| key.len() + value.len())
-                                    .sum::<usize>()
-                                + entry.message.transaction_id().map_or(0, str::len)
+                                + entry.message.retained_bytes()
                         })
                         .sum::<usize>()
             }

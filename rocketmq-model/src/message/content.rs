@@ -12,7 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::any::Any;
+//! Producer message content and checked construction.
+
+mod builder;
+mod flag;
+
+pub use builder::MessageBuilder;
+pub use flag::MessageFlag;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Display;
@@ -23,11 +30,9 @@ use cheetah_string::CheetahString;
 
 use crate::common::hasher::string_hasher::JavaStringHasher;
 use crate::common::message::message_body::MessageBody;
-use crate::common::message::message_builder::MessageBuilder;
-use crate::common::message::message_flag::MessageFlag;
 use crate::common::message::message_property::MessageProperties;
 use crate::common::message::MessageConst;
-use crate::common::message::MessageTrait;
+
 use crate::common::sys_flag::message_sys_flag::MessageSysFlag;
 use crate::common::TopicFilterType;
 
@@ -40,9 +45,8 @@ pub struct Message {
     transaction_id: Option<CheetahString>,
 }
 
-// Private internal constructor used by builder
 impl Message {
-    pub(crate) fn from_builder(
+    fn from_builder(
         topic: CheetahString,
         body: MessageBody,
         properties: MessageProperties,
@@ -79,7 +83,7 @@ impl Message {
     /// # Examples
     ///
     /// ```
-    /// use rocketmq_model::common::message::message_single::Message;
+    /// use rocketmq_model::message::Message;
     ///
     /// let msg = Message::builder()
     ///     .topic("test-topic")
@@ -174,11 +178,6 @@ impl Message {
     #[inline]
     pub fn get_user_property(&self, name: impl Into<CheetahString>) -> Option<CheetahString> {
         self.properties.get_owned(name.into().as_str())
-    }
-
-    #[inline]
-    pub fn as_any(&self) -> &dyn Any {
-        self
     }
 
     #[inline]
@@ -329,7 +328,8 @@ impl Message {
     /// Sets the body (internal use only).
     #[doc(hidden)]
     #[inline]
-    pub fn set_body(&mut self, body: Option<Bytes>) {
+    pub fn set_body(&mut self, body: impl Into<Option<Bytes>>) {
+        let body = body.into();
         self.properties.detach_from_frame();
         self.body = if let Some(b) = body {
             MessageBody::from(b)
@@ -381,110 +381,60 @@ impl Display for Message {
     }
 }
 
-#[allow(unused_variables)]
-impl MessageTrait for Message {
-    #[inline]
-    fn into_message(self) -> Message {
-        self
+impl Message {
+    /// Sets the producer message ID when the message has no nonempty `UNIQ_KEY`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a property error if the existing fields and the ID cannot fit the wire format.
+    pub fn ensure_client_id(&mut self) -> Result<(), crate::message::PropertyError> {
+        let key = MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX;
+        if self.property(key).is_none_or(str::is_empty) {
+            self.properties
+                .set(key, crate::message::UniqIdGenerator::next_id().as_str())?;
+        }
+        Ok(())
     }
 
-    #[inline]
-    fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.properties.put(key, value);
-    }
-
-    #[inline]
-    fn clear_property(&mut self, name: &str) {
-        self.properties.remove(name);
-    }
-
-    #[inline]
-    fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.properties.get_owned(name)
-    }
-
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.properties.as_map().get(name)
-    }
-
-    #[inline]
-    fn topic(&self) -> &CheetahString {
-        &self.topic
-    }
-
-    #[inline]
-    fn set_topic(&mut self, topic: CheetahString) {
-        self.set_topic(topic);
-    }
-
-    #[inline]
-    fn get_flag(&self) -> i32 {
-        self.flag.bits()
-    }
-
-    #[inline]
-    fn set_flag(&mut self, flag: i32) {
-        self.set_flag(flag);
-    }
-
-    #[inline]
-    fn get_body(&self) -> Option<&Bytes> {
+    /// Returns a reference to the uncompressed body when present.
+    pub fn get_body(&self) -> Option<&Bytes> {
         self.body.raw()
     }
-
-    #[inline]
-    fn set_body(&mut self, body: Bytes) {
-        self.set_body(Some(body));
+    pub fn set_transaction_id(&mut self, value: CheetahString) {
+        self.transaction_id = Some(value);
     }
-
-    #[inline]
-    fn get_properties(&self) -> &HashMap<CheetahString, CheetahString> {
-        self.properties.as_map()
+    pub fn set_wait_store_msg_ok(&mut self, wait: bool) {
+        self.properties.put(
+            CheetahString::from_static_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
+            CheetahString::from_static_str(if wait { "true" } else { "false" }),
+        );
     }
-
-    #[inline]
-    fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        self.properties = MessageProperties::from_map(properties);
+    pub fn try_put_property(
+        &mut self,
+        key: CheetahString,
+        value: CheetahString,
+    ) -> Result<(), crate::message::PropertyError> {
+        self.properties.try_put(key, value)
     }
-
-    #[inline]
-    fn transaction_id(&self) -> Option<&CheetahString> {
-        self.transaction_id.as_ref()
+    pub fn put_property(&mut self, key: CheetahString, value: CheetahString) {
+        self.properties.put(key, value);
     }
-
-    #[inline]
-    fn set_transaction_id(&mut self, transaction_id: CheetahString) {
-        *self.transaction_id_mut() = Some(transaction_id);
-    }
-
-    #[inline]
-    fn get_compressed_body_mut(&mut self) -> Option<&mut Bytes> {
-        self.body.compressed_mut().as_mut()
-    }
-
-    #[inline]
-    fn get_compressed_body(&self) -> Option<&Bytes> {
-        self.compressed_body()
-    }
-
-    #[inline]
-    fn set_compressed_body_mut(&mut self, compressed_body: Bytes) {
-        self.body.set_compressed(compressed_body);
-    }
-
-    #[inline]
-    fn take_body(&mut self) -> Option<Bytes> {
-        self.take_body()
-    }
-
-    #[inline]
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    #[inline]
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    /// Adds a user property while checking reserved names, separators and wire capacity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the model validation error for empty or unrepresentable inputs.
+    pub fn put_user_property(&mut self, name: CheetahString, value: CheetahString) -> rocketmq_error::Result<()> {
+        if name.is_empty() || value.is_empty() {
+            return Err(crate::error::invalid_property(
+                "The name or value of property can not be null or blank string!",
+            ));
+        }
+        let key = crate::message::UserKey::new(name).map_err(|e| crate::error::invalid_property(e.to_string()))?;
+        key.validate_value(&value)
+            .map_err(|e| crate::error::invalid_property(e.to_string()))?;
+        self.try_put_property(key.into_inner(), value)
+            .map_err(|e| crate::error::invalid_property(e.to_string()))
     }
 }
 
@@ -510,6 +460,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preparing_a_client_id_reuses_existing_values_and_preserves_full_properties_on_error() {
+        let mut message = Message::default();
+        message.ensure_client_id().unwrap();
+        let first = message
+            .get_property(&MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into())
+            .unwrap();
+        message.ensure_client_id().unwrap();
+        assert_eq!(
+            message.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+            Some(first.as_str())
+        );
+
+        let full = format!("x\x01{}\x02", "v".repeat(usize::from(u16::MAX) - 3));
+        *message.properties_mut() = crate::message::Properties::from_text(full.clone().into())
+            .unwrap()
+            .into();
+        assert_eq!(message.ensure_client_id(), Err(crate::message::PropertyError::TooLong));
+        assert_eq!(message.properties().as_wire().unwrap().to_wire_string().as_str(), full);
+    }
+
+    #[test]
     fn test_message_builder_with_vec() {
         let body = vec![1u8, 2, 3, 4, 5];
         let msg = Message::builder()
@@ -532,10 +503,7 @@ mod tests {
 
         msg.try_set_priority(3).unwrap();
         assert_eq!(msg.priority(), 3);
-        assert_eq!(
-            msg.properties().as_map().get(MessageConst::PROPERTY_PRIORITY),
-            Some(&CheetahString::from_static_str("3"))
-        );
+        assert_eq!(msg.properties().get_str(MessageConst::PROPERTY_PRIORITY), Some("3"));
 
         let error = msg
             .try_set_priority(-1)
@@ -594,8 +562,8 @@ mod tests {
             .unwrap();
         assert_eq!(msg1.properties().len(), 1);
         assert_eq!(
-            msg1.properties().as_map().get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
-            Some(&CheetahString::from_static_str("true"))
+            msg1.properties().get_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
+            Some("true")
         );
 
         // Test with tags
@@ -628,8 +596,8 @@ mod tests {
             .unwrap();
         assert_eq!(msg4.properties().len(), 3);
         assert_eq!(
-            msg4.properties().as_map().get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
-            Some(&CheetahString::from_static_str("false"))
+            msg4.properties().get_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
+            Some("false")
         );
     }
 

@@ -216,7 +216,7 @@ pub(crate) trait TopicBackend: Send + Sync {
         &self,
         _scope: TopicRequestScope,
         _command: TopicFieldsPatchCommand,
-    ) -> ServiceFuture<'_, Result<rocketmq_dashboard_common::TopicConfigEditOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<rocketmq_dashboard_common::TopicConfigEditReport, UiError>> {
         Box::pin(async {
             Err(UiError::new(
                 "Topic field editing is unavailable.",
@@ -305,7 +305,7 @@ impl TopicBackend for RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicFieldsPatchCommand,
-    ) -> ServiceFuture<'_, Result<rocketmq_dashboard_common::TopicConfigEditOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<rocketmq_dashboard_common::TopicConfigEditReport, UiError>> {
         self.edit_fields(scope, command)
     }
     fn inventory(&self, scope: TopicRequestScope) -> ServiceFuture<'_, Result<TopicInventory, UiError>> {

@@ -26,13 +26,12 @@ use crate::config::broker_config::BrokerConfig;
 use cheetah_string::CheetahString;
 use futures::StreamExt;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -48,6 +47,7 @@ use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::ScheduledTaskGroup;
 use rocketmq_runtime::TaskGroup;
+use rocketmq_store::append::{AppendError, AppendMessage};
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerWriteStore;
 use rocketmq_store::PutMessageResult;
@@ -80,7 +80,22 @@ const OP_MSG_PULL_NUMS: i32 = 32;
 const SLEEP_WHILE_NO_OP: i32 = 1000;
 const MAX_CONCURRENT_OP_WRITES: usize = 32;
 
-type TransactionMessageReadResult = DecodedReadResult<MessageExt>;
+type TransactionMessageReadResult = DecodedReadResult<StoredMessage>;
+
+/// Records the next Broker check on the half message unless it has already reached the limit.
+fn transaction_check_limit_reached(message: &mut StoredMessage, limit: i32) -> Result<bool> {
+    let key = MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES;
+    let next = match message.properties.get(key).and_then(|value| value.parse::<i32>().ok()) {
+        Some(count) if count >= limit => return Ok(true),
+        Some(count) => count + 1,
+        None => 1,
+    };
+    message
+        .properties
+        .set(key, cheetah_from_integer(next).as_str())
+        .map_err(crate::broker_error::invalid_argument_source)?;
+    Ok(false)
+}
 
 fn is_no_new_message(status: GetStatus) -> bool {
     matches!(
@@ -433,11 +448,11 @@ where
         }
     }
 
-    async fn resolve_discard_msg(&self, msg_ext: MessageExt) {
+    async fn resolve_discard_msg(&self, msg_ext: StoredMessage) {
         error!(
-            "MsgExt:{} has been checked too many times, so discard it by moving it to system topic \
+            "Message {} has been checked too many times, so discard it by moving it to system topic \
              TRANS_CHECK_MAXTIME_TOPIC",
-            msg_ext
+            msg_ext.offset_msg_id()
         );
 
         let put_message_result = {
@@ -448,34 +463,37 @@ where
             else {
                 error!(
                     "Create topic of tran check max time failed, real topic={}, msgId={}",
-                    msg_ext.topic(),
-                    msg_ext.msg_id(),
+                    msg_ext.topic,
+                    msg_ext.offset_msg_id(),
                 );
                 return;
             };
-            self.transactional_message_bridge
-                .put_message_return_result(to_message_ext_broker_inner(&topic_config, &msg_ext))
-                .await
+            match discard_append(&topic_config, &msg_ext) {
+                Ok(append) => {
+                    self.transactional_message_bridge
+                        .put_message_return_result(append)
+                        .await
+                }
+                Err(error) => PutMessageResult::new_default(error.put_status()),
+            }
         };
 
         if put_message_result.put_message_status() == PutMessageStatus::PutOk {
-            if let Some(real_topic) =
-                msg_ext.user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-            {
-                self.transaction_metrics.add_and_get(real_topic.as_str(), -1);
+            if let Some(real_topic) = msg_ext.properties.get(MessageConst::PROPERTY_REAL_TOPIC) {
+                self.transaction_metrics.add_and_get(real_topic, -1);
             }
             info!(
                 "Put checked-too-many-time half message to TRANS_CHECK_MAXTIME_TOPIC OK. Restored in queueOffset={}, \
                  commitLogOffset={}, real topic={:?}",
-                msg_ext.queue_offset,
-                msg_ext.commit_log_offset,
-                msg_ext.user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC,)),
+                msg_ext.meta.queue_offset,
+                msg_ext.meta.commit_log_offset,
+                msg_ext.properties.get(MessageConst::PROPERTY_REAL_TOPIC),
             );
         } else {
             error!(
                 "Put checked-too-many-time half message to TRANS_CHECK_MAXTIME_TOPIC failed, real topic={}, msgId={}",
-                msg_ext.topic(),
-                msg_ext.msg_id(),
+                msg_ext.topic,
+                msg_ext.offset_msg_id(),
             );
         }
     }
@@ -677,7 +695,8 @@ where
                 };
                 // Handle slave acting master scenario
                 if self.should_escape_message().await {
-                    let msg_inner = TransactionalMessageBridge::<MS>::renew_half_message_inner(&msg_ext);
+                    let msg_inner = TransactionalMessageBridge::<MS>::renew_half_message_inner(&msg_ext)
+                        .map_err(crate::broker_error::invalid_argument_source)?;
                     let is_success = self.transactional_message_bridge.escape_message(msg_inner).await;
 
                     if is_success {
@@ -689,11 +708,10 @@ where
                             "Escaping transactional message failed {} times! msgId(offsetId)={}, \
                              UNIQ_KEY(transactionId)={}",
                             escape_fail_cnt + 1,
-                            msg_ext.msg_id(),
+                            msg_ext.offset_msg_id(),
                             msg_ext
-                                .user_property(&CheetahString::from_static_str(
-                                    MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX
-                                ))
+                                .properties
+                                .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                                 .unwrap_or_default()
                         );
 
@@ -711,7 +729,7 @@ where
                 }
 
                 // Check if message should be discarded or skipped
-                if self.need_discard(&mut msg_ext, transaction_check_max) || self.need_skip(&msg_ext) {
+                if transaction_check_limit_reached(&mut msg_ext, transaction_check_max)? || self.need_skip(&msg_ext) {
                     self.resolve_discard_msg(msg_ext).await;
                     new_offset = consume_half_offset + 1;
                     consume_half_offset += 1;
@@ -719,27 +737,27 @@ where
                 }
 
                 // Check if message was just stored
-                if msg_ext.store_timestamp() >= start_time {
+                if msg_ext.meta.store_timestamp >= start_time {
                     debug!(
                         "Fresh stored. the miss offset={}, check it later, store={}",
-                        consume_half_offset,
-                        msg_ext.store_timestamp()
+                        consume_half_offset, msg_ext.meta.store_timestamp
                     );
                     break;
                 }
 
                 // Handle immunity time logic
                 let current_time = current_millis() as i64;
-                let value_of_current_minus_born = current_time - msg_ext.born_timestamp();
+                let value_of_current_minus_born = current_time - msg_ext.meta.born_timestamp;
                 let mut check_immunity_time = transaction_timeout as i64;
 
-                if let Some(immunity_time_str) = msg_ext.user_property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS,
-                )) {
-                    check_immunity_time = self.get_immunity_time(&immunity_time_str, transaction_timeout as i64);
+                if let Some(immunity_time_str) = msg_ext
+                    .properties
+                    .get(MessageConst::PROPERTY_CHECK_IMMUNITY_TIME_IN_SECONDS)
+                {
+                    check_immunity_time = self.get_immunity_time(immunity_time_str, transaction_timeout as i64);
                     if value_of_current_minus_born <= check_immunity_time
                         && self
-                            .check_prepare_queue_offset(remove_map, done_op_offset, &msg_ext, &immunity_time_str)
+                            .check_prepare_queue_offset(remove_map, done_op_offset, &msg_ext, immunity_time_str)
                             .await?
                     {
                         new_offset = consume_half_offset + 1;
@@ -749,9 +767,7 @@ where
                 } else if is_within_transaction_immunity(value_of_current_minus_born, check_immunity_time) {
                     debug!(
                         "New arrived, the miss offset={}, check it later checkImmunity={}, born={}",
-                        consume_half_offset,
-                        check_immunity_time,
-                        msg_ext.born_timestamp()
+                        consume_half_offset, check_immunity_time, msg_ext.meta.born_timestamp
                     );
                     break;
                 }
@@ -778,15 +794,15 @@ where
                     info!(
                         "Check transaction. real_topic={}, uniqKey={}, offset={}, commitLogOffset={}",
                         msg_ext
-                            .user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
+                            .properties
+                            .get(MessageConst::PROPERTY_REAL_TOPIC)
                             .unwrap_or_default(),
                         msg_ext
-                            .user_property(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX
-                            ))
+                            .properties
+                            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                             .unwrap_or_default(),
-                        msg_ext.queue_offset(),
-                        msg_ext.commit_log_offset()
+                        msg_ext.meta.queue_offset,
+                        msg_ext.meta.commit_log_offset
                     );
 
                     listener.resolve_half_msg(msg_ext).await.unwrap_or_else(|err| {
@@ -887,27 +903,25 @@ where
     }
 
     /// Put message back to half queue
-    async fn put_back_half_msg_queue(&self, msg_ext: &mut MessageExt, offset: i64) -> bool {
+    async fn put_back_half_msg_queue(&self, msg_ext: &mut StoredMessage, offset: i64) -> bool {
         if let Some(put_message_result) = self.put_back_to_half_queue_return_result(msg_ext).await {
             if put_message_result.put_message_status() == PutMessageStatus::PutOk {
                 if let Some(append_result) = put_message_result.append_message_result() {
-                    msg_ext.set_queue_offset(append_result.logics_offset);
-                    msg_ext.set_commit_log_offset(append_result.wrote_offset);
-                    msg_ext.set_msg_id(append_result.msg_id.clone().unwrap_or("".to_string()).into());
+                    msg_ext.meta.queue_offset = append_result.logics_offset;
+                    msg_ext.meta.commit_log_offset = append_result.wrote_offset;
 
                     debug!(
                         "Send check message, the offset={} restored in queueOffset={} commitLogOffset={} newMsgId={} \
                          realMsgId={} topic={}",
                         offset,
-                        msg_ext.queue_offset(),
-                        msg_ext.commit_log_offset(),
-                        msg_ext.msg_id(),
+                        msg_ext.meta.queue_offset,
+                        msg_ext.meta.commit_log_offset,
+                        msg_ext.offset_msg_id(),
                         msg_ext
-                            .user_property(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX
-                            ))
+                            .properties
+                            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                             .unwrap_or_default(),
-                        msg_ext.topic()
+                        msg_ext.topic
                     );
                     return true;
                 }
@@ -916,16 +930,19 @@ where
 
         error!(
             "PutBackToHalfQueueReturnResult write failed, topic: {}, queueId: {}, msgId: {}",
-            msg_ext.topic(),
-            msg_ext.queue_id(),
-            msg_ext.msg_id()
+            msg_ext.topic,
+            msg_ext.meta.queue_id,
+            msg_ext.offset_msg_id()
         );
         false
     }
 
     /// Put message back to half queue and return result
-    async fn put_back_to_half_queue_return_result(&self, message_ext: &MessageExt) -> Option<PutMessageResult> {
-        let msg_inner = TransactionalMessageBridge::<MS>::renew_half_message_inner(message_ext);
+    async fn put_back_to_half_queue_return_result(&self, message_ext: &StoredMessage) -> Option<PutMessageResult> {
+        let msg_inner = match TransactionalMessageBridge::<MS>::renew_half_message_inner(message_ext) {
+            Ok(append) => append,
+            Err(error) => return Some(PutMessageResult::new_default(error.put_status())),
+        };
         Some(
             self.transactional_message_bridge
                 .put_message_return_result(msg_inner)
@@ -934,15 +951,17 @@ where
     }
 
     /// Put immunity message back to half queue
-    async fn put_immunity_msg_back_to_half_queue(&self, message_ext: &MessageExt) -> bool {
-        let msg_inner = TransactionalMessageBridge::<MS>::renew_immunity_half_message_inner(message_ext);
+    async fn put_immunity_msg_back_to_half_queue(&self, message_ext: &StoredMessage) -> bool {
+        let Ok(msg_inner) = TransactionalMessageBridge::<MS>::renew_immunity_half_message_inner(message_ext) else {
+            return false;
+        };
         self.transactional_message_bridge.put_message(msg_inner).await
     }
 
     /// Determine if message check is needed
     fn is_check_needed(
         &self,
-        op_msg: Option<&[MessageExt]>,
+        op_msg: Option<&[StoredMessage]>,
         value_of_current_minus_born: i64,
         check_immunity_time: i64,
         start_time: i64,
@@ -962,12 +981,12 @@ where
         &self,
         remove_map: &mut HashMap<i64, i64>,
         done_op_offset: &mut Vec<i64>,
-        msg_ext: &MessageExt,
+        msg_ext: &StoredMessage,
         check_immunity_time_str: &str,
     ) -> Result<bool> {
-        let prepare_queue_offset_str = msg_ext.user_property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET,
-        ));
+        let prepare_queue_offset_str = msg_ext
+            .properties
+            .get(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET);
 
         match prepare_queue_offset_str {
             None => Ok(self.put_immunity_msg_back_to_half_queue(msg_ext).await),
@@ -980,15 +999,15 @@ where
                             "removeMap contain prepareQueueOffset. real_topic={}, uniqKey={}, immunityTime={}, \
                              offset={}",
                             msg_ext
-                                .user_property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
+                                .properties
+                                .get(MessageConst::PROPERTY_REAL_TOPIC)
                                 .unwrap_or_default(),
                             msg_ext
-                                .user_property(&CheetahString::from_static_str(
-                                    MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX
-                                ))
+                                .properties
+                                .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                                 .unwrap_or_default(),
                             check_immunity_time_str,
-                            msg_ext.queue_offset()
+                            msg_ext.meta.queue_offset
                         );
                         Ok(true)
                     } else {
@@ -1026,44 +1045,17 @@ where
     }
 
     /// Check if message needs to be skipped
-    fn need_skip(&self, msg_ext: &MessageExt) -> bool {
-        let value_of_current_minus_born = current_millis() as i64 - msg_ext.born_timestamp();
+    fn need_skip(&self, msg_ext: &StoredMessage) -> bool {
+        let value_of_current_minus_born = current_millis() as i64 - msg_ext.meta.born_timestamp;
 
         if value_of_current_minus_born > self.file_reserved_time_hours * 3600 * 1000 {
             info!(
                 "Half message exceed file reserved time, so skip it. messageId {}, bornTime {}",
-                msg_ext.msg_id(),
-                msg_ext.born_timestamp()
+                msg_ext.offset_msg_id(),
+                msg_ext.meta.born_timestamp
             );
             return true;
         }
-        false
-    }
-
-    /// Check if message needs to be discarded
-    fn need_discard(&self, msg_ext: &mut MessageExt, transaction_check_max: i32) -> bool {
-        let check_times_str = msg_ext.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES,
-        ));
-        let mut check_time = 1;
-
-        if let Some(times) = check_times_str {
-            if let Ok(parsed_times) = times.parse::<i32>() {
-                check_time = parsed_times;
-                if check_time >= transaction_check_max {
-                    return true;
-                } else {
-                    check_time += 1;
-                }
-            }
-        }
-
-        msg_ext
-            .put_user_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES),
-                check_time.to_string().into(),
-            )
-            .ok();
         false
     }
 
@@ -1161,13 +1153,12 @@ where
         };
 
         for op_message_ext in op_msgs {
-            let Some(body) = op_message_ext.get_body() else {
+            let Some(body) = op_message_ext.body.as_ref() else {
                 error!(
                     "op message body is null. queueId={}, offset={}",
-                    op_message_ext.queue_id(),
-                    op_message_ext.queue_offset()
+                    op_message_ext.meta.queue_id, op_message_ext.meta.queue_offset
                 );
-                done_op_offset.push(op_message_ext.queue_offset());
+                done_op_offset.push(op_message_ext.meta.queue_offset);
                 continue;
             };
 
@@ -1177,14 +1168,12 @@ where
             let queue_offset_body = String::from_utf8_lossy(body);
 
             debug!(
-                "Topic: {} tags: {:?}, OpOffset: {}, HalfOffset: {}",
-                op_message_ext.topic(),
-                op_message_ext.tags(),
-                op_message_ext.queue_offset(),
-                queue_offset_body
+                queue_id = op_message_ext.meta.queue_id,
+                offset = op_message_ext.meta.queue_offset,
+                "Reading transaction operation"
             );
 
-            if op_message_ext.tags() == Some(CheetahString::from_static_str(TransactionalMessageUtil::REMOVE_TAG)) {
+            if op_message_ext.tags() == Some(TransactionalMessageUtil::REMOVE_TAG) {
                 let offset_array: Vec<&str> = queue_offset_body
                     .split(TransactionalMessageUtil::OFFSET_SEPARATOR)
                     .collect();
@@ -1197,18 +1186,22 @@ where
                         if offset_value < mini_offset {
                             continue;
                         }
-                        remove_map.insert(offset_value, op_message_ext.queue_offset());
+                        remove_map.insert(offset_value, op_message_ext.meta.queue_offset);
                         set.insert(offset_value);
                     }
                 }
             } else {
-                error!("Found a illegal tag in opMessageExt={:?}", op_message_ext);
+                error!(
+                    queue_id = op_message_ext.meta.queue_id,
+                    offset = op_message_ext.meta.queue_offset,
+                    "Invalid transaction operation tag"
+                );
             }
 
             if !set.is_empty() {
-                op_msg_map.insert(op_message_ext.queue_offset(), set);
+                op_msg_map.insert(op_message_ext.meta.queue_offset, set);
             } else {
-                done_op_offset.push(op_message_ext.queue_offset());
+                done_op_offset.push(op_message_ext.meta.queue_offset);
             }
         }
 
@@ -1233,14 +1226,14 @@ where
 }
 
 fn transaction_check_needed(
-    op_msg: Option<&[MessageExt]>,
+    op_msg: Option<&[StoredMessage]>,
     value_of_current_minus_born: i64,
     check_immunity_time: i64,
     start_time: i64,
     transaction_timeout: i64,
 ) -> bool {
-    if let Some(last_msg) = op_msg.and_then(<[MessageExt]>::last) {
-        return last_msg.born_timestamp() - start_time > transaction_timeout;
+    if let Some(last_msg) = op_msg.and_then(<[StoredMessage]>::last) {
+        return last_msg.meta.born_timestamp - start_time > transaction_timeout;
     }
 
     value_of_current_minus_born > check_immunity_time || value_of_current_minus_born <= -1
@@ -1254,9 +1247,11 @@ impl<MS> TransactionalMessageService for DefaultTransactionalMessageService<MS>
 where
     MS: BrokerWriteStore + BrokerMasterAddressStore + Send + Sync + 'static,
 {
-    async fn prepare_message(&self, message_inner: MessageExtBrokerInner) -> PutMessageResult {
+    async fn prepare_message(&self, message_inner: AppendMessage) -> PutMessageResult {
         let real_topic = message_inner
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
+            .message()
+            .properties()
+            .get_owned(MessageConst::PROPERTY_REAL_TOPIC)
             .unwrap_or_else(|| message_inner.topic().clone());
         let result = self.transactional_message_bridge.put_half_message(message_inner).await;
         if result.put_message_status() == PutMessageStatus::PutOk
@@ -1267,11 +1262,11 @@ where
         result
     }
 
-    async fn delete_prepare_message(&self, message_ext: &MessageExt) -> bool {
-        let queue_id = message_ext.queue_id;
+    async fn delete_prepare_message(&self, message_ext: &StoredMessage) -> bool {
+        let queue_id = message_ext.meta.queue_id;
         let data = format!(
             "{}{}",
-            message_ext.queue_offset,
+            message_ext.meta.queue_offset,
             TransactionalMessageUtil::OFFSET_SEPARATOR
         );
         if data.len() > self.broker_config.transaction_op_msg_max_size as usize {
@@ -1354,28 +1349,24 @@ where
     }
 }
 
-fn to_message_ext_broker_inner(topic_config: &TopicConfig, msg_ext: &MessageExt) -> MessageExtBrokerInner {
-    let mut inner = MessageExtBrokerInner::default();
-    if let Some(topic_name) = &topic_config.topic_name {
-        inner.set_topic(topic_name.clone());
-    }
-    if let Some(body) = msg_ext.get_body() {
-        inner.set_body(body.clone());
-    }
-    inner.set_flag(msg_ext.get_flag());
-    inner.message_ext_inner.set_properties(msg_ext.get_properties().clone());
-    inner.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
-    inner.message_ext_inner.queue_id = 0;
-    inner.message_ext_inner.sys_flag = msg_ext.sys_flag();
-    inner.message_ext_inner.born_timestamp = msg_ext.born_timestamp;
-    inner.message_ext_inner.born_host = msg_ext.born_host;
-    inner.message_ext_inner.store_timestamp = msg_ext.store_timestamp;
-    inner.message_ext_inner.store_host = msg_ext.store_host;
-    inner.message_ext_inner.msg_id = msg_ext.msg_id().clone();
-    inner.message_ext_inner.reconsume_times = msg_ext.reconsume_times();
-    inner.message_ext_inner.set_wait_store_msg_ok(false);
-    inner.refresh_properties_string();
-    inner
+fn discard_append(
+    topic_config: &TopicConfig,
+    stored: &StoredMessage,
+) -> std::result::Result<AppendMessage, AppendError> {
+    let mut append = AppendMessage::resend(stored)?;
+    append.message_mut().set_topic(
+        topic_config
+            .topic_name
+            .clone()
+            .filter(|topic| !topic.is_empty())
+            .ok_or(AppendError::InvalidTopic)?,
+    );
+    append.metadata_mut().queue_id = 0;
+    append
+        .message_mut()
+        .properties_mut()
+        .try_put(MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into(), "false".into())?;
+    Ok(append)
 }
 
 /// Budget for pending transaction operations: bounded by count, bytes and age, not by
@@ -1387,8 +1378,29 @@ fn operation_queue_limit(queue_count: usize, queue_bytes: usize) -> BudgetLimit 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
     use rocketmq_store::BrokerReadStore;
+
+    #[test]
+    fn half_message_check_count_survives_wire_round_trip_and_reaches_discard_limit() {
+        use rocketmq_protocol::message::frame::{encode_frame, FrameView, ReadPolicy};
+        let mut half = StoredMessage {
+            topic: TransactionalMessageUtil::build_half_topic().into(),
+            body: Some(bytes::Bytes::from_static(b"prepared")),
+            ..Default::default()
+        };
+        assert!(!transaction_check_limit_reached(&mut half, 2).unwrap());
+        let mut bytes = bytes::BytesMut::new();
+        encode_frame(&half, &mut bytes).unwrap();
+        let mut restored = FrameView::parse(&bytes.freeze())
+            .unwrap()
+            .materialize(ReadPolicy::default())
+            .unwrap();
+        let key = MessageConst::PROPERTY_TRANSACTION_CHECK_TIMES;
+        assert_eq!(restored.properties.get(key), Some("1"));
+        assert!(!transaction_check_limit_reached(&mut restored, 2).unwrap());
+        assert_eq!(restored.properties.get(key), Some("2"));
+        assert!(transaction_check_limit_reached(&mut restored, 2).unwrap());
+    }
 
     #[test]
     fn operation_queue_admission_is_not_rate_limited() {
@@ -1469,8 +1481,11 @@ mod tests {
             .unwrap()
             .clone();
         service.transaction_metrics.add_and_get("drain-test-topic", 1);
-        let message = MessageExt {
-            queue_offset: 42,
+        let message = StoredMessage {
+            meta: rocketmq_model::message::StoreMeta {
+                queue_offset: 42,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(service.delete_prepare_message(&message).await);
@@ -1502,10 +1517,8 @@ mod tests {
         assert!(!service.operation_drain_complete());
         assert!(!service.delete_prepare_message(&message).await);
         assert!(context.push("43,".into()).is_err());
-        let other_queue = MessageExt {
-            queue_id: 1,
-            ..message.clone()
-        };
+        let mut other_queue = message.clone();
+        other_queue.meta.queue_id = 1;
         assert!(!service.delete_prepare_message(&other_queue).await);
         // Releasing an interrupted attempt permits the owned final drain to
         // retry its original body against the real, still-running Store.
@@ -1519,10 +1532,10 @@ mod tests {
             .runtime_state_mut()
             .message_store()
             .unwrap()
-            .look_message_by_offset(before)
+            .look_stored_message_by_offset(before)
             .unwrap();
         assert_eq!(stored.topic(), TransactionalMessageUtil::build_op_topic());
-        assert_eq!(stored.get_body().unwrap().as_ref(), b"42,");
+        assert_eq!(stored.body().unwrap().as_ref(), b"42,");
         let report = runtime.shutdown_basic_service_with_report().await;
         assert!(report.transaction_services.healthy, "{report:?}");
         let persisted = TransactionMetrics::open(get_transaction_metrics_path(
@@ -1579,8 +1592,11 @@ mod tests {
             .transactional_message_service()
             .unwrap()
             .clone();
-        let message = MessageExt {
-            queue_offset: 42,
+        let message = StoredMessage {
+            meta: rocketmq_model::message::StoreMeta {
+                queue_offset: 42,
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(service.delete_prepare_message(&message).await);
@@ -1627,8 +1643,11 @@ mod tests {
             .clone();
         assert!(
             service
-                .delete_prepare_message(&MessageExt {
-                    queue_offset: 42,
+                .delete_prepare_message(&StoredMessage {
+                    meta: rocketmq_model::message::StoreMeta {
+                        queue_offset: 42,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 })
                 .await
@@ -1645,7 +1664,7 @@ mod tests {
         assert!(!report.is_healthy(), "{}", report.to_json());
         assert_eq!(service.operation_queue_budget.snapshot().current_count, 1);
         assert!(!service.operation_drain_complete());
-        assert!(!service.delete_prepare_message(&MessageExt::default()).await);
+        assert!(!service.delete_prepare_message(&StoredMessage::default()).await);
         drop(in_flight);
         runtime.start_message_store_for_test().await.unwrap();
         service.drain_operation_queues().await;
@@ -1754,32 +1773,35 @@ mod tests {
             topic_name: Some("test_topic".into()),
             ..Default::default()
         };
-        let msg_ext = MessageExt::default();
-        let result = to_message_ext_broker_inner(&topic_config, &msg_ext);
-
-        assert_eq!(result.get_topic(), "test_topic");
-        assert_eq!(result.get_body(), msg_ext.get_body());
-        assert_eq!(result.get_flag(), msg_ext.get_flag());
-        assert_eq!(
-            result.properties_string,
-            MessageDecoder::message_properties_to_string(result.get_properties())
-        );
-        assert_eq!(result.message_ext_inner.sys_flag, msg_ext.sys_flag());
-        assert_eq!(result.message_ext_inner.born_timestamp, msg_ext.born_timestamp);
-        assert_eq!(result.message_ext_inner.born_host, msg_ext.born_host);
-        assert_eq!(result.message_ext_inner.store_timestamp, msg_ext.store_timestamp);
-        assert_eq!(result.message_ext_inner.store_host, msg_ext.store_host);
-        assert_eq!(result.message_ext_inner.msg_id, msg_ext.msg_id().clone());
-        assert_eq!(result.message_ext_inner.reconsume_times, msg_ext.reconsume_times());
-        assert!(!result.is_wait_store_msg_ok());
+        let msg_ext = StoredMessage {
+            topic: TransactionalMessageUtil::build_half_topic().into(),
+            body: Some(bytes::Bytes::from_static(b"prepared")),
+            meta: rocketmq_model::message::StoreMeta {
+                flag: 23,
+                born_timestamp: 53,
+                reconsume_times: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = discard_append(&topic_config, &msg_ext).unwrap();
+        assert_eq!(result.topic(), "test_topic");
+        assert_eq!(result.message().body_slice(), b"prepared");
+        assert_eq!(result.message().flag(), msg_ext.meta.flag);
+        assert_eq!(result.metadata().sys_flag, msg_ext.meta.sys_flag);
+        assert_eq!(result.metadata().born_timestamp, msg_ext.meta.born_timestamp);
+        assert_eq!(result.metadata().born_host, msg_ext.meta.born_host);
+        assert_eq!(result.metadata().store_host, msg_ext.meta.store_host);
+        assert_eq!(result.metadata().reconsume_times, msg_ext.meta.reconsume_times);
+        assert!(!result.waits_for_store());
     }
 
     #[test]
-    fn discard_message_conversion_tolerates_missing_topic_and_body() {
-        let result = to_message_ext_broker_inner(&TopicConfig::default(), &MessageExt::default());
-
-        assert!(result.get_topic().is_empty());
-        assert!(result.get_body().is_none());
+    fn discard_message_conversion_rejects_a_skipped_body() {
+        assert!(matches!(
+            discard_append(&TopicConfig::default(), &StoredMessage::default()),
+            Err(AppendError::MissingBody)
+        ));
     }
 
     #[test]
@@ -1809,16 +1831,22 @@ mod tests {
 
     #[test]
     fn transaction_check_uses_latest_op_message_timestamp_when_ops_exist() {
-        let op_message = MessageExt {
-            born_timestamp: 11_001,
+        let op_message = StoredMessage {
+            meta: rocketmq_model::message::StoreMeta {
+                born_timestamp: 11_001,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let op_messages = vec![op_message];
 
         assert!(transaction_check_needed(Some(&op_messages), 0, 1_000, 10_000, 1_000));
 
-        let recent_op_message = MessageExt {
-            born_timestamp: 10_500,
+        let recent_op_message = StoredMessage {
+            meta: rocketmq_model::message::StoreMeta {
+                born_timestamp: 10_500,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let recent_op_messages = vec![recent_op_message];

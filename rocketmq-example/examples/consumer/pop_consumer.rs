@@ -20,7 +20,7 @@ use rocketmq_client_rust::ConsumeConcurrentlyStatus;
 use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_runtime::wait_for_signal;
 use rocketmq_tools::client_adapter::AdminBuilder;
 use rocketmq_tools::core::consumer::ConsumerAdmin;
@@ -80,7 +80,7 @@ pub struct MyMessageListener;
 impl MessageListenerConcurrently for MyMessageListener {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         for msg in msgs {

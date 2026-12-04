@@ -24,7 +24,7 @@ fn audit_consumer_broker_targets_and_cleanup_steps_keep_distinct_terminal_facts_
     use rocketmq_dashboard_common::{
         AuditConsumerCleanupFacts, ConsumerCapabilities, ConsumerFailureCode, ConsumerFailureStage, ConsumerInventory,
         ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservationState,
-        ConsumerTargetOutcome,
+        ConsumerTargetMutationReport,
     };
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
@@ -44,7 +44,7 @@ fn audit_consumer_broker_targets_and_cleanup_steps_keep_distinct_terminal_facts_
         let mut fixture = Fixture::new();
         let backend = Arc::new(FakeConsumerBackend::default());
         let target = ConsumerTargetIdentity::parse("cluster-a", "broker-a", "a:10911").unwrap();
-        let step = |name: &str, stage, applied, failure| ConsumerTargetOutcome {
+        let step = |name: &str, stage, applied, failure| ConsumerTargetMutationReport {
             target: name.into(),
             stage,
             applied,

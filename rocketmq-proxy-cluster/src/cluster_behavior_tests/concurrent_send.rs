@@ -178,8 +178,8 @@ fn send_request(message_group: Option<&str>) -> SendMessageRequest {
     let mut message = ProxyMessage::new("TopicA", b"body".to_vec());
     if let Some(group) = message_group {
         message
-            .properties_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), group.into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, group)
+            .unwrap();
     }
     SendMessageRequest {
         messages: vec![SendMessageEntry {

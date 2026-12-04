@@ -28,10 +28,10 @@ use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::admin::offset_wrapper::OffsetWrapper;
@@ -158,7 +158,7 @@ impl DefaultMQAdminExtImpl {
         &self,
         topic: CheetahString,
         message_id: &CheetahString,
-    ) -> crate::ClientResult<(CheetahString, MessageExt)> {
+    ) -> crate::ClientResult<(CheetahString, StoredMessage)> {
         MessageDecoder::validate_message_id(message_id.as_str())
             .map_err(|error| crate::ClientError::illegal_argument(format!("Invalid message ID: {error}")))?;
         let decoded = MessageDecoder::decode_message_id(message_id.as_str())
@@ -181,7 +181,6 @@ impl DefaultMQAdminExtImpl {
     async fn consume_at_broker(
         &self,
         broker_addr: &CheetahString,
-        message: &MessageExt,
         mut header: ConsumeMessageDirectlyResultRequestHeader,
     ) -> crate::ClientResult<ConsumeMessageDirectlyResult> {
         let timeout = self.remoting_timeout_millis()?;
@@ -200,10 +199,9 @@ impl DefaultMQAdminExtImpl {
             &connection,
             header.client_id.as_ref(),
         )?);
-        header.broker_name = (!message.broker_name().is_empty()).then(|| message.broker_name.clone());
         // The Broker forwards Request309 over the registered Consumer channel.
         self.mq_client_api()?
-            .consume_message_directly(broker_addr, header, message, timeout)
+            .consume_message_directly(broker_addr, header, timeout)
             .await
     }
 
@@ -1234,7 +1232,7 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
         topic: CheetahString,
         message_id: CheetahString,
     ) -> crate::ClientResult<ConsumeMessageDirectlyResult> {
-        let (broker_addr, message) = self.view_message_with_broker(topic.clone(), &message_id).await?;
+        let (broker_addr, _) = self.view_message_with_broker(topic.clone(), &message_id).await?;
         let header = ConsumeMessageDirectlyResultRequestHeader {
             consumer_group,
             client_id: Some(client_id),
@@ -1242,7 +1240,7 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
             topic: Some(topic),
             ..Default::default()
         };
-        self.consume_at_broker(&broker_addr, &message, header).await
+        self.consume_at_broker(&broker_addr, header).await
     }
 
     async fn clone_consumer_group_offset(
@@ -1448,7 +1446,7 @@ impl MQAdminMutationExt for DefaultMQAdminExtImpl {
         &self,
         topic: CheetahString,
         message_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt> {
+    ) -> crate::ClientResult<StoredMessage> {
         self.view_message_with_broker(topic, &message_id)
             .await
             .map(|(_, message)| message)
@@ -1469,11 +1467,11 @@ impl crate::admin::MQAdminResolvedMessageMutationExt for DefaultMQAdminExtImpl {
         let header = ConsumeMessageDirectlyResultRequestHeader {
             consumer_group,
             client_id,
-            msg_id: Some(message.msg_id().clone()),
+            msg_id: Some(CheetahString::from_slice(message.offset_msg_id().as_str())),
             topic: Some(message.topic().clone()),
             ..Default::default()
         };
-        self.consume_at_broker(&broker_addr, &message, header).await
+        self.consume_at_broker(&broker_addr, header).await
     }
 }
 
@@ -1763,8 +1761,7 @@ mod detailed_offset_tests {
     #[tokio::test]
     async fn physical_message_lookups_reuse_the_ipv6_broker_connection() {
         use crate::admin::{ConsumerAdmin, MQAdminMessageReadExt};
-        use rocketmq_model::common::message::MessageTrait as _;
-        use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+
         use rocketmq_model::utils::message_utils::build_message_id_cheetah;
 
         let config = SessionTransportServerConfig {
@@ -1772,16 +1769,11 @@ mod detailed_offset_tests {
             ..SessionTransportServerConfig::loopback()
         };
         let harness = ProductionAdminHarness::with_server_config("ipv6-message-lookup", config).await;
-        let mut message = MessageExt {
-            store_host: harness.server.local_addr(),
-            commit_log_offset: 7,
-            sys_flag: MessageSysFlag::STOREHOSTADDRESS_V6_FLAG,
-            ..Default::default()
-        };
-        message.set_topic("orders".into());
-        message.set_body(bytes::Bytes::from_static(b"order"));
-        let message_id = build_message_id_cheetah(message.store_host, message.commit_log_offset);
-        let body = MessageDecoder::encode(&message, false).unwrap();
+        let message = lookup_message(harness.server.local_addr());
+        let message_id = build_message_id_cheetah(message.meta.store_host.into(), message.meta.commit_log_offset);
+        let mut bytes = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut bytes).unwrap();
+        let body = bytes.freeze();
         for _ in 0..3 {
             harness.ledger.push(
                 RequestCode::ViewMessageById,
@@ -1839,10 +1831,22 @@ mod detailed_offset_tests {
         .await;
     }
 
+    fn lookup_message(store_host: std::net::SocketAddr) -> StoredMessage {
+        StoredMessage {
+            topic: "orders".into(),
+            body: Some(bytes::Bytes::from_static(b"order")),
+            meta: rocketmq_model::message::StoreMeta {
+                store_host: store_host.into(),
+                commit_log_offset: 7,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
     async fn assert_direct_consume_by_id(
         consume: impl AsyncFnOnce(&DefaultMQAdminExt, CheetahString) -> crate::ClientResult<ConsumeMessageDirectlyResult>,
     ) {
-        use rocketmq_model::common::message::MessageTrait as _;
         use rocketmq_model::utils::message_utils::build_message_id_cheetah;
         use rocketmq_protocol::protocol::body::cm_result::CMResult;
 
@@ -1855,18 +1859,13 @@ mod detailed_offset_tests {
         let mut connection = ConsumerConnection::new();
         connection.insert_connection(client);
 
-        let mut message = MessageExt {
-            store_host: consumer_socket.local_addr().unwrap(),
-            commit_log_offset: 7,
-            ..Default::default()
-        };
-        message.set_topic("orders".into());
-        message.set_body(bytes::Bytes::from_static(b"order"));
-        let message_id = build_message_id_cheetah(harness.server.local_addr(), message.commit_log_offset);
+        let message = lookup_message(consumer_socket.local_addr().unwrap());
+        let message_id = build_message_id_cheetah(harness.server.local_addr(), message.meta.commit_log_offset);
+        let mut body = bytes::BytesMut::new();
+        rocketmq_protocol::message::frame::encode_frame(&message, &mut body).unwrap();
         harness.ledger.push(
             RequestCode::ViewMessageById,
-            RemotingCommand::create_success_response_command()
-                .set_body(MessageDecoder::encode(&message, false).unwrap()),
+            RemotingCommand::create_success_response_command().set_body(body.freeze()),
         );
         harness.ledger.push(
             RequestCode::GetConsumerConnectionList,
@@ -1905,7 +1904,6 @@ mod detailed_offset_tests {
     #[tokio::test]
     async fn production_resolved_consume_uses_the_verified_broker_and_not_the_consumer_socket() {
         use crate::admin::{MQAdminResolvedMessageMutationExt, ResolvedMessageConsumeRequest};
-        use rocketmq_model::common::message::MessageTrait as _;
         use rocketmq_protocol::protocol::body::cm_result::CMResult;
 
         let harness = ProductionAdminHarness::new("resolved-consume-broker-test").await;
@@ -1918,16 +1916,15 @@ mod detailed_offset_tests {
         client.set_client_addr(consumer_socket.local_addr().unwrap().to_string().into());
         let mut connection = ConsumerConnection::new();
         connection.insert_connection(client);
-        let message = || {
-            let mut message = MessageExt {
-                // Neither this encoded address nor the Consumer socket is the transport target.
-                msg_id: "C000020100002A9F0000000000000001".into(),
+        let message = || StoredMessage {
+            topic: "orders".into(),
+            body: Some(bytes::Bytes::from_static(b"transient message")),
+            meta: rocketmq_model::message::StoreMeta {
+                store_host: rocketmq_model::message::HostAddr::V4([192, 0, 2, 1], 10911),
                 commit_log_offset: 1,
                 ..Default::default()
-            };
-            message.set_topic("orders".into());
-            message.set_body(bytes::Bytes::from_static(b"transient message"));
-            message
+            },
+            ..Default::default()
         };
         let before = harness.ledger.snapshot();
         for status in [CMResult::CRSuccess, CMResult::CRLater] {
@@ -2203,6 +2200,83 @@ mod detailed_offset_tests {
     }
 
     #[cfg(feature = "admin-full")]
+    #[tokio::test]
+    async fn lite_query_pairs_same_queue_offsets_with_the_broker_that_returned_each_record() {
+        use rocketmq_model::message::{StoredMessage, SystemKey};
+        use rocketmq_protocol::message::frame::encode_frame;
+        use rocketmq_protocol::protocol::header::query_message_response_header::QueryMessageResponseHeader;
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+
+        let east = ProductionAdminHarness::new("query-east").await;
+        let west = ProductionAdminHarness::new("query-west").await;
+        let consumer = crate::DefaultLitePullConsumer::builder(east.client_runtime.clone())
+            .consumer_group("query-source-group")
+            .namespace("tenant")
+            .name_server_addr(east.broker_addr.clone())
+            .build()
+            .unwrap();
+        consumer.start().await.unwrap();
+
+        let mut route = TopicRouteData::default();
+        for (name, harness, payload, timestamp) in [("east", &east, "one", 29), ("west", &west, "two", 17)] {
+            route.broker_datas.push(BrokerData::new(
+                "cluster".into(),
+                name.into(),
+                HashMap::from([(0, harness.broker_addr.clone())]),
+                None,
+            ));
+            let mut body = bytes::BytesMut::new();
+            for key in ["sought", "index-collision"] {
+                let mut message = StoredMessage {
+                    topic: "tenant%orders".into(),
+                    body: Some(bytes::Bytes::from_static(payload.as_bytes())),
+                    ..Default::default()
+                };
+                message.meta.queue_id = 3;
+                message.meta.queue_offset = 7;
+                message.properties.set(SystemKey::Keys, key).unwrap();
+                encode_frame(&message, &mut body).unwrap();
+            }
+            let mut response =
+                RemotingCommand::create_success_response_command_with_header(QueryMessageResponseHeader {
+                    index_last_update_timestamp: timestamp,
+                    index_last_update_phyoffset: 0,
+                })
+                .set_body(body.freeze());
+            response.try_make_custom_header_to_net().unwrap();
+            harness.ledger.push(RequestCode::QueryMessage, response);
+        }
+        east.ledger.push(
+            RequestCode::GetRouteinfoByTopic,
+            RemotingCommand::create_success_response_command().set_body(route.encode_standard_json().unwrap()),
+        );
+        let result = consumer
+            .query_message_with_queues("orders", "sought", 16, 0, i64::MAX as u64)
+            .await;
+        consumer.shutdown().await;
+        west.shutdown().await;
+        east.shutdown().await;
+
+        let result = result.unwrap();
+        assert_eq!(result.index_last_update_timestamp(), 29);
+        assert_eq!(result.message_list().len(), 2);
+        let actual: HashSet<_> = result
+            .message_list()
+            .iter()
+            .map(|(queue, message)| {
+                assert_eq!(queue.topic().as_str(), "orders");
+                assert_eq!(message.topic(), queue.topic());
+                assert_eq!(queue.queue_id(), 3);
+                assert_eq!(message.queue_offset(), 7);
+                (queue.broker_name().as_str(), message.body.as_deref().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            HashSet::from([("east", b"one".as_slice()), ("west", b"two".as_slice())])
+        );
+    }
+
     #[tokio::test]
     async fn topic_cluster_list_includes_every_routed_cluster() {
         use crate::admin::TopicAdmin;

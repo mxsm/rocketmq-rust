@@ -14,6 +14,8 @@
 
 //! Candidate discovery and real Trace observations in a native read-only workspace.
 
+use crate::components::table_columns::TableColumns;
+use crate::i18n::{placeholder, tr, tr_format};
 use crate::{
     components::{topic_picker, trace_timeline},
     features::{
@@ -50,7 +52,7 @@ enum CandidateMode {
 }
 
 struct CandidateTable {
-    columns: Vec<Column>,
+    columns: TableColumns,
     rows: Vec<MessageMetadataRow>,
     owner: WeakEntity<MessageTraceView>,
 }
@@ -62,7 +64,11 @@ impl TableDelegate for CandidateTable {
         self.rows.len()
     }
     fn column(&self, index: usize, _: &App) -> &Column {
-        &self.columns[index]
+        self.columns.column(index)
+    }
+
+    fn move_column(&mut self, from: usize, to: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.columns.move_column(from, to);
     }
     fn render_td(
         &mut self,
@@ -72,11 +78,12 @@ impl TableDelegate for CandidateTable {
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let item = &self.rows[row];
-        if column == 0 {
+        let key = self.columns.column(column).key.as_ref();
+        if key == "select" {
             let owner = self.owner.clone();
             return div().child(
                 Button::new(("trace-select-row", row))
-                    .label("Load Trace")
+                    .label(tr("Load Trace"))
                     .outline()
                     .small()
                     .debug_selector(move || format!("trace-select-row-{row}"))
@@ -85,16 +92,17 @@ impl TableDelegate for CandidateTable {
                     }),
             );
         }
-        let value = match column {
-            1 => item.identity.message_id.clone(),
-            2 => item.identity.topic.clone(),
-            3 => format_time(item.store_timestamp),
-            _ => item.keys.as_ref().map_or_else(|| "-".into(), |key| key.display()),
+        let value = match key {
+            "id" => item.identity.message_id.clone(),
+            "topic" => item.identity.topic.clone(),
+            "stored" => format_time(item.store_timestamp),
+            "keys" => item.keys.as_ref().map_or_else(|| "-".into(), |key| key.display()),
+            _ => String::new(),
         };
         div().px_2().text_sm().overflow_hidden().text_ellipsis().child(value)
     }
     fn render_empty(&mut self, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
-        div().p_3().child("No candidate messages returned.")
+        div().p_3().child(tr("No candidate messages returned."))
     }
 }
 
@@ -113,7 +121,7 @@ pub(crate) struct MessageTraceView {
     trace_task: Option<Task<()>>,
     topic_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-    validation: Option<String>,
+    validation: Option<UiError>,
 }
 
 impl MessageTraceView {
@@ -122,21 +130,26 @@ impl MessageTraceView {
         matches!(self.store.candidates.rows, Loadable::Idle) && matches!(self.store.trace.state, Loadable::Idle)
     }
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let topic = cx.new(|cx| InputState::new(window, cx).placeholder("Message Topic"));
-        let identifier = cx.new(|cx| InputState::new(window, cx).placeholder("Physical or producer Message ID"));
+        let topic = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder("Message Topic", window, cx)));
+        let identifier = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(placeholder("Physical or producer Message ID", window, cx))
+        });
         let trace_topic = cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_TRACE_TOPIC));
         let topic_picker = topic_picker::state(window, cx);
         let owner = cx.entity().downgrade();
         let table = cx.new(|cx| {
             TableState::new(
                 CandidateTable {
-                    columns: vec![
-                        Column::new("select", "Action").width(px(110.)),
-                        Column::new("id", "Physical Message ID").width(px(300.)),
-                        Column::new("topic", "Topic").width(px(160.)),
-                        Column::new("stored", "Stored (UTC)").width(px(170.)),
-                        Column::new("keys", "Keys").width(px(180.)),
-                    ],
+                    columns: TableColumns::new(
+                        [
+                            ("select", "Action", 110.),
+                            ("id", "Physical Message ID", 300.),
+                            ("topic", "Topic", 160.),
+                            ("stored", "Stored (UTC)", 170.),
+                            ("keys", "Keys", 180.),
+                        ],
+                        cx,
+                    ),
                     rows: Vec::new(),
                     owner,
                 },
@@ -154,6 +167,7 @@ impl MessageTraceView {
                 })
             })
             .collect::<Vec<_>>();
+        subscriptions.extend(TableColumns::observe(&table, |delegate| &mut delegate.columns, cx));
         subscriptions.push(cx.subscribe(&trace_topic, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 view.trace_task = None;
@@ -288,7 +302,7 @@ impl MessageTraceView {
                 }
             }
             Err(error) => {
-                self.validation = Some(error.summary().into());
+                self.validation = Some(error);
                 cx.notify();
             }
         }
@@ -364,31 +378,33 @@ impl Render for MessageTraceView {
         let mut body = div().id("message-trace-workspace").debug_selector(|| "message-trace-workspace".into())
             .size_full().min_w_0().flex().flex_col().gap_3().p_4().overflow_y_scrollbar()
             .text_color(cx.theme().foreground)
-            .child(div().text_xl().child("Message Trace"))
+            .child(div().text_xl().child(tr("Message Trace")))
             .child(div().w_full().min_w_0().flex_shrink_0().whitespace_normal()
-                .child("Find a real message, then select it to read client-reported Trace records. NameServer Direct reads only."))
+                .child(tr("Find a real message, then select it to read client-reported Trace records. NameServer Direct reads only.")))
             .child(div().w_full().flex_shrink_0().flex().flex_wrap().gap_2().children([
-                ("trace-mode-id", "By Message ID", CandidateMode::MessageId),
-                ("trace-mode-key", "By Key", CandidateMode::Key),
+                ("trace-mode-id", tr("By Message ID"), CandidateMode::MessageId),
+                ("trace-mode-key", tr("By Key"), CandidateMode::Key),
             ].into_iter().map(|(id, label, mode)| Button::new(id).label(label).outline()
                 .disabled(self.mode == mode).debug_selector(move || id.into())
                 .on_click(cx.listener(move |view, _, _, cx| { view.mode = mode; view.invalidate_candidates(cx); })))))
             .child(div().w_full().min_w_0().flex_shrink_0().flex().flex_wrap().gap_2()
-                .child(div().flex_1().min_w(px(240.)).child("Message Topic").child(Input::new(&self.topic).disabled(!direct))
+                .child(div().flex_1().min_w(px(240.)).child(tr("Message Topic")).child(Input::new(&self.topic).disabled(!direct))
                     .debug_selector(|| "trace-message-topic-field".into()))
-                .child(div().flex_1().min_w(px(240.)).child("Discovered Topics").child(topic_picker::render(&self.topic_picker))))
-            .child(div().w_full().flex_shrink_0().child(if self.mode == CandidateMode::Key { "Message Key" } else { "Message ID" })
+                .child(div().flex_1().min_w(px(240.)).child(tr("Discovered Topics")).child(topic_picker::render(&self.topic_picker))))
+            .child(div().w_full().flex_shrink_0().child(if self.mode == CandidateMode::Key { tr("Message Key") } else { tr("Message ID") })
                 .child(Input::new(&self.identifier).disabled(!direct)).debug_selector(|| "trace-identifier-field".into()))
-            .child(div().w_full().flex_shrink_0().child("Trace Topic").child(Input::new(&self.trace_topic).disabled(!direct))
+            .child(div().w_full().flex_shrink_0().child(tr("Trace Topic")).child(Input::new(&self.trace_topic).disabled(!direct))
                 .debug_selector(|| "trace-topic-field".into()))
             .child(div().w_full().flex_shrink_0().flex().flex_wrap().gap_2()
-                .child(Button::new("trace-find").label("Find candidates").outline().disabled(!direct || loading)
+                .child(Button::new("trace-find").label(tr("Find candidates")).outline().disabled(!direct || loading)
                     .debug_selector(|| "trace-find".into()).on_click(cx.listener(|view, _, window, cx| view.find(window, cx))))
-                .child(Button::new("trace-reload").label("Reload selected Trace").outline()
+                .child(Button::new("trace-reload").label(tr("Reload selected Trace")).outline()
                     .disabled(!direct || self.store.candidates.selected.is_none())
                     .debug_selector(|| "trace-reload".into()).on_click(cx.listener(|view, _, window, cx| view.reload_trace(window, cx)))));
         if !direct {
-            body = body.child("Trace is unavailable in Proxy scope; no forwarding capability is configured.");
+            body = body.child(tr(
+                "Trace is unavailable in Proxy scope; no forwarding capability is configured.",
+            ));
         }
         if let Loadable::Failed { error, .. } = &self.topics.state {
             body = body.child(
@@ -397,28 +413,28 @@ impl Render for MessageTraceView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(format!(
-                        "Topic discovery failed: {} Enter an explicit Topic above.",
-                        error.summary()
+                    .child(tr_format!(
+                        "Topic discovery failed: %{error} Enter an explicit Topic above.",
+                        error = error.localized_summary()
                     ))
                     .child(
                         Button::new("trace-topics-retry")
-                            .label("Retry Topic discovery")
+                            .label(tr("Retry Topic discovery"))
                             .outline()
                             .on_click(cx.listener(|view, _, window, cx| view.load_topics(window, cx))),
                     ),
             );
         }
         if let Some(error) = &self.validation {
-            body = body.child(div().child(error.clone()));
+            body = body.child(div().child(error.localized_summary()));
         }
         match &self.store.candidates.rows {
-            Loadable::InitialLoading | Loadable::Refreshing(_) => body = body.child("Loading candidate messages…"),
+            Loadable::InitialLoading | Loadable::Refreshing(_) => body = body.child(tr("Loading candidate messages…")),
             Loadable::Failed { error, .. } => {
                 body = body.child(
                     div()
                         .debug_selector(|| "trace-candidates-error".into())
-                        .child(error.summary().to_owned()),
+                        .child(error.localized_summary()),
                 )
             }
             _ => {}
@@ -430,11 +446,9 @@ impl Render for MessageTraceView {
             .value()
             .is_some_and(|page| page.extent != MessagePageExtent::End)
         {
-            body = body.child(
-                div()
-                    .debug_selector(|| "trace-candidates-truncated".into())
-                    .child("Candidate limit reached (Key: 64, ID: 1). Additional matches may exist."),
-            );
+            body = body.child(div().debug_selector(|| "trace-candidates-truncated".into()).child(tr(
+                "Candidate limit reached (Key: 64, ID: 1). Additional matches may exist.",
+            )));
         }
         body.child(
             div()

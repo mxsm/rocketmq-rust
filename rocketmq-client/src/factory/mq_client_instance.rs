@@ -37,7 +37,6 @@ use rocketmq_model::common::config::TopicConfig;
 #[cfg(test)]
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::message_single::Message;
@@ -45,9 +44,9 @@ use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mq_version::CURRENT_VERSION;
 #[cfg(test)]
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::acl_info::AclInfo;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
@@ -662,14 +661,14 @@ impl MQClientInstance {
 
     pub(crate) async fn send_with_default_producer_impl(
         &self,
-        message: &mut Message,
+        message: Message,
     ) -> crate::ClientResult<Option<SendResult>> {
         let producer_impl = {
             let default_producer = self.default_producer.lock().await;
             default_producer.default_mqproducer_impl.as_ref().cloned()
         }
         .ok_or_else(|| crate::ClientError::not_initialized("DefaultMQProducerImpl"))?;
-        producer_impl.send(message).await
+        producer_impl.send(message.into()).await
     }
 
     pub async fn on_channel_active(&self, remote_addr: &str) {
@@ -1747,6 +1746,15 @@ impl MQClientInstance {
             .ok_or(crate::ClientError::not_started())
     }
 
+    /// Pulls once from `broker_addr` and decodes the messages found.
+    ///
+    /// A complete record that cannot be decoded, such as a body that cannot be decompressed, is
+    /// logged and left out of the result, so a caller that moves to the returned next offset does
+    /// not pull it again forever.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or the response's record sizes are broken.
     pub async fn pull_message_from_broker(
         &self,
         broker_addr: &str,
@@ -1766,6 +1774,8 @@ impl MQClientInstance {
             .load_full()
             .ok_or(crate::ClientError::not_started())?;
 
+        let topic = request_header.topic.clone();
+        let queue_id = request_header.queue_id;
         let mut result = MQClientAPIImpl::pull_message(
             api_impl.clone(),
             CheetahString::from(broker_addr),
@@ -1778,8 +1788,13 @@ impl MQClientInstance {
         .ok_or_else(|| sync_pull_result_missing("MQClientInstance::pull_message"))?;
 
         if result.pull_result.pull_status == PullStatus::Found {
-            if let Some(mut message_binary) = result.message_binary.take() {
-                let messages = MessageDecoder::decodes_batch(&mut message_binary, true, true);
+            if let Some(message_binary) = result.message_binary.take() {
+                let messages = crate::implementation::decode_pull_batch_skipping_invalid(
+                    &message_binary,
+                    broker_addr,
+                    topic.as_str(),
+                    queue_id,
+                )?;
                 result.pull_result.set_msg_found_list(Some(messages));
             }
         }
@@ -1823,7 +1838,7 @@ impl MQClientInstance {
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -2891,7 +2906,7 @@ impl MQClientInstance {
 
     pub async fn consume_message_directly(
         &self,
-        message: MessageExt,
+        message: StoredMessage,
         consumer_group: &CheetahString,
         broker_name: Option<CheetahString>,
     ) -> Option<ConsumeMessageDirectlyResult> {
@@ -3306,6 +3321,134 @@ mod tests {
             .await
             .assert_no_task_leak()
             .expect("route preparation runtime tasks drained");
+    }
+
+    /// Answers every pull with a found response carrying `body`.
+    struct FoundPullProcessor {
+        body: bytes::Bytes,
+    }
+
+    impl SessionProcessor for FoundPullProcessor {
+        fn process(
+            &self,
+            request: RemotingCommand,
+        ) -> Pin<Box<dyn Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>> {
+            Box::pin(async move {
+                if request.code() != RequestCode::PullMessage.to_i32() {
+                    return Err(
+                        ClientError::illegal_argument(format!("unexpected request code {}", request.code())).into(),
+                    );
+                }
+                let header =
+                    rocketmq_protocol::protocol::header::pull_message_response_header::PullMessageResponseHeader {
+                        next_begin_offset: 8,
+                        min_offset: 0,
+                        max_offset: 10,
+                        ..Default::default()
+                    };
+                Ok(
+                    RemotingCommand::create_response_command_with_code_and_header(ResponseCode::Success, header)
+                        .set_body(self.body.clone())
+                        .set_opaque(request.opaque()),
+                )
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_from_broker_skips_an_undecodable_record_and_keeps_its_neighbours() {
+        use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+
+        let compressed = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+        let mut body = bytes::BytesMut::new();
+        for (queue_offset, undecodable) in [(5, false), (6, true), (7, false)] {
+            let message = StoredMessage {
+                topic: "TopicA".into(),
+                body: Some(bytes::Bytes::from_static(b"not a zlib stream")),
+                meta: rocketmq_model::message::StoreMeta {
+                    queue_id: 3,
+                    queue_offset,
+                    sys_flag: rocketmq_model::message::SysFlag::from_bits(if undecodable { compressed } else { 0 }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            rocketmq_protocol::message::frame::encode_frame(&message, &mut body).expect("message should encode");
+        }
+
+        let server_runtime = RuntimeContext::from_current("pull-from-broker-test");
+        let server = SessionTransportServer::bind(
+            server_runtime.service_context("pull-server"),
+            SessionTransportServerConfig::loopback(),
+            Arc::new(FoundPullProcessor { body: body.freeze() }) as Arc<dyn SessionProcessor>,
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        )
+        .await
+        .expect("bind pull server");
+        let broker_addr = server.local_addr().to_string();
+        server.start().expect("start pull server");
+
+        let client_runtime = crate::runtime::test_client_runtime("pull-from-broker-test");
+        let mut client_config = ClientConfig::default();
+        client_config.set_vip_channel_enabled(false);
+        let instance = MQClientInstance::new_arc(
+            client_config,
+            0,
+            "pull-from-broker-client",
+            None,
+            client_runtime.component("instance"),
+            client_runtime.telemetry_handle().clone(),
+            client_runtime.pool().request_future_holder(),
+        );
+        instance
+            .get_mq_client_api_impl()
+            .expect("client API")
+            .start()
+            .await
+            .expect("start pull transport");
+
+        let header = PullMessageRequestHeader {
+            consumer_group: CheetahString::from_static_str("GroupA"),
+            topic: CheetahString::from_static_str("TopicA"),
+            queue_id: 3,
+            queue_offset: 5,
+            max_msg_nums: 32,
+            ..Default::default()
+        };
+        let result = instance
+            .pull_message_from_broker(&broker_addr, header, 2_000)
+            .await
+            .expect("an undecodable record must not fail the pull");
+        assert_eq!(result.pull_status, PullStatus::Found);
+        assert_eq!(
+            result.next_begin_offset(),
+            8,
+            "the caller moves past the skipped record"
+        );
+        let offsets: Vec<_> = result
+            .msg_found_list()
+            .expect("found messages")
+            .iter()
+            .map(|message| message.meta.queue_offset)
+            .collect();
+        assert_eq!(offsets, [5, 7]);
+
+        instance.shutdown().await;
+        client_runtime
+            .shutdown()
+            .await
+            .assert_no_task_leak()
+            .expect("client runtime tasks drained");
+        server
+            .shutdown_until(ShutdownDeadline::after(Duration::from_secs(5)))
+            .await
+            .assert_no_task_leak()
+            .expect("pull server tasks drained");
+        server_runtime
+            .shutdown_tasks(Duration::from_secs(5))
+            .await
+            .assert_no_task_leak()
+            .expect("pull server runtime tasks drained");
     }
 
     /// A client instance whose only NameServer is a loopback server answering from `processor`.

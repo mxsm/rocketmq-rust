@@ -17,7 +17,7 @@
 use super::*;
 use crate::infrastructure::admin_provider::SafeTopicFieldsPatchRequest;
 use rocketmq_dashboard_common::{
-    AuditTopicField, TopicConfigEditOutcome, TopicConfigFieldsPatch, TopicConfigTargetView,
+    AuditTopicField, TopicConfigEditReport, TopicConfigFieldsPatch, TopicConfigTargetView,
 };
 
 #[derive(Clone)]
@@ -28,7 +28,7 @@ pub(crate) struct TopicFieldsPatchCommand {
 }
 
 pub(crate) struct TopicFieldsPatchResult {
-    pub edit: TopicConfigEditOutcome,
+    pub edit: TopicConfigEditReport,
     pub configuration: Option<TopicConfigView>,
     pub inventory: Option<TopicInventory>,
     pub reload_error: Option<UiError>,
@@ -51,7 +51,7 @@ impl RealTopicBackend {
         &self,
         scope: TopicRequestScope,
         command: TopicFieldsPatchCommand,
-    ) -> ServiceFuture<'_, Result<TopicConfigEditOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<TopicConfigEditReport, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .patch_topic_fields(
@@ -143,7 +143,7 @@ mod tests {
     use crate::services::topics::test_support::FakeTopicBackend;
     use rocketmq_dashboard_common::{
         TopicCompleteness, TopicFailureCode, TopicFailureStage, TopicMutationGuarantee, TopicMutationKind,
-        TopicTargetOutcome,
+        TopicTargetMutationReport,
     };
 
     #[tokio::test]
@@ -159,12 +159,12 @@ mod tests {
             message_type: TopicMessageType::Normal,
         };
         let fake = Arc::new(FakeTopicBackend::default());
-        fake.queue_fields(Ok(TopicConfigEditOutcome {
+        fake.queue_fields(Ok(TopicConfigEditReport {
             outcome: TopicMutationReport {
                 topic: topic.clone(),
                 kind: TopicMutationKind::Edit,
                 guarantee: TopicMutationGuarantee::VersionCas,
-                targets: vec![TopicTargetOutcome {
+                targets: vec![TopicTargetMutationReport {
                     target: "broker-a".into(),
                     stage: TopicFailureStage::Mutation,
                     applied: false,

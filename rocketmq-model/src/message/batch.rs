@@ -12,19 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::any::Any;
-use std::collections::HashMap;
+//! Single and batch messages submitted by a producer.
+
 use std::fmt;
 use std::fmt::Debug;
 
-use bytes::Bytes;
-use cheetah_string::CheetahString;
-// Use new unified error system
+use super::Message;
 
-use crate::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use crate::common::message::message_property::MessageProperties;
-use crate::common::message::message_single::Message;
-use crate::common::message::MessageTrait;
 use crate::common::mix_all;
 
 #[derive(Clone, Default, Debug)]
@@ -36,15 +30,26 @@ pub struct MessageBatch {
     pub messages: Vec<Message>,
 }
 
-impl MessageBatch {
-    #[inline]
-    fn has_delay_property(message: &Message) -> bool {
-        message.delay_time_level() > 0
-            || message.properties().delay_time_ms().unwrap_or(0) > 0
-            || message.properties().delay_time_sec().unwrap_or(0) > 0
-            || message.properties().deliver_time_ms().unwrap_or(0) > 0
+fn validate_batch_message(message: &Message) -> rocketmq_error::Result<()> {
+    let properties = message.properties();
+    if message.delay_time_level() > 0
+        || properties.delay_time_ms().unwrap_or(0) > 0
+        || properties.delay_time_sec().unwrap_or(0) > 0
+        || properties.deliver_time_ms().unwrap_or(0) > 0
+    {
+        return Err(crate::error::invalid_argument(
+            "Delayed messages are not supported for batching",
+        ));
     }
+    if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
+        return Err(crate::error::invalid_argument(
+            "Retry group topic is not supported for batching",
+        ));
+    }
+    Ok(())
+}
 
+impl MessageBatch {
     /// Get an iterator over the messages in the batch.
     #[inline]
     pub fn iter(&self) -> std::slice::Iter<'_, Message> {
@@ -63,19 +68,8 @@ impl MessageBatch {
         self.messages.is_empty()
     }
 
-    pub fn generate_from_vec<M>(messages: Vec<M>) -> rocketmq_error::Result<MessageBatch>
-    where
-        M: MessageTrait,
-    {
-        if messages.is_empty() {
-            return Err(crate::error::invalid_argument(
-                "MessageBatch::generate_from_vec: messages is empty",
-            ));
-        }
-
-        let message_list = messages.into_iter().map(MessageTrait::into_message).collect();
-
-        Self::generate_from_messages(message_list)
+    pub fn generate_from_vec(messages: Vec<Message>) -> rocketmq_error::Result<MessageBatch> {
+        Self::generate_from_messages(messages)
     }
 
     /// Build a batch from owned [`Message`] values without cloning each message again.
@@ -83,45 +77,7 @@ impl MessageBatch {
     /// This keeps the same Java-compatible validation as [`Self::generate_from_vec`], but it is
     /// the preferred hot path when callers already normalized inputs to concrete `Message`s.
     pub fn generate_from_messages(messages: Vec<Message>) -> rocketmq_error::Result<MessageBatch> {
-        if messages.is_empty() {
-            return Err(crate::error::invalid_argument(
-                "MessageBatch::generate_from_vec: messages is empty",
-            ));
-        }
-
-        let mut first: Option<&Message> = None;
-        for message in &messages {
-            if Self::has_delay_property(message) {
-                return Err(crate::error::invalid_argument(
-                    "Delayed messages are not supported for batching",
-                ));
-            }
-            if message.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-                return Err(crate::error::invalid_argument(
-                    "Retry group topic is not supported for batching",
-                ));
-            }
-
-            if let Some(first_message) = first {
-                if first_message.topic() != message.topic() {
-                    return Err(crate::error::invalid_argument(
-                        "The topic of the messages in one batch should be the same",
-                    ));
-                }
-                if first_message.is_wait_store_msg_ok() != message.is_wait_store_msg_ok() {
-                    return Err(crate::error::invalid_argument(
-                        "The waitStoreMsgOK of the messages in one batch should the same",
-                    ));
-                }
-            } else {
-                first = Some(message);
-            }
-        }
-        let Some(first) = first else {
-            return Err(crate::error::invalid_argument(
-                "MessageBatch::generate_from_vec: messages is empty",
-            ));
-        };
+        let first = Self::validate_members(&messages)?;
         let mut final_message = Message::default();
         final_message.set_topic(first.topic().clone());
         final_message.set_wait_store_msg_ok(first.is_wait_store_msg_ok());
@@ -129,6 +85,30 @@ impl MessageBatch {
             final_message,
             messages,
         })
+    }
+    /// Validates the member invariants required by the broker's single batch envelope.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an empty batch, a delayed or retry message, or mixed topics or wait modes.
+    pub fn validate_members(messages: &[Message]) -> rocketmq_error::Result<&Message> {
+        let first = messages
+            .first()
+            .ok_or_else(|| crate::error::invalid_argument("MessageBatch::generate_from_vec: messages is empty"))?;
+        for message in messages {
+            validate_batch_message(message)?;
+            if first.topic() != message.topic() {
+                return Err(crate::error::invalid_argument(
+                    "The topic of the messages in one batch should be the same",
+                ));
+            }
+            if first.is_wait_store_msg_ok() != message.is_wait_store_msg_ok() {
+                return Err(crate::error::invalid_argument(
+                    "The waitStoreMsgOK of the messages in one batch should the same",
+                ));
+            }
+        }
+        Ok(first)
     }
 }
 
@@ -167,103 +147,46 @@ impl fmt::Display for MessageBatch {
     }
 }
 
-#[allow(unused_variables)]
-impl MessageTrait for MessageBatch {
-    #[inline]
-    fn put_property(&mut self, key: CheetahString, value: CheetahString) {
-        self.final_message.properties_mut().as_map_mut().insert(key, value);
+/// Determines the wire request and whether the body contains a sequence of batch members.
+#[derive(Debug, Clone)]
+pub enum Outgoing {
+    Single(Message),
+    Batch(MessageBatch),
+}
+
+impl Outgoing {
+    pub fn message(&self) -> &Message {
+        match self {
+            Self::Single(message) => message,
+            Self::Batch(batch) => &batch.final_message,
+        }
     }
 
-    #[inline]
-    fn clear_property(&mut self, name: &str) {
-        self.final_message.properties_mut().as_map_mut().remove(name);
+    pub fn message_mut(&mut self) -> &mut Message {
+        match self {
+            Self::Single(message) => message,
+            Self::Batch(batch) => &mut batch.final_message,
+        }
     }
+}
 
-    #[inline]
-    fn property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.final_message.properties().as_map().get(name).cloned()
+impl From<Message> for Outgoing {
+    fn from(message: Message) -> Self {
+        Self::Single(message)
     }
+}
 
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.final_message.properties().as_map().get(name)
+impl From<MessageBatch> for Outgoing {
+    fn from(batch: MessageBatch) -> Self {
+        Self::Batch(batch)
     }
+}
 
-    #[inline]
-    fn topic(&self) -> &CheetahString {
-        self.final_message.topic()
-    }
+impl TryFrom<Vec<Message>> for MessageBatch {
+    type Error = rocketmq_error::Error;
 
-    #[inline]
-    fn set_topic(&mut self, topic: CheetahString) {
-        self.final_message.set_topic(topic);
-    }
-
-    #[inline]
-    fn get_flag(&self) -> i32 {
-        self.final_message.flag()
-    }
-
-    #[inline]
-    fn set_flag(&mut self, flag: i32) {
-        self.final_message.set_flag(flag);
-    }
-
-    #[inline]
-    fn get_body(&self) -> Option<&Bytes> {
-        self.final_message.get_body()
-    }
-
-    #[inline]
-    fn set_body(&mut self, body: Bytes) {
-        self.final_message.set_body(Some(body));
-    }
-
-    #[inline]
-    fn get_properties(&self) -> &HashMap<CheetahString, CheetahString> {
-        self.final_message.properties().as_map()
-    }
-
-    #[inline]
-    fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>) {
-        *self.final_message.properties_mut() = MessageProperties::from_map(properties);
-    }
-
-    #[inline]
-    fn transaction_id(&self) -> Option<&CheetahString> {
-        MessageTrait::transaction_id(&self.final_message)
-    }
-
-    #[inline]
-    fn set_transaction_id(&mut self, transaction_id: CheetahString) {
-        *self.final_message.transaction_id_mut() = Some(transaction_id);
-    }
-
-    #[inline]
-    fn get_compressed_body_mut(&mut self) -> Option<&mut Bytes> {
-        self.final_message.body_mut().compressed_mut().as_mut()
-    }
-
-    #[inline]
-    fn get_compressed_body(&self) -> Option<&Bytes> {
-        self.final_message.compressed_body()
-    }
-
-    #[inline]
-    fn set_compressed_body_mut(&mut self, compressed_body: Bytes) {
-        self.final_message.set_compressed_body_mut(compressed_body);
-    }
-
-    #[inline]
-    fn take_body(&mut self) -> Option<Bytes> {
-        self.final_message.take_body()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn try_from(messages: Vec<Message>) -> Result<Self, Self::Error> {
+        Self::generate_from_messages(messages)
     }
 }
 
@@ -480,22 +403,5 @@ mod tests {
         let display = format!("{}", batch);
         assert!(display.contains("MessageBatch"));
         assert!(display.contains("topic1"));
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct MessageExtBatch {
-    pub message_ext_broker_inner: MessageExtBrokerInner,
-    pub is_inner_batch: bool,
-    pub encoded_buff: Option<bytes::BytesMut>,
-}
-
-impl MessageExtBatch {
-    pub fn wrap(&self) -> Option<Bytes> {
-        self.message_ext_broker_inner.body()
-    }
-
-    pub fn get_tags(&self) -> Option<CheetahString> {
-        self.message_ext_broker_inner.get_tags()
     }
 }

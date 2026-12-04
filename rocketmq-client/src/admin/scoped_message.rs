@@ -16,7 +16,7 @@
 
 use super::DefaultMQAdminExt;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder;
 use rocketmq_protocol::protocol::header::view_message_request_header::ViewMessageRequestHeader;
 
@@ -40,10 +40,10 @@ pub trait MQAdminMessageTargetReadExt: Send {
     ///
     /// # Errors
     /// Returns an error for an invalid physical ID, an unavailable session, or a failed Broker read.
-    async fn view_message_at(&self, request: &MessageTargetLookup) -> crate::ClientResult<MessageExt>;
+    async fn view_message_at(&self, request: &MessageTargetLookup) -> crate::ClientResult<StoredMessage>;
 }
 impl MQAdminMessageTargetReadExt for DefaultMQAdminExt {
-    async fn view_message_at(&self, request: &MessageTargetLookup) -> crate::ClientResult<MessageExt> {
+    async fn view_message_at(&self, request: &MessageTargetLookup) -> crate::ClientResult<StoredMessage> {
         let (broker_addr, header) = lookup_target(request)?;
         self.inner()
             .mq_client_api()?
@@ -71,7 +71,7 @@ pub struct ResolvedMessageConsumeRequest {
     pub broker_addr: CheetahString,
     pub consumer_group: CheetahString,
     pub client_id: Option<CheetahString>,
-    pub message: MessageExt,
+    pub message: StoredMessage,
 }
 #[cfg(feature = "admin-mutation")]
 /// Direct consumption without a second lookup through the address embedded in the Message ID.

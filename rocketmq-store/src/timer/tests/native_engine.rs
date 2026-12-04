@@ -25,14 +25,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
+use crate::append::AppendMessage;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store_api::TimerEngineId;
 use rocketmq_store_api::TimerRecallRegistration;
@@ -110,16 +108,16 @@ async fn close(mut store: LocalFileMessageStore) {
 }
 
 /// A timer the Broker admitted to the native engine, with the delivery token it gives it.
-fn native(message: MessageExtBrokerInner) -> MessageExtBrokerInner {
+fn native(message: AppendMessage) -> AppendMessage {
     let unique_key = message
-        .property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ))
+        .message()
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .map(|key| key.to_string())
         .unwrap_or_default();
     // The Broker keeps the deadline itself beside `TIMER_OUT_MS`; here they are the same.
     let deadline = message
-        .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS))
+        .message()
+        .property(MessageConst::PROPERTY_TIMER_OUT_MS)
         .map(|deadline| deadline.to_string())
         .unwrap_or_default();
     let message = with_property(message, MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS, deadline);
@@ -136,11 +134,10 @@ fn native_token(unique_key: &str) -> String {
 }
 
 /// The message a master wrote for native timer `unique_key`, as its slave receives it.
-fn delivered_by_master(unique_key: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn delivered_by_master(unique_key: &str) -> AppendMessage {
+    let mut message = rocketmq_model::common::message::message_single::Message::default();
     message.set_topic(CheetahString::from_static_str(REAL_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"timer-test-body"));
+    message.set_body(Some(Bytes::from_static(b"timer-test-body")));
     for (key, value) in [
         (
             MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
@@ -150,8 +147,7 @@ fn delivered_by_master(unique_key: &str) -> MessageExtBrokerInner {
     ] {
         message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
-    message
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 /// The unique keys of the messages in the real topic, in queue order, repeats included.
@@ -161,7 +157,7 @@ fn delivered_in_order(store: &LocalFileMessageStore) -> Vec<String> {
 
 /// A timer the Broker admitted to the Java-compatible engine, with the route envelope it
 /// stamps.
-fn java(message: MessageExtBrokerInner) -> MessageExtBrokerInner {
+fn java(message: AppendMessage) -> AppendMessage {
     [
         (MessageConst::TIMER_ENGINE_TYPE, TimerEngineId::JavaCompat.as_str()),
         (MessageConst::PROPERTY_TIMER_FORMAT_VERSION, "1"),
@@ -174,7 +170,7 @@ fn java(message: MessageExtBrokerInner) -> MessageExtBrokerInner {
 }
 
 /// The recall of the timer whose unique key is `target`, due at `deliver_ms`.
-fn recall_of(target: &str, deliver_ms: i64) -> MessageExtBrokerInner {
+fn recall_of(target: &str, deliver_ms: i64) -> AppendMessage {
     native(with_property(
         timer_message(deliver_ms, &format!("recall-{target}")),
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
@@ -183,7 +179,7 @@ fn recall_of(target: &str, deliver_ms: i64) -> MessageExtBrokerInner {
 }
 
 /// The recall of `target` as the Broker writes it while the Java-compatible engine is active.
-fn java_recall_of(target: &str, deliver_ms: i64) -> MessageExtBrokerInner {
+fn java_recall_of(target: &str, deliver_ms: i64) -> AppendMessage {
     java(with_property(
         timer_message(deliver_ms, &format!("recall-{target}")),
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
@@ -374,7 +370,7 @@ async fn native_recalls_are_unsupported_in_other_modes() {
 }
 
 /// Opens a store in native mode that indexed `timers`, then closes it.
-async fn native_store_holding(root: &Path, timers: Vec<MessageExtBrokerInner>) {
+async fn native_store_holding(root: &Path, timers: Vec<AppendMessage>) {
     let mut store = open(root, TimerStoreMode::Native).await.expect("open a native store");
     let native_timer = store.native_timer().cloned().unwrap();
     put_all(&mut store, timers).await;
@@ -989,7 +985,7 @@ fn java_token(unique_key: &str) -> String {
 }
 
 /// A timer the Java-compatible engine admitted, with the delivery token it gives it.
-fn java_timer(deliver_ms: i64, unique_key: &str) -> MessageExtBrokerInner {
+fn java_timer(deliver_ms: i64, unique_key: &str) -> AppendMessage {
     with_property(
         java(timer_message(deliver_ms, unique_key)),
         MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
@@ -998,7 +994,7 @@ fn java_timer(deliver_ms: i64, unique_key: &str) -> MessageExtBrokerInner {
 }
 
 /// The message the active Java-compatible engine wrote for timer `unique_key`.
-fn delivered_by_active(unique_key: &str) -> MessageExtBrokerInner {
+fn delivered_by_active(unique_key: &str) -> AppendMessage {
     with_property(
         delivered_by_master(unique_key),
         MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,

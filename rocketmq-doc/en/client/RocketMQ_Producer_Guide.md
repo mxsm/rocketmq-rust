@@ -42,33 +42,35 @@ In the signatures below, `ClientResult<T>` means `rocketmq_client_rust::ClientRe
 
 ### 1. Basic Sending Methods
 
+The examples use an application-owned `Arc<ClientRuntime>`. Each send takes ownership of its input. Use `rocketmq_model::message::{Message, MessageBatch, MessageQueue, Outgoing, StoredMessage}` for message types and `rocketmq_client_rust::{ClientError, ClientResult, SendResult}` for results and callbacks.
+
 #### Synchronous Sending
 
 ```rust
 // Usage example
-use rocketmq_client_rust::producer::DefaultMQProducer;
+use rocketmq_client_rust::DefaultMQProducer;
+use rocketmq_model::message::Message;
 
 let mut producer = DefaultMQProducer::builder(client_runtime.clone())
     .producer_group("my_producer_group")
-    .namesrv_addr("localhost:9876")
-    .build()
-    .await?;
+    .name_server_addr("localhost:9876")
+    .build();
+producer.start().await?;
 
 // Send single message (sync)
 let msg = Message::builder()
     .topic("test_topic")
     .body("Hello RocketMQ")
-    .build()
-    .unwrap();
+    .build()?;
 
 let send_result = producer.send(msg).await?;
 ```
 
 **Method Signature**:
 ```rust
-pub async fn send<M>(&mut self, msg: M) -> ClientResult<Option<SendResult>>
+pub async fn send<M>(&self, msg: M) -> ClientResult<Option<SendResult>>
 where
-    M: MessageTrait + Send + Sync
+    M: Into<Outgoing> + Send + Sync
 ```
 
 #### Asynchronous Sending (with callback)
@@ -88,52 +90,51 @@ producer.send_with_callback(msg, |result, error| {
 **Method Signature**:
 ```rust
 pub async fn send_with_callback<M, F>(
-    &mut self,
+    &self,
     msg: M,
     send_callback: F,
 ) -> ClientResult<()>
 where
-    M: MessageTrait + Send + Sync,
-    F: Fn(Option<&SendResult>, Option<&dyn std::error::Error>) + Send + Sync + 'static
+    M: Into<Outgoing> + Send + Sync,
+    F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static
 ```
 
 #### One-way Sending
 
 ```rust
-let send_result = producer.send_oneway(msg).await?;
+producer.send_oneway(msg).await?;
 ```
 
 **Method Signature**:
 ```rust
-pub async fn send_oneway<M>(&mut self, msg: M) -> ClientResult<()>
+pub async fn send_oneway<M>(&self, msg: M) -> ClientResult<()>
 where
-    M: MessageTrait + Send + Sync
+    M: Into<Outgoing> + Send + Sync
 ```
 
 ### 2. Send to Specified Queue
 
 ```rust
-use rocketmq_client_rust::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::MessageQueue;
 
 // Send to specified queue
-let mq = MessageQueue::new();
-// Set queue properties...
+let mq = MessageQueue::from_parts("test_topic", "broker-a", 0);
 
 let send_result = producer.send_to_queue(msg, mq).await?;
 ```
 
 **Method Signature**:
 ```rust
-pub async fn send_to_queue<M>(&mut self, msg: M, mq: MessageQueue) -> ClientResult<Option<SendResult>>
+pub async fn send_to_queue<M>(&self, msg: M, mq: MessageQueue) -> ClientResult<Option<SendResult>>
 where
-    M: MessageTrait + Send + Sync
+    M: Into<Outgoing> + Send + Sync
 ```
 
 ### 3. Selector-based Sending
 
 ```rust
 // Use custom selector for queue selection
-let selector = |queues: &[MessageQueue], _msg: &dyn MessageTrait, _arg: &dyn std::any::Any| {
+let selector = |queues: &[MessageQueue], _msg: &Message, _arg: &i32| {
     // Custom selection logic
     queues.first().cloned()
 };
@@ -144,14 +145,15 @@ let send_result = producer.send_with_selector(msg, selector, 1).await?;
 **Method Signature**:
 ```rust
 pub async fn send_with_selector<M, S, T>(
-    &mut self,
+    &self,
     msg: M,
     selector: S,
     arg: T,
 ) -> ClientResult<Option<SendResult>>
 where
-    M: MessageTrait + Send + Sync,
-    S: Fn(&[MessageQueue], &dyn MessageTrait, &dyn std::any::Any) -> Option<MessageQueue>
+    M: Into<Outgoing> + Send + Sync,
+    S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
+    T: Send + Sync,
 ```
 
 ## Batch Sending
@@ -165,12 +167,7 @@ let send_result = producer.send_batch(msgs).await?;
 
 **Method Signature**:
 ```rust
-pub async fn send_batch<M>(
-    &mut self,
-    msgs: Vec<M>,
-) -> ClientResult<SendResult>
-where
-    M: MessageTrait + Send + Sync
+pub async fn send_batch(&self, msgs: Vec<Message>) -> ClientResult<SendResult>
 ```
 
 ### Batch Asynchronous Sending
@@ -184,7 +181,7 @@ producer.send_batch_with_callback(msgs, |result, error| {
 ### Batch Sending to Specified Queue
 
 ```rust
-let mq = MessageQueue::new();
+let mq = MessageQueue::from_parts("test_topic", "broker-a", 0);
 producer.send_batch_to_queue_with_callback(msgs, mq, callback).await?;
 ```
 
@@ -205,30 +202,28 @@ Both versions support auto-batching functionality:
 ### Synchronous Request
 
 ```rust
-use std::time::Duration;
-
-// Send request and wait for response
-let response_msg = producer.request_with_timeout(
-    msg,
-    Duration::from_secs(3)
-).await?;
+let response_msg = producer.request(msg, 3_000).await?;
 ```
 
 **Method Signature**:
 ```rust
-pub async fn request_with_timeout<M>(
-    &mut self,
-    msg: M,
-    timeout: u64,
-) -> ClientResult<Box<dyn MessageTrait>>
+pub async fn request(&self, msg: Message, timeout: u64) -> ClientResult<Box<StoredMessage>>
 ```
+
+The timeout is in milliseconds. The response contains the stored reply and its metadata.
 
 ### Asynchronous Request
 
 ```rust
 producer.request_with_callback(msg, |response, error| {
     // Handle response
-}, timeout).await?;
+}, 3_000).await?;
+```
+
+```rust
+pub async fn request_with_callback<F>(&self, msg: Message, request_callback: F, timeout: u64) -> ClientResult<()>
+where
+    F: Fn(Option<&StoredMessage>, Option<&ClientError>) + Send + Sync + 'static,
 ```
 
 ## Other Features
@@ -240,7 +235,7 @@ producer.request_with_callback(msg, |response, error| {
 producer.start().await?;
 
 // Shutdown Producer
-producer.shutdown().await?;
+producer.shutdown().await;
 ```
 
 ### Message Recall
@@ -267,53 +262,32 @@ let result = producer.recall_message("test_topic", "recall_handle_123").await?;
 
 ### Usage Example
 
+A listener executes the local transaction with `&Message` and receives `&StoredMessage` when the Broker checks its outcome. Keep the producer running while checks are pending. [Transaction listener example](../01-transaction-producer.md)
+
 ```rust
-use cheetah_string::CheetahString;
-use rocketmq_client_rust::producer::transaction_mq_producer::TransactionMQProducer;
-use rocketmq_client_rust::producer::transaction_listener::TransactionListener;
+use std::sync::Arc;
 
-// 1. Create transaction listener (optional)
-struct MyTransactionListener;
+use rocketmq_client_rust::{ClientResult, ClientRuntime, TransactionListener, TransactionMQProducer, TransactionSendResult};
+use rocketmq_model::message::Message;
 
-impl TransactionListener for MyTransactionListener {
-    // Implement transaction listener interface
+async fn send_transaction(
+    client_runtime: Arc<ClientRuntime>,
+    listener: impl TransactionListener,
+) -> ClientResult<TransactionSendResult> {
+    let msg = Message::builder()
+        .topic("transaction_topic")
+        .body("Hello Transactional MQ!")
+        .build()?;
+    let mut producer = TransactionMQProducer::builder(client_runtime)
+        .producer_group("my_transaction_producer_group")
+        .name_server_addr("localhost:9876")
+        .transaction_listener(listener)
+        .build();
+    producer.start().await?;
+    let result = producer.send_message_in_transaction(msg, Some("transaction_arg")).await;
+    producer.shutdown().await;
+    result
 }
-
-// 2. Build TransactionMQProducer
-let mut producer = TransactionMQProducer::builder(client_runtime.clone())
-    .producer_group("my_transaction_producer_group")
-    .namesrv_addr("localhost:9876")
-    .transaction_listener(MyTransactionListener)
-    .build()
-    .await?;
-
-// 3. Start Producer
-producer.start().await?;
-
-// 4. Send transactional message
-let msg = Message::builder()
-    .topic("transaction_topic")
-    .body("Hello Transactional MQ!")
-    .build()
-    .unwrap();
-
-let send_result = producer.send_message_in_transaction(
-    msg,
-    "transaction_arg" // transaction argument
-).await?;
-
-// 5. Handle transaction result
-match send_result {
-    Ok(result) => {
-        println!("Transactional message sent successfully: {:?}", result);
-    }
-    Err(e) => {
-        eprintln!("Transactional message send failed: {}", e);
-    }
-}
-
-// 6. Shutdown Producer
-producer.shutdown().await?;
 ```
 
 ### TransactionMQProducer Configuration
@@ -386,9 +360,8 @@ producer.shutdown().await?;
 - Uses generics: `Collection<Message>`
 
 **Rust Version**:
-- Uses Trait: `MessageTrait`
-- Uses generic constraints: `M: MessageTrait + Send + Sync`
-- Uses `Vec<T>` instead of collections
+- Ordinary sends accept `Message` or `MessageBatch` through `Into<Outgoing>`.
+- Batch methods accept `Vec<Message>`. Request and transaction methods take one `Message`.
 
 ### 4. Mutability
 
@@ -397,7 +370,7 @@ producer.shutdown().await?;
 - Uses `volatile` keyword for visibility guarantees
 
 **Rust Version**:
-- Uses `&mut self` indicating mutable borrow
+- Sending and requesting borrow the producer with `&self`. Starting and shutting it down require `&mut self`.
 - Compile-time thread safety guarantees
 
 ---

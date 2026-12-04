@@ -28,9 +28,8 @@ use rocketmq_client_rust::ClientResult;
 use rocketmq_client_rust::LocalTransactionState;
 use rocketmq_client_rust::TransactionListener;
 use rocketmq_client_rust::TransactionMQProducer;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
+use rocketmq_model::message::StoredMessage;
 
 pub const MESSAGE_COUNT: usize = 1;
 pub const PRODUCER_GROUP: &str = "please_rename_unique_group_name";
@@ -60,7 +59,7 @@ pub async fn main() -> ClientResult<()> {
             .tags(TAG)
             .body_slice("Hello RocketMQ".as_bytes())
             .build_unchecked();
-        let send_result = producer.send_message_in_transaction::<(), _>(message, None).await?;
+        let send_result = producer.send_message_in_transaction::<()>(message, None).await?;
         println!("send result: {}", send_result);
     }
     let _ = tokio::signal::ctrl_c().await;
@@ -88,20 +87,26 @@ impl Default for TransactionListenerImpl {
 impl TransactionListener for TransactionListenerImpl {
     fn execute_local_transaction(
         &self,
-        msg: &dyn MessageTrait,
+        msg: &Message,
         _arg: Option<&(dyn Any + Send + Sync)>,
     ) -> LocalTransactionState {
         let value = self.transaction_index.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let status = value % 3;
         let mut guard = self.local_trans.lock();
-        guard.insert(msg.transaction_id().cloned().unwrap_or_default(), status);
+        guard.insert(
+            CheetahString::from_slice(msg.transaction_id().unwrap_or_default()),
+            status,
+        );
         LocalTransactionState::Unknown
     }
 
-    fn check_local_transaction(&self, msg: &MessageExt) -> LocalTransactionState {
+    fn check_local_transaction(&self, msg: &StoredMessage) -> LocalTransactionState {
         let guard = self.local_trans.lock();
         let status = guard
-            .get(&msg.get_transaction_id().cloned().unwrap_or_default())
+            .get(
+                msg.property(rocketmq_model::message::SystemKey::UniqueClientMsgId)
+                    .unwrap_or_default(),
+            )
             .unwrap_or(&-1);
         match status {
             1 => LocalTransactionState::CommitMessage,

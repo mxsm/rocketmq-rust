@@ -68,22 +68,18 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::file_readahead_mode;
 #[cfg(feature = "admin-mutation")]
 use rocketmq_model::common::lite::LiteSubscriptionDTO;
-use rocketmq_model::common::message::message_batch::MessageBatch;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 use rocketmq_model::common::message::message_enum::MessageType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 #[cfg(feature = "admin-full")]
@@ -209,7 +205,6 @@ use rocketmq_protocol::protocol::header::list_acl_request_header::ListAclRequest
 use rocketmq_protocol::protocol::header::list_users_request_header::ListUsersRequestHeader;
 use rocketmq_protocol::protocol::header::lock_batch_mq_request_header::LockBatchMqRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
-use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
 use rocketmq_protocol::protocol::header::namesrv::broker_request::GetBrokerMemberGroupRequestHeader;
 #[cfg(feature = "admin-mutation")]
@@ -390,11 +385,14 @@ impl AsyncRetryRequest {
             .expect("async retry final request should be available")
     }
 
-    fn set_retry_opaque(&mut self, opaque: i32) {
+    fn template_mut(&mut self) -> &mut RemotingCommand {
         self.template
             .as_mut()
             .expect("async retry request template should be available")
-            .set_opaque_mut(opaque);
+    }
+
+    fn set_retry_opaque(&mut self, opaque: i32) {
+        self.template_mut().set_opaque_mut(opaque);
     }
 
     #[cfg(test)]

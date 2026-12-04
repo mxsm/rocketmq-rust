@@ -1,30 +1,31 @@
 version: 2
+# Keep security updates enabled in repository settings. A zero limit disables
+# Dependabot version-update PRs, not security-update PRs. The daily
+# dependency-update-issues workflow uses these same ecosystem/directory entries.
 updates:
   - package-ecosystem: "cargo"
     # Look for `Cargo.toml` and `Cargo.lock` in the root directory
     directory: "/"
-    # Check for updates every Monday
     schedule:
       interval: "daily"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0
   - package-ecosystem: "cargo"
     directory: "/rocketmq-ai/rocketmq-mcp"
     schedule:
       interval: "daily"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0
   - package-ecosystem: "cargo"
     directory: "/rocketmq-ai/rocketmq-sre"
     schedule:
       interval: "daily"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0
   - package-ecosystem: "npm"
     directory: "/rocketmq-ai/rocketmq-sre/ui"
     schedule:
       interval: "daily"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0
   - package-ecosystem: "github-actions"
     directory: "/"
-    # Check for updates every Monday 
     schedule:
       interval: "daily"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0

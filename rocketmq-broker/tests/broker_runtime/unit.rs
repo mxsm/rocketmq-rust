@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 
 #[path = "event_limit.rs"]
 mod event_limit;
+#[path = "pop_property_readback.rs"]
+mod pop_property_readback;
 #[path = "send_back_identity.rs"]
 mod send_back_identity;
 #[path = "send_policy.rs"]
@@ -62,11 +64,8 @@ use rocketmq_model::common::constant::file_readahead_mode::READ_AHEAD_MODE;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::entity::ClientGroup;
 use rocketmq_model::common::lite::to_lmq_name;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::MASTER_ID;
 use rocketmq_model::common::topic::TopicValidator;
@@ -145,6 +144,8 @@ use rocketmq_security_api::MaintenanceResourceBudget;
 use rocketmq_security_api::MaintenanceRole;
 use rocketmq_security_api::MaintenanceRoleGrant;
 use rocketmq_security_api::MAINTENANCE_POLICY_SCHEMA_VERSION;
+use rocketmq_store::append::AppendBatch;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
@@ -180,6 +181,33 @@ mod pop_lite_deferred_wire_tests;
 const TEST_COMMIT_LOG_FILE_SIZE: usize = 50 * 1024 * 1024;
 
 impl BrokerRuntime {
+    pub(crate) async fn new_commit_log_readback_test(label: &str) -> Self {
+        new_phase3_test_runtime(label).await
+    }
+
+    pub(crate) async fn new_timer_commit_log_readback_test(label: &str) -> Self {
+        new_phase3_test_runtime_with_store(
+            label,
+            MessageStoreConfig {
+                timer_wheel_enable: true,
+                mapped_file_size_timer_log: 1024 * 1024,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub(crate) fn pop_revive_context_for_test(&self) -> Arc<PopReviveContext<BrokerMessageStore>> {
+        self.composition.state.build_pop_revive_context()
+    }
+
+    pub(crate) async fn finish_commit_log_readback_test(mut self) {
+        let root = self.message_store_config().store_path_root_dir.clone();
+        self.shutdown_message_store_for_test().await;
+        drop(self);
+        std::fs::remove_dir_all(root.as_str()).unwrap();
+    }
+
     pub(crate) fn pull_message_context_for_test(&self) -> Arc<PullMessageProcessorContext<BrokerMessageStore>> {
         self.composition.state.build_pull_message_context()
     }
@@ -299,15 +327,11 @@ const CONTROLLER_TEST_MAX_BASE_PORT: u16 = 60_000;
 const CONTROLLER_TEST_PORT_BLOCK_SIZE: u16 = 128;
 const CONTROLLER_TEST_FALLBACK_EPHEMERAL_PORT_RANGE: RangeInclusive<u16> = 32_768..=60_999;
 
-fn shared_append_test_message(topic: &CheetahString, body: Bytes) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(topic.clone());
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(body);
-    message
+fn shared_append_test_message(topic: &CheetahString, body: Bytes) -> AppendMessage {
+    crate::test_support::append_message(topic.clone(), body)
 }
 
-fn shared_append_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> MessageExtBatch {
+fn shared_append_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> AppendBatch {
     let mut batch_body = BytesMut::new();
     for body in bodies {
         let record_size = 4 + 4 + 4 + 4 + 4 + body.len() + 2;
@@ -320,11 +344,7 @@ fn shared_append_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> MessageE
         batch_body.put_i16(0);
     }
 
-    MessageExtBatch {
-        message_ext_broker_inner: shared_append_test_message(topic, batch_body.freeze()),
-        is_inner_batch: false,
-        encoded_buff: None,
-    }
+    AppendBatch::new(shared_append_test_message(topic, batch_body.freeze()))
 }
 static NEXT_CONTROLLER_TEST_PORT_BLOCK: AtomicU16 = AtomicU16::new(0);
 static NEXT_CONTROLLER_TEST_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -1815,6 +1835,10 @@ async fn new_lite_test_runtime(label: &str) -> BrokerRuntime {
 }
 
 async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
+    new_phase3_test_runtime_with_store(label, MessageStoreConfig::default()).await
+}
+
+async fn new_phase3_test_runtime_with_store(label: &str, config: MessageStoreConfig) -> BrokerRuntime {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-{label}-{}", current_millis()));
     let broker_config = Arc::new(BrokerConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
@@ -1826,7 +1850,7 @@ async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
         flush_disk_type: FlushDiskType::AsyncFlush,
         ha_listen_port: allocate_broker_runtime_test_port() as usize,
         mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
-        ..MessageStoreConfig::default()
+        ..config
     });
     let mut runtime = BrokerRuntime::new(broker_config, message_store_config);
     assert!(runtime.initialize().await.is_ok());
@@ -2174,11 +2198,9 @@ fn seed_lmq_consumer_offset(runtime: &mut BrokerRuntime, group: &str, lite_topic
 
 async fn seed_lmq_message(runtime: &mut BrokerRuntime, lite_topic: &str, body: &'static [u8]) -> i64 {
     let lmq_name = CheetahString::from_string(to_lmq_name("parent-topic", lite_topic).expect("lmq name"));
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_static_str("parent-topic"));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(body));
-    message.put_property(
+    let mut message =
+        crate::test_support::append_message(CheetahString::from_static_str("parent-topic"), Bytes::from_static(body));
+    message.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         lmq_name,
     );
@@ -3128,11 +3150,20 @@ async fn escape_bridge_provider_does_not_retain_message_store_root() {
         "the weak provider must fail closed after the lifecycle owner is released"
     );
     assert!(capability
-        .append_message(MessageExtBrokerInner::default())
+        .append_message(crate::test_support::append_message("test".into(), Bytes::new()))
         .await
         .is_err());
-    assert!(capability.append_batch(MessageExtBatch::default()).await.is_err());
-    assert!(capability.put_message(MessageExtBrokerInner::default()).await.is_err());
+    assert!(capability
+        .append_batch(AppendBatch::new(crate::test_support::append_message(
+            "test".into(),
+            Bytes::new()
+        )))
+        .await
+        .is_err());
+    assert!(capability
+        .put_message(crate::test_support::append_message("test".into(), Bytes::new()))
+        .await
+        .is_err());
     let _ = std::fs::remove_dir_all(temp_root);
 }
 
@@ -3322,7 +3353,10 @@ async fn admin_runtime_does_not_retain_message_store_root() {
     drop(message_store);
 
     assert!(admin.message_store().is_none());
-    assert!(admin.put_message(MessageExtBrokerInner::default()).await.is_err());
+    assert!(admin
+        .put_message(crate::test_support::append_message("test".into(), Bytes::new()))
+        .await
+        .is_err());
     assert!(matches!(
         admin.set_commitlog_read_mode(CommitLogReadMode::Normal).await,
         Err(crate::broker::broker_admin_runtime::CommitLogReadModeUpdateError::Store(error))
@@ -3368,7 +3402,7 @@ async fn message_index_gap_rejects_reenable_and_remains_unsafe_after_store_resta
     let topic = CheetahString::from_static_str("IndexGapRestartTopic");
     let key = CheetahString::from_static_str("IndexGapRestartKey");
     let mut skipped = shared_append_test_message(&topic, Bytes::from_static(b"skipped"));
-    skipped.set_keys(key.clone());
+    skipped.message_mut().set_keys(key.clone());
     assert!(admin
         .put_message(skipped)
         .await
@@ -4418,11 +4452,8 @@ async fn phase3_consumer_send_msg_back_writes_retry_delay_message() {
         .await
         .expect("message store should start");
 
-    let mut original = MessageExtBrokerInner::default();
-    original.set_topic(topic.clone());
-    original.message_ext_inner.set_queue_id(0);
-    original.set_body(Bytes::from_static(b"phase3-send-back-body"));
-    original.put_property(
+    let mut original = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"phase3-send-back-body"));
+    original.message_mut().put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_TAGS),
         CheetahString::from_static_str("RetryTag"),
     );
@@ -6054,23 +6085,15 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
         .state
         .message_store()
         .expect("message store should be initialized")
-        .look_message_by_offset(commit_log_offset)
+        .look_stored_message_by_offset(commit_log_offset)
         .expect("seeded parent message should be readable");
     assert_eq!(seeded.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
-        seeded
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH
-            ))
-            .as_deref(),
+        seeded.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(expected_lmq_name.as_str())
     );
     assert_eq!(
-        seeded
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET
-            ))
-            .as_deref(),
+        seeded.property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
         Some("0")
     );
     assert_eq!(
@@ -6132,19 +6155,16 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
     let body = pop_response
         .take_body()
         .expect("pop lite success response should contain a body");
-    let mut bytes = body;
-    let message =
-        MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode pop lite response message");
+    let bytes = body;
+    let message = rocketmq_protocol::message::frame::FrameView::parse(&bytes)
+        .and_then(|view| view.materialize(Default::default()))
+        .expect("decode pop lite response message");
     assert_eq!(message.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
-        message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH
-            ))
-            .as_deref(),
+        message.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(lmq_name.as_str())
     );
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-body")));
+    assert_eq!(message.body, Some(Bytes::from_static(b"lite-body")));
     assert_eq!(
         runtime.composition.state.consumer_offset_manager().query_offset(
             &CheetahString::from_static_str("group-a"),

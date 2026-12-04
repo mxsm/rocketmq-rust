@@ -141,8 +141,8 @@ impl Sender {
 
     /// Sends `count` messages with up to `inflight` outstanding; returns the latencies of the
     /// successful sends and the first failure, if any.
-    async fn run(&self, first_sequence: u64, count: usize, inflight: usize) -> BenchResult<Outcome> {
-        let mut outcome = Outcome {
+    async fn run(&self, first_sequence: u64, count: usize, inflight: usize) -> BenchResult<ConnectionSendStats> {
+        let mut connection_send_stats = ConnectionSendStats {
             latencies_us: Vec::with_capacity(count),
             failed: 0,
             first_error: None,
@@ -176,20 +176,20 @@ impl Sender {
                 Err(status) => Some(format!("{status:?}")),
             };
             match failure {
-                None => outcome
+                None => connection_send_stats
                     .latencies_us
                     .push(u32::try_from(elapsed.as_micros()).unwrap_or(u32::MAX)),
                 Some(failure) => {
-                    outcome.failed += 1;
-                    outcome.first_error.get_or_insert(failure);
+                    connection_send_stats.failed += 1;
+                    connection_send_stats.first_error.get_or_insert(failure);
                 }
             }
         }
-        Ok(outcome)
+        Ok(connection_send_stats)
     }
 }
 
-struct Outcome {
+struct ConnectionSendStats {
     latencies_us: Vec<u32>,
     failed: usize,
     first_error: Option<String>,
@@ -201,7 +201,7 @@ async fn phase(
     first_sequence: u64,
     count: usize,
     inflight: usize,
-) -> BenchResult<(Duration, Vec<Outcome>)> {
+) -> BenchResult<(Duration, Vec<ConnectionSendStats>)> {
     let per_connection = count / senders.len();
     let started = Instant::now();
     let tasks: Vec<_> = senders
@@ -250,9 +250,17 @@ async fn main() -> BenchResult<()> {
         phase(&senders, 0, options.warmup_count, options.inflight).await?;
     }
     let (elapsed, outcomes) = phase(&senders, 1 << 40, options.message_count, options.inflight).await?;
-    let failed: usize = outcomes.iter().map(|outcome| outcome.failed).sum();
-    let first_error = outcomes.iter().find_map(|outcome| outcome.first_error.clone());
-    let mut latencies: Vec<u32> = outcomes.into_iter().flat_map(|outcome| outcome.latencies_us).collect();
+    let failed: usize = outcomes
+        .iter()
+        .map(|connection_send_stats| connection_send_stats.failed)
+        .sum();
+    let first_error = outcomes
+        .iter()
+        .find_map(|connection_send_stats| connection_send_stats.first_error.clone());
+    let mut latencies: Vec<u32> = outcomes
+        .into_iter()
+        .flat_map(|connection_send_stats| connection_send_stats.latencies_us)
+        .collect();
     latencies.sort_unstable();
     let percentile = |fraction: f64| -> u32 {
         if latencies.is_empty() {

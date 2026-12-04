@@ -726,7 +726,7 @@ pub enum ConsumerMutationGuarantee {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct ConsumerTargetOutcome {
+pub struct ConsumerTargetMutationReport {
     pub target: String,
     pub stage: ConsumerFailureStage,
     pub applied: bool,
@@ -734,7 +734,7 @@ pub struct ConsumerTargetOutcome {
     pub retryable: bool,
 }
 
-impl ConsumerTargetOutcome {
+impl ConsumerTargetMutationReport {
     /// Whether an unconfirmed remote mutation may have executed. Preflight failures
     /// describe rejected admission and do not imply an uncertain write.
     #[must_use]
@@ -787,10 +787,10 @@ pub struct ConsumerMutationCounts {
     pub cleanup_steps: ConsumerStepCounts,
 }
 
-impl fmt::Debug for ConsumerTargetOutcome {
+impl fmt::Debug for ConsumerTargetMutationReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ConsumerTargetOutcome")
+            .debug_struct("ConsumerTargetMutationReport")
             .field("stage", &self.stage)
             .field("applied", &self.applied)
             .field("failure", &self.failure)
@@ -804,7 +804,7 @@ pub struct ConsumerMutationReport {
     pub group: ConsumerIdentity,
     pub kind: ConsumerMutationKind,
     pub guarantee: ConsumerMutationGuarantee,
-    pub targets: Vec<ConsumerTargetOutcome>,
+    pub targets: Vec<ConsumerTargetMutationReport>,
     pub reload_failed: bool,
 }
 
@@ -862,7 +862,7 @@ impl ConsumerMutationReport {
 
     #[must_use]
     pub fn has_unconfirmed_effects(&self) -> bool {
-        self.targets.iter().any(ConsumerTargetOutcome::is_unconfirmed)
+        self.targets.iter().any(ConsumerTargetMutationReport::is_unconfirmed)
     }
 
     #[must_use]
@@ -1329,7 +1329,7 @@ mod tests {
 
     #[test]
     fn consumer_broker_counts_do_not_include_cleanup_and_preserve_step_uncertainty() {
-        let step = |target: &str, stage, applied, failure| ConsumerTargetOutcome {
+        let step = |target: &str, stage, applied, failure| ConsumerTargetMutationReport {
             target: target.into(),
             stage,
             applied,
@@ -1390,14 +1390,14 @@ mod tests {
             kind: ConsumerMutationKind::Delete,
             guarantee: ConsumerMutationGuarantee::PreflightBestEffort,
             targets: vec![
-                ConsumerTargetOutcome {
+                ConsumerTargetMutationReport {
                     target: "broker-a".into(),
                     stage: ConsumerFailureStage::Mutation,
                     applied: true,
                     failure: None,
                     retryable: false,
                 },
-                ConsumerTargetOutcome {
+                ConsumerTargetMutationReport {
                     target: "broker-b".into(),
                     stage: ConsumerFailureStage::Mutation,
                     applied: false,

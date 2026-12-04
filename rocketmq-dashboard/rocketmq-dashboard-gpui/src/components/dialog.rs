@@ -25,7 +25,7 @@ use gpui_component::{
 /// Opens a confirmation dialog using the root-owned official dialog stack.
 pub fn open_confirm(
     title: &'static str,
-    description: impl Into<gpui::SharedString>,
+    description: impl Into<crate::i18n::Message>,
     confirm_label: &'static str,
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) -> bool + 'static,
     window: &mut Window,
@@ -36,10 +36,10 @@ pub fn open_confirm(
     window.open_dialog(cx, move |dialog: Dialog, _, _| {
         let on_confirm = on_confirm.clone();
         dialog
-            .title(title)
-            .child(div().text_sm().child(description.clone()))
+            .title(crate::i18n::tr(title))
+            .child(div().text_sm().child(description.to_string()))
             .confirm()
-            .button_props(DialogButtonProps::default().ok_text(confirm_label))
+            .button_props(DialogButtonProps::default().ok_text(crate::i18n::tr(confirm_label)))
             .footer(|ok, cancel, window, cx| {
                 vec![
                     div()

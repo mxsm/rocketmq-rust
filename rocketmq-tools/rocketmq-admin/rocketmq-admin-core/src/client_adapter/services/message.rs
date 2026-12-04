@@ -30,15 +30,15 @@ use futures::StreamExt;
 use rocketmq_client_rust::PullStatus;
 use rocketmq_client_rust::TraceDataEncoder;
 use rocketmq_client_rust::{ConsumerAdmin as _, OffsetAdmin as _, TopicAdmin as _};
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
 #[allow(deprecated)]
 use rocketmq_model::common::tools::message_track::MessageTrack;
 use rocketmq_model::common::topic::TopicValidator;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder::decode_message_id;
 use rocketmq_protocol::common::message::message_decoder::validate_message_id;
+use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
 use rocketmq_protocol::protocol::route_facade::BrokerDataExt;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -98,31 +98,26 @@ fn admin_builder_with_credentials(
     }
 }
 
-fn decode_compaction_log_messages(data: Vec<u8>) -> Vec<MessageExt> {
-    let file_size = data.len();
+fn decode_compaction_log_messages(data: Vec<u8>) -> Vec<StoredMessage> {
     let mut buf = Bytes::from(data);
-    let mut current = 0usize;
     let mut messages = Vec::new();
-
-    while current < file_size {
-        if buf.len() < 4 {
+    let policy = ReadPolicy {
+        read_body: false,
+        decompress_body: false,
+        check_crc: false,
+    };
+    // The dump command displays complete records up to the unfilled or incomplete file tail.
+    while let Some(header) = buf.first_chunk::<4>() {
+        let size = i32::from_be_bytes(*header);
+        if size <= 0 || size as usize > buf.len() {
             break;
         }
-
-        let size = i32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
-        if size <= 0 || size as usize > file_size || buf.len() < size as usize {
-            break;
-        }
-
-        let mut msg_bytes = buf.split_to(size as usize);
-        let Some(message_ext) = MessageDecoder::decode(&mut msg_bytes, false, false, false, false, false) else {
+        let record = buf.split_to(size as usize);
+        let Ok(message) = FrameView::parse(&record).and_then(|frame| frame.materialize(policy)) else {
             break;
         };
-
-        current += size as usize;
-        messages.push(message_ext);
+        messages.push(message);
     }
-
     messages
 }
 
@@ -369,7 +364,7 @@ impl QueryMessageByIdRequest {
 #[derive(Debug, Clone)]
 pub enum MessageIdLookupStatus {
     Found {
-        message: Box<MessageExt>,
+        message: Box<StoredMessage>,
         broker_addr: String,
         query_time_ms: u64,
     },
@@ -484,7 +479,7 @@ impl DumpCompactionLogRequest {
 
 #[derive(Debug, Clone)]
 pub struct DumpCompactionLogResult {
-    pub messages: Vec<MessageExt>,
+    pub messages: Vec<StoredMessage>,
     pub missing_file_name: bool,
 }
 
@@ -530,8 +525,9 @@ impl QueryMessageByOffsetRequest {
 
 #[derive(Debug, Clone)]
 pub struct QueryMessageByOffsetResult {
+    pub queue: MessageQueue,
     pub pull_status: PullStatus,
-    pub message: Option<MessageExt>,
+    pub message: Option<StoredMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -601,14 +597,14 @@ impl QueryMessageByUniqueKeyRequest {
 
 #[derive(Debug, Clone)]
 pub struct QueryMessageByUniqueKeyEntry {
-    pub message: MessageExt,
+    pub message: StoredMessage,
     pub tracks: Vec<MessageTrackRow>,
     pub track_error: Option<String>,
 }
 
 impl QueryMessageByUniqueKeyEntry {
     #[allow(deprecated)]
-    fn from_track_result(message: MessageExt, result: CanonicalResult<Vec<MessageTrack>>) -> Self {
+    fn from_track_result(message: StoredMessage, result: CanonicalResult<Vec<MessageTrack>>) -> Self {
         match result {
             Ok(tracks) => Self {
                 message,
@@ -1082,7 +1078,8 @@ pub enum MessagePullEvent {
         max_offset: i64,
     },
     Messages {
-        messages: Vec<MessageExt>,
+        mq: MessageQueue,
+        messages: Vec<StoredMessage>,
     },
     ConsumeOk,
     CountLimit {
@@ -1208,15 +1205,15 @@ impl MessageService {
                         request.topic,
                         request.key_type,
                         request.msg_key,
-                        message.msg_id(),
-                        message.commit_log_offset()
+                        message.offset_msg_id(),
+                        message.meta.commit_log_offset
                     ))
                 } else {
                     None
                 };
 
                 QueryMessageByKeyRow {
-                    message_id: message.msg_id().clone(),
+                    message_id: message.offset_msg_id().as_str().into(),
                     queue_id: message.queue_id(),
                     queue_offset: message.queue_offset(),
                     index_key,
@@ -1281,7 +1278,7 @@ impl MessageService {
 
         match query_result {
             Ok(message) => MessageIdLookupStatus::Found {
-                broker_addr: message.store_host().to_string(),
+                broker_addr: std::net::SocketAddr::from(message.meta.store_host).to_string(),
                 message: Box::new(message),
                 query_time_ms,
             },
@@ -1344,7 +1341,11 @@ impl MessageService {
             None
         };
 
-        Ok(QueryMessageByOffsetResult { pull_status, message })
+        Ok(QueryMessageByOffsetResult {
+            queue: mq,
+            pull_status,
+            message,
+        })
     }
 
     pub async fn query_message_by_unique_key_by_request_with_credentials(
@@ -1604,7 +1605,7 @@ impl MessageService {
                     let client_host = if !bean.client_host.is_empty() {
                         bean.client_host.to_string()
                     } else {
-                        message.born_host().to_string()
+                        std::net::SocketAddr::from(message.meta.born_host).to_string()
                     };
 
                     trace_views.push(MessageTraceView {
@@ -1732,6 +1733,7 @@ impl MessageService {
                             PullStatus::Found => {
                                 if let Some(messages) = result.msg_found_list() {
                                     sink(MessagePullEvent::Messages {
+                                        mq: mq.clone(),
                                         messages: messages.to_vec(),
                                     })?;
                                 }
@@ -1867,6 +1869,7 @@ impl MessageService {
                                 }
                                 if request.print_messages {
                                     sink(MessagePullEvent::Messages {
+                                        mq: mq.clone(),
                                         messages: messages.to_vec(),
                                     })?;
                                 }
@@ -2088,6 +2091,7 @@ impl MessageService {
                             sink(MessagePullEvent::ConsumeOk)?;
                             if let Some(messages) = result.msg_found_list() {
                                 sink(MessagePullEvent::Messages {
+                                    mq: mq.clone(),
                                     messages: messages.to_vec(),
                                 })?;
                             }
@@ -2244,8 +2248,8 @@ mod tests {
     #[test]
     #[allow(deprecated)]
     fn unique_key_message_entry_preserves_backend_track_rows_and_failures() {
-        let mut message = MessageExt::default();
-        message.set_msg_id("MSGID".into());
+        let message = StoredMessage::default();
+        let physical_id = message.offset_msg_id();
         let entry = QueryMessageByUniqueKeyEntry::from_track_result(
             message.clone(),
             Ok(vec![MessageTrack {
@@ -2255,7 +2259,7 @@ mod tests {
             }]),
         );
 
-        assert_eq!(entry.message.msg_id().as_str(), "MSGID");
+        assert_eq!(entry.message.offset_msg_id(), physical_id);
         assert_eq!(entry.tracks[0].consumer_group, "GroupA");
         assert_eq!(entry.tracks[0].track_type.as_deref(), Some("CONSUMED"));
         assert!(entry.track_error.is_none());
@@ -2264,7 +2268,7 @@ mod tests {
             message,
             Err(errors::broker_response_failed("MESSAGE_TRACK", -1)),
         );
-        assert_eq!(failed.message.msg_id().as_str(), "MSGID");
+        assert_eq!(failed.message.offset_msg_id(), physical_id);
         assert!(failed.tracks.is_empty());
         let track_error = failed
             .track_error

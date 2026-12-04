@@ -1,0 +1,150 @@
+_version: 2
+"A Proxy endpoint is required for Proxy scope.": {zh-CN: "使用 Proxy 模式需要配置 Proxy 端点。"}
+"A newer connection revision is already active.": {zh-CN: "已有更新版本的连接配置生效。"}
+"ACL access was denied or the configured Admin credentials are unavailable.": {zh-CN: "ACL 访问被拒绝，或已配置的管理凭据不可用。"}
+"ACL administration requires NameServer Direct scope.": {zh-CN: "管理 ACL 需要直连 NameServer。"}
+"ACL capability is unavailable in this configuration.": {zh-CN: "当前配置下无法使用 ACL 功能。"}
+"ACL management requires NameServer Direct scope.": {zh-CN: "管理 ACL 需要直连 NameServer。"}
+"ACL operation is unavailable or unconfirmed. Verify Broker state before another attempt.": {zh-CN: "ACL 操作不可用或结果尚未确认。请先核实 Broker 状态再重试。"}
+"ACL scope or record changed. Reload inventory and explicitly confirm scope again.": {zh-CN: "ACL 范围或记录已更改。请重新加载清单并再次确认范围。"}
+"Another Dashboard instance owns this data directory. Close it before opening this instance.": {zh-CN: "另一个控制台实例正在使用此数据目录。请关闭该实例后再打开当前实例。"}
+"Audit access changed while records were read.": {zh-CN: "读取审计记录期间，访问权限发生了变化。"}
+"Audit records could not be read. Restart the applied query if its retained page expired.": {zh-CN: "无法读取审计记录。如果之前保留的分页结果已过期，请重新执行已应用的查询。"}
+"Authentication did not create a usable session.": {zh-CN: "身份验证后未能建立可用会话。"}
+"Automatic topology refresh requires the desktop runtime.": {zh-CN: "自动刷新拓扑需要桌面运行时。"}
+"Broker data is unavailable in this application configuration.": {zh-CN: "当前应用配置下无法获取 Broker 数据。"}
+"Configuration changed in another desktop. Reload settings before continuing.": {zh-CN: "配置已在另一个桌面实例中更改。请重新加载设置后继续。"}
+"Consumer operations are unavailable in this application configuration.": {zh-CN: "当前应用配置下无法执行消费者操作。"}
+"DLQ operations are unavailable.": {zh-CN: "无法执行死信队列操作。"}
+"DLQ operations require NameServer Direct scope.": {zh-CN: "操作死信队列需要直连 NameServer。"}
+"Dashboard data is unavailable in this application configuration.": {zh-CN: "当前应用配置下无法获取控制台数据。"}
+"Direct consume is unconfirmed. It may have reached the Consumer; verify before retrying.": {zh-CN: "直接消费的结果尚未确认。请求可能已到达消费者，请核实后再重试。"}
+"Direct consume was rejected before execution. Verify the Message ID, Topic and Consumer target.": {zh-CN: "直接消费请求在执行前被拒绝。请核对消息 ID、主题和目标消费者。"}
+"Enable local login and sign in to manage persistent sessions.": {zh-CN: "请启用本地登录并登录，以管理持久会话。"}
+"Enter an exact username of 1–256 bytes without control characters.": {zh-CN: "请输入完整的用户名，长度须为 1–256 字节，且不能包含控制字符。"}
+"External database connection configuration is required for the selected engine.": {zh-CN: "所选引擎需要配置外部数据库连接。"}
+"History collection ownership changed; the sample was not persisted.": {zh-CN: "历史数据采集权已变更，本次采样未保存。"}
+"History interval is outside the supported clock range.": {zh-CN: "历史数据采集间隔超出时钟支持的范围。"}
+"History retention exceeds the supported per-series, series-count or total-point limit.": {zh-CN: "历史数据保留设置超出了每个序列的数据点数、序列数或总数据点数限制。"}
+"History settings changed after this draft was opened. Review the current settings, then explicitly keep the draft with the current revision or discard it.": {zh-CN: "打开草稿后，历史数据设置已更改。请查看当前设置，再选择按当前修订号保留草稿或放弃草稿。"}
+"Invalid ACL command.": {zh-CN: "ACL 命令无效。"}
+"Local Monitor rule storage is unavailable.": {zh-CN: "本地监控规则存储不可用。"}
+"Local audit is unavailable.": {zh-CN: "本地审计不可用。"}
+"Local storage status is unavailable for this backend.": {zh-CN: "当前后端无法提供本地存储状态。"}
+"Message body must contain between 1 byte and 1 MiB.": {zh-CN: "消息正文大小须为 1 字节到 1 MiB。"}
+"Message lookup returned a different Message ID.": {zh-CN: "查询返回了不同的消息 ID。"}
+"Message operations are unavailable in this application configuration.": {zh-CN: "当前应用配置下无法执行消息操作。"}
+"Message response did not belong to the requested Topic.": {zh-CN: "返回的消息不属于所请求的主题。"}
+"NameServer fallback requires a selected NameServer endpoint.": {zh-CN: "回退到 NameServer 前，必须先选择一个 NameServer 端点。"}
+"Native persistent session storage is unavailable.": {zh-CN: "原生客户端的持久会话存储不可用。"}
+"Native storage setup is unavailable for this backend.": {zh-CN: "当前后端无法设置原生存储。"}
+"No Broker configuration values changed.": {zh-CN: "Broker 配置值均未更改。"}
+"No NameServer is configured.": {zh-CN: "尚未配置 NameServer。"}
+"No further sign-in attempts can be scheduled.": {zh-CN: "无法再发起新的登录尝试。"}
+"Operation attribution is invalid.": {zh-CN: "操作的归属信息无效。"}
+"Persistent session storage could not be verified. Restore the selected storage and sign in again.": {zh-CN: "无法验证持久会话存储。请恢复所选存储后重新登录。"}
+"Persistent session verification timed out. Restore the selected storage and sign in again.": {zh-CN: "验证持久会话超时。请恢复所选存储后重新登录。"}
+"Required environment-backed credentials are not configured.": {zh-CN: "尚未在环境变量中配置所需凭据。"}
+"Retry pending audit writes before submitting another operation.": {zh-CN: "请先重试待写入的审计记录，再提交其他操作。"}
+"Select a NameServer to establish Broker Direct read evidence.": {zh-CN: "请选择 NameServer，以获取 Broker 直连读取结果。"}
+"Select a count History metric.": {zh-CN: "请选择计数类历史指标。"}
+"Select and connect a NameServer before accessing ACL data.": {zh-CN: "请先选择并连接 NameServer，再访问 ACL 数据。"}
+"Select file, sqlite, mysql, or postgres as the native storage engine.": {zh-CN: "请选择 file、sqlite、mysql 或 postgres 作为原生存储引擎。"}
+"Select valid entries from one DLQ query page.": {zh-CN: "请选择同一页死信队列查询结果中的有效条目。"}
+"Sensitive Broker configuration keys cannot be edited here.": {zh-CN: "无法在此编辑敏感 Broker 配置项。"}
+"Sign in before accessing ACL data.": {zh-CN: "请先登录，再访问 ACL 数据。"}
+"Sign in to read local audit records.": {zh-CN: "请先登录，再读取本地审计记录。"}
+"System time is unavailable.": {zh-CN: "无法获取系统时间。"}
+"The ACL command is invalid.": {zh-CN: "ACL 命令无效。"}
+"The Admin mutation session is unavailable.": {zh-CN: "无法建立可执行变更的管理会话。"}
+"The Admin operation configuration is invalid.": {zh-CN: "管理操作的配置无效。"}
+"The Admin operation was cancelled.": {zh-CN: "管理操作已取消。"}
+"The Admin query session is unavailable.": {zh-CN: "管理查询会话不可用。"}
+"The Admin response did not contain a valid Consumer identity.": {zh-CN: "管理接口的响应未包含有效的消费者标识。"}
+"The Broker response did not match the selected target.": {zh-CN: "Broker 响应与所选目标不匹配。"}
+"The CSV writer is unavailable.": {zh-CN: "CSV 写入器不可用。"}
+"The Consumer operation did not pass its exact-target preflight.": {zh-CN: "消费者操作未通过目标校验。"}
+"The DLQ page changed. Refresh it before exporting.": {zh-CN: "死信队列分页结果已更改。请先刷新再导出。"}
+"The DLQ response exceeded the requested page.": {zh-CN: "返回的死信条目超出了所请求的分页范围。"}
+"The DLQ source identity changed.": {zh-CN: "死信来源标识已更改。"}
+"The History lifecycle did not start.": {zh-CN: "历史数据采集服务未能启动。"}
+"The History lifecycle did not stop cleanly.": {zh-CN: "历史数据采集服务未能正常停止。"}
+"The Monitor lifecycle did not start.": {zh-CN: "监控服务未能启动。"}
+"The Monitor lifecycle did not stop before its deadline.": {zh-CN: "监控服务未在截止时间内停止。"}
+"The RocketMQ Admin operation failed.": {zh-CN: "RocketMQ 管理操作失败。"}
+"The RocketMQ broker did not acknowledge message delivery.": {zh-CN: "RocketMQ Broker 未确认收到消息。"}
+"The Topic operation request is invalid.": {zh-CN: "主题操作请求无效。"}
+"The Topic response contains invalid identity data.": {zh-CN: "主题响应中包含无效的标识数据。"}
+"The Topic was not found.": {zh-CN: "未找到该主题。"}
+"The authoritative connection changed before History sampling.": {zh-CN: "历史数据采样前，当前生效的连接已更改。"}
+"The batch could not be recorded and was not started.": {zh-CN: "无法记录此批操作，操作尚未开始。"}
+"The confirmed ACL scope changed. Select and confirm it again.": {zh-CN: "已确认的 ACL 范围发生了变化。请重新选择并确认。"}
+"The connection changed before History was queried.": {zh-CN: "开始查询历史数据前，连接已更改。"}
+"The connection changed while History was queried.": {zh-CN: "查询历史数据期间，连接发生了变化。"}
+"The connection changed while metrics were sampled.": {zh-CN: "采集指标期间，连接发生了变化。"}
+"The connection changed. Apply the query again.": {zh-CN: "连接已更改。请重新应用查询。"}
+"The connection changed. Confirm the ACL scope again.": {zh-CN: "连接已更改。请重新确认 ACL 范围。"}
+"The dashboard can no longer schedule startup work.": {zh-CN: "控制台无法继续调度启动任务。"}
+"The dashboard operation was cancelled.": {zh-CN: "控制台操作已取消。"}
+"The dashboard runtime is shutting down.": {zh-CN: "控制台运行时正在关闭。"}
+"The engine is controlled by ROCKETMQ_DASHBOARD_GPUI_STORAGE_ENGINE. Change or remove that external override and restart.": {zh-CN: "当前引擎由 ROCKETMQ_DASHBOARD_GPUI_STORAGE_ENGINE 控制。请更改或移除该环境变量后重启。"}
+"The environment changed while local storage status was checked. Refresh status.": {zh-CN: "检查本地存储状态期间，环境发生了变化。请刷新状态。"}
+"The environment changed. Reload Monitor rules before saving.": {zh-CN: "环境已更改。请重新加载监控规则后再保存。"}
+"The environment-backed Admin credential is incomplete.": {zh-CN: "环境变量中的管理凭据不完整。"}
+"The environment-backed Admin credential is unavailable.": {zh-CN: "环境变量中的管理凭据不可用。"}
+"The full CSV page exceeds 8 MiB. Reduce the page size and export again.": {zh-CN: "整页 CSV 数据超过 8 MiB。请减少每页条数后重新导出。"}
+"The import source has no native Dashboard configuration.": {zh-CN: "导入源不含原生控制台配置。"}
+"The local dashboard configuration could not be loaded or updated.": {zh-CN: "无法加载或更新本地控制台配置。"}
+"The local dashboard data could not be read or written.": {zh-CN: "无法读写本地控制台数据。"}
+"The local dashboard data failed validation.": {zh-CN: "本地控制台数据未通过校验。"}
+"The local dashboard data is not valid JSON.": {zh-CN: "本地控制台数据的 JSON 格式无效。"}
+"The local dashboard data uses an unsupported schema version. The original files were preserved.": {zh-CN: "本地控制台数据使用了不受支持的模式版本。原始文件已保留。"}
+"The local dashboard storage runtime is unavailable.": {zh-CN: "本地控制台存储运行时不可用。"}
+"The mutation was applied, but the authoritative Consumer reload was incomplete.": {zh-CN: "变更已生效，但未能完整重新加载当前有效的消费者数据。"}
+"The native session request failed validation.": {zh-CN: "原生会话请求未通过校验。"}
+"The operation could not be recorded and was not started.": {zh-CN: "无法记录此操作，操作尚未开始。"}
+"The original DLQ identity changed.": {zh-CN: "原始死信标识已更改。"}
+"The page contains a non-UTF-8 Body, which cannot be exported as full CSV text.": {zh-CN: "本页包含非 UTF-8 编码的消息正文，无法完整导出为 CSV 文本。"}
+"The requested configuration change is invalid.": {zh-CN: "请求的配置变更无效。"}
+"The selected History metric does not belong to a Broker.": {zh-CN: "所选历史指标不属于 Broker。"}
+"The selected database has no native Dashboard data. Initialize it or import existing files explicitly.": {zh-CN: "所选数据库不含原生控制台数据。请手动初始化数据库，或导入现有文件。"}
+"The selected native Dashboard storage is unavailable.": {zh-CN: "所选原生控制台存储不可用。"}
+"The selected native database is unavailable. Check its external connection configuration and retry.": {zh-CN: "所选原生数据库不可用。请检查外部连接配置后重试。"}
+"The selected native storage could not complete the operation.": {zh-CN: "所选原生存储无法完成此操作。"}
+"The selected native storage engine is unavailable in this application build.": {zh-CN: "当前应用版本不包含所选原生存储引擎。"}
+"The selected native storage is closed.": {zh-CN: "所选原生存储已关闭。"}
+"The selected storage already contains native Dashboard data.": {zh-CN: "所选存储已包含原生控制台数据。"}
+"The session changed before History sampling. Sign in again.": {zh-CN: "历史数据采样前，会话已更改。请重新登录。"}
+"The session changed before export was accepted. Review it again.": {zh-CN: "导出请求被接受前，会话已更改。请重新核对。"}
+"The session changed before the batch was accepted. Review it again.": {zh-CN: "批量请求被接受前，会话已更改。请重新核对。"}
+"The session changed before the operation was accepted. Review it again.": {zh-CN: "操作请求被接受前，会话已更改。请重新核对。"}
+"The session ended or could not be verified. Sign in again.": {zh-CN: "会话已结束或无法验证。请重新登录。"}
+"The session ended, expired, or changed. Sign in again.": {zh-CN: "会话已结束、已过期或已更改。请重新登录。"}
+"The system clock is out of range.": {zh-CN: "系统时间超出支持的范围。"}
+"The system clock is unavailable.": {zh-CN: "无法获取系统时间。"}
+"The topology connection changed. Refresh the current environment.": {zh-CN: "拓扑连接已更改。请刷新当前环境。"}
+"The topology observation time is unavailable.": {zh-CN: "无法获取拓扑观测时间。"}
+"The username or password was not accepted.": {zh-CN: "用户名或密码未通过验证。"}
+"This Consumer capability requires NameServer Direct scope.": {zh-CN: "此消费者功能需要直连 NameServer。"}
+"Topic field editing is unavailable.": {zh-CN: "无法编辑主题字段。"}
+"Topic operations are unavailable in this application configuration.": {zh-CN: "当前应用配置下无法执行主题操作。"}
+"Topology reads require NameServer Direct scope.": {zh-CN: "读取拓扑需要直连 NameServer。"}
+"Topology requires a configured connection.": {zh-CN: "获取拓扑前需要先配置连接。"}
+"Topology returned a different observation layer.": {zh-CN: "返回的拓扑数据来自不同的观测层。"}
+"Topology source is unavailable.": {zh-CN: "拓扑数据源不可用。"}
+"Trace reads are unavailable.": {zh-CN: "无法读取消息轨迹。"}
+"Trace response did not match the selected message and Trace Topic.": {zh-CN: "消息轨迹响应与所选消息和轨迹主题不匹配。"}
+"Transport update failed and the previous session could not be restored.": {zh-CN: "传输配置更新失败，且无法恢复先前的会话。"}
+"Type the exact username to revoke its sessions.": {zh-CN: "请输入完整的用户名以撤销其会话。"}
+"Unable to apply the Topic operation.": {zh-CN: "无法执行主题操作。"}
+"Unable to apply the exact-target Consumer operation.": {zh-CN: "无法对指定目标执行消费者操作。"}
+"Unable to load Broker data from the selected connection.": {zh-CN: "无法从所选连接加载 Broker 数据。"}
+"Unable to load Consumer data from the selected connection.": {zh-CN: "无法从所选连接加载消费者数据。"}
+"Unable to load Dashboard data from the selected connection.": {zh-CN: "无法从所选连接加载控制台数据。"}
+"Unable to load Topic data from the selected connection.": {zh-CN: "无法从所选连接加载主题数据。"}
+"Unable to load local metric History.": {zh-CN: "无法加载本地指标历史数据。"}
+"Unable to open the configuration location.": {zh-CN: "无法打开配置所在位置。"}
+"Unable to read Trace records for the selected message.": {zh-CN: "无法读取所选消息的轨迹记录。"}
+"Unable to read messages from the selected connection.": {zh-CN: "无法从所选连接读取消息。"}
+"Unable to update Broker configuration.": {zh-CN: "无法更新 Broker 配置。"}
+"Unable to write the CSV file. Choose a writable location and export again.": {zh-CN: "无法写入 CSV 文件。请选择可写入的位置后重新导出。"}

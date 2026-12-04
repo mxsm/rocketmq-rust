@@ -14,6 +14,7 @@
 
 //! Read-only Producer observations and explicit Topic + Group connection query.
 
+use crate::i18n::{tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -61,9 +62,12 @@ pub struct ProducersView {
 
 impl ProducersView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Search Producer group"));
-        let topic = cx.new(|cx| InputState::new(window, cx).placeholder("Topic"));
-        let group = cx.new(|cx| InputState::new(window, cx).placeholder("Producer group"));
+        let keyword = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Producer group", window, cx))
+        });
+        let topic = cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::placeholder("Topic", window, cx)));
+        let group = cx
+            .new(|cx| InputState::new(window, cx).placeholder(crate::i18n::placeholder("Producer group", window, cx)));
         let topic_picker = cx.new(|cx| {
             SelectState::new(SearchableVec::<ProducerTopicOption>::new(Vec::new()), None, window, cx).searchable(true)
         });
@@ -332,22 +336,26 @@ impl ProducersView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(format!("Client: {}", client.identity.as_str()))
-                        .child(format!("Address: {}", client.address))
-                        .child(format!("Language: {}", client.language))
-                        .child(format!("Version: {} ({})", client.version_description, client.version))
+                        .child(tr_format!("Client: %{client}", client = client.identity.as_str(),))
+                        .child(tr_format!("Address: %{address}", address = client.address,))
+                        .child(tr_format!("Language: %{language}", language = client.language,))
+                        .child(tr_format!(
+                            "Version: %{description} (%{version})",
+                            description = client.version_description,
+                            version = client.version,
+                        ))
                         .children(
                             [
                                 (
                                     "producer-copy-client",
-                                    "Copy client ID",
+                                    tr("Copy client ID"),
                                     client.identity.as_str().to_owned(),
                                 ),
-                                ("producer-copy-address", "Copy address", client.address.clone()),
-                                ("producer-copy-language", "Copy language", client.language.clone()),
+                                ("producer-copy-address", tr("Copy address"), client.address.clone()),
+                                ("producer-copy-language", tr("Copy language"), client.language.clone()),
                                 (
                                     "producer-copy-version",
-                                    "Copy version",
+                                    tr("Copy version"),
                                     format!("{} ({})", client.version_description, client.version),
                                 ),
                             ]
@@ -373,20 +381,20 @@ impl ProducersView {
                             }),
                         )
                         .child(div().h(px(1.)))
-                        .child("Apply a different Topic + Group identity")
+                        .child(tr("Apply a different Topic + Group identity"))
                         .child(Input::new(&topic))
                         .child(Input::new(&group))
                         .child(
                             Button::new("producer-sheet-apply-query")
-                                .label("Apply and close client")
+                                .label(tr("Apply and close client"))
                                 .debug_selector(|| "producer-sheet-apply-query".to_owned())
                                 .on_click(move |_, window, cx| {
                                     let _ = apply_owner.update(cx, |view, cx| view.apply_query(window, cx));
                                 }),
                         )
-                        .child(div().whitespace_normal().child(
+                        .child(div().whitespace_normal().child(tr(
                             "Read-only observation. No status, TPS, latency, or last-updated value is inferred.",
-                        )),
+                        ))),
                 )
         });
     }
@@ -403,15 +411,15 @@ impl ProducersView {
     fn render_connections(&self, cx: &mut Context<Self>) -> gpui::Div {
         let Some(observation) = self.store.connections.state.value() else {
             return match &self.store.connections.state {
-                Loadable::Failed { error, .. } => div().child(error.summary().to_owned()),
-                Loadable::Idle => div().child("Apply a Topic + Group query to load Producer clients."),
-                _ => div().child("Loading Producer clients…"),
+                Loadable::Failed { error, .. } => div().child(error.localized_summary().to_owned()),
+                Loadable::Idle => div().child(tr("Apply a Topic + Group query to load Producer clients.")),
+                _ => div().child(tr("Loading Producer clients…")),
             };
         };
         let mut body = div().flex().flex_col().gap_2().child(match observation {
-            ConsumerObservation::Complete(_) => "Complete observation",
-            ConsumerObservation::Partial { .. } => "Partial observation — missing targets are not assumed empty.",
-            ConsumerObservation::Unknown { .. } => "Unknown — no status or zero count is inferred.",
+            ConsumerObservation::Complete(_) => tr("Complete observation"),
+            ConsumerObservation::Partial { .. } => tr("Partial observation — missing targets are not assumed empty."),
+            ConsumerObservation::Unknown { .. } => tr("Unknown — no status or zero count is inferred."),
         });
         if let Some(connections) = observation.value() {
             for (index, client) in connections.clients.iter().enumerate() {
@@ -430,7 +438,7 @@ impl ProducersView {
                         .child(
                             Button::new(("producer-open-client", index))
                                 .debug_selector(move || format!("producer-open-client-{index}"))
-                                .label("Open client")
+                                .label(tr("Open client"))
                                 .small()
                                 .outline()
                                 .on_click(cx.listener(move |view, _, window, cx| {
@@ -476,10 +484,13 @@ impl Render for ProducersView {
                     .p_2()
                     .when(selected, |row| row.bg(cx.theme().primary.opacity(0.12)))
                     .child(group.clone())
-                    .child(format!("Observed clients: {}", observed_count(&item.client_count)))
+                    .child(tr_format!(
+                        "Observed clients: %{count}",
+                        count = crate::features::consumers::observed_value(&item.client_count),
+                    ))
                     .child(
                         Button::new(("producer-use-group", index))
-                            .label("Select group")
+                            .label(tr("Select group"))
                             .debug_selector(move || format!("producer-use-group-{index}"))
                             .small()
                             .outline()
@@ -498,18 +509,14 @@ impl Render for ProducersView {
             .flex_col()
             .gap_3()
             .when(!direct_scope, |body| {
-                body.child(
+                body.child(tr(
                     "Producer discovery and client inspection require NameServer Direct scope in connection settings.",
-                )
+                ))
             })
             .when(partial, |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .rounded_md()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child("Partial Producer discovery — unavailable targets are not inferred as empty."),
-                )
+                this.child(div().p_3().rounded_md().bg(cx.theme().warning.opacity(0.12)).child(tr(
+                    "Partial Producer discovery — unavailable targets are not inferred as empty.",
+                )))
             })
             .child(
                 div()
@@ -518,15 +525,17 @@ impl Render for ProducersView {
                     .child(Input::new(&self.keyword).w(px(260.)))
                     .child(
                         Button::new("producer-search")
-                            .label("Apply search")
+                            .label(tr("Apply search"))
                             .on_click(cx.listener(|view, _, _, cx| view.apply_filter(cx))),
                     )
-                    .child(Button::new("producer-refresh").label("Refresh").on_click(cx.listener(
-                        |view, _, window, cx| {
-                            view.refresh(cx);
-                            view.refresh_topics(window, cx);
-                        },
-                    ))),
+                    .child(
+                        Button::new("producer-refresh")
+                            .label(tr("Refresh"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.refresh(cx);
+                                view.refresh_topics(window, cx);
+                            })),
+                    ),
             )
             .child(list)
             .child(
@@ -536,17 +545,21 @@ impl Render for ProducersView {
                     .gap_2()
                     .child(
                         Button::new("producer-prev-page")
-                            .label("Previous")
+                            .label(tr("Previous"))
                             .disabled(page.page <= 1)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.store.set_page(view.store.page.saturating_sub(1));
                                 cx.notify();
                             })),
                     )
-                    .child(format!("Page {} of {}", page.page, page.page_count))
+                    .child(tr_format!(
+                        "Page %{page} of %{total}",
+                        page = page.page,
+                        total = page.page_count,
+                    ))
                     .child(
                         Button::new("producer-next-page")
-                            .label("Next")
+                            .label(tr("Next"))
                             .disabled(page.page >= page.page_count)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.store.set_page(view.store.page.saturating_add(1));
@@ -557,12 +570,13 @@ impl Render for ProducersView {
             .child(div().h(px(1.)).bg(cx.theme().border))
             .when_some(
                 match &self.store.inventory.state {
-                    Loadable::Failed { error, .. } => Some(error.summary().to_owned()),
+                    Loadable::Failed { error, .. } => Some(error.localized_summary().to_owned()),
                     _ => None,
                 },
                 |body, error| {
-                    body.child(format!(
-                        "Producer discovery failed: {error} Enter and validate a Topic + Group below."
+                    body.child(tr_format!(
+                        "Producer discovery failed: %{error} Enter and validate a Topic + Group below.",
+                        error = error,
                     ))
                 },
             )
@@ -572,33 +586,33 @@ impl Render for ProducersView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child("Discovered Topics")
+                    .child(tr("Discovered Topics"))
                     .child(
                         div()
                             .id("producer-topic-candidates")
                             .debug_selector(|| "producer-topic-candidates".to_owned())
                             .w(px(300.))
-                            .child(Select::new(&self.topic_picker)),
+                            .child(Select::new(&self.topic_picker).search_placeholder(tr("Search..."))),
                     ),
             )
             .child(match &self.store.topics.state {
                 Loadable::Failed { .. } => {
-                    "Topic discovery unavailable. Manual Topic + Group entry is supported and validated."
+                    tr("Topic discovery unavailable. Manual Topic + Group entry is supported and validated.")
                 }
-                Loadable::InitialLoading => "Loading real Topic candidates… Manual entry is available.",
+                Loadable::InitialLoading => tr("Loading real Topic candidates… Manual entry is available."),
                 Loadable::Ready(topics) if topics.observation != ConsumerObservationState::Complete => {
-                    "Partial Topic discovery. Only returned candidates are shown; manual entry remains available."
+                    tr("Partial Topic discovery. Only returned candidates are shown; manual entry remains available.")
                 }
                 Loadable::Ready(topics) if topics.topics.is_empty() => {
-                    "No Topics discovered. Manual entry remains available."
+                    tr("No Topics discovered. Manual entry remains available.")
                 }
-                _ => "Choose a discovered Topic or enter a Topic manually, then Apply the Topic + Group together.",
+                _ => tr("Choose a discovered Topic or enter a Topic manually, then Apply the Topic + Group together."),
             })
             .when_some(self.store.applied_query.as_ref(), |body, query| {
-                body.child(format!(
-                    "Applied query: Topic={} · Group={}",
-                    query.topic(),
-                    query.group().as_str()
+                body.child(tr_format!(
+                    "Applied query: Topic=%{topic} · Group=%{group}",
+                    topic = query.topic(),
+                    group = query.group().as_str(),
                 ))
             })
             .child(
@@ -609,21 +623,13 @@ impl Render for ProducersView {
                     .child(Input::new(&self.group).w(px(280.)))
                     .child(
                         Button::new("producer-apply-query")
-                            .label("Apply")
+                            .label(tr("Apply"))
                             .disabled(!apply_enabled)
                             .debug_selector(|| "producer-apply-query".to_owned())
                             .on_click(cx.listener(|view, _, window, cx| view.apply_query(window, cx))),
                     ),
             )
-            .when_some(self.validation_error, |this, error| this.child(div().child(error)))
+            .when_some(self.validation_error, |this, error| this.child(div().child(tr(error))))
             .child(self.render_connections(cx))
-    }
-}
-
-fn observed_count(observation: &ConsumerObservation<usize>) -> String {
-    match observation {
-        ConsumerObservation::Complete(value) => value.to_string(),
-        ConsumerObservation::Partial { value, .. } => format!("Partial ({value})"),
-        ConsumerObservation::Unknown { .. } => "Unknown".into(),
     }
 }

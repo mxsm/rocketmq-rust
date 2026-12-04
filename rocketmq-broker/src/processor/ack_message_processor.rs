@@ -24,9 +24,6 @@ use futures::future::join_all;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_model::common::key_builder::POP_ORDER_REVIVE_QUEUE;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::FAQUrl;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -41,6 +38,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFacto
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::AckMessage;
 use rocketmq_store::AckMsg;
 use rocketmq_store::BatchAckMsg;
@@ -117,7 +115,7 @@ impl<MS: BrokerReadWriteStore> AckMessageStoreCapability<MS> {
 
     async fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> std::result::Result<PutMessageResult, MessageStoreUnavailable> {
         Ok(self
             .escape_bridge
@@ -679,34 +677,22 @@ where
             );
             return Ok(());
         }
-        let mut inner = MessageExtBrokerInner::default();
-        inner.set_topic(self.context.policy.revive_topic.clone());
-        inner.message_ext_inner.queue_id = qid;
-        // Properties are set on the inner message and encoded once below.
-        if let Some(batch_ack) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
-            inner.set_body(batch_ack.encode()?.into());
-            inner
-                .message_ext_inner
-                .set_tags(CheetahString::from_static_str(PopAckConstants::BATCH_ACK_TAG));
-        } else if let Some(ack_msg) = ack_msg.as_any().downcast_ref::<AckMsg>() {
-            inner.set_body(ack_msg.encode()?.into());
-            inner
-                .message_ext_inner
-                .set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-        }
-        inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        inner.message_ext_inner.store_host = self.context.policy.store_host;
-        inner.message_ext_inner.born_host = self.context.policy.store_host;
-        inner
-            .message_ext_inner
-            .set_deliver_time_ms((pop_time + invisible_time) as u64);
-        // Both branches store the ack ID as the unique key. A batch ack's own ID was always
-        // overwritten by this write, so it is no longer computed.
-        inner.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+        let (body, tag) = if let Some(batch) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
+            (batch.encode()?, PopAckConstants::BATCH_ACK_TAG)
+        } else if let Some(ack) = ack_msg.as_any().downcast_ref::<AckMsg>() {
+            (ack.encode()?, PopAckConstants::ACK_TAG)
+        } else {
+            return Err(crate::broker_error::invalid_argument("unsupported POP acknowledgement"));
+        };
+        let inner = super::pop_message_processor::revive_append(
+            self.context.policy.revive_topic.clone(),
+            qid,
+            self.context.policy.store_host,
+            body.into(),
+            tag,
+            (pop_time + invisible_time) as u64,
             PopMessageProcessor::<MS>::gen_ack_unique_id(ack_msg.as_ref()),
-        );
-        inner.refresh_properties_string();
+        )?;
         let put_message_result = match self.context.message_store.put_message(inner).await {
             Ok(result) => result,
             Err(MessageStoreUnavailable) => {
@@ -1020,7 +1006,13 @@ mod tests {
         let group = CheetahString::from_static_str("group-a");
 
         assert!(store.queue_offsets(&topic, 0).is_err());
-        assert!(store.put_message(MessageExtBrokerInner::default()).await.is_err());
+        assert!(store
+            .put_message(crate::test_support::append_message(
+                "revive".into(),
+                bytes::Bytes::new()
+            ))
+            .await
+            .is_err());
         assert_eq!(offset.query_offset(&group, &topic, 0), None);
         assert_eq!(offset.has_offset_reset(group.as_str(), topic.as_str(), 0), None);
         assert!(!offset.commit_offset(CheetahString::empty(), &group, &topic, 0, 1));

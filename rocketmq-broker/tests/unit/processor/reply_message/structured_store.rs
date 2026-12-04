@@ -20,9 +20,8 @@ use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::RPC_RESPONSE_FAILED;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode as ProtocolResponseCode;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
@@ -170,13 +169,13 @@ impl ReplyPushPort for ProbePushPort {
     }
 }
 
-fn push_message() -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn push_message() -> Message {
+    let mut message = Message::default();
     message.put_property(
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
         CheetahString::from_static_str("reply-client"),
     );
-    message.set_body(Bytes::from_static(b"reply-body"));
+    message.set_body(Some(Bytes::from_static(b"reply-body")));
     message
 }
 
@@ -259,7 +258,8 @@ impl RequestProcessor for ReplyProbeProcessor {
             &push_header(),
             &mut push_message,
         )
-        .await;
+        .await
+        .expect("representable reply properties");
         assert!(push_result.success);
         let mut store = ReplyAppender {
             behavior: self.behavior,
@@ -437,6 +437,93 @@ async fn structured_reply_store_leaf_preserves_push_hook_metadata_and_error_visi
 }
 
 #[tokio::test]
+async fn reply_push_rejects_overflow_before_transmitting_to_the_client_session() {
+    let mut port = ProbePushPort::new(PushBehavior::Success, State::new());
+    let mut message = push_message();
+    let padding = usize::from(u16::MAX) - message.properties().as_wire().unwrap().encoded_len() - 5;
+    message.put_property("pad".into(), "x".repeat(padding).into());
+    let result = push_reply_message(
+        &mut port,
+        ([127, 0, 0, 1], 18080).into(),
+        ([127, 0, 0, 1], 10911).into(),
+        &push_header(),
+        &mut message,
+    )
+    .await;
+    assert!(matches!(result, Err(rocketmq_model::message::PropertyError::TooLong)));
+    assert!(port.calls.lock().is_empty());
+    assert_eq!(
+        message.properties().as_wire().unwrap().encoded_len(),
+        usize::from(u16::MAX)
+    );
+}
+
+#[tokio::test]
+async fn successful_reply_push_and_commit_log_store_the_same_final_properties() {
+    use crate::broker_runtime::BrokerRuntime;
+    use rocketmq_store::BrokerReadStore;
+
+    let runtime = BrokerRuntime::new_commit_log_readback_test("successful-reply-properties").await;
+    let admin = runtime.admin_runtime_for_test();
+    let mut port = ProbePushPort::new(PushBehavior::Success, State::new());
+    let header = push_header();
+    let mut message = push_message();
+    message.set_topic(header.topic.clone());
+    for (key, value) in [
+        ("OrderId", "A-17"),
+        (MessageConst::PROPERTY_MSG_REGION, "reply-region"),
+        (MessageConst::PROPERTY_TRACE_SWITCH, "true"),
+    ] {
+        message.put_property(key.into(), value.into());
+    }
+    let push = push_reply_message(
+        &mut port,
+        "127.0.0.1:18080".parse().unwrap(),
+        "127.0.0.1:10911".parse().unwrap(),
+        &header,
+        &mut message,
+    )
+    .await
+    .unwrap();
+    assert!(push.success);
+    let encoded = CheetahString::from_slice(port.calls.lock()[0].properties.as_deref().unwrap());
+    let sent = rocketmq_model::message::Properties::decode_map(&encoded, 0);
+    assert_eq!(sent.get("OrderId").unwrap(), "A-17");
+    assert_eq!(sent.get(MessageConst::PROPERTY_MSG_REGION).unwrap(), "reply-region");
+    assert_eq!(sent.get(MessageConst::PROPERTY_TRACE_SWITCH).unwrap(), "true");
+    assert!(
+        sent.get(MessageConst::PROPERTY_PUSH_REPLY_TIME)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+
+    let append = rocketmq_store::append::AppendMessage::from_request(
+        message,
+        rocketmq_store::append::AppendMetadata {
+            queue_id: header.queue_id,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let append = admin.put_message(append).await.unwrap();
+    let offset = append.append_message_result().unwrap().wrote_offset;
+    let stored = admin
+        .message_store()
+        .unwrap()
+        .look_stored_message_by_offset(offset)
+        .unwrap();
+    assert_eq!(stored.properties.iter().count(), sent.len());
+    for (key, value) in &sent {
+        assert_eq!(stored.property(key), Some(value.as_str()));
+    }
+    assert_eq!(stored.body().unwrap().as_ref(), b"reply-body");
+    drop(admin);
+    runtime.finish_commit_log_readback_test().await;
+}
+
+#[tokio::test]
 async fn reply_push_capability_covers_success_missing_channel_non_success_and_call_error() {
     let cases = [
         (PushBehavior::Success, true, ""),
@@ -469,7 +556,8 @@ async fn reply_push_capability_covers_success_missing_channel_non_success_and_ca
             &push_header(),
             &mut message,
         )
-        .await;
+        .await
+        .expect("representable reply properties");
 
         assert_eq!(result.success, expected_success);
         assert_eq!(result.remark, expected_remark);
@@ -477,9 +565,7 @@ async fn reply_push_capability_covers_success_missing_channel_non_success_and_ca
         if matches!(behavior, PushBehavior::MissingChannel) {
             assert!(calls.is_empty());
             assert!(
-                message
-                    .property(&CheetahString::from_static_str(MessageConst::PROPERTY_PUSH_REPLY_TIME))
-                    .is_none(),
+                message.property(MessageConst::PROPERTY_PUSH_REPLY_TIME).is_none(),
                 "missing-channel compatibility must not mutate the message before optional storage"
             );
             continue;

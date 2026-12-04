@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::MessageView;
 
 /// A trait for selecting a message queue from a list of available queues.
 ///
@@ -25,7 +25,7 @@ use rocketmq_model::common::message::MessageTrait;
 ///
 /// # Type Parameters
 ///
-/// * `M` - Message type that implements `MessageTrait`
+/// * `M` - Message type that implements `MessageView`
 /// * `A` - Argument type for custom selection logic
 ///
 /// # Performance
@@ -73,7 +73,7 @@ use rocketmq_model::common::message::MessageTrait;
 /// assert_eq!(first, second);
 /// assert!(first.is_some_and(|mq| mqs.contains(&mq)));
 /// ```
-pub trait MessageQueueSelector<M: MessageTrait, A>: Send + Sync {
+pub trait MessageQueueSelector<M: MessageView, A>: Send + Sync {
     /// Selects a message queue from the provided list.
     ///
     /// # Arguments
@@ -94,7 +94,7 @@ pub trait MessageQueueSelector<M: MessageTrait, A>: Send + Sync {
 impl<F, M, A> MessageQueueSelector<M, A> for F
 where
     F: Fn(&[MessageQueue], &M, &A) -> Option<MessageQueue> + Send + Sync,
-    M: MessageTrait,
+    M: MessageView,
 {
     fn select(&self, mqs: &[MessageQueue], msg: &M, arg: &A) -> Option<MessageQueue> {
         self(mqs, msg, arg)
@@ -152,4 +152,4 @@ where
 /// assert_eq!(selector(&mqs, &msg, &"not-an-i64"), None);
 /// ```
 pub type MessageQueueSelectorFn =
-    Arc<dyn Fn(&[MessageQueue], &dyn MessageTrait, &dyn std::any::Any) -> Option<MessageQueue> + Send + Sync>;
+    Arc<dyn Fn(&[MessageQueue], &dyn MessageView, &dyn std::any::Any) -> Option<MessageQueue> + Send + Sync>;
