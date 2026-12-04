@@ -22,6 +22,16 @@ Identify the primary issue from the user's request, GitHub's linked issues, or a
 
 Compare each acceptance criterion with the diff at the current PR head. Follow the affected call paths and check whether the tests exercise the requested behavior. Run a focused check when it would settle a material question. For an unmet requirement or regression, report the code location, triggering input or condition, and impact. Leave the PR open for correction even if CI passes or the reviewer has admin access.
 
+## Choose among competing PRs for one issue
+
+Find open PRs linked to the issue through GitHub or a closing reference. Compare their current diffs against the issue and apply this policy to PRs targeting the same base that propose alternative fixes for the same work. Keep complementary PRs open.
+
+1. Give first-time contributors priority. For this policy, a first-time contributor is a human author with no previously merged PR in this repository when you make the selection. Check the author's merged PR history in the repository.
+2. Within each priority group, prefer the PR with the earliest GitHub creation time. If the timestamps match, prefer the lower PR number.
+3. Apply the normal review, CI, and branch requirements to the preferred PR. Follow its pending checks before moving to the next candidate. If a blocker makes it ineligible, report the blocker and consider the next candidate. When the user authorizes action on a specific PR only, report any preferred alternative and stay within that scope.
+
+After GitHub confirms the selected PR merged, recheck each remaining PR's current diff. For every still-open PR fully superseded by the merge, thank the contributor, link the issue and the merged PR, and explain which priority rule or eligibility requirement determined the selection. Post that explanation and close the duplicate when the authorized workflow covers it. For review-only requests or actions outside the authorized scope, report the proposed closures to the user.
+
 ## Check CI on the reviewed commit
 
 Inspect all reported checks and identify which ones are required. Distinguish passed, failed, pending, cancelled, skipped, and missing results. Read failure logs to determine whether they expose a code defect or a CI infrastructure problem. If no checks apply, state that. An expected required check that has never reported is still outstanding.
