@@ -501,23 +501,30 @@ fn walk_batch(
     batch.messages.try_reserve_exact(count)?;
     let mut start = 0;
     for index in 0..count {
-        // The size walk above located a complete record of at least the minimum size here.
-        let record = &input[start..];
-        let size = record_size(record)?;
-        let decoded = RawFrame::at(input, start)
-            .and_then(|raw| FrameView::from_raw(raw, batch.messages.last().map(|m| &m.topic)))
-            .and_then(&mut materialize);
+        let decoded = RawFrame::at(input, start).and_then(|raw| {
+            let size = raw.frame.len();
+            let view = FrameView::from_raw(raw, batch.messages.last().map(|m| &m.topic))?;
+            Ok((size, materialize(view)?))
+        });
         match decoded {
-            Ok(Some(message)) => batch.messages.push(message),
-            Ok(None) => {}
-            Err(error) if invalid == InvalidRecord::Skip => batch.skipped.push(SkippedRecord {
-                index,
-                queue_offset: record.get(20..28).map(BigEndian::read_i64),
-                error,
-            }),
+            Ok((size, message)) => {
+                if let Some(message) = message {
+                    batch.messages.push(message);
+                }
+                start += size;
+            }
+            Err(error) if invalid == InvalidRecord::Skip => {
+                // The size walk above located a complete record of at least the minimum size here.
+                let record = &input[start..];
+                batch.skipped.push(SkippedRecord {
+                    index,
+                    queue_offset: record.get(20..28).map(BigEndian::read_i64),
+                    error,
+                });
+                start += record_size(record)?;
+            }
             Err(error) => return Err(error),
         }
-        start += size;
     }
     Ok(batch)
 }
