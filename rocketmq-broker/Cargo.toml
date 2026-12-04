@@ -101,7 +101,7 @@ local-ip-address = "0.6.13"
 
 cfg-if         = { workspace = true }
 num_cpus       = { workspace = true }
-sysinfo        = { workspace = true }
+fs2            = "0.4"
 thiserror      = { workspace = true }
 trait-variant  = { workspace = true }
 cheetah-string = { workspace = true }
