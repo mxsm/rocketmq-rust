@@ -57,12 +57,12 @@ export function MessageView() {
     const refresh = useCallback(() => { void topics.refresh(); if (hasSearched) query(); }, [topics.refresh, hasSearched, query]);
     usePageRefresh({ refresh, pending: topics.pending || state.pending, refreshedAt: state.receivedAt });
     const result = state.result;
-    const selected = result?.items.find(item => messageIdentity(item) === selection);
     useEffect(() => { if (selection === null && result?.items[0]) setSelection(messageIdentity(result.items[0])); }, [selection, result]);
     const timeMode = result?.query.mode === 'time';
     const pageCount = timeMode ? result.totalPages : Math.ceil((result?.items.length ?? 0) / 12);
     const page = timeMode ? result.page : Math.min(localPage, Math.max(1, pageCount));
     const rows = result ? timeMode ? result.items : result.items.slice((page - 1) * 12, page * 12) : [];
+    const selected = rows.find(item => messageIdentity(item) === selection);
     return <div className="ops-messages">
         <section className="ops-message-query" aria-label={t('Message query')}>
             <div className="ops-message-query-heading"><div className="ops-message-modes" role="group" aria-label={t('Message query mode')}>{modes.map(([mode, label]) => <Button key={mode} variant={draft.mode === mode ? 'primary' : 'ghost'} aria-pressed={draft.mode === mode} onClick={() => { if (mode !== draft.mode) update({ mode }); }}>{t(label)}</Button>)}</div>
