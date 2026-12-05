@@ -76,7 +76,21 @@ Use **Actions → Daily Dependency Update Issues → Run workflow** to preview
 candidates (`publish` defaults to false). To publish manually, enable
 `publish` on the default branch; scheduled runs publish automatically.
 Pull requests only run the bot's tests. Dependency scanning is read-only,
-and only the separate publisher receives the repository-scoped issue-write token.
+and only the publication step receives the dedicated issue-write token.
+
+To publish issues as the repository owner (`mxsm` for this repository), create
+a fine-grained personal access token restricted to `mxsm/rocketmq-rust` with
+**Issues: Read and write** and the default **Metadata: Read-only** permission.
+In the repository's **Settings > Secrets and variables > Actions**, add it as
+the repository secret `DEPENDENCY_ISSUE_TOKEN`. No write permissions for contents
+or pull requests are needed. Keep the token out of source code and logs, and
+rotate it before expiration.
+
+Publication fails if the secret is missing or the authenticated login does not
+match the repository owner; it never falls back to the workflow bot. Closed
+dependency-update issues authored by either `github-actions[bot]` or the owner
+remain part of deduplication. Preview runs and pull-request tests do not need
+the secret.
 
 To preview locally, use the repository's pinned Rust toolchain, Node.js
 24/npm, Python 3.12 and PyYAML 6.0.3:

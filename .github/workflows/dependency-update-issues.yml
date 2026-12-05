@@ -77,11 +77,10 @@ jobs:
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # Only this job can create issues. No write token in PR or registry scans,
-    # and no contents:write or pull-requests:write permissions.
+    # Keep GITHUB_TOKEN read-only. Only the publication step receives the
+    # repository owner's dedicated issue-write PAT, never PR or registry scans.
     permissions:
       contents: read
-      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -94,5 +93,10 @@ jobs:
 
       - name: Publish only new eligible issues
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -B scripts/dependency_update_issues.py publish --input "$RUNNER_TEMP/dependency-update-candidates/dependency-updates.json"
+          GH_TOKEN: ${{ secrets.DEPENDENCY_ISSUE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configure the DEPENDENCY_ISSUE_TOKEN repository secret with the repository owner's fine-grained PAT (Issues: read and write)."
+            exit 1
+          fi
+          python3 -B scripts/dependency_update_issues.py publish --input "$RUNNER_TEMP/dependency-update-candidates/dependency-updates.json"

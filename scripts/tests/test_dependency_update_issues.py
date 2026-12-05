@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -222,6 +223,7 @@ class IssuePublicationTests(unittest.TestCase):
     def test_publish_creates_only_new_issues_with_existing_labels(self):
         update = candidate()
         github = Mock()
+        github.authenticated_issue_creator.return_value = "mxsm"
         opened = []
         available_labels = [
             {"name": "enhancement✨"}, {"name": "good first issue"}, {"name": "rust"},
@@ -247,9 +249,57 @@ class IssuePublicationTests(unittest.TestCase):
         bot.publish([update], github)
         github.request.assert_called_once()
         github.list.assert_any_call("issues", state="closed", creator="github-actions[bot]")
+        github.list.assert_any_call("issues", state="closed", creator="mxsm")
+
+    def test_publish_remembers_closed_updates_from_both_creators(self):
+        legacy = candidate("legacy")
+        owned = candidate("owned")
+        later = candidate("owned", target="1.4.0")
+        github = Mock()
+        github.authenticated_issue_creator.return_value = "mxsm"
+
+        def list_items(endpoint, **query):
+            if endpoint == "labels":
+                return [{"name": "enhancement✨"}, {"name": "good first issue"}]
+            if query["state"] == "open":
+                return []
+            return {"github-actions[bot]": [issue(legacy)], "mxsm": [issue(owned)]}[query["creator"]]
+
+        github.list.side_effect = list_items
+        github.request.return_value = {"number": 123}
+        bot.publish([legacy, owned, later], github)
+        github.request.assert_called_once_with("issues", {
+            "title": later.title, "body": bot.issue_body(later), "labels": ["enhancement✨", "good first issue"],
+        })
+
+    def test_owner_identity_is_verified_with_the_authenticated_user_endpoint(self):
+        github = bot.GitHub("mxsm/rocketmq-rust", "mock-token")
+        with patch.object(bot, "urlopen", return_value=BytesIO(b'{"login":"Mxsm"}')) as urlopen:
+            self.assertEqual(github.authenticated_issue_creator(), "Mxsm")
+        urlopen.assert_called_once()
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.github.com/user")
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(request.get_header("Authorization"), "Bearer mock-token")
+
+    def test_non_owner_or_invalid_identity_prevents_publication(self):
+        for user in ({"login": "another-user"}, {"login": "github-actions[bot]"}, {}, []):
+            with self.subTest(user=user):
+                github = bot.GitHub("mxsm/rocketmq-rust", "mock-token")
+                with patch.object(bot, "urlopen", return_value=BytesIO(json.dumps(user).encode())) as urlopen:
+                    with self.assertRaisesRegex(ValueError, "must authenticate as the repository owner"):
+                        bot.publish([candidate()], github)
+                urlopen.assert_called_once()
+                self.assertEqual(urlopen.call_args.args[0].full_url, "https://api.github.com/user")
+                self.assertEqual(urlopen.call_args.args[0].get_method(), "GET")
+
+    def test_missing_token_prevents_publication(self):
+        with self.assertRaisesRegex(ValueError, "GH_TOKEN are required"):
+            bot.GitHub("mxsm/rocketmq-rust", "")
 
     def test_missing_newcomer_label_prevents_publication(self):
         github = Mock()
+        github.authenticated_issue_creator.return_value = "mxsm"
         github.list.side_effect = lambda endpoint, **query: [{"name": "enhancement✨"}] if endpoint == "labels" else []
         with self.assertRaisesRegex(ValueError, "good first issue"):
             bot.publish([candidate()], github)
