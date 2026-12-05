@@ -173,7 +173,8 @@ fn normalize_java_compatible_args<I>(args: I) -> Vec<OsString>
 where
     I: IntoIterator<Item = OsString>,
 {
-    args.into_iter()
+    let mut args: Vec<_> = args
+        .into_iter()
         .map(|arg| {
             if arg == "-bn" {
                 OsString::from("--brokerName")
@@ -181,7 +182,29 @@ where
                 arg
             }
         })
-        .collect()
+        .collect();
+
+    // Clap needs an equals sign for optional values to keep grouped short flags such as -pdf.
+    // Accept the Java command's space-separated boolean values at the process boundary.
+    let mut path = args.iter().enumerate().skip(1).filter(|(_, arg)| *arg != "--verbose");
+    if let (Some((_, group)), Some((index, command))) = (path.next(), path.next())
+        && group == "message"
+        && command == "printMsgByQueue"
+    {
+        let mut options = args.split_off(index + 1).into_iter().peekable();
+        while let Some(mut option) = options.next() {
+            if matches!(
+                option.to_str(),
+                Some("-p" | "--print" | "-d" | "--printBody" | "-f" | "--calculate")
+            ) && let Some(value) = options.next_if(|value| value == "true" || value == "false")
+            {
+                option.push("=");
+                option.push(value);
+            }
+            args.push(option);
+        }
+    }
+    args
 }
 
 #[cfg(test)]
@@ -189,6 +212,7 @@ mod tests {
     use super::RocketMQCli;
     use super::credentials_from_values;
     use super::normalize_java_compatible_args;
+    use clap::CommandFactory;
     use clap::Parser;
     use rocketmq_error::CliExitCode;
     use std::ffi::OsString;
@@ -204,6 +228,52 @@ mod tests {
         ]);
 
         assert_eq!(args[3], OsString::from("--brokerName"));
+    }
+
+    #[test]
+    fn parses_print_by_queue_output_options() {
+        let parse = |options: &[&str]| {
+            let args = [
+                "rocketmq-admin-cli",
+                "message",
+                "--verbose",
+                "printMsgByQueue",
+                "-t",
+                "orders",
+                "-a",
+                "broker-a",
+                "-i",
+                "0",
+            ]
+            .into_iter()
+            .chain(options.iter().copied())
+            .map(OsString::from);
+            let matches = RocketMQCli::command().try_get_matches_from(normalize_java_compatible_args(args))?;
+            let options = matches
+                .subcommand_matches("message")
+                .unwrap()
+                .subcommand_matches("printMsgByQueue")
+                .unwrap();
+            Ok::<_, clap::Error>((
+                options.get_flag("print_msg"),
+                options.get_flag("print_body"),
+                options.get_flag("calculate_by_tag"),
+            ))
+        };
+
+        assert_eq!(parse(&[]).unwrap(), (false, false, false));
+        assert_eq!(parse(&["-pdf"]).unwrap(), (true, true, true));
+        assert_eq!(parse(&["-p", "-d", "-f"]).unwrap(), (true, true, true));
+        assert_eq!(
+            parse(&["--print", "true", "--printBody", "false", "--calculate", "true"]).unwrap(),
+            (true, false, true)
+        );
+        assert_eq!(
+            parse(&["-p", "false", "-d=true", "-f", "false"]).unwrap(),
+            (false, true, false)
+        );
+        assert_eq!(parse(&["-pd", "--calculate=false"]).unwrap(), (true, true, false));
+        assert!(parse(&["--printBody", "invalid"]).is_err());
     }
 
     #[test]
