@@ -159,8 +159,9 @@ pub struct ProducerConfig {
     produce_accumulator: Option<Arc<ProduceAccumulator>>,
     /// Indicate whether to block message when asynchronous sending traffic is too heavy.
     enable_backpressure_for_async_mode: bool,
-    /// on BackpressureForAsyncMode, limit maximum number of on-going sending async messages
-    /// default is 10000
+    /// Maximum number of in-flight asynchronous sends when backpressure is enabled.
+    ///
+    /// The limit defaults to 1,024. Asynchronous backpressure is disabled by default.
     back_pressure_for_async_send_num: u32,
     /// on BackpressureForAsyncMode, limit maximum message size of on-going sending async messages
     /// default is 100M
@@ -313,6 +314,10 @@ impl ProducerConfig {
         self.enable_backpressure_for_async_mode = enable_backpressure_for_async_mode;
     }
 
+    /// Returns the configured limit on in-flight asynchronous sends.
+    ///
+    /// The limit applies when asynchronous backpressure is enabled. It defaults to 1,024.
+    /// Asynchronous backpressure is disabled by default.
     pub fn back_pressure_for_async_send_num(&self) -> u32 {
         self.back_pressure_for_async_send_num
     }
