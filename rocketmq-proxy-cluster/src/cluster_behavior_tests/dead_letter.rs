@@ -143,3 +143,130 @@ async fn receipt_source_read_cannot_extend_the_original_deadline_or_start_a_late
     assert_eq!(client.pull_calls.load(Ordering::Acquire), 1);
     assert!(client.send_back_messages.lock().unwrap().is_empty());
 }
+
+const POP_BROKER_ADDR: &str = "127.0.0.1:10911";
+
+fn receipt(queue_offset: i64) -> String {
+    ExtraInfoUtil::build_extra_info_with_offset(7, 1, 30_000, 0, "TopicA", "broker-a", 0, queue_offset)
+}
+
+fn receive_request() -> ReceiveMessageRequest {
+    ReceiveMessageRequest {
+        group: ResourceIdentity::new("", "GroupA"),
+        target: ReceiveTarget {
+            topic: ResourceIdentity::new("", "TopicA"),
+            queue_id: 0,
+            broker_name: Some("broker-a".to_owned()),
+            broker_addr: Some(POP_BROKER_ADDR.to_owned()),
+            fifo: false,
+        },
+        filter_expression: filter_expression(),
+        batch_size: 16,
+        invisible_duration: Duration::from_secs(30),
+        auto_renew: false,
+        long_polling_timeout: Duration::from_millis(50),
+        attempt_id: None,
+    }
+}
+
+/// A POP result that delivers queue offset 7 and could not decode the record at offset 8. As the
+/// client returns it, that record has its store metadata and its own receipt but no body.
+fn client_popping_an_undecodable_record() -> Arc<ScriptedClientIo> {
+    let popped = |queue_offset: i64, commit_log_offset: i64| {
+        let mut message = found_message(commit_log_offset, b"delivered");
+        message.meta.queue_offset = queue_offset;
+        message
+            .properties
+            .set(MessageConst::PROPERTY_POP_CK, receipt(queue_offset).as_str())
+            .unwrap();
+        message
+    };
+    let mut undecodable = popped(8, 456);
+    undecodable.body = None;
+    let client = Arc::new(ScriptedClientIo::new(Arc::new(Mutex::new(Vec::new()))));
+    client.push_pop(PopResult {
+        msg_found_list: Some(vec![popped(7, 123)]),
+        pop_status: PopStatus::Found,
+        pop_time: 1,
+        invisible_time: 30_000,
+        rest_num: 0,
+        undecodable: Some(undecodable),
+    });
+    client
+}
+
+async fn receive(client: &Arc<ScriptedClientIo>, deadline: Option<Duration>) -> Vec<i64> {
+    let mut state = ClusterWorkerState::new();
+    state.client = Some(client.clone());
+    let plan = receive_message_inner(&ClusterConfig::default(), &mut state, receive_request(), deadline)
+        .await
+        .expect("an undecodable record must not fail the receive");
+    assert!(plan.status.is_ok());
+    plan.messages
+        .iter()
+        .map(|received| received.message.queue_offset())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_undecodable_pop_record_is_moved_to_the_dead_letter_queue_and_acknowledged() {
+    let client = client_popping_an_undecodable_record();
+    client.send_backs.lock().unwrap().push_back(Ok(()));
+    client.push_ack(AckResult::default());
+
+    assert_eq!(
+        receive(&client, None).await,
+        [7],
+        "the decodable message is still delivered"
+    );
+    assert_eq!(
+        *client.events.lock().unwrap(),
+        ["client.pop", "client.send-back", "client.ack"]
+    );
+    let sent = client.send_back_messages.lock().unwrap();
+    assert_eq!(
+        sent[0].0.meta.commit_log_offset, 456,
+        "the Broker reads the record by its CommitLog offset"
+    );
+    assert_eq!(
+        client.send_back_targets.lock().unwrap()[0],
+        (
+            POP_BROKER_ADDR.to_owned(),
+            Some("broker-a".to_owned()),
+            "GroupA".to_owned(),
+            -1
+        ),
+        "a negative delay level sends it to the group's dead-letter queue on the Broker it was popped from"
+    );
+    let acks = client.ack_requests.lock().unwrap();
+    let (broker_addr, ack) = &acks[0];
+    assert_eq!(broker_addr.as_str(), POP_BROKER_ADDR);
+    assert_eq!(ack.consumer_group.as_str(), "GroupA");
+    assert_eq!((ack.topic.as_str(), ack.queue_id, ack.offset), ("TopicA", 0, 8));
+    assert_eq!(ack.extra_info.as_str(), receipt(8));
+}
+
+#[tokio::test]
+async fn an_undecodable_pop_record_stays_unacknowledged_when_the_dead_letter_send_fails() {
+    let client = client_popping_an_undecodable_record();
+    client
+        .send_backs
+        .lock()
+        .unwrap()
+        .push_back(Err(canonical::argument("send-back rejected".to_owned())));
+
+    assert_eq!(receive(&client, None).await, [7]);
+    assert_eq!(
+        *client.events.lock().unwrap(),
+        ["client.pop", "client.send-back"],
+        "without a dead-letter copy the record must be offered again, not acknowledged"
+    );
+}
+
+#[tokio::test]
+async fn an_undecodable_pop_record_is_left_alone_once_the_receive_deadline_has_passed() {
+    let client = client_popping_an_undecodable_record();
+
+    assert_eq!(receive(&client, Some(Duration::ZERO)).await, [7]);
+    assert_eq!(*client.events.lock().unwrap(), ["client.pop"]);
+}
