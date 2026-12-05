@@ -41,9 +41,7 @@ pub(crate) struct TimelineAdmissionController {
     disk_space: DiskSpaceCache,
 }
 
-/// Filesystem space read at most once per [`DISK_SPACE_REFRESH_INTERVAL`].
-///
-/// Querying it for every message costs two system calls, which take milliseconds on Windows.
+/// Caches one filesystem capacity sample per [`DISK_SPACE_REFRESH_INTERVAL`].
 /// Writes between two refreshes are far below the configured minimum free space.
 #[derive(Debug, Default)]
 struct DiskSpaceCache {
@@ -194,10 +192,8 @@ impl TimelineAdmissionController {
         let (free, total) = self
             .disk_space
             .get_or_refresh(Instant::now(), || {
-                Ok((
-                    fs2::available_space(&self.store_root)?,
-                    fs2::total_space(&self.store_root)?,
-                ))
+                let stats = fs4::statvfs(std::path::absolute(&self.store_root)?)?;
+                Ok((stats.available_space(), stats.total_space()))
             })
             .map_err(admission_io_error)?;
         let minimum_ratio_bytes = total
