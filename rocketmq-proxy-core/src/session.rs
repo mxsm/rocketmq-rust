@@ -149,13 +149,24 @@ pub struct TrackedReceiptHandle {
     pub group: ResourceIdentity,
     pub topic: ResourceIdentity,
     pub message_id: String,
+    /// The latest handle. Each auto-renewal replaces it with the handle of the Broker's new
+    /// checkpoint and acknowledges the previous one.
     pub receipt_handle: String,
+    /// The handle the client received. Auto-renewal never tells the client about a new handle, so
+    /// the client settles the message with this one.
+    pub original_receipt_handle: String,
     pub invisible_duration: Duration,
     pub delivery_attempt: i32,
     pub retry_backoff: SettingsBackoffPolicy,
     pub last_touched: SystemTime,
     pub next_renew_at: SystemTime,
     pub cancellation: CancellationToken,
+}
+
+impl TrackedReceiptHandle {
+    fn is_referred_to_by(&self, receipt_handle: &str) -> bool {
+        self.receipt_handle == receipt_handle || self.original_receipt_handle == receipt_handle
+    }
 }
 
 /// One generation-aware receipt-handle renewal claimed from the deadline scheduler.
@@ -1106,6 +1117,7 @@ impl<C> ClientSessionRegistry<C> {
             group: registration.group,
             topic: registration.topic,
             message_id: registration.message_id,
+            original_receipt_handle: registration.receipt_handle.clone(),
             receipt_handle: registration.receipt_handle,
             invisible_duration,
             delivery_attempt: registration.delivery_attempt,
@@ -1213,6 +1225,12 @@ impl<C> ClientSessionRegistry<C> {
         self.remove_receipt_handle_by_key(&key)
     }
 
+    /// Stops tracking the receipt that `receipt_handle` refers to and returns it.
+    ///
+    /// `receipt_handle` may be the handle the client received or the latest renewed one. The
+    /// returned record's `receipt_handle` is the latest handle: after an auto-renewal only that
+    /// handle reaches the Broker's current checkpoint. A handle from an older delivery of the same
+    /// message refers to neither, so it never removes a newer delivery.
     pub fn remove_receipt_handle_matching(
         &self,
         client_id: &str,
@@ -1225,7 +1243,7 @@ impl<C> ClientSessionRegistry<C> {
         let dashmap::mapref::entry::Entry::Occupied(entry) = self.receipt_handles.entry(key.clone()) else {
             return None;
         };
-        if entry.get().receipt_handle != receipt_handle {
+        if !entry.get().is_referred_to_by(receipt_handle) {
             return None;
         }
         // Keep the record locked until its renewal is removed. A replacement
@@ -1581,7 +1599,7 @@ impl<C> ClientSessionRegistry<C> {
                 entry.key().client_id == client_id
                     && entry.key().group == *group
                     && entry.key().topic == *topic
-                    && entry.value().receipt_handle == receipt_handle
+                    && entry.value().is_referred_to_by(receipt_handle)
             })
             .map(|entry| entry.key().clone())
     }
@@ -2321,6 +2339,7 @@ mod tests {
                 topic: ResourceIdentity::new("", "TopicA"),
                 message_id: "msg-1".to_owned(),
                 receipt_handle: "handle-1".to_owned(),
+                original_receipt_handle: "handle-1".to_owned(),
                 invisible_duration: Duration::from_secs(30),
                 delivery_attempt: 1,
                 retry_backoff: crate::SettingsBackoffPolicy::default(),

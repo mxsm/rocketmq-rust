@@ -993,24 +993,6 @@ where
         plan
     }
 
-    fn reconcile_ack_result(
-        &self,
-        context: &ProxyContext,
-        request: &crate::processor::AckMessageRequest,
-        plan: &crate::processor::AckMessagePlan,
-    ) {
-        consumer::reconcile_ack_result(&self.sessions, context, request, plan);
-    }
-
-    fn reconcile_change_invisible_result(
-        &self,
-        context: &ProxyContext,
-        request: &crate::processor::ChangeInvisibleDurationRequest,
-        plan: &crate::processor::ChangeInvisibleDurationPlan,
-    ) {
-        consumer::reconcile_change_invisible_result(&self.sessions, context, request, plan);
-    }
-
     fn track_prepared_transactions(
         &self,
         context: &ProxyContext,
@@ -1499,11 +1481,14 @@ where
                     Ok(()) => match self.guards.try_consumer(estimated_protobuf_retained_bytes(&request)) {
                         Ok(_permit) => match self
                             .processor
-                            .ack_message(&context.without_principal(), input.clone())
+                            .ack_message(
+                                &context.without_principal(),
+                                consumer::take_ack_receipt_handles(&self.sessions, &context, &input),
+                            )
                             .await
                         {
-                            Ok(plan) => {
-                                self.reconcile_ack_result(&context, &input, &plan);
+                            Ok(mut plan) => {
+                                consumer::restore_ack_receipt_handles(&input, &mut plan);
                                 adapter::build_ack_message_response(&plan)
                             }
                             Err(error) => adapter::error_ack_message_response(ProxyStatusMapper::from_error(&error)),
@@ -1555,13 +1540,13 @@ where
                     Ok(()) => match self.guards.try_consumer(estimated_protobuf_retained_bytes(&request)) {
                         Ok(_permit) => match self
                             .processor
-                            .forward_message_to_dead_letter_queue(&context.without_principal(), input.clone())
+                            .forward_message_to_dead_letter_queue(
+                                &context.without_principal(),
+                                consumer::take_forward_receipt_handle(&self.sessions, &context, &input),
+                            )
                             .await
                         {
-                            Ok(plan) => {
-                                consumer::reconcile_forward_result(&self.sessions, &context, &input, &plan);
-                                adapter::build_forward_message_to_dead_letter_queue_response(&plan)
-                            }
+                            Ok(plan) => adapter::build_forward_message_to_dead_letter_queue_response(&plan),
                             Err(error) => adapter::error_forward_message_to_dead_letter_queue_response(
                                 ProxyStatusMapper::from_error(&error),
                             ),
@@ -2003,13 +1988,13 @@ where
                     Ok(()) => match self.guards.try_consumer(estimated_protobuf_retained_bytes(&request)) {
                         Ok(_permit) => match self
                             .processor
-                            .change_invisible_duration(&context.without_principal(), input.clone())
+                            .change_invisible_duration(
+                                &context.without_principal(),
+                                consumer::take_change_invisible_receipt_handle(&self.sessions, &context, &input),
+                            )
                             .await
                         {
-                            Ok(plan) => {
-                                self.reconcile_change_invisible_result(&context, &input, &plan);
-                                adapter::build_change_invisible_duration_response(&plan)
-                            }
+                            Ok(plan) => adapter::build_change_invisible_duration_response(&plan),
                             Err(error) => {
                                 adapter::error_change_invisible_duration_response(ProxyStatusMapper::from_error(&error))
                             }
@@ -2258,6 +2243,7 @@ mod tests {
     #[derive(Default)]
     struct TestConsumerService {
         receive_client_id: Option<&'static str>,
+        ack_requests: Mutex<Vec<AckMessageRequest>>,
         dlq_requests: Mutex<Vec<ForwardMessageToDeadLetterQueueRequest>>,
         updated_offsets: Mutex<Vec<UpdateOffsetRequest>>,
         change_invisible_requests: Mutex<Vec<ChangeInvisibleDurationRequest>>,
@@ -2439,6 +2425,10 @@ mod tests {
             request: &'a AckMessageRequest,
         ) -> rocketmq_proxy_core::ProxyServiceFuture<'a, Vec<AckMessageResultEntry>> {
             Box::pin(async move {
+                self.ack_requests
+                    .lock()
+                    .expect("ack requests mutex poisoned")
+                    .push(request.clone());
                 Ok(request
                     .entries
                     .iter()
@@ -4706,17 +4696,24 @@ mod tests {
             .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
         let renewed = service.change_invisible_duration(renew).await.unwrap().into_inner();
         assert_eq!(renewed.status.unwrap().code, v2::Code::Ok as i32);
-        let updated = service
-            .sessions
-            .tracked_receipt_handle("client-a", &tracked.group, &tracked.topic, PUBLIC_ID)
-            .unwrap();
-        assert_eq!(updated.receipt_handle, "receipt-handle-renewed");
+        assert_eq!(renewed.receipt_handle, "receipt-handle-renewed");
+        assert_eq!(
+            consumer
+                .change_invisible_requests
+                .lock()
+                .expect("change invisible requests mutex poisoned")[0]
+                .message_id,
+            PUBLIC_ID
+        );
+        // The public message ID found the receipt, so the client's change stopped its renewal.
+        assert!(tracked.cancellation.is_cancelled());
+        assert_eq!(service.sessions.tracked_handle_count(), 0);
         let mut ack = Request::new(v2::AckMessageRequest {
             group: Some(resource("GroupA")),
             topic: Some(resource("TopicA")),
             entries: vec![v2::AckMessageEntry {
                 message_id: PUBLIC_ID.to_owned(),
-                receipt_handle: updated.receipt_handle.clone(),
+                receipt_handle: renewed.receipt_handle.clone(),
                 lite_topic: None,
             }],
         });
@@ -4733,12 +4730,10 @@ mod tests {
                 .code,
             v2::Code::Ok as i32
         );
-        assert!(updated.cancellation.is_cancelled());
         assert_eq!(service.sessions.tracked_handle_count(), 0);
         assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
 
-        // The forward request carries the public message ID. It comes last because a successful
-        // forward stops renewing the receipt.
+        // The forward request carries the public message ID.
         let mut dlq = Request::new(v2::ForwardMessageToDeadLetterQueueRequest {
             group: Some(resource("GroupA")),
             topic: Some(resource("TopicA")),
@@ -4906,15 +4901,226 @@ mod tests {
         assert_eq!(service.sessions.tracked_handle_count(), 0);
     }
 
+    fn unnamespaced_resource(name: &str) -> v2::Resource {
+        v2::Resource {
+            resource_namespace: String::new(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn track_msg_1_delivery(service: &ProxyGrpcService<DefaultMessagingProcessor>, receipt_handle: &str) {
+        service
+            .sessions
+            .track_receipt_handle(crate::session::ReceiptHandleRegistration {
+                client_id: "client-a".to_owned(),
+                group: ResourceIdentity::new("", "GroupA"),
+                topic: ResourceIdentity::new("", "TopicA"),
+                message_id: "msg-1".to_owned(),
+                receipt_handle: receipt_handle.to_owned(),
+                invisible_duration: Duration::from_secs(15),
+                delivery_attempt: 1,
+                retry_backoff: SettingsBackoffPolicy::default(),
+            });
+    }
+
+    /// Lets one auto-renewal move the tracked `msg-1` receipt to `<handle>-renewed`.
+    async fn auto_renew_msg_1(
+        service: &ProxyGrpcService<DefaultMessagingProcessor>,
+    ) -> crate::session::TrackedReceiptHandle {
+        tokio::time::advance(Duration::from_millis(7_500)).await;
+        service.renew_due_receipt_handles().await;
+        let tracked = service
+            .sessions
+            .tracked_receipt_handle(
+                "client-a",
+                &ResourceIdentity::new("", "GroupA"),
+                &ResourceIdentity::new("", "TopicA"),
+                "msg-1",
+            )
+            .expect("the renewed receipt stays tracked");
+        assert!(tracked.receipt_handle.ends_with("-renewed"));
+        tracked
+    }
+
+    fn service_with_consumer(consumer: &Arc<TestConsumerService>) -> ProxyGrpcService<DefaultMessagingProcessor> {
+        test_service_with_services(
+            StaticRouteService::default(),
+            StaticMetadataService::default(),
+            Arc::new(StaticMessageService::with_send_status(SendStatus::SendOk)),
+            consumer.clone(),
+        )
+    }
+
+    fn ack_msg_1_request(receipt_handle: &str) -> Request<v2::AckMessageRequest> {
+        let mut request = Request::new(v2::AckMessageRequest {
+            group: Some(unnamespaced_resource("GroupA")),
+            topic: Some(unnamespaced_resource("TopicA")),
+            entries: vec![v2::AckMessageEntry {
+                message_id: "msg-1".to_owned(),
+                receipt_handle: receipt_handle.to_owned(),
+                lite_topic: None,
+            }],
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+        request
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ack_after_auto_renewal_sends_the_latest_receipt_handle() {
+        let consumer = Arc::new(TestConsumerService::default());
+        let service = service_with_consumer(&consumer);
+        track_msg_1_delivery(&service, "handle-1");
+        let renewed = auto_renew_msg_1(&service).await;
+
+        let response = service
+            .ack_message(ack_msg_1_request("handle-1"))
+            .await
+            .unwrap()
+            .into_inner();
+
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert_eq!(
+            response.entries[0].receipt_handle, "handle-1",
+            "the result names the handle the client sent"
+        );
+        {
+            let requests = consumer.ack_requests.lock().expect("ack requests mutex poisoned");
+            assert_eq!(
+                requests[0].entries[0].receipt_handle, "handle-1-renewed",
+                "the renewal acknowledged the delivered checkpoint; only the latest handle reaches the current one"
+            );
+        }
+        assert!(renewed.cancellation.is_cancelled());
+        assert_eq!(service.sessions.tracked_handle_count(), 0);
+        assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn forward_to_dead_letter_queue_after_auto_renewal_sends_the_latest_receipt_handle() {
+        let consumer = Arc::new(TestConsumerService::default());
+        let service = service_with_consumer(&consumer);
+        track_msg_1_delivery(&service, "handle-1");
+        auto_renew_msg_1(&service).await;
+
+        let mut request = Request::new(v2::ForwardMessageToDeadLetterQueueRequest {
+            group: Some(unnamespaced_resource("GroupA")),
+            topic: Some(unnamespaced_resource("TopicA")),
+            receipt_handle: "handle-1".to_owned(),
+            message_id: "msg-1".to_owned(),
+            delivery_attempt: 3,
+            max_delivery_attempts: 3,
+            lite_topic: None,
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+        let response = service
+            .forward_message_to_dead_letter_queue(request)
+            .await
+            .unwrap()
+            .into_inner();
+
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert_eq!(
+            consumer.dlq_requests.lock().expect("dlq requests mutex poisoned")[0].receipt_handle,
+            "handle-1-renewed"
+        );
+        assert_eq!(service.sessions.tracked_handle_count(), 0);
+        assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nack_after_auto_renewal_uses_the_latest_receipt_handle_and_stops_renewing() {
+        let consumer = Arc::new(TestConsumerService::default());
+        let service = service_with_consumer(&consumer);
+        track_msg_1_delivery(&service, "handle-1");
+        auto_renew_msg_1(&service).await;
+
+        // A push consumer nacks by setting the invisible time to its retry backoff.
+        let mut request = Request::new(v2::ChangeInvisibleDurationRequest {
+            group: Some(unnamespaced_resource("GroupA")),
+            topic: Some(unnamespaced_resource("TopicA")),
+            receipt_handle: "handle-1".to_owned(),
+            invisible_duration: Some(prost_types::Duration { seconds: 5, nanos: 0 }),
+            message_id: "msg-1".to_owned(),
+            lite_topic: None,
+            suspend: None,
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+        let response = service.change_invisible_duration(request).await.unwrap().into_inner();
+
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert_eq!(response.receipt_handle, "handle-1-renewed-renewed");
+        {
+            let requests = consumer
+                .change_invisible_requests
+                .lock()
+                .expect("change invisible requests mutex poisoned");
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1].receipt_handle, "handle-1-renewed");
+            assert_eq!(requests[1].invisible_duration, Duration::from_secs(5));
+        }
+        assert_eq!(service.sessions.tracked_handle_count(), 0);
+
+        // Renewing past the backoff would keep the nacked message from being redelivered.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        service.renew_due_receipt_handles().await;
+        assert_eq!(
+            consumer
+                .change_invisible_requests
+                .lock()
+                .expect("change invisible requests mutex poisoned")
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ack_with_an_older_delivery_handle_leaves_the_renewed_newer_delivery_tracked() {
+        let consumer = Arc::new(TestConsumerService::default());
+        let service = service_with_consumer(&consumer);
+        track_msg_1_delivery(&service, "old-handle");
+        track_msg_1_delivery(&service, "new-handle");
+        let renewed = auto_renew_msg_1(&service).await;
+        assert_eq!(renewed.receipt_handle, "new-handle-renewed");
+
+        let response = service
+            .ack_message(ack_msg_1_request("old-handle"))
+            .await
+            .unwrap()
+            .into_inner();
+
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert_eq!(
+            consumer.ack_requests.lock().expect("ack requests mutex poisoned")[0].entries[0].receipt_handle,
+            "old-handle"
+        );
+        assert!(!renewed.cancellation.is_cancelled());
+        let tracked = service
+            .sessions
+            .tracked_receipt_handle(
+                "client-a",
+                &ResourceIdentity::new("", "GroupA"),
+                &ResourceIdentity::new("", "TopicA"),
+                "msg-1",
+            )
+            .expect("the newer delivery stays tracked");
+        assert_eq!(tracked.receipt_handle, "new-handle-renewed");
+    }
+
     #[tokio::test]
-    async fn change_invisible_duration_updates_tracked_receipt_handle() {
+    async fn change_invisible_duration_stops_renewing_the_receipt() {
         let service = test_service_with_services(
             StaticRouteService::default(),
             StaticMetadataService::default(),
             Arc::new(StaticMessageService::with_send_status(SendStatus::SendOk)),
             Arc::new(TestConsumerService::default()),
         );
-        service
+        let tracked = service
             .sessions
             .track_receipt_handle(crate::session::ReceiptHandleRegistration {
                 client_id: "client-a".to_owned(),
@@ -4948,17 +5154,13 @@ mod tests {
 
         let response = service.change_invisible_duration(request).await.unwrap().into_inner();
         assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
-        let tracked = service
-            .sessions
-            .tracked_receipt_handle(
-                "client-a",
-                &ResourceIdentity::new("", "GroupA"),
-                &ResourceIdentity::new("", "TopicA"),
-                "msg-1",
-            )
-            .expect("receipt handle should remain tracked");
-        assert_eq!(tracked.receipt_handle, "handle-1-renewed");
-        assert_eq!(tracked.invisible_duration, std::time::Duration::from_secs(45));
+        assert_eq!(response.receipt_handle, "handle-1-renewed");
+        assert!(
+            tracked.cancellation.is_cancelled(),
+            "the client now owns the invisible time, as in the Java Proxy"
+        );
+        assert_eq!(service.sessions.tracked_handle_count(), 0);
+        assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
     }
 
     #[tokio::test]
