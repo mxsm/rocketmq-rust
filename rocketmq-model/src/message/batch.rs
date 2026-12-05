@@ -23,10 +23,14 @@ use crate::common::mix_all;
 
 #[derive(Clone, Default, Debug)]
 pub struct MessageBatch {
-    ///`final_message` stores the batch-encoded messages.
+    /// The batch envelope.
+    ///
+    /// Its body is unset after construction by [`MessageBatch::generate_from_messages`].
+    /// The producer encodes the member messages and populates the envelope body
+    /// during send preparation.
     pub final_message: Message,
 
-    ///`messages` stores the batch of initialized messages.
+    /// The owned member messages, in their original order.
     pub messages: Vec<Message>,
 }
 
@@ -73,6 +77,11 @@ impl MessageBatch {
     }
 
     /// Build a batch from owned [`Message`] values without cloning each message again.
+    ///
+    /// Validates the members with [`Self::validate_members`], preserves their order,
+    /// and moves the vector into the batch. The envelope is initialized with the
+    /// common topic and wait-store setting, leaving its body unset. The producer
+    /// encodes the members and sets the envelope body during send preparation.
     ///
     /// This keeps the same Java-compatible validation as [`Self::generate_from_vec`], but it is
     /// the preferred hot path when callers already normalized inputs to concrete `Message`s.
