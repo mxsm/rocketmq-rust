@@ -135,12 +135,19 @@ cargo run -p rocketmq-namesrv --bin rocketmq-namesrv-rust -- \
   -p
 ```
 
-Configuration precedence is:
+NameServer applies startup configuration in the following order.
 
-1. Built-in defaults.
-2. Configuration file passed with `-c` / `--configFile`.
-3. Command-line overrides such as `--listenPort`, `--bindAddress`,
-   `--rocketmqHome`, and `--kvConfigPath`.
+1. Load built-in NameServer defaults and, if supplied, the NameServer settings
+   from the file passed with `-c` / `--configFile`.
+2. Apply `--rocketmqHome` and `--kvConfigPath` if supplied. Then load transport
+   and TLS settings from the startup file, if present.
+3. Overlay supported values from the Java properties snapshot at
+   `configStorePath`, if present. The snapshot can override the previously set
+   `rocketmqHome` and `kvConfigPath` values.
+4. Apply `--listenPort` and `--bindAddress` if supplied.
+
+NameServer skips the snapshot when the file is absent. If NameServer finds the
+file and cannot read or validate it, startup fails.
 
 ## Configuration
 

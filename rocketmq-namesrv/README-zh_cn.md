@@ -125,11 +125,14 @@ cargo run -p rocketmq-namesrv --bin rocketmq-namesrv-rust -- \
   -p
 ```
 
-配置优先级：
+NameServer 按以下顺序加载启动配置。
 
-1. 内置默认值。
-2. `-c` / `--configFile` 指定的配置文件。
-3. 命令行覆盖项，例如 `--listenPort`、`--bindAddress`、`--rocketmqHome` 和 `--kvConfigPath`。
+1. 加载内置的 NameServer 默认值。如果指定了 `-c` / `--configFile`，再加载文件中的 NameServer 设置。
+2. 如果指定了 `--rocketmqHome` 和 `--kvConfigPath`，应用对应参数。随后从启动配置文件（如有）加载传输层和 TLS 设置。
+3. 如果 `configStorePath` 指向的 Java properties 配置快照存在，用其中受支持的配置项覆盖已有值。快照可以覆盖前面设置的 `rocketmqHome` 和 `kvConfigPath`。
+4. 如果指定了 `--listenPort` 和 `--bindAddress`，最后应用对应参数。
+
+快照文件不存在时，NameServer 跳过该步骤。如果找到快照文件但无法读取或校验失败，NameServer 会终止启动。
 
 ## 配置
 
