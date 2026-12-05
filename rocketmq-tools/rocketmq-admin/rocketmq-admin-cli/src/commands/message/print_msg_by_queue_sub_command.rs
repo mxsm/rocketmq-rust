@@ -37,6 +37,7 @@ pub struct PrintMsgByQueueSubCommand {
         long = "charsetName",
         required = false,
         default_value = "UTF-8",
+        value_parser = super::parse_charset,
         help = "CharsetName(eg: UTF-8, GBK)"
     )]
     charset_name: String,
@@ -151,11 +152,11 @@ fn print_calculate_by_tag(tag_counts: Vec<(String, i64)>) {
     }
 }
 
-fn print_messages(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
+fn print_messages(msgs: &[StoredMessage], charset_name: &str, print_body: bool) {
     for msg in msgs {
         let body_str = if print_body {
             if let Some(body) = msg.body() {
-                String::from_utf8(body.to_vec()).unwrap_or_else(|_| "BINARY".to_string())
+                super::decode_message_body(body, charset_name)
             } else {
                 "EMPTY".to_string()
             }
@@ -164,5 +165,32 @@ fn print_messages(msgs: &[StoredMessage], _charset_name: &str, print_body: bool)
         };
         let msg_ref: &StoredMessage = msg;
         println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body_str);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_validates_charset_name() {
+        let parse = |charset| {
+            PrintMsgByQueueSubCommand::try_parse_from([
+                "printMsgByQueue",
+                "-t",
+                "test",
+                "-a",
+                "broker-a",
+                "-i",
+                "0",
+                "-c",
+                charset,
+            ])
+        };
+        let command = parse("GBK").unwrap();
+        assert_eq!(command.charset_name, "GBK");
+        // Unsupported charsets are rejected at argument parsing time.
+        let error = parse("not-a-charset").unwrap_err();
+        assert!(error.to_string().contains("Unsupported charset"));
     }
 }

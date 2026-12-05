@@ -4437,6 +4437,7 @@ dependencies = [
  "clap_complete",
  "colored",
  "dialoguer",
+ "encoding_rs",
  "futures",
  "indicatif",
  "regex",

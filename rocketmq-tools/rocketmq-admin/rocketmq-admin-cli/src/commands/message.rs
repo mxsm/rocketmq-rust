@@ -57,6 +57,37 @@ fn format_message_timestamp(timestamp: i64) -> String {
     }
 }
 
+/// Validates a `--charsetName` value at argument parsing time.
+/// Accepts any label supported by the WHATWG Encoding Standard (UTF-8, GBK,
+/// ISO-8859-1, ...) and returns the label trimmed.
+pub(super) fn parse_charset(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("charsetName must not be empty".to_string());
+    }
+    if encoding_rs::Encoding::for_label(value.as_bytes()).is_some() {
+        Ok(value.to_string())
+    } else {
+        Err(format!("Unsupported charset: '{value}'"))
+    }
+}
+
+/// Decodes a message body with the selected charset, falling back to
+/// `BINARY` when the bytes are not valid for that charset.
+pub(super) fn decode_message_body(body: &[u8], charset_name: &str) -> String {
+    match encoding_rs::Encoding::for_label(charset_name.trim().as_bytes()) {
+        Some(encoding) => {
+            let (text, _, had_errors) = encoding.decode(body);
+            if had_errors {
+                "BINARY".to_string()
+            } else {
+                text.into_owned()
+            }
+        }
+        None => "BINARY".to_string(),
+    }
+}
+
 fn parse_print_timestamp(value: &str) -> Result<u64, String> {
     let value = value.trim();
     if let Ok(millis) = value.parse() {
@@ -65,6 +96,46 @@ fn parse_print_timestamp(value: &str) -> Result<u64, String> {
     parse_date_to_millis(value, YYYY_MM_DD_HH_MM_SS_SSS)
         .and_then(|millis| u64::try_from(millis).ok())
         .ok_or_else(|| format!("Expected non-negative milliseconds or yyyy-MM-dd#HH:mm:ss:SSS, got '{value}'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_message_body;
+    use super::parse_charset;
+
+    #[test]
+    fn accepts_supported_charset_labels() {
+        for charset in ["UTF-8", "utf8", "GBK", "gbk", "ISO-8859-1", "latin1"] {
+            assert!(parse_charset(charset).is_ok(), "{charset} should be supported");
+        }
+        assert_eq!(parse_charset(" GBK ").unwrap(), "GBK");
+    }
+
+    #[test]
+    fn rejects_unsupported_charset_labels() {
+        assert!(parse_charset("").is_err());
+        assert!(parse_charset("not-a-charset").is_err());
+    }
+
+    #[test]
+    fn decodes_bodies_with_the_selected_charset() {
+        // "中文" encoded as GBK.
+        assert_eq!(decode_message_body(&[0xD6, 0xD0, 0xCE, 0xC4], "GBK"), "中文");
+        // "café" encoded as ISO-8859-1.
+        assert_eq!(decode_message_body(b"caf\xE9", "ISO-8859-1"), "café");
+        // UTF-8 round trip and empty body.
+        assert_eq!(decode_message_body("café".as_bytes(), "UTF-8"), "café");
+        assert_eq!(decode_message_body(&[], "UTF-8"), "");
+    }
+
+    #[test]
+    fn falls_back_to_binary_for_malformed_bodies() {
+        // GBK bytes are invalid UTF-8, and a truncated GBK sequence falls back to
+        // BINARY (note: some UTF-8 byte sequences happen to be valid GBK, so use
+        // a truncated sequence for the GBK failure case).
+        assert_eq!(decode_message_body(&[0xD6, 0xD0, 0xCE, 0xC4], "UTF-8"), "BINARY");
+        assert_eq!(decode_message_body(&[0xD6, 0xD0, 0xCE], "GBK"), "BINARY");
+    }
 }
 
 #[derive(Subcommand)]

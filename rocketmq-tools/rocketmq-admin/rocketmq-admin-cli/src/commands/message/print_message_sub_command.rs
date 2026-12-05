@@ -32,6 +32,7 @@ pub struct PrintMessageSubCommand {
         long = "charsetName",
         required = false,
         default_value = "UTF-8",
+        value_parser = super::parse_charset,
         help = "CharsetName(eg: UTF-8, GBK)"
     )]
     charset_name: String,
@@ -82,11 +83,11 @@ pub struct PrintMessageSubCommand {
     lmq_parent_topic: Option<String>,
 }
 
-fn print_message(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
+fn print_message(msgs: &[StoredMessage], charset_name: &str, print_body: bool) {
     for msg in msgs {
         let body = if print_body {
             match msg.body() {
-                Some(bytes) => String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| "BINARY".to_string()),
+                Some(bytes) => super::decode_message_body(bytes, charset_name),
                 None => "EMPTY".to_string(),
             }
         } else {
@@ -157,5 +158,17 @@ mod tests {
         assert_eq!(command.begin_timestamp, Some(0));
         assert_eq!(command.end_timestamp, Some(expected as u64));
         assert!(parse("invalid").is_err());
+    }
+
+    #[test]
+    fn parses_and_validates_charset_name() {
+        let parse = |charset| PrintMessageSubCommand::try_parse_from(["printMsg", "-t", "test", "-c", charset]);
+        let command = parse("GBK").unwrap();
+        assert_eq!(command.charset_name, "GBK");
+        let command = parse("utf8");
+        assert!(command.is_ok());
+        // Unsupported charsets are rejected at argument parsing time.
+        let error = parse("not-a-charset").unwrap_err();
+        assert!(error.to_string().contains("Unsupported charset"));
     }
 }
