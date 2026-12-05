@@ -17,6 +17,16 @@ export interface MessageQueryDraft {
     end: string;
 }
 
+function localDateTime(timestamp: number): string {
+    const offset = new Date(timestamp).getTimezoneOffset();
+    return new Date(timestamp - offset * 60_000).toISOString().slice(0, 19);
+}
+
+export function defaultMessageQueryWindow(lookbackHours: number) {
+    const end = Date.now();
+    return { begin: localDateTime(end - lookbackHours * 3_600_000), end: localDateTime(end) };
+}
+
 export function parseMessageTime(value: string): number {
     const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
     if (!parts) throw new InputError('Enter a valid local date and time.');
