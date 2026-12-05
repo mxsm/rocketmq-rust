@@ -120,6 +120,46 @@ async fn send_undecodable_to_dead_letter_queue(
         .await?)
 }
 
+/// Acknowledges a message that was just forwarded to the dead-letter queue.
+///
+/// Without the acknowledgement the Broker revives the message after the invisible time, and it is
+/// forwarded again, adding one more copy to the dead-letter queue each time. As in the Java Proxy,
+/// the forward still reports the send-back result: the copy is already written, so a failed
+/// acknowledgement is only logged.
+pub(super) async fn acknowledge_forwarded(
+    client: &dyn ClusterClientIo,
+    broker_addr: &CheetahString,
+    request: &ForwardMessageToDeadLetterQueueRequest,
+    parsed: &ParsedReceiptHandle,
+    deadline: tokio::time::Instant,
+    timeout_ms: u64,
+) {
+    let result = async {
+        let header = ack_request_header(
+            request.group.to_cheetah_string(),
+            parsed,
+            request.lite_topic.as_deref().map(CheetahString::from_slice),
+        );
+        let timeout_ms = remaining_timeout_ms(FORWARD_OPERATION, deadline, timeout_ms)?;
+        Ok::<_, ProxyError>(client.ack_message(broker_addr, header, timeout_ms).await?)
+    }
+    .await;
+    let failure = match result {
+        Ok(ack) if ack.status() == AckStatus::Ok => return,
+        Ok(ack) => ack.to_string(),
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(
+        group = %request.group.to_cheetah_string(),
+        topic = %parsed.topic,
+        queue_id = parsed.queue_id,
+        queue_offset = parsed.queue_offset,
+        error = %failure,
+        "could not acknowledge a message forwarded to the dead-letter queue; it is forwarded again after the \
+         invisible time"
+    );
+}
+
 pub(super) async fn read_original_message(
     client: &dyn ClusterClientIo,
     broker_addr: &CheetahString,

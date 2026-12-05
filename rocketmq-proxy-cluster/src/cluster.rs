@@ -2335,6 +2335,8 @@ async fn forward_message_to_dead_letter_queue_inner(
             request.max_delivery_attempts,
         )
         .await?;
+    cluster_dead_letter::acknowledge_forwarded(client.as_ref(), &broker_addr, &request, &parsed, deadline, timeout_ms)
+        .await;
 
     Ok(ForwardMessageToDeadLetterQueuePlan {
         status: ProxyStatusMapper::ok_payload(),
