@@ -182,12 +182,16 @@ impl KVConfigManager {
 }
 
 impl KVConfigManager {
-    /// Loads key-value configurations from a file.
+    /// Loads namespace maps from the configured KV file.
     ///
-    /// # Returns
+    /// A missing or zero-length file leaves the in-memory table unchanged and
+    /// returns `Ok(())`. Each loaded map replaces any existing map for its
+    /// namespace. Namespaces absent from the file are preserved.
     ///
-    /// - `Ok(())` if loading succeeds or file doesn't exist
-    /// - `Err(SharedError)` if deserialization fails
+    /// # Errors
+    ///
+    /// Returns an error if reading the file fails for a reason other than a
+    /// missing file, or if its nonempty contents cannot be decoded.
     pub fn load(&self) -> NameServerResult<()> {
         let namesrv_config = self.name_server_runtime_handle.name_server_config();
         let config_path = Path::new(namesrv_config.kv_config_path.as_str());
