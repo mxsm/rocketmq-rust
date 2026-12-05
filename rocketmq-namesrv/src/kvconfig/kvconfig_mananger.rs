@@ -169,7 +169,8 @@ impl KVConfigManager {
         self.name_server_runtime_handle.name_server_config()
     }
 
-    /// Gets the number of pending changes since last persistence
+    /// Gets the number of pending commands in the current mutation snapshot,
+    /// or zero if the snapshot is unavailable.
     #[inline]
     pub fn pending_changes(&self) -> usize {
         self.mutation_snapshot().map_or(0, |snapshot| snapshot.pending_commands)
@@ -250,17 +251,14 @@ impl KVConfigManager {
         Ok(())
     }
 
-    /// Conditionally persists configuration based on pending changes and time threshold.
+    /// Requests persistence if the mutation service reports pending commands.
     ///
-    /// This method implements deferred persistence to reduce I/O operations:
-    /// - Persists if pending changes exceed AUTO_PERSIST_THRESHOLD
-    /// - Persists if MIN_PERSIST_INTERVAL has elapsed since last persistence
+    /// Returns `Ok(false)` when the observed count is zero. For a positive
+    /// count, waits for `persist_until(deadline)` and returns `Ok(true)` on success.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(true)` if persistence was performed
-    /// - `Ok(false)` if persistence was skipped
-    /// - `Err(SharedError)` if persistence fails
+    /// Propagates any error returned by `persist_until`.
     pub async fn persist_if_needed(&self, deadline: MetadataDeadline) -> NameServerResult<bool> {
         if self.pending_changes() > 0 {
             self.persist_until(deadline).await?;
@@ -270,7 +268,7 @@ impl KVConfigManager {
         }
     }
 
-    /// Forces immediate persistence regardless of thresholds.
+    /// Calls `persist_until(deadline)` unconditionally, whether or not commands are pending.
     ///
     /// This should be called when shutting down or when immediate
     /// durability is required.
