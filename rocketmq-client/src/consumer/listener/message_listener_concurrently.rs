@@ -89,8 +89,7 @@ pub trait MessageListenerConcurrently: Send + Sync {
     ///
     /// # Notes
     ///
-    /// - This method may be called concurrently for different message batches
-    /// - Messages from the same queue are never processed concurrently
+    /// - Calls for different batches from the same queue can overlap and finish out of order.
     /// - The default batch size is 1, configurable via consumer settings
     fn consume_message(
         &self,
