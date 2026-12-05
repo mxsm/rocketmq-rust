@@ -105,14 +105,17 @@ fn java_long_hash_code(value: u64) -> i32 {
 
 /// A message queue selector that uses hash-based routing.
 ///
-/// Routes messages to queues by computing a hash of the provided argument and applying
-/// modulo against the available queue count. Messages with identical argument values
-/// are consistently routed to the same queue, preserving ordering semantics.
+/// Computes the argument's Java-compatible hash and uses the absolute remainder
+/// modulo the queue count as an index into the supplied queue slice. For a fixed,
+/// non-empty ordered queue list, the same hash selects the same queue. If the queue
+/// count or order changes, the selected queue may change. This selector does not
+/// guarantee end-to-end message ordering.
 ///
 /// # Performance
 ///
-/// Selection operates in O(1) time with no heap allocations. The `select` method is
-/// inlined to eliminate function call overhead.
+/// After hashing, computing the index and looking up the queue are O(1). The
+/// hashing cost depends on the argument type and size; for example, string
+/// hashing is O(n) in the number of UTF-16 code units.
 ///
 /// # Examples
 ///
