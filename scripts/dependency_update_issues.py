@@ -417,17 +417,28 @@ def issue_labels(update: Update, available: set[str]) -> list[str]:
 
 
 class GitHub:
-    """Use only the repository-scoped workflow token, with no PR write calls."""
+    """Publish with the repository owner's dedicated PAT, with no PR write calls."""
 
     def __init__(self, repository: str, token: str):
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII) or not token:
             raise ValueError("A repository and GH_TOKEN are required for publication")
-        self.base = f"https://api.github.com/repos/{repository}"
+        self.repository = repository
+        self.owner = repository.split("/", 1)[0]
         self.token = token
 
     def request(self, endpoint: str, payload: dict | None = None):
+        return self._request(f"/repos/{self.repository}/{endpoint}", payload)
+
+    def authenticated_issue_creator(self) -> str:
+        user = self._request("/user")
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or login.casefold() != self.owner.casefold():
+            raise ValueError("DEPENDENCY_ISSUE_TOKEN must authenticate as the repository owner")
+        return login
+
+    def _request(self, path: str, payload: dict | None = None):
         request = Request(
-            f"{self.base}/{endpoint}",
+            f"https://api.github.com{path}",
             data=json.dumps(payload).encode("utf-8") if payload is not None else None,
             headers={
                 "Authorization": f"Bearer {self.token}",
@@ -441,7 +452,7 @@ class GitHub:
             with urlopen(request, timeout=30) as response:
                 return json.load(response)
         except HTTPError as error:
-            raise RuntimeError(f"GitHub {request.get_method()} {endpoint}: HTTP {error.code}") from None
+            raise RuntimeError(f"GitHub {request.get_method()} {path}: HTTP {error.code}") from None
 
     def list(self, endpoint: str, **query) -> list[dict]:
         records, page = [], 1
@@ -456,13 +467,15 @@ class GitHub:
 
 
 def publish(updates: list[Update], github: GitHub) -> None:
+    creator = github.authenticated_issue_creator()
     if not updates:
         print("No compatible updates found.")
         return
     open_items = github.list("issues", state="open")
-    # Remember dismissed/completed automated tasks without walking the entire
-    # repository's closed issue/PR history.
+    # Remember dismissed/completed tasks from both the original workflow bot
+    # and the repository owner, including issues closed before the token migration.
     closed_items = github.list("issues", state="closed", creator="github-actions[bot]")
+    closed_items.extend(github.list("issues", state="closed", creator=creator))
     selected = select_updates(updates, open_items, closed_items)
     if not selected:
         print("No new issues to publish (existing issues/PRs or issue limits).")
