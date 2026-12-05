@@ -18,9 +18,9 @@ use crate::blocking::BlockingLanePolicies;
 use crate::error::RuntimeContractViolation;
 use crate::RuntimeContractPolicy;
 
-/// Minimum global blocking capacity that can reserve one slot per lane.
+/// Minimum shared blocking capacity reserving one slot per managed lane (storage I/O, metadata I/O, and CPU crypto).
 pub const MIN_ENTRYPOINT_BLOCKING_THREADS: usize = 3;
-/// Maximum supported global blocking capacity.
+/// Maximum supported shared blocking capacity for the managed lanes.
 pub const MAX_ENTRYPOINT_BLOCKING_THREADS: usize = 512;
 /// Shutdown budget used when no lifecycle deadline applies.
 ///
@@ -32,8 +32,10 @@ pub(crate) const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// [`Default`] uses the available CPU parallelism, falling back to four
 /// workers. [`Self::for_parallelism`] derives a saturating, capped blocking
-/// limit and aligns lane concurrency with it. Lanes share the global limit;
-/// their individual maxima are not independent thread pools.
+/// limit and aligns the managed lane concurrency with it. The three managed
+/// lanes (storage I/O, metadata I/O, and CPU crypto) share `max_blocking_threads`,
+/// while the consume listener lane uses its own separate capacity inside
+/// [`Self::tokio_blocking_threads`].
 ///
 /// Validation performs no I/O or thread creation. Disabling a driver is a
 /// caller capability choice: networking needs I/O, while timers, scheduling
@@ -42,10 +44,10 @@ pub(crate) const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct RuntimeConfig {
     /// Number of asynchronous worker threads; must be positive.
     pub worker_threads: usize,
-    /// Managed blocking capacity shared by the blocking lanes.
+    /// Shared blocking limit for storage I/O, metadata I/O, and CPU crypto.
     ///
-    /// The Tokio blocking pool holds [`Self::tokio_blocking_threads`] threads:
-    /// this capacity plus headroom for blocking work outside the lanes.
+    /// [`RuntimeConfig::tokio_blocking_threads`] adds the consume listener's
+    /// separate capacity and the blocking thread headroom to this limit.
     pub max_blocking_threads: usize,
     /// Nonblank prefix used for runtime worker threads.
     pub thread_name: String,
@@ -96,12 +98,15 @@ impl RuntimeConfig {
         }
     }
 
-    /// Applies an explicit global blocking limit and aligns every lane ceiling.
+    /// Applies an explicit shared blocking limit and caps the managed lane ceilings.
+    ///
+    /// Leaves the consume listener lane's separate capacity untouched.
     ///
     /// # Errors
     ///
-    /// Returns a contract violation when `limit` cannot reserve one slot for
-    /// each blocking lane or exceeds the supported process bound.
+    /// Returns a contract violation when `limit` is outside
+    /// [`MIN_ENTRYPOINT_BLOCKING_THREADS`]..=[`MAX_ENTRYPOINT_BLOCKING_THREADS`]
+    /// or when the resulting configuration fails validation.
     pub fn with_max_blocking_threads(mut self, limit: usize) -> Result<Self, RuntimeContractViolation> {
         if !(MIN_ENTRYPOINT_BLOCKING_THREADS..=MAX_ENTRYPOINT_BLOCKING_THREADS).contains(&limit) {
             return Err(RuntimeContractViolation::InvalidConfiguration {
