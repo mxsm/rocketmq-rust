@@ -71,27 +71,39 @@ pub struct PrintMsgByQueueSubCommand {
     #[arg(
         short = 'p',
         long = "print",
-        required = false,
-        default_value = "false",
-        help = "Print msg. eg: true | false(default)"
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        help = "Print messages"
     )]
     print_msg: bool,
 
     #[arg(
         short = 'd',
         long = "printBody",
-        required = false,
-        default_value = "false",
-        help = "Print body. eg: true | false(default)"
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        help = "Print message bodies"
     )]
     print_body: bool,
 
     #[arg(
         short = 'f',
         long = "calculate",
-        required = false,
-        default_value = "false",
-        help = "Calculate by tag. eg: true | false(default)"
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        help = "Calculate counts by tag"
     )]
     calculate_by_tag: bool,
 }
