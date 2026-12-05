@@ -30,7 +30,7 @@ fn create_test_message(topic: &str, queue_id: i32, body_size: usize) -> AppendMe
         .topic(CheetahString::from(topic))
         .body(body.clone())
         .build_unchecked();
-    message.set_tags(CheetahString::from_static_str("TestTag"));
+    message.set_tags("TestTag").unwrap();
 
     AppendMessage::from_request(
         message,

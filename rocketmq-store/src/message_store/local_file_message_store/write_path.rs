@@ -177,7 +177,12 @@ impl LocalFileMessageStore {
                 return result;
             }
         }
-        let lmq_dispatch_queue_keys = self.prepare_lmq_dispatch(&mut msg);
+        let lmq_dispatch_queue_keys = match self.prepare_lmq_dispatch(&mut msg) {
+            Ok(queue_keys) => queue_keys,
+            Err(error) => {
+                return PutMessageResult::rejected_before_append(PutMessageStatus::from_property_error(error));
+            }
+        };
         let lmq_quota_reservation = match self.reserve_lmq_quota(&lmq_dispatch_queue_keys) {
             Some(reservation) => reservation,
             None => return PutMessageResult::rejected_before_append(PutMessageStatus::LmqConsumeQueueNumExceeded),
@@ -187,7 +192,8 @@ impl LocalFileMessageStore {
         if msg
             .message()
             .properties()
-            .contains_key(MessageConst::PROPERTY_INNER_NUM)
+            .get(MessageConst::PROPERTY_INNER_NUM)
+            .is_some()
             && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
@@ -245,7 +251,12 @@ impl LocalFileMessageStore {
                 return result;
             }
         }
-        let lmq_dispatch_queue_keys = self.prepare_lmq_dispatch(message_ext_batch.message_mut());
+        let lmq_dispatch_queue_keys = match self.prepare_lmq_dispatch(message_ext_batch.message_mut()) {
+            Ok(queue_keys) => queue_keys,
+            Err(error) => {
+                return PutMessageResult::rejected_before_append(PutMessageStatus::from_property_error(error));
+            }
+        };
         let lmq_quota_reservation = match self.reserve_lmq_quota(&lmq_dispatch_queue_keys) {
             Some(reservation) => reservation,
             None => return PutMessageResult::rejected_before_append(PutMessageStatus::LmqConsumeQueueNumExceeded),

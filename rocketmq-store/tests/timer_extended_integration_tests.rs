@@ -127,22 +127,14 @@ fn timer_message(deliver_at_ms: i64) -> AppendMessage {
     let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
     message.set_body(Some(Bytes::from_static(b"one-year-payload")));
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-        CheetahString::from_static_str(REAL_TOPIC),
-    );
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-        CheetahString::from_static_str("3"),
-    );
-    message.put_property(
-        CheetahString::from_static_str(TIMER_OUT_MS),
-        CheetahString::from_string(deliver_at_ms.to_string()),
-    );
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_GENERATION),
-        CheetahString::from_static_str("7"),
-    );
+    message
+        .put_property(MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC)
+        .unwrap();
+    message.put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, "3").unwrap();
+    message.put_property(TIMER_OUT_MS, deliver_at_ms.to_string()).unwrap();
+    message
+        .put_property(MessageConst::PROPERTY_TIMER_GENERATION, "7")
+        .unwrap();
     AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
@@ -150,10 +142,7 @@ fn invalid_timer_message(deliver_at_ms: i64) -> AppendMessage {
     let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
     message.set_body(Some(Bytes::from_static(b"invalid-timer-source")));
-    message.put_property(
-        CheetahString::from_static_str(TIMER_OUT_MS),
-        CheetahString::from_string(deliver_at_ms.to_string()),
-    );
+    message.put_property(TIMER_OUT_MS, deliver_at_ms.to_string()).unwrap();
     AppendMessage::from_request(message, Default::default()).unwrap()
 }
 

@@ -169,7 +169,10 @@ impl TimerMessageStore {
                 let Some(mut converted) = Self::timer_write(&message, slot.target) else {
                     return SourceFrame::Index(TimerSourceRead::Undecodable);
                 };
-                Self::ensure_delivery_token(&mut converted, source_offset, generation);
+                if let Err(error) = Self::ensure_delivery_token(&mut converted, source_offset, generation) {
+                    tracing::warn!(%error, "drop timer message because its properties cannot take a delivery token");
+                    return SourceFrame::Index(TimerSourceRead::Undecodable);
+                }
                 SourceFrame::Overdue(OverdueTimer {
                     source_offset,
                     slot_time_ms: slot.slot_time_ms,

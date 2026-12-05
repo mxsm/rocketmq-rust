@@ -73,6 +73,8 @@ pub(crate) enum EscapeDispatchError {
     BrokerAddressUnavailable,
     #[error("the controller role epoch changed before remote dispatch")]
     StaleRoleEpoch,
+    #[error("the half message cannot take its restored properties: {0}")]
+    HalfMessageProperties(#[from] rocketmq_model::message::PropertyError),
     #[error(transparent)]
     Send(#[from] rocketmq_error::SharedError),
 }
@@ -471,7 +473,9 @@ where
             warn!("Put message failed closed: local Store is not writable and remote escape is not authorized");
             return PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable);
         };
-        message.message_mut().set_wait_store_msg_ok(false);
+        if let Err(error) = message.message_mut().set_wait_store_msg_ok(false) {
+            return PutMessageResult::new_default(PutMessageStatus::from_property_error(error));
+        }
         match self
             .dispatch_remote_message(message, EscapeTargetPreference::Any, authority)
             .await
@@ -506,7 +510,9 @@ where
         let Some(authority) = policy.remote_escape_authority() else {
             return PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable);
         };
-        message.message_mut().set_wait_store_msg_ok(false);
+        if let Err(error) = message.message_mut().set_wait_store_msg_ok(false) {
+            return PutMessageResult::new_default(PutMessageStatus::from_property_error(error));
+        }
         match self
             .dispatch_remote_message(message, EscapeTargetPreference::Any, authority)
             .await
@@ -533,7 +539,9 @@ where
         let Some(authority) = policy.remote_escape_authority() else {
             return PutMessageResult::new_default(PutMessageStatus::ServiceNotAvailable);
         };
-        message.message_mut().set_wait_store_msg_ok(false);
+        if let Err(error) = message.message_mut().set_wait_store_msg_ok(false) {
+            return PutMessageResult::new_default(PutMessageStatus::from_property_error(error));
+        }
         let stable_key = JavaStringHasher::hash_str(&format!(
             "{}{}",
             message.topic(),
@@ -560,7 +568,7 @@ where
     ) -> Result<SendResult, EscapeDispatchError> {
         let is_trans_half_message = TransactionalMessageUtil::build_half_topic() == message.topic();
         let mut message_to_put = if is_trans_half_message {
-            TransactionalMessageUtil::restore_half_append(message)
+            TransactionalMessageUtil::restore_half_append(message)?
         } else {
             message
         };

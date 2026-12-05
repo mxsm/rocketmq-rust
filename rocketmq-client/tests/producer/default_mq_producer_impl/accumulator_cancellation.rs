@@ -66,7 +66,9 @@ fn member(id: &'static str) -> Message {
         .topic("targeted-topic")
         .body_slice(b"item")
         .build_unchecked();
-    message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(), id.into());
+    message
+        .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, id)
+        .unwrap();
     message
 }
 
@@ -183,10 +185,8 @@ async fn auto_batch_sends_single_at_body_limit_with_ordinary_request() {
             .body(body.clone())
             .build_unchecked();
         msg.put_user_property("origin".into(), "boundary".into()).unwrap();
-        msg.put_property(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-            "member".into(),
-        );
+        msg.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "member")
+            .unwrap();
         queue_ack(&fixture, "offset-direct", 71);
         let receipt = tokio::time::timeout(Duration::from_secs(3), producer.send_to_queue(msg, queue))
             .await
@@ -290,8 +290,8 @@ async fn auto_batch_keeps_aggregated_keys_within_a_storable_envelope() {
     let keys = ids.map(|id| format!("{id}{}", "x".repeat(12_000)));
     let make = |i: usize| {
         let mut msg = member(ids[i]);
-        msg.set_keys(keys[i].as_str().into());
-        msg.set_tags("orders".into());
+        msg.set_keys(keys[i].as_str()).unwrap();
+        msg.set_tags("orders").unwrap();
         msg
     };
     for (offset, physical) in [(0, "p0,p1"), (2, "p2,p3"), (4, "p4,p5")] {

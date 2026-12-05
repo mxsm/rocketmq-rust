@@ -120,15 +120,7 @@ impl StoredMessage {
     /// Returns the producer ID used by the local transaction listener on prepared messages.
     /// The Broker's transaction ID remains separately available through [`SystemKey::TransactionId`].
     pub fn transaction_id(&self) -> Option<&str> {
-        if self
-            .properties
-            .get(SystemKey::TransactionPrepared)?
-            .eq_ignore_ascii_case("true")
-        {
-            self.properties.get(SystemKey::UniqueClientMsgId)
-        } else {
-            None
-        }
+        self.properties.prepared_transaction_id()
     }
 
     pub fn queue_offset(&self) -> i64 {

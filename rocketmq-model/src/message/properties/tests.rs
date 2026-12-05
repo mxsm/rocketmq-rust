@@ -176,3 +176,112 @@ fn producer_validation_uses_only_visible_user_values() {
     built.set(SystemKey::Tags, "a\u{1}b").unwrap();
     assert!(built.validate_outgoing().is_ok());
 }
+
+fn entries(properties: &Properties) -> HashMap<CheetahString, CheetahString> {
+    properties.iter().map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+fn lossy_reference(encoded: &[u8]) -> HashMap<CheetahString, CheetahString> {
+    String::from_utf8_lossy(encoded)
+        .split(PROPERTY_SEPARATOR)
+        .filter_map(|entry| entry.split_once(NAME_VALUE_SEPARATOR))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+}
+
+#[test]
+fn stored_text_reads_like_the_eager_lossy_decoder() {
+    // A small alphabet with an invalid byte makes separators, duplicates and empty parts frequent.
+    const ALPHABET: &[u8] = b"ab\x01\x02\xff";
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..5_000 {
+        let len = (next() % 24) as usize;
+        let encoded: Vec<u8> = (0..len).map(|_| ALPHABET[(next() % 5) as usize]).collect();
+        let expected = lossy_reference(&encoded);
+        let properties = Properties::from_bytes_lossy(Bytes::from(encoded.clone())).unwrap();
+        for key in ["a", "b", "ab", "ba", "aa", "bb", "aab", "c", "", "\u{fffd}"] {
+            assert_eq!(
+                properties.get(key),
+                expected.get(key).map(CheetahString::as_str),
+                "key {key:?} in {encoded:?}"
+            );
+        }
+        assert_eq!(entries(&properties), expected, "map of {encoded:?}");
+        assert_eq!(properties.len(), expected.len());
+        assert_eq!(properties.is_empty(), expected.is_empty());
+    }
+}
+
+#[test]
+fn stored_text_too_long_after_lossy_expansion_is_rejected() {
+    let encoded = b"KEY\x01\xffvalue\x02\xfeK\x01v".to_vec();
+    let properties = Properties::from_bytes_lossy(Bytes::from(encoded)).unwrap();
+    assert_eq!(properties.get("KEY"), Some("\u{fffd}value"));
+
+    // Each invalid byte becomes a three-byte replacement character.
+    let mut stored = b"k\x01".to_vec();
+    stored.resize(32_767, 0xff);
+    assert_eq!(
+        Properties::from_bytes_lossy(Bytes::from(stored)).unwrap_err(),
+        PropertyError::TooLong
+    );
+}
+
+#[test]
+fn map_entries_become_indexed_properties() {
+    let map = HashMap::from([
+        (
+            CheetahString::from_static_str("TAGS"),
+            CheetahString::from_static_str("a"),
+        ),
+        (CheetahString::from_static_str("EMPTY"), CheetahString::empty()),
+    ]);
+    let properties = Properties::try_from_map(&map).unwrap();
+    assert_eq!(entries(&properties), HashMap::from([("TAGS".into(), "a".into())]));
+    assert_eq!(properties.encoded_len(), 7, "encoded key, value and separators");
+
+    let invalid = HashMap::from([(
+        CheetahString::from_static_str("K"),
+        CheetahString::from_static_str("x\u{2}y"),
+    )]);
+    assert_eq!(
+        Properties::try_from_map(&invalid).unwrap_err(),
+        PropertyError::InvalidValue
+    );
+}
+
+#[test]
+fn properties_string_is_an_ordinary_wire_key() {
+    let text = "bad-entry\u{2}propertiesString\u{1}first\u{2}propertiesString\u{1}last";
+    let mut properties = Properties::from_frame(CheetahText::copy_from_str(text)).unwrap();
+    assert_eq!(properties.get("propertiesString"), Some("last"));
+    assert!(properties.iter().eq([("propertiesString", "last")]));
+    assert_eq!(wire(&properties), text);
+    properties.set("propertiesString", "edited").unwrap();
+    assert_eq!(properties.freeze().as_bytes(), b"propertiesString\x01edited\x02");
+    assert!(properties.remove("propertiesString"));
+    assert!(properties.is_empty());
+}
+
+#[test]
+fn frame_properties_keep_edits_across_detach() {
+    let mut properties = Properties::from_frame(CheetahText::copy_from_str("key\u{1}value\u{2}")).unwrap();
+    properties.set("overlay", "new").unwrap();
+    properties.detach();
+    assert_eq!(properties.get("key"), Some("value"));
+    assert_eq!(properties.get("overlay"), Some("new"));
+}
+
+#[test]
+fn protocol_property_keys_include_java_message_const_gaps() {
+    assert_eq!(SystemKey::OriginGroup.as_str(), "ORIGIN_GROUP");
+    assert_eq!(SystemKey::TransOffset.as_str(), "TRANS_OFFSET");
+    assert_eq!(SystemKey::TimerRollLabel.as_str(), "TIMER_ROLL_LABEL");
+}

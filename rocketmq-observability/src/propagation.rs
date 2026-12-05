@@ -74,16 +74,6 @@ impl MessagePropertiesLike for HashMap<CheetahString, CheetahString> {
     }
 }
 
-impl MessagePropertiesLike for rocketmq_model::common::message::message_property::MessageProperties {
-    fn get_property(&self, key: &str) -> Option<&str> {
-        self.get_str(key)
-    }
-
-    fn put_property(&mut self, key: &str, value: String) {
-        self.put(CheetahString::from_slice(key), CheetahString::from_string(value));
-    }
-}
-
 #[cfg(feature = "otel-traces")]
 struct MessagePropertyInjector<F>(F);
 
@@ -159,14 +149,14 @@ pub fn inject_current_context_into_message(
 ) -> Result<(), rocketmq_model::message::PropertyError> {
     let mut fields = [(TRACEPARENT, None), (TRACESTATE, None)];
     inject_current_context(handle, |key, value| {
-        if message.properties().get_str(key).unwrap_or_default() != value {
+        if message.properties().get(key).unwrap_or_default() != value {
             if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| *name == key) {
                 *slot = Some(value);
             }
         }
     });
     if let [(_, Some(parent)), (_, Some(state))] = &fields {
-        let original = message.properties().as_wire()?;
+        let original = message.properties();
         // Both writes are atomic individually. If their combined growth (including a missing
         // trailing separator) can cross the wire limit, validate the pair before the first write.
         let growth = TRACEPARENT.len() + parent.len() + TRACESTATE.len() + state.len() + 5;
@@ -178,7 +168,7 @@ pub fn inject_current_context_into_message(
     }
     for (key, value) in fields {
         if let Some(value) = value {
-            message.try_put_property(key.into(), value.into())?;
+            message.put_property(key, value)?;
         }
     }
     Ok(())
@@ -412,32 +402,32 @@ mod tests {
             HashMap::from([(TRACEPARENT.into(), PARENT.into()), (TRACESTATE.into(), "app=a".into())]);
         let _attached = extract_context_with_handle(&enabled, &context_properties).attach();
         let mut message = Message::default();
-        *message.properties_mut() = Properties::from_text(WIRE.into()).unwrap().into();
+        *message.properties_mut() = Properties::from_text(WIRE.into()).unwrap();
         for disabled in [crate::TelemetryHandle::noop(), trace_handle(false)] {
             inject_current_context_into_message(&disabled, &mut message).unwrap();
-            assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), WIRE);
+            assert_eq!(message.properties().to_wire_string(), WIRE);
         }
         inject_current_context_into_message(&enabled, &mut message).unwrap();
-        let wire = message.properties().as_wire().unwrap();
+        let wire = message.properties();
         assert!(wire.to_wire_string().starts_with(&format!("{WIRE}\u{2}")));
         assert_eq!(wire.get("propertiesString"), Some("real"));
         assert_eq!(wire.get(TRACEPARENT), Some(PARENT));
         assert_eq!(wire.get(TRACESTATE), Some("app=a"));
-        assert_eq!(message.properties().get_str("propertiesString"), Some("real"));
+        assert_eq!(message.properties().get("propertiesString"), Some("real"));
         let before_retry = wire.to_wire_string();
         inject_current_context_into_message(&enabled, &mut message).unwrap();
-        assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), before_retry);
+        assert_eq!(message.properties().to_wire_string(), before_retry);
 
         // The first length leaves exactly enough space for traceparent; the second leaves none.
         let parent_bytes = TRACEPARENT.len() + PARENT.len() + 2;
         for remaining in [parent_bytes, 0] {
             let full = format!("k\u{1}{}\u{2}", "v".repeat(65_532 - remaining));
-            *message.properties_mut() = Properties::from_text(full.clone().into()).unwrap().into();
+            *message.properties_mut() = Properties::from_text(full.clone().into()).unwrap();
             assert_eq!(
                 inject_current_context_into_message(&enabled, &mut message),
                 Err(rocketmq_model::message::PropertyError::TooLong)
             );
-            assert_eq!(message.properties().as_wire().unwrap().to_wire_string(), full.as_str());
+            assert_eq!(message.properties().to_wire_string(), full.as_str());
         }
     }
 

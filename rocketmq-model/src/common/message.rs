@@ -23,7 +23,6 @@ pub mod message_accessor;
 pub mod message_batch {
     pub use crate::message::MessageBatch;
 }
-pub mod message_body;
 pub mod message_builder {
     pub use crate::message::MessageBuilder;
 }
@@ -33,7 +32,6 @@ pub mod message_flag {
     pub use crate::message::MessageFlag;
 }
 pub mod message_id;
-pub mod message_property;
 pub mod message_queue;
 pub mod message_queue_assignment;
 pub mod message_queue_for_c;

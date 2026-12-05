@@ -16,6 +16,7 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::PropertyError;
 use rocketmq_store::append::AppendMessage;
 
 pub struct TransactionalMessageUtil;
@@ -40,31 +41,29 @@ impl TransactionalMessageUtil {
     }
 
     /// Restores a half message's producer route for transfer to another Broker.
-    pub fn restore_half_append(mut append: AppendMessage) -> AppendMessage {
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the properties cannot take the prepared-transaction marker.
+    pub fn restore_half_append(mut append: AppendMessage) -> Result<AppendMessage, PropertyError> {
         let flags = append.sys_flag().bits() | MessageSysFlag::TRANSACTION_PREPARED_TYPE;
         let message = append.message_mut();
         let topic = message
-            .properties()
-            .get_owned(MessageConst::PROPERTY_REAL_TOPIC)
+            .property(MessageConst::PROPERTY_REAL_TOPIC)
+            .map(cheetah_string::CheetahString::from_slice)
             .unwrap_or_default();
         let queue_id = message
             .property(MessageConst::PROPERTY_REAL_QUEUE_ID)
             .and_then(|value| value.parse().ok())
             .unwrap_or_default();
-        if let Some(id) = message
-            .properties()
-            .get_owned(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
-        {
-            *message.transaction_id_mut() = Some(id);
-        }
         message.set_topic(topic);
         let properties = message.properties_mut();
-        properties.put(MessageConst::PROPERTY_TRANSACTION_PREPARED.into(), "true".into());
+        properties.set(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")?;
         properties.remove(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET);
         properties.remove(MessageConst::PROPERTY_REAL_QUEUE_ID);
         append.metadata_mut().queue_id = queue_id;
         append.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(flags);
-        append
+        Ok(append)
     }
 
     pub fn get_immunity_time(check_immunity_time_str: &str, transaction_timeout: u64) -> u64 {
@@ -122,16 +121,17 @@ mod tests {
             (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
             (MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET, "7"),
         ] {
-            message.properties_mut().try_put(key.into(), value.into()).unwrap();
+            message.properties_mut().set(key, value).unwrap();
         }
         let restored = TransactionalMessageUtil::restore_half_append(
             AppendMessage::from_request(message, Default::default()).unwrap(),
-        );
+        )
+        .unwrap();
         assert_eq!(restored.topic(), "orders");
         assert_eq!(restored.queue_id(), 3);
         assert_eq!(restored.message().transaction_id(), Some("unique-order"));
         assert_eq!(restored.message().body_slice(), b"order");
-        let stored = restored.message().properties().as_wire().unwrap();
+        let stored = restored.message().properties();
         assert_eq!(stored.get(MessageConst::PROPERTY_TRANSACTION_PREPARED), Some("true"));
         assert_eq!(stored.get(MessageConst::PROPERTY_TAGS), Some("TagA"));
         assert_eq!(stored.get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK), Some("false"));

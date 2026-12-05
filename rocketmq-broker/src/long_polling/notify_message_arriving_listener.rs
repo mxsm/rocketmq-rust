@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::lite::get_parent_topic;
-use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::message::Properties;
 use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::MessageArrivingListener;
 
@@ -79,7 +79,7 @@ where
         tags_code: Option<i64>,
         msg_store_time: i64,
         filter_bit_map: Option<Vec<u8>>,
-        properties: Option<&MessageProperties>,
+        properties: Option<&Properties>,
     ) {
         let pull_filter = filter_bit_map.clone();
         self.deferred_producer.route_pull_arrival(

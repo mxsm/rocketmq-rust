@@ -188,7 +188,7 @@ fn stored_message_for(topic: &str) -> AppendMessage {
         CheetahString::from_string(topic.to_owned()),
         Bytes::from_static(b"deferred-notification-message"),
     );
-    message.message_mut().set_wait_store_msg_ok(false);
+    message.message_mut().set_wait_store_msg_ok(false).unwrap();
     message
 }
 

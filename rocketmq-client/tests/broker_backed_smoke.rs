@@ -42,7 +42,6 @@ use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use cheetah_string::CheetahString;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tokio::sync::Notify;
@@ -354,7 +353,7 @@ async fn broker_backed_message_type_m01_send_smoke() -> ClientResult<()> {
             if key == MessageConst::PROPERTY_TIMER_DELIVER_MS {
                 value = (current_epoch_millis().saturating_add(5_000)).to_string();
             }
-            message.put_property(CheetahString::from_string(key), CheetahString::from_string(value));
+            message.put_property(key, value).unwrap();
         }
         let result = producer.send_with_timeout(message, 5_000).await?;
         assert!(result.is_some(), "M01 {} send must return a result", case.expected);
@@ -506,10 +505,11 @@ async fn broker_backed_auto_batch_flushes_two_normal_sends_and_reads_back_each_m
     let make_member = |ordinal, body| {
         let id = format!("{id_prefix}-{ordinal}");
         let mut member = message(&env.topic, "AutoBatch", body);
-        member.set_keys(format!("key-{ordinal}").into());
+        member.set_keys(format!("key-{ordinal}")).unwrap();
         member
             .properties_mut()
-            .put(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(), id.into());
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, &id)
+            .unwrap();
         member
     };
     let (first, second) = tokio::join!(

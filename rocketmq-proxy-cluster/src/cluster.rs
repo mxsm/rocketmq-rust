@@ -3034,7 +3034,7 @@ async fn send_message_entry_inner(
     let queue = resolve_target_queue(producer, &entry).await?;
     let mut message = entry.message.into_message();
     let producer_group = producer.producer_group();
-    attach_transaction_producer_group(&mut message, producer_group.as_str());
+    attach_transaction_producer_group(&mut message, producer_group.as_str())?;
     let result = if let Some(queue) = queue {
         producer.send_to_queue(message, queue, timeout).await?
     } else {
@@ -3089,15 +3089,15 @@ fn failure_send_result_entry(error: &ProxyError) -> SendMessageResultEntry {
     }
 }
 
-fn attach_transaction_producer_group(message: &mut Message, producer_group: &str) {
+fn attach_transaction_producer_group(
+    message: &mut Message,
+    producer_group: &str,
+) -> Result<(), rocketmq_model::message::PropertyError> {
     if !is_transaction_prepared(message) {
-        return;
+        return Ok(());
     }
 
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
-        CheetahString::from(producer_group),
-    );
+    message.put_property(MessageConst::PROPERTY_PRODUCER_GROUP, producer_group)
 }
 
 fn is_transaction_prepared(message: &Message) -> bool {

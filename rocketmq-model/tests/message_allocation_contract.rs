@@ -22,9 +22,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
+use cheetah_string::CheetahText;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_property::MessageProperties;
-use rocketmq_model::message::{HostAddr, Message, StoreMeta, StoredMessage};
+use rocketmq_model::message::{HostAddr, Message, Properties, StoreMeta, StoredMessage};
 
 struct CountingAllocator;
 
@@ -89,23 +89,23 @@ fn borrowed_message_lookups_and_ids_do_not_allocate() {
 
     let bytes = Bytes::from_static(b"TAGS\x01paid\x02KEYS\x01order-1001\x02");
     let mut single = Message::default();
-    *single.properties_mut() = MessageProperties::from_frame_bytes(bytes);
+    *single.properties_mut() = Properties::from_frame(CheetahText::try_from_bytes(bytes).unwrap()).unwrap();
     assert_eq!(
         allocations_for(|| {
             assert_eq!(single.tags(), Some("paid"));
             assert_eq!(single.property("KEYS"), Some("order-1001"));
             assert_eq!(single.properties().iter().count(), 2);
-            assert!(!single.properties().contains_key("missing"));
+            assert!(single.properties().get("missing").is_none());
         }),
         0
     );
 
     let id = "0123456789abcdef0123456789abcdef0123456789abcdef01234567";
-    single.put_property("UNIQ_KEY".into(), id.into());
-    single.put_property("DELAY".into(), id.into());
+    single.put_property("UNIQ_KEY", id).unwrap();
+    single.put_property("DELAY", id).unwrap();
     assert_eq!(
         allocations_for(|| {
-            MessageClientIDSetter::set_uniq_id(&mut single);
+            MessageClientIDSetter::set_uniq_id(&mut single).unwrap();
             single.ensure_client_id().unwrap();
             assert_eq!(single.delay_time_level(), 0);
         }),

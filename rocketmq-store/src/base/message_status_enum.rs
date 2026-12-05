@@ -35,6 +35,18 @@ pub enum PutMessageStatus {
     WheelTimerNotEnable,
 }
 
+impl PutMessageStatus {
+    /// Returns the status that rejects a message whose properties cannot take a value the store
+    /// assigns before appending it.
+    pub fn from_property_error(error: rocketmq_model::message::PropertyError) -> Self {
+        use rocketmq_model::message::PropertyError;
+        match error {
+            PropertyError::TooLong => Self::PropertiesSizeExceeded,
+            PropertyError::InvalidName | PropertyError::InvalidValue => Self::MessageIllegal,
+        }
+    }
+}
+
 impl std::fmt::Display for PutMessageStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Compatible with Java enums

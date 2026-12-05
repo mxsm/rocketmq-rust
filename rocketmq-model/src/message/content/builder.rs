@@ -17,12 +17,14 @@ use cheetah_string::CheetahString;
 use rocketmq_error::Result;
 
 use super::MessageFlag;
-use crate::common::message::message_body::MessageBody;
-use crate::common::message::message_property::MessageProperties;
 use crate::common::message::MessageConst;
+use crate::message::Properties;
+use crate::message::PropertyError;
 use crate::message::SystemKey;
 
 /// Builder for constructing messages.
+///
+/// Property setters keep the first property error and [`Self::build`] returns it.
 ///
 /// # Examples
 ///
@@ -39,10 +41,10 @@ use crate::message::SystemKey;
 #[derive(Default)]
 pub struct MessageBuilder {
     topic: Option<CheetahString>,
-    body: MessageBody,
-    properties: MessageProperties,
+    body: Option<Bytes>,
+    properties: Properties,
     flag: MessageFlag,
-    transaction_id: Option<CheetahString>,
+    error: Option<PropertyError>,
 }
 
 impl MessageBuilder {
@@ -62,46 +64,43 @@ impl MessageBuilder {
     /// Sets the message body from bytes.
     #[inline]
     pub fn body(mut self, body: impl Into<Bytes>) -> Self {
-        self.body = MessageBody::new(body);
+        self.body = Some(body.into());
         self
     }
 
     /// Sets the message body from a byte slice.
     #[inline]
     pub fn body_slice(mut self, body: &[u8]) -> Self {
-        self.body = MessageBody::new(Bytes::copy_from_slice(body));
+        self.body = Some(Bytes::copy_from_slice(body));
         self
     }
 
     /// Sets an empty body.
     #[inline]
     pub fn empty_body(mut self) -> Self {
-        self.body = MessageBody::empty();
+        self.body = None;
         self
     }
 
     /// Sets the message tags.
     #[inline]
-    pub fn tags(mut self, tags: impl Into<CheetahString>) -> Self {
-        self.properties.insert(SystemKey::Tags, tags.into());
-        self
+    pub fn tags(self, tags: impl AsRef<str>) -> Self {
+        self.insert(SystemKey::Tags, tags.as_ref())
     }
 
     /// Sets the message keys from a vector.
     #[inline]
-    pub fn keys(mut self, keys: Vec<String>) -> Self {
-        if !keys.is_empty() {
-            let keys_str = keys.join(MessageConst::KEY_SEPARATOR);
-            self.properties.insert(SystemKey::Keys, keys_str);
+    pub fn keys(self, keys: Vec<String>) -> Self {
+        if keys.is_empty() {
+            return self;
         }
-        self
+        self.insert(SystemKey::Keys, &keys.join(MessageConst::KEY_SEPARATOR))
     }
 
     /// Sets a single message key.
     #[inline]
-    pub fn key(mut self, key: impl Into<CheetahString>) -> Self {
-        self.properties.insert(SystemKey::Keys, key.into());
-        self
+    pub fn key(self, key: impl AsRef<str>) -> Self {
+        self.insert(SystemKey::Keys, key.as_ref())
     }
 
     /// Sets the message flag.
@@ -120,106 +119,84 @@ impl MessageBuilder {
 
     /// Sets the delay time level (1-18 for predefined levels).
     #[inline]
-    pub fn delay_level(mut self, level: i32) -> Self {
-        self.properties.insert(SystemKey::DelayTimeLevel, level.to_string());
-        self
+    pub fn delay_level(self, level: i32) -> Self {
+        self.insert(SystemKey::DelayTimeLevel, itoa::Buffer::new().format(level))
     }
 
     /// Sets the delay time in seconds.
     #[inline]
-    pub fn delay_secs(mut self, secs: u64) -> Self {
-        self.properties.insert(SystemKey::DelayTimeSec, secs.to_string());
-        self
+    pub fn delay_secs(self, secs: u64) -> Self {
+        self.insert(SystemKey::DelayTimeSec, itoa::Buffer::new().format(secs))
     }
 
     /// Sets the delay time in milliseconds.
     #[inline]
-    pub fn delay_millis(mut self, millis: u64) -> Self {
-        self.properties.insert(SystemKey::DelayTimeMs, millis.to_string());
-        self
+    pub fn delay_millis(self, millis: u64) -> Self {
+        self.insert(SystemKey::DelayTimeMs, itoa::Buffer::new().format(millis))
     }
 
     /// Sets the delivery time in milliseconds.
     #[inline]
-    pub fn deliver_time_ms(mut self, time_ms: u64) -> Self {
-        self.properties.insert(SystemKey::DeliverTimeMs, time_ms.to_string());
-        self
+    pub fn deliver_time_ms(self, time_ms: u64) -> Self {
+        self.insert(SystemKey::DeliverTimeMs, itoa::Buffer::new().format(time_ms))
     }
 
     /// Sets the message priority.
     #[inline]
-    pub fn priority(mut self, priority: u32) -> Self {
-        self.properties.insert(SystemKey::Priority, priority.to_string());
-        self
+    pub fn priority(self, priority: u32) -> Self {
+        self.insert(SystemKey::Priority, itoa::Buffer::new().format(priority))
     }
 
     /// Tries to set the message priority with Java-compatible non-negative validation.
-    pub fn try_priority(mut self, priority: i32) -> Result<Self> {
+    pub fn try_priority(self, priority: i32) -> Result<Self> {
         if priority < 0 {
             return Err(crate::error::invalid_argument(
                 "The priority must be greater than or equal to 0",
             ));
         }
-        self.properties.insert(SystemKey::Priority, priority.to_string());
-        Ok(self)
+        Ok(self.insert(SystemKey::Priority, itoa::Buffer::new().format(priority)))
     }
 
     /// Sets whether to wait for store confirmation.
     #[inline]
-    pub fn wait_store_msg_ok(mut self, wait: bool) -> Self {
-        self.properties
-            .insert(SystemKey::WaitStoreMsgOk, if wait { "true" } else { "false" });
-        self
-    }
-
-    /// Sets the transaction ID.
-    #[inline]
-    pub fn transaction_id(mut self, id: impl Into<CheetahString>) -> Self {
-        self.transaction_id = Some(id.into());
-        self
+    pub fn wait_store_msg_ok(self, wait: bool) -> Self {
+        self.insert(SystemKey::WaitStoreMsgOk, if wait { "true" } else { "false" })
     }
 
     /// Sets the buyer ID.
     #[inline]
-    pub fn buyer_id(mut self, buyer_id: impl Into<CheetahString>) -> Self {
-        self.properties.insert(SystemKey::BuyerId, buyer_id.into());
-        self
+    pub fn buyer_id(self, buyer_id: impl AsRef<str>) -> Self {
+        self.insert(SystemKey::BuyerId, buyer_id.as_ref())
     }
 
     /// Sets the instance ID.
     #[inline]
-    pub fn instance_id(mut self, instance_id: impl Into<CheetahString>) -> Self {
-        self.properties.insert(SystemKey::InstanceId, instance_id.into());
-        self
+    pub fn instance_id(self, instance_id: impl AsRef<str>) -> Self {
+        self.insert(SystemKey::InstanceId, instance_id.as_ref())
     }
 
     /// Sets the correlation ID.
     #[inline]
-    pub fn correlation_id(mut self, correlation_id: impl Into<CheetahString>) -> Self {
-        self.properties.insert(SystemKey::CorrelationId, correlation_id.into());
-        self
+    pub fn correlation_id(self, correlation_id: impl AsRef<str>) -> Self {
+        self.insert(SystemKey::CorrelationId, correlation_id.as_ref())
     }
 
     /// Sets the sharding key.
     #[inline]
-    pub fn sharding_key(mut self, sharding_key: impl Into<CheetahString>) -> Self {
-        self.properties.insert(SystemKey::ShardingKey, sharding_key.into());
-        self
+    pub fn sharding_key(self, sharding_key: impl AsRef<str>) -> Self {
+        self.insert(SystemKey::ShardingKey, sharding_key.as_ref())
     }
 
     /// Sets the trace switch.
     #[inline]
-    pub fn trace_switch(mut self, enabled: bool) -> Self {
-        self.properties
-            .insert(SystemKey::TraceSwitch, if enabled { "true" } else { "false" });
-        self
+    pub fn trace_switch(self, enabled: bool) -> Self {
+        self.insert(SystemKey::TraceSwitch, if enabled { "true" } else { "false" })
     }
 
     /// Sets a custom property directly using SystemKey.
     #[inline]
-    pub fn property(mut self, key: SystemKey, value: impl Into<CheetahString>) -> Self {
-        self.properties.insert(key, value.into());
-        self
+    pub fn property(self, key: SystemKey, value: impl AsRef<str>) -> Self {
+        self.insert(key, value.as_ref())
     }
 
     /// Sets a user property by name. An empty value removes the property.
@@ -228,16 +205,25 @@ impl MessageBuilder {
     ///
     /// Returns an error for an empty or reserved name, a wire separator in the name or value,
     /// or property text exceeding 65,535 bytes.
-    pub fn raw_property(mut self, key: impl Into<CheetahString>, value: impl Into<CheetahString>) -> Result<Self> {
+    pub fn raw_property(mut self, key: impl Into<CheetahString>, value: impl AsRef<str>) -> Result<Self> {
         let key =
             crate::message::UserKey::new(key).map_err(|error| crate::error::invalid_property(error.to_string()))?;
-        let value = value.into();
-        key.validate_value(&value)
-            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
         self.properties
-            .try_put(key.into_inner(), value)
+            .set_user(&key, value.as_ref())
             .map_err(|error| crate::error::invalid_property(error.to_string()))?;
         Ok(self)
+    }
+
+    fn insert(mut self, key: SystemKey, value: &str) -> Self {
+        self.record(key, value);
+        self
+    }
+
+    /// Sets a system property, or keeps the error for [`Self::build`] after the first failure.
+    fn record(&mut self, key: SystemKey, value: &str) {
+        if self.error.is_none() {
+            self.error = self.properties.set(key, value).err();
+        }
     }
 
     /// Builds the message.
@@ -249,20 +235,19 @@ impl MessageBuilder {
     pub fn build(mut self) -> Result<super::Message> {
         let topic = self
             .topic
+            .take()
             .ok_or_else(|| crate::error::invalid_property("Topic is required for message"))?;
         if self.properties.get(SystemKey::WaitStoreMsgOk).is_none() {
-            self.properties.insert(SystemKey::WaitStoreMsgOk, "true");
+            self.record(SystemKey::WaitStoreMsgOk, "true");
         }
-
-        self.properties
-            .as_wire()
-            .map_err(|error| crate::error::invalid_property(error.to_string()))?;
+        if let Some(error) = self.error {
+            return Err(crate::error::invalid_property(error.to_string()));
+        }
         Ok(super::Message::from_builder(
             topic,
             self.body,
             self.properties,
             self.flag,
-            self.transaction_id,
         ))
     }
 
@@ -345,14 +330,17 @@ mod tests {
     }
 
     #[test]
-    fn test_builder_with_transaction_id() {
-        let msg = MessageBuilder::new()
+    fn build_returns_the_first_property_error() {
+        let result = MessageBuilder::new()
             .topic("test-topic")
-            .body_slice(b"test")
-            .transaction_id("tx-123")
-            .build_unchecked();
+            .tags("a\u{2}b")
+            .key("valid")
+            .build();
 
-        assert_eq!(msg.transaction_id(), Some("tx-123"));
+        assert_eq!(
+            result.expect_err("a separator in the tags must fail").descriptor(),
+            &rocketmq_error::PROTOCOL_MESSAGE_PROPERTY_INVALID
+        );
     }
 
     #[test]

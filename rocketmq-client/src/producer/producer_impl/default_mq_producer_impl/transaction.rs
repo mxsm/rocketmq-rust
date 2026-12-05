@@ -95,9 +95,6 @@ impl DefaultMQProducerImpl {
                 .set(MessageConst::PROPERTY_TRANSACTION_ID, id)
                 .map_err(|error| ClientError::invalid_property(error.to_string()))?;
         }
-        if let Some(client_id) = msg.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
-            *msg.transaction_id_mut() = Some(CheetahString::from_slice(client_id));
-        }
         Ok(())
     }
 
@@ -221,7 +218,10 @@ impl DefaultMQProducerImpl {
             },
         };
         self.do_execute_end_transaction_hook(
-            crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(msg),
+            crate::hook::end_transaction_context::EndTransactionMessage::Outgoing {
+                message: msg,
+                transaction_id: Self::outgoing_hook_transaction_id(msg, send_result.send_status),
+            },
             &request_header.msg_id,
             &broker_addr,
             local_transaction_state,
@@ -240,6 +240,17 @@ impl DefaultMQProducerImpl {
             .await
     }
 
+    /// Returns the transaction ID the end-transaction hook reports for an outgoing message.
+    ///
+    /// Java sets it from UNIQ_KEY only after a `SEND_OK` send, so other statuses report none.
+    pub(super) fn outgoing_hook_transaction_id(msg: &Message, send_status: SendStatus) -> Option<&str> {
+        if send_status == SendStatus::SendOk {
+            msg.transaction_id()
+        } else {
+            None
+        }
+    }
+
     pub fn do_execute_end_transaction_hook(
         &self,
         msg: crate::hook::end_transaction_context::EndTransactionMessage<'_>,
@@ -252,8 +263,8 @@ impl DefaultMQProducerImpl {
             return;
         }
         let transaction_id = match &msg {
-            crate::hook::end_transaction_context::EndTransactionMessage::Outgoing(message) => {
-                message.get_transaction_id().cloned()
+            crate::hook::end_transaction_context::EndTransactionMessage::Outgoing { transaction_id, .. } => {
+                transaction_id.map(CheetahString::from_slice)
             }
             // Java's producer check sets the listener's transaction ID from UNIQ_KEY.
             // The Broker transaction ID is carried separately by the end-transaction request header.

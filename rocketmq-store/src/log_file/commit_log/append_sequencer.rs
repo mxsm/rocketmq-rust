@@ -24,10 +24,8 @@ use std::time::Duration;
 use crate::append::AppendBatch;
 use crate::append::AppendMessage;
 use crate::StoreResult;
-use cheetah_string::CheetahString;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
-use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_runtime::resource_budget::QueueSnapshot;
 use rocketmq_runtime::RuntimeContractViolation;
 use rocketmq_runtime::RuntimeError;
@@ -332,11 +330,7 @@ impl MessagePreparation {
         // A client-supplied value is discarded even if its length would make a prepared frame
         // oversized. Indexed properties may still retain the original source bytes after removal.
         message.message_mut().clear_property(MessageConst::PROPERTY_INNER_BASE);
-        let properties = message
-            .message()
-            .properties()
-            .as_wire()
-            .map_err(|_| PutMessageStatus::MessageIllegal)?;
+        let properties = message.message().properties();
         let count = properties
             .get(MessageConst::PROPERTY_INNER_NUM)
             .and_then(|num| num.parse::<i16>().ok())
@@ -794,15 +788,11 @@ impl CommitLogAppendProcessor {
         // known under the writer lock and contributes to the final frame size and checksum.
         message
             .message_mut()
-            .try_put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_BASE),
-                cheetah_from_integer(queue_offset),
+            .put_property(
+                MessageConst::PROPERTY_INNER_BASE,
+                itoa::Buffer::new().format(queue_offset),
             )
-            .map_err(|error| match error {
-                rocketmq_model::message::PropertyError::TooLong => PutMessageStatus::PropertiesSizeExceeded,
-                rocketmq_model::message::PropertyError::InvalidName
-                | rocketmq_model::message::PropertyError::InvalidValue => PutMessageStatus::MessageIllegal,
-            })?;
+            .map_err(PutMessageStatus::from_property_error)?;
         crate::base::message_encoder_pool::prepare_message_with_pool(message, &self.message_store_config)
     }
 

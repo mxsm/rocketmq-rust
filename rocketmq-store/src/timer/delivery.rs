@@ -618,7 +618,7 @@ fn build_final_message(
             cheetah_from_integer(key.due_time_ms),
         ),
     ] {
-        properties.put(CheetahString::from_static_str(property), value);
+        properties.set(property, value.as_str())?;
     }
     Ok(final_message)
 }
@@ -648,6 +648,8 @@ pub(crate) enum TimelineDeliveryError {
     ReceiptStateConflict,
     #[error("payload CommitLog frame cannot be decoded")]
     PayloadFrameInvalid,
+    #[error("payload properties cannot take the delivery fields: {0}")]
+    PayloadProperties(#[from] rocketmq_model::message::PropertyError),
 }
 
 #[cfg(test)]

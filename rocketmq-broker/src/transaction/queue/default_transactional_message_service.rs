@@ -1251,7 +1251,8 @@ where
         let real_topic = message_inner
             .message()
             .properties()
-            .get_owned(MessageConst::PROPERTY_REAL_TOPIC)
+            .get(MessageConst::PROPERTY_REAL_TOPIC)
+            .map(CheetahString::from_slice)
             .unwrap_or_else(|| message_inner.topic().clone());
         let result = self.transactional_message_bridge.put_half_message(message_inner).await;
         if result.put_message_status() == PutMessageStatus::PutOk
@@ -1365,7 +1366,7 @@ fn discard_append(
     append
         .message_mut()
         .properties_mut()
-        .try_put(MessageConst::PROPERTY_WAIT_STORE_MSG_OK.into(), "false".into())?;
+        .set(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false")?;
     Ok(append)
 }
 

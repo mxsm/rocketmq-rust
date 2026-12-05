@@ -137,7 +137,7 @@ fn timer_message(deliver_ms: u64, unique_key: &str) -> AppendMessage {
             unique_key.to_owned(),
         ),
     ] {
-        message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+        message.put_property(key, value).unwrap();
     }
     AppendMessage::from_request(message, Default::default()).unwrap()
 }
@@ -146,10 +146,13 @@ fn timer_message(deliver_ms: u64, unique_key: &str) -> AppendMessage {
 fn tombstone(deliver_ms: u64, unique_key: &str) -> AppendMessage {
     let mut message = timer_message(deliver_ms, &format!("{unique_key}-recall"));
     message.message_mut().set_body(Some(Bytes::from_static(b"0")));
-    message.message_mut().put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
-        build_delete_key(REAL_TOPIC, unique_key),
-    );
+    message
+        .message_mut()
+        .put_property(
+            MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
+            build_delete_key(REAL_TOPIC, unique_key),
+        )
+        .unwrap();
     message
 }
 

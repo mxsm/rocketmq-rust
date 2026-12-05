@@ -235,7 +235,7 @@ fn admission_io_error(source: std::io::Error) -> StoreError {
 
 fn estimated_payload_bytes(message: &AppendMessage, real_topic: &str) -> Option<u64> {
     let body = message.message().get_body().map_or(0usize, |body| body.len());
-    let properties = message.message().properties().as_wire().ok()?;
+    let properties = message.message().properties();
     Some(
         u64::try_from(
             body.saturating_add(properties.encoded_len())

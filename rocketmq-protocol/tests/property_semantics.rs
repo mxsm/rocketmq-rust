@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use cheetah_string::CheetahText;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::message::Properties;
 
 // Java's MessageDecoder.string2messageProperties takes the first name/value separator
@@ -103,8 +102,9 @@ fn protocol_properties_match_java_semantics() {
             assert_eq!(raw, input.as_bytes(), "pass-through {input:?}");
         }
 
-        let mut facade = MessageProperties::from_frame_bytes(Bytes::copy_from_slice(input.as_bytes()));
-        assert_eq!(facade.iter().collect::<HashMap<_, _>>(), expected);
+        // The Store's reput path copies stored text with this constructor.
+        let mut stored = Properties::from_bytes_lossy(Bytes::copy_from_slice(input.as_bytes())).unwrap();
+        assert_eq!(stored.iter().collect::<HashMap<_, _>>(), expected);
         let mut fresh = Properties::new();
         let mut fresh_model = HashMap::new();
         let mut model = expected;
@@ -114,11 +114,11 @@ fn protocol_properties_match_java_semantics() {
             if mutations.next().is_multiple_of(3) {
                 let previous = model.remove(key);
                 assert_eq!(properties.remove(key), previous.is_some());
-                assert_eq!(facade.remove(key).as_deref(), previous);
+                assert_eq!(stored.remove(key), previous.is_some());
                 assert_eq!(fresh.remove(key), fresh_model.remove(key).is_some());
             } else {
                 properties.set(key, value).unwrap();
-                facade.try_put(key.into(), value.into()).unwrap();
+                stored.set(key, value).unwrap();
                 fresh.set(key, value).unwrap();
                 if value.is_empty() {
                     model.remove(key);
@@ -129,8 +129,8 @@ fn protocol_properties_match_java_semantics() {
                 }
             }
             assert_properties(&properties, &model, &input);
-            assert_eq!(facade.iter().collect::<HashMap<_, _>>(), model);
-            assert_eq!(facade.get_str(key), model.get(key).copied());
+            assert_eq!(stored.iter().collect::<HashMap<_, _>>(), model);
+            assert_eq!(stored.get(key), model.get(key).copied());
         }
         assert_properties(&fresh, &fresh_model, "<fresh>");
     }

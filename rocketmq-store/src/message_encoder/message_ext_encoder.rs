@@ -66,9 +66,7 @@ impl MessageExtEncoder {
     pub fn encode(&mut self, msg_inner: &AppendMessage) -> Option<PutMessageResult> {
         self.byte_buf.clear();
 
-        let Ok(properties) = msg_inner.message().properties().as_wire() else {
-            return Some(PutMessageResult::new_default(PutMessageStatus::MessageIllegal));
-        };
+        let properties = msg_inner.message().properties();
         let crc_bytes = self.crc32_reserved_length as usize;
         let separator = crc_bytes != 0 && properties.needs_trailing_separator();
         let properties_length = properties.encoded_len() + usize::from(separator) + crc_bytes;
@@ -155,8 +153,7 @@ impl MessageExtEncoder {
             return None;
         }
 
-        let batch_properties =
-            shared_member_properties(message_ext_batch.message().message().properties().as_wire().ok()?);
+        let batch_properties = shared_member_properties(message_ext_batch.message().message().properties());
         let batch_len = batch_properties.encoded_len();
         let crc_bytes = self.crc32_reserved_length as usize;
         let batch_crc_separator = crc_bytes != 0 && batch_properties.needs_trailing_separator();
@@ -316,26 +313,29 @@ mod tests {
 
         let mut first = Message::default();
         first.set_body(Some(Bytes::from_static(b"first")));
-        first.set_keys("one".into());
-        first.set_tags("first-tag".into());
+        first.set_keys("one").unwrap();
+        first.set_tags("first-tag").unwrap();
         first
             .properties_mut()
-            .put(SystemKey::UniqueClientMsgId.as_ref().into(), "first-id".into());
+            .set(SystemKey::UniqueClientMsgId, "first-id")
+            .unwrap();
         let mut second = Message::default();
         second.set_body(Some(Bytes::from_static(b"second")));
         second
             .properties_mut()
-            .put(SystemKey::UniqueClientMsgId.as_ref().into(), "second-id".into());
+            .set(SystemKey::UniqueClientMsgId, "second-id")
+            .unwrap();
 
         let mut append = message_with_body_size(1);
         let envelope = append.message_mut();
         envelope.set_body(Some(MessageDecoder::encode_messages(&[first, second]).unwrap()));
-        envelope.set_keys("one two".into());
-        envelope.set_tags("aggregate-tag".into());
+        envelope.set_keys("one two").unwrap();
+        envelope.set_tags("aggregate-tag").unwrap();
         envelope
             .properties_mut()
-            .put(SystemKey::UniqueClientMsgId.as_ref().into(), "batch-id".into());
-        envelope.properties_mut().put("CLUSTER".into(), "test-cluster".into());
+            .set(SystemKey::UniqueClientMsgId, "batch-id")
+            .unwrap();
+        envelope.properties_mut().set("CLUSTER", "test-cluster").unwrap();
         let batch = AppendBatch::new(append);
         let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
         let frames = encoder
@@ -510,9 +510,7 @@ mod tests {
         let mut message = message_with_body_size(1);
         let text = "TAGS\u{1}events\u{2}propertiesString\u{1}user data\u{2}";
         *message.message_mut().properties_mut() =
-            rocketmq_model::common::message::message_property::MessageProperties::from_encoded(Bytes::from_static(
-                text.as_bytes(),
-            ));
+            rocketmq_model::message::Properties::from_bytes_lossy(Bytes::from_static(text.as_bytes())).unwrap();
         let mut encoder = MessageExtEncoder::new(Arc::new(MessageStoreConfig::default()));
         assert!(encoder.encode(&message).is_none());
         let record = encoder.get_encoder_buffer();

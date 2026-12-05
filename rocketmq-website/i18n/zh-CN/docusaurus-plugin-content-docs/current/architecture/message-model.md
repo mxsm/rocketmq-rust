@@ -11,7 +11,7 @@ RocketMQ Rust 将应用创建的消息与路由、存储、投递阶段补充的
 | 对象 | 职责 | 不能由此得出的结论 |
 | --- | --- | --- |
 | `Message` | 生产者提供的主题、消息体、标志和属性 | Broker 已接纳、已分配队列或已持久化 |
-| `MessageBody` 与 `MessageProperties` | 消息使用的消息体表示和属性操作 | 业务结构有效或调用方拥有权限 |
+| `Properties` | 消息属性的编码形式；设置时即拒绝非法名称、非法值或超长属性 | 业务结构有效或调用方拥有权限 |
 | `StoredMessage` | 消息及投递、存储元数据，包括队列和物理偏移量、时间戳、主机及重消费次数 | 业务处理成功 |
 | `Outgoing` | 区分生产者提交的单条消息与批消息 | 发送回执 |
 | `AppendMessage` 和 `AppendBatch` | 向 Store 提交单条或批量写入 | 写入完成 |
@@ -20,7 +20,7 @@ RocketMQ Rust 将应用创建的消息与路由、存储、投递阶段补充的
 
 队列标识的规范类型位于 `rocketmq_model::message::MessageQueue`。`common::message::message_queue` 下的兼容路径重新导出同一个类型。相等比较和哈希包含全部三个字段：Broker A 的队列 0 与 Broker B 的队列 0 是不同队列。Broker 地址可以改变，而逻辑 Broker 名称仍是队列标识的一部分。
 
-公开消息 API 提供构造器和访问方法；应用文档不应自行拼出类似 `struct Message { topic: String, body: Vec<u8> }` 的近似定义。当前实现使用专用消息体、属性类型和紧凑字符串。成功构造模型值也不能替代生产者、Broker 或存储层的校验。
+公开消息 API 提供构造器和访问方法；应用文档不应自行拼出类似 `struct Message { topic: String, body: Vec<u8> }` 的近似定义。当前实现以共享字节保存消息体，以单个编码后的 `Properties` 保存属性，并使用紧凑字符串。成功构造模型值也不能替代生产者、Broker 或存储层的校验。
 
 ## 消息体与属性
 

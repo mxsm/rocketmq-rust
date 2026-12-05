@@ -164,10 +164,7 @@ mod tests {
             .build_unchecked();
         message
             .properties_mut()
-            .try_put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-                CheetahString::from_static_str("RegionA"),
-            )
+            .set(MessageConst::PROPERTY_MSG_REGION, "RegionA")
             .unwrap();
         message
     }

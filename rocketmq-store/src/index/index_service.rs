@@ -482,7 +482,7 @@ impl IndexServiceAdapter {
         let tags = dispatch_request
             .properties_map
             .as_ref()
-            .and_then(|properties| properties.get_str(MessageConst::PROPERTY_TAGS))
+            .and_then(|properties| properties.get(MessageConst::PROPERTY_TAGS))
             .filter(|tags| !tags.is_empty());
         let preflight = plan_index_build(
             tran_type == MessageSysFlag::TRANSACTION_ROLLBACK_TYPE,
@@ -769,7 +769,7 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use rocketmq_model::common::message::message_property::MessageProperties;
+    use rocketmq_model::message::Properties;
 
     use super::*;
     use crate::config::message_store_config::MessageStoreConfig;
@@ -894,7 +894,7 @@ mod tests {
             uniq_key: Some(CheetahString::from_slice("uniq123")),
             sys_flag: 0,
             prepared_transaction_offset: 0,
-            properties_map: Some(MessageProperties::from_map(properties)),
+            properties_map: Some(Properties::try_from_map(&properties).unwrap()),
             bit_map: None,
             buffer_size: -1,
             msg_base_offset: -1,

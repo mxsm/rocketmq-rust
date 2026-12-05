@@ -26,7 +26,6 @@ use criterion::criterion_main;
 use criterion::BenchmarkId;
 use criterion::Criterion;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::Properties;
@@ -84,36 +83,23 @@ fn is_broker_reserved_property(name: &str) -> bool {
 fn receive(header: &CheetahText, region: &CheetahString, cluster: &CheetahString, frame: &mut BytesMut) {
     let mut wire = Properties::from_frame(header.clone()).unwrap();
     wire.remove_base_where(is_broker_reserved_property);
-    let mut properties = MessageProperties::from(wire);
-    properties
-        .try_put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-            region.clone(),
-        )
-        .unwrap();
-    properties
-        .try_put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
-            CheetahString::from_static_str("true"),
-        )
-        .unwrap();
+    let mut properties = wire;
+    properties.set(MessageConst::PROPERTY_MSG_REGION, region).unwrap();
+    properties.set(MessageConst::PROPERTY_TRACE_SWITCH, "true").unwrap();
 
     let create_uniq_key = properties
-        .get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+        .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .is_none_or(|value| value.is_empty());
     let transactional = properties
-        .get_str(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+        .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
         .is_some_and(|value| value.parse().unwrap_or(false));
     let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str("receive-topic"));
     *message.properties_mut() = properties;
     let mut inner = AppendMessage::from_request(message, Default::default()).unwrap();
     let properties = inner.message_mut().properties_mut();
-    properties.put(
-        CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-        cluster.clone(),
-    );
-    let wire = properties.as_wire().unwrap();
+    properties.set(MessageConst::PROPERTY_CLUSTER, cluster).unwrap();
+    let wire = &*properties;
 
     frame.clear();
     frame.put_u16(wire.encoded_len() as u16);

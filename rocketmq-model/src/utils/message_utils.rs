@@ -372,8 +372,8 @@ mod tests {
     fn test_get_sharding_key_index_by_msg() {
         let mut message = Message::default();
         message
-            .properties_mut()
-            .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "example_key".into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "example_key")
+            .unwrap();
         let index_size = 10;
         let result = get_sharding_key_index_by_msg(&message, index_size);
         assert!(result < index_size);
@@ -384,13 +384,13 @@ mod tests {
         let mut messages = Vec::new();
         let mut message1 = Message::default();
         message1
-            .properties_mut()
-            .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "key1".into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "key1")
+            .unwrap();
         messages.push(message1);
         let mut message2 = Message::default();
         message2
-            .properties_mut()
-            .put(MessageConst::PROPERTY_SHARDING_KEY.into(), "key2".into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "key2")
+            .unwrap();
         messages.push(message2);
         let index_size = 10;
         let result = get_sharding_key_indexes(&messages, index_size);

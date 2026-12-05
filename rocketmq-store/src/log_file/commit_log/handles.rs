@@ -299,7 +299,9 @@ impl CommitLogInternalMessageWriteHandle {
             Ok(lease) => lease,
             Err(()) => return PutMessageResult::rejected_before_append(PutMessageStatus::ServiceNotAvailable),
         };
-        msg.message_mut().set_wait_store_msg_ok(false);
+        if let Err(error) = msg.message_mut().set_wait_store_msg_ok(false) {
+            return PutMessageResult::rejected_before_append(PutMessageStatus::from_property_error(error));
+        }
         #[cfg(any(feature = "observability", feature = "observability-traces"))]
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,

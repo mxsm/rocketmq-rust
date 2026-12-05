@@ -154,7 +154,7 @@ async fn wait_store_msg_ok_false_skips_ha_wait_and_returns_put_ok() {
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut msg = build_message(&topic, b"phase6-ha-skip-body");
-    msg.message_mut().set_wait_store_msg_ok(false);
+    msg.message_mut().set_wait_store_msg_ok(false).unwrap();
 
     let result = store.append_message(msg).await;
 
