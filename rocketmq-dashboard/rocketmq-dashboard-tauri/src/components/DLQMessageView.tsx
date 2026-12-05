@@ -6,6 +6,7 @@ import { ConnectionStore } from '../services/connection.store';
 import { useNavigationState } from '../stores/app.store';
 import { useConsumerCatalog } from '../features/consumer/hooks/useConsumerCatalog';
 import { buildDlqQuery, createDlqQueryController, dlqGroup, type DlqQueryDraft } from '../features/dlq/dlqQuery';
+import { defaultMessageQueryWindow } from '../features/message/messageQuery';
 import { messageLookup, messageTimestamp, visibleMessageText } from '../features/message/messageModel';
 import { useDlqActions } from '../features/dlq/dlqActionContext';
 import { failedDlqSelection } from '../features/dlq/receipts';
@@ -21,8 +22,9 @@ import { Pagination } from './Pagination';
 import '../features/message/message.css';
 import '../features/dlq/dlq.css';
 
-const localTime = (timestamp: number) => new Date(timestamp - new Date(timestamp).getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
-const initialDraft = (): DlqQueryDraft => ({ mode: 'key', consumerGroup: '', key: '', messageId: '', begin: localTime(Date.now() - 3 * 3_600_000), end: localTime(Date.now()) });
+const initialDraft = (): DlqQueryDraft => ({
+    mode: 'key', consumerGroup: '', key: '', messageId: '', ...defaultMessageQueryWindow(3),
+});
 const modes = [['key', 'By Key'], ['id', 'By ID'], ['time', 'By Time']] as const;
 const rowId = (message: DlqMessageSummary) => messageLookup(message).messageId;
 

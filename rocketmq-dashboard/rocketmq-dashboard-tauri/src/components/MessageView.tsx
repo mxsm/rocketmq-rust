@@ -6,7 +6,7 @@ import { ConnectionStore } from '../services/connection.store';
 import { MessageService } from '../services/message.service';
 import { useAppStore, useNavigationState } from '../stores/app.store';
 import { useTopicCatalog } from '../features/topic/hooks/useTopicCatalog';
-import { buildMessageQuery, createMessageQueryController, type MessageQueryDraft } from '../features/message/messageQuery';
+import { buildMessageQuery, createMessageQueryController, defaultMessageQueryWindow, type MessageQueryDraft } from '../features/message/messageQuery';
 import { messageIdentity, messageTimestamp, visibleMessageText } from '../features/message/messageModel';
 import { MessageInspector, copyMessageValue } from '../features/message/components/MessageInspector';
 import { usePageRefresh } from '../app/layout/pageToolbar';
@@ -17,11 +17,9 @@ import { Input } from './ui/LegacyInput';
 import { Pagination } from './Pagination';
 import '../features/message/message.css';
 
-const localTime = (timestamp: number) => {
-    const date = new Date(timestamp);
-    return new Date(timestamp - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
-};
-const initialDraft = (): MessageQueryDraft => ({ mode: 'key', topic: '', key: '', messageId: '', begin: localTime(Date.now() - 3_600_000), end: localTime(Date.now()) });
+const initialDraft = (): MessageQueryDraft => ({
+    mode: 'key', topic: '', key: '', messageId: '', ...defaultMessageQueryWindow(1),
+});
 const modes = [['key', 'By Key'], ['id', 'By ID'], ['time', 'By Time']] as const;
 
 export function MessageView() {
