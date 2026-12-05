@@ -45,7 +45,11 @@ pub trait FileQueueLifeCycle: Swappable {
     /// * `flush_least_pages` - The minimum number of pages to flush.
     ///
     /// # Returns
-    /// `true` if any data was flushed, `false` otherwise.
+    ///
+    /// For mapped-file queues, returns `false` if any participating queue reports
+    /// that its durable offset changed. Returns `true` if none reports a change.
+    /// An individual queue logs a flush error and returns `true` on that path,
+    /// so `true` does not guarantee that the flush succeeded.
     fn flush(&self, flush_least_pages: i32) -> bool;
 
     /// Destroys the queue, cleaning up resources.
