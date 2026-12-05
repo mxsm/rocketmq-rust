@@ -37,6 +37,14 @@ it('honors the alternate consume TPS spelling and requires both daily counter en
     expect(brokerMetric(broker(), 'yesterdayProduce')).toBe(10);
 });
 
+it('uses the first Broker TPS sample and falls back only when the legacy consume rate is blank', () => {
+    const rawStatus = { putTps: '+1.2e1 6 3', getTransferedTps: '  ', getTransferredTps: '2 1 0' };
+    const reading = broker({ rawStatus, produceTps: 12 });
+    expect(brokerMetric(reading, 'produceTps')).toBe(12);
+    expect(brokerMetric(reading, 'consumeTps')).toBe(2);
+    expect(brokerMetric({ ...reading, rawStatus: { ...rawStatus, getTransferedTps: '-1' } }, 'consumeTps')).toBeNull();
+});
+
 it('qualifies throughput with missing sources instead of presenting unknown as zero', () => {
     expect(throughputMetric(null)).toEqual({ value: null, quality: 'unknown' });
     expect(throughputMetric(catalog([]))).toEqual({ value: 0, quality: 'complete' });
