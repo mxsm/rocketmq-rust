@@ -499,25 +499,13 @@ where
 
         let mut message = Message::default();
         message.set_topic(CheetahString::from_slice(handle_topic));
-        message.set_tags(CheetahString::from_static_str(RECALL_MESSAGE_TAG));
+        message.set_tags(RECALL_MESSAGE_TAG)?;
         message.set_body(Some(body));
 
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
-            timer_del_uniqkey,
-        );
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_slice(handle_message_id),
-        );
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_slice(handle_timestamp_str),
-        );
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_BORN_TIMESTAMP),
-            CheetahString::from_string(current_millis().to_string()),
-        );
+        message.put_property(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY, timer_del_uniqkey)?;
+        message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, handle_message_id)?;
+        message.put_property(MessageConst::PROPERTY_TIMER_DELIVER_MS, handle_timestamp_str)?;
+        message.put_property(MessageConst::PROPERTY_BORN_TIMESTAMP, current_millis().to_string())?;
         for (key, value) in [
             (
                 MessageConst::TIMER_ENGINE_TYPE,
@@ -537,14 +525,11 @@ where
                 format!("F:1:recall:{handle_message_id}:0"),
             ),
         ] {
-            message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+            message.put_property(key, value)?;
         }
 
         if let Some(producer_group) = request_header.producer_group() {
-            message.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
-                producer_group.clone(),
-            );
+            message.put_property(MessageConst::PROPERTY_PRODUCER_GROUP, producer_group)?;
         }
 
         let store_host = self.context.policy.store_host;

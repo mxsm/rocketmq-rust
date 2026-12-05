@@ -153,8 +153,8 @@ async fn wait_until(mut condition: impl FnMut() -> bool, label: &'static str) {
 fn tagged_message(topic: &str, tag: &str) -> AppendMessage {
     let mut message =
         crate::test_support::append_message(CheetahString::from_slice(topic), Bytes::from(format!("{topic}-{tag}")));
-    message.message_mut().set_wait_store_msg_ok(false);
-    message.message_mut().set_tags(CheetahString::from_slice(tag));
+    message.message_mut().set_wait_store_msg_ok(false).unwrap();
+    message.message_mut().set_tags(tag).unwrap();
     message
 }
 

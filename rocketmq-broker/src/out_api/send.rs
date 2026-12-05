@@ -42,12 +42,7 @@ pub(super) fn build_send_message_request(
         sys_flag: msg.sys_flag().bits(),
         born_timestamp: msg.born_timestamp(),
         flag: msg.message().flag(),
-        properties: Some(
-            msg.message_mut()
-                .properties_mut()
-                .freeze()
-                .map_err(crate::broker_error::invalid_argument_source)?,
-        ),
+        properties: Some(msg.message_mut().properties_mut().freeze()),
         reconsume_times: Some(msg.reconsume_times()),
         batch: Some(false),
         ..Default::default()
@@ -130,10 +125,7 @@ mod tests {
         message.set_topic("factory-topic".into());
         message.set_flag(7);
         message.set_body(Some(bytes::Bytes::from_static(b"escaped payload")));
-        message
-            .properties_mut()
-            .try_put("attempt".into(), "three".into())
-            .unwrap();
+        message.properties_mut().set("attempt", "three").unwrap();
         let metadata = rocketmq_store::append::AppendMetadata {
             queue_id: 2,
             sys_flag: rocketmq_model::message::SysFlag::from_bits(2),

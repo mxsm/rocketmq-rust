@@ -133,10 +133,16 @@ impl<MS: BrokerReadWriteStore> PopReviveService<MS> {
                 .get(MessageConst::PROPERTY_FIRST_POP_TIME)
                 .is_none()
         {
-            msg_inner.message_mut().put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
+            if let Err(error) = msg_inner.message_mut().put_property(
+                MessageConst::PROPERTY_FIRST_POP_TIME,
                 cheetah_from_integer(pop_check_point.pop_time),
-            );
+            ) {
+                error!(
+                    "reviveQueueId={}, revive error, retry message properties are invalid: {}",
+                    self.queue_id, error
+                );
+                return false;
+            }
         }
         let retry_topic = msg_inner.topic().clone();
         self.add_retry_topic_if_not_exist(&retry_topic, &pop_check_point.cid)

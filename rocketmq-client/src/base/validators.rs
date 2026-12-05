@@ -53,10 +53,7 @@ impl Validators {
     }
 
     pub(crate) fn check_properties(msg: &Message) -> crate::ClientResult<&Properties> {
-        msg.properties()
-            .as_wire()
-            .and_then(Properties::validate_outgoing)
-            .map_err(Self::invalid_properties)
+        msg.properties().validate_outgoing().map_err(Self::invalid_properties)
     }
 
     pub(crate) fn invalid_properties(error: rocketmq_model::message::PropertyError) -> crate::ClientError {
@@ -180,7 +177,6 @@ mod tests {
     use std::collections::HashMap;
 
     use bytes::Bytes;
-    use cheetah_string::CheetahString;
     use rocketmq_model::common::config::TopicConfig;
 
     use super::*;
@@ -209,16 +205,24 @@ mod tests {
     }
 
     #[test]
-    fn imported_properties_over_the_wire_text_limit_are_rejected_locally() {
+    fn imported_properties_over_the_wire_text_limit_are_rejected_when_set() {
         let mut msg = Message::builder()
             .topic("TopicTest")
             .body_slice(b"body")
             .build()
             .unwrap();
-        msg.set_properties(HashMap::from([("k".into(), "x".repeat(65_533).into())]));
-        let error = Validators::check_message(&msg, &ProducerConfig::default()).unwrap_err();
+        // "k", the two separators and 65,532 value bytes fill the 65,535-byte wire text exactly.
+        msg.set_properties(HashMap::from([("k".into(), "x".repeat(65_532).into())]))
+            .unwrap();
+        assert!(Validators::check_message(&msg, &ProducerConfig::default()).is_ok());
+
+        let error = msg
+            .set_properties(HashMap::from([("k".into(), "x".repeat(65_533).into())]))
+            .unwrap_err();
+        assert_eq!(error, rocketmq_model::message::PropertyError::TooLong);
+        assert_eq!(msg.property("k").map(str::len), Some(65_532));
         assert_eq!(
-            client_exception(&error).response_code(),
+            client_exception(&Validators::invalid_properties(error)).response_code(),
             ResponseCode::MessageIllegal as i32
         );
     }
@@ -252,17 +256,19 @@ mod tests {
             .body(Bytes::from_static(b"body"))
             .build()
             .unwrap();
-        message.set_properties(std::collections::HashMap::from([(
-            "app".into(),
-            "left\u{1}right".into(),
-        )]));
-        assert_eq!(message.properties().get_str("app"), Some("left\u{1}right"));
+        message
+            .set_properties(std::collections::HashMap::from([(
+                "app".into(),
+                "left\u{1}right".into(),
+            )]))
+            .unwrap();
+        assert_eq!(message.properties().get("app"), Some("left\u{1}right"));
         let error = Validators::check_properties(&message).unwrap_err();
         assert_eq!(
             client_exception(&error).response_code(),
             ResponseCode::MessageIllegal as i32
         );
-        message.properties_mut().put("app".into(), "repaired".into());
+        message.properties_mut().set("app", "repaired").unwrap();
         assert!(Validators::check_properties(&message).is_ok());
     }
 
@@ -275,9 +281,9 @@ mod tests {
             .build_unchecked();
         let separator = std::path::MAIN_SEPARATOR;
         msg.properties_mut()
-            .try_put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-                CheetahString::from_string(format!("queue-a{separator}queue-b")),
+            .set(
+                MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
+                &format!("queue-a{separator}queue-b"),
             )
             .unwrap();
 
@@ -306,10 +312,7 @@ mod tests {
             .build_unchecked();
         with_property
             .properties_mut()
-            .try_put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-                CheetahString::from_static_str("queue-a,queue-b"),
-            )
+            .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, "queue-a,queue-b")
             .unwrap();
         assert!(Validators::check_message(&with_property, &producer_config).is_ok());
     }

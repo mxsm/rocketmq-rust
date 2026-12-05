@@ -147,7 +147,7 @@ fn extended_timer(deliver_at_ms: i64, unique_key: &str) -> AppendMessage {
             unique_key.to_owned(),
         ),
     ] {
-        message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+        message.put_property(key, value).unwrap();
     }
     AppendMessage::from_request(message, Default::default()).unwrap()
 }

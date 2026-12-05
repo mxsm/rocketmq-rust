@@ -2200,10 +2200,10 @@ async fn seed_lmq_message(runtime: &mut BrokerRuntime, lite_topic: &str, body: &
     let lmq_name = CheetahString::from_string(to_lmq_name("parent-topic", lite_topic).expect("lmq name"));
     let mut message =
         crate::test_support::append_message(CheetahString::from_static_str("parent-topic"), Bytes::from_static(body));
-    message.message_mut().put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-        lmq_name,
-    );
+    message
+        .message_mut()
+        .put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, lmq_name)
+        .unwrap();
 
     let append = runtime
         .composition
@@ -3402,7 +3402,7 @@ async fn message_index_gap_rejects_reenable_and_remains_unsafe_after_store_resta
     let topic = CheetahString::from_static_str("IndexGapRestartTopic");
     let key = CheetahString::from_static_str("IndexGapRestartKey");
     let mut skipped = shared_append_test_message(&topic, Bytes::from_static(b"skipped"));
-    skipped.message_mut().set_keys(key.clone());
+    skipped.message_mut().set_keys(key.clone()).unwrap();
     assert!(admin
         .put_message(skipped)
         .await
@@ -4453,10 +4453,10 @@ async fn phase3_consumer_send_msg_back_writes_retry_delay_message() {
         .expect("message store should start");
 
     let mut original = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"phase3-send-back-body"));
-    original.message_mut().put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TAGS),
-        CheetahString::from_static_str("RetryTag"),
-    );
+    original
+        .message_mut()
+        .put_property(MessageConst::PROPERTY_TAGS, "RetryTag")
+        .unwrap();
 
     let append = runtime
         .composition

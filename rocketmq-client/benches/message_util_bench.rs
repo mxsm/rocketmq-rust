@@ -42,22 +42,26 @@ fn create_test_message_with_all_properties() -> Message {
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         CheetahString::from_static_str("DefaultCluster"),
-    );
+    )
+    .unwrap();
     MessageAccessor::put_property(
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
         CheetahString::from_static_str("client-123"),
-    );
+    )
+    .unwrap();
     MessageAccessor::put_property(
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID),
         CheetahString::from_static_str("correlation-456"),
-    );
+    )
+    .unwrap();
     MessageAccessor::put_property(
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_TTL),
         CheetahString::from_static_str("60000"),
-    );
+    )
+    .unwrap();
     msg
 }
 
@@ -67,7 +71,8 @@ fn create_test_message_without_cluster() -> Message {
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
         CheetahString::from_static_str("client-123"),
-    );
+    )
+    .unwrap();
     msg
 }
 
@@ -77,7 +82,8 @@ fn create_test_message_minimal() -> Message {
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         CheetahString::from_static_str("DefaultCluster"),
-    );
+    )
+    .unwrap();
     msg
 }
 

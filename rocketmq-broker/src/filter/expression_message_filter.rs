@@ -248,8 +248,8 @@ mod tests {
 
     fn build_tagged_message(topic: &CheetahString, tag: &str, body: &'static [u8]) -> AppendMessage {
         let mut msg = crate::test_support::append_message(topic.clone(), Bytes::from_static(body));
-        msg.message_mut().set_wait_store_msg_ok(false);
-        msg.message_mut().set_tags(CheetahString::from_slice(tag));
+        msg.message_mut().set_wait_store_msg_ok(false).unwrap();
+        msg.message_mut().set_tags(tag).unwrap();
         msg
     }
 

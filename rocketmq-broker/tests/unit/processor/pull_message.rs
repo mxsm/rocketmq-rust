@@ -447,7 +447,7 @@ fn stored_message() -> AppendMessage {
         CheetahString::from_static_str("topic-a"),
         Bytes::from_static(b"broadcast-pull"),
     );
-    message.message_mut().set_wait_store_msg_ok(false);
+    message.message_mut().set_wait_store_msg_ok(false).unwrap();
     message
 }
 

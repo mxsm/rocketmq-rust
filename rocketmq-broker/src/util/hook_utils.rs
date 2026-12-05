@@ -26,6 +26,7 @@ use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -118,7 +119,8 @@ impl HookUtils {
         if msg
             .message()
             .properties()
-            .contains_key(MessageConst::PROPERTY_INNER_NUM)
+            .get(MessageConst::PROPERTY_INNER_NUM)
+            .is_some()
             && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
@@ -169,7 +171,11 @@ impl HookUtils {
             }
             // Delay Delivery
             if msg.message().delay_time_level() > 0 {
-                Self::transform_delay_level_message(max_delay_level, msg);
+                if let Err(error) = Self::transform_delay_level_message(max_delay_level, msg) {
+                    return Some(PutMessageResult::new_default(PutMessageStatus::from_property_error(
+                        error,
+                    )));
+                }
             }
         }
         None
@@ -189,14 +195,14 @@ impl HookUtils {
         }
         let properties = msg.message().properties();
         msg.topic() != TIMER_TOPIC
-            && !properties.contains_key(MessageConst::PROPERTY_TIMER_OUT_MS)
+            && properties.get(MessageConst::PROPERTY_TIMER_OUT_MS).is_none()
             && [
                 MessageConst::PROPERTY_TIMER_DELIVER_MS,
                 MessageConst::PROPERTY_TIMER_DELAY_MS,
                 MessageConst::PROPERTY_TIMER_DELAY_SEC,
             ]
             .iter()
-            .any(|key| properties.contains_key(key))
+            .any(|key| properties.get(key).is_some())
     }
 
     fn transform_timer_message(
@@ -254,14 +260,6 @@ impl HookUtils {
             return Some(PutMessageResult::new_default(PutMessageStatus::WheelTimerFlowControl));
         }
 
-        msg.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
-            cheetah_from_integer(normalized.timer_out_ms),
-        );
-        msg.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS),
-            cheetah_from_integer(normalized.original_deliver_ms),
-        );
         let generation = 0u64;
         let source_identity = msg
             .message()
@@ -283,7 +281,18 @@ impl HookUtils {
             normalized.original_deliver_ms
         );
         let policy_fingerprint = policy.fingerprint();
-        for (key, value) in [
+        let topic_value = msg.topic().clone();
+        let queue_id = msg.queue_id();
+        let properties = msg.message_mut().properties_mut();
+        let stamped = [
+            (
+                MessageConst::PROPERTY_TIMER_OUT_MS,
+                cheetah_from_integer(normalized.timer_out_ms),
+            ),
+            (
+                MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
+                cheetah_from_integer(normalized.original_deliver_ms),
+            ),
             (MessageConst::TIMER_ENGINE_TYPE, CheetahString::from_static_str(engine)),
             (
                 MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
@@ -301,21 +310,16 @@ impl HookUtils {
                 MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
                 CheetahString::from_string(delivery_token),
             ),
-        ] {
-            msg.message_mut()
-                .properties_mut()
-                .put(CheetahString::from_static_str(key), value);
+            (MessageConst::PROPERTY_REAL_TOPIC, topic_value),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, cheetah_from_integer(queue_id)),
+        ]
+        .into_iter()
+        .try_for_each(|(key, value)| properties.set(key, &value));
+        if let Err(error) = stamped {
+            return Some(PutMessageResult::new_default(PutMessageStatus::from_property_error(
+                error,
+            )));
         }
-        let topic_value = msg.topic().clone();
-        let queue_id = msg.queue_id();
-        msg.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            topic_value,
-        );
-        msg.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            cheetah_from_integer(queue_id),
-        );
         msg.message_mut().set_topic(CheetahString::from_static_str(TIMER_TOPIC));
         msg.metadata_mut().queue_id = 0;
         None
@@ -333,26 +337,27 @@ impl HookUtils {
     ///
     /// * `max_delay_level` - Current maximum delay level from the schedule message service
     /// * `msg` - Mutable reference to the message to be transformed
-    pub fn transform_delay_level_message(max_delay_level: i32, msg: &mut AppendMessage) {
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the properties cannot take the capped level or the saved route.
+    pub fn transform_delay_level_message(max_delay_level: i32, msg: &mut AppendMessage) -> Result<(), PropertyError> {
         if msg.message().delay_time_level() > max_delay_level {
-            msg.message_mut().set_delay_time_level(max_delay_level);
+            msg.message_mut().set_delay_time_level(max_delay_level)?;
         }
 
-        // Backup real topic, queueId
+        // Backup real topic (%RETRY% + consumerGroup for a retry) and queueId.
         let topic_value = msg.topic().clone();
         let queue_id = msg.queue_id();
-        msg.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC), // real topic: %RETRY% + consumerGroup
-            topic_value,
-        );
-        msg.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            cheetah_from_integer(queue_id),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_REAL_TOPIC, topic_value)?;
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, cheetah_from_integer(queue_id))?;
 
         msg.message_mut()
             .set_topic(CheetahString::from_static_str(TopicValidator::RMQ_SYS_SCHEDULE_TOPIC));
         msg.metadata_mut().queue_id = delay_level_to_queue_id(msg.message().delay_time_level());
+        Ok(())
     }
 }
 
@@ -400,10 +405,12 @@ mod tests {
         let original = CheetahString::from_slice("customer-orders-delayed-delivery");
         msg.message_mut().set_topic(original.clone());
         msg.metadata_mut().queue_id = 3;
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_string((current_millis() + 60_000).to_string()),
-        );
+        msg.message_mut()
+            .put_property(
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                (current_millis() + 60_000).to_string(),
+            )
+            .unwrap();
 
         let result = HookUtils::transform_timer_message(Some(&timer_message_store), &message_store_config, &mut msg);
 
@@ -415,7 +422,7 @@ mod tests {
         assert_eq!(msg.queue_id(), 0);
         let real_topic = msg.message().property(MessageConst::PROPERTY_REAL_TOPIC).unwrap();
         assert_eq!(real_topic, original.as_str());
-        let stored = msg.message().properties().as_wire().unwrap();
+        let stored = msg.message().properties();
         assert!(std::ptr::eq(
             real_topic,
             stored.get(MessageConst::PROPERTY_REAL_TOPIC).unwrap()
@@ -452,10 +459,9 @@ mod tests {
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("delay_ms_topic"));
         msg.metadata_mut().queue_id = 7;
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("1500"),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_MS, "1500")
+            .unwrap();
 
         let result = HookUtils::transform_timer_message(Some(&timer_message_store), &message_store_config, &mut msg);
 
@@ -481,10 +487,9 @@ mod tests {
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("delay_sec_topic"));
         msg.metadata_mut().queue_id = 2;
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-            CheetahString::from_static_str("1"),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_SEC, "1")
+            .unwrap();
 
         let result = HookUtils::transform_timer_message(Some(&timer_message_store), &message_store_config, &mut msg);
 
@@ -504,10 +509,9 @@ mod tests {
         let mut msg = test_append();
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("too_far_topic"));
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("2000"),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_MS, "2000")
+            .unwrap();
 
         let result = HookUtils::transform_timer_message(Some(&timer_message_store), &message_store_config, &mut msg);
 
@@ -525,10 +529,10 @@ mod tests {
         invalid_value
             .message_mut()
             .set_topic(CheetahString::from_static_str("invalid-timer"));
-        invalid_value.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-            CheetahString::from_static_str("not-a-number"),
-        );
+        invalid_value
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_SEC, "not-a-number")
+            .unwrap();
         assert_eq!(
             HookUtils::transform_timer_message(
                 Some(&timer_message_store),
@@ -544,10 +548,10 @@ mod tests {
         zero_precision
             .message_mut()
             .set_topic(CheetahString::from_static_str("zero-precision"));
-        zero_precision.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("1000"),
-        );
+        zero_precision
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_MS, "1000")
+            .unwrap();
         let config = MessageStoreConfig {
             timer_precision_ms: 0,
             ..MessageStoreConfig::default()
@@ -565,19 +569,19 @@ mod tests {
         let mut msg = test_append();
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("fixed_delay_topic"));
-        msg.message_mut().set_delay_time_level(3);
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("1000"),
-        );
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-            CheetahString::from_static_str("1"),
-        );
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_string((current_millis() + 5_000).to_string()),
-        );
+        msg.message_mut().set_delay_time_level(3).unwrap();
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_MS, "1000")
+            .unwrap();
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_SEC, "1")
+            .unwrap();
+        msg.message_mut()
+            .put_property(
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                (current_millis() + 5_000).to_string(),
+            )
+            .unwrap();
 
         let is_timer = HookUtils::check_if_timer_message(&mut msg);
 
@@ -597,10 +601,9 @@ mod tests {
         let mut msg = test_append();
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("timer_topic"));
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("1000"),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_MS, "1000")
+            .unwrap();
 
         let result = HookUtils::handle_schedule_message(&message_store_config, None, 18, &mut msg);
 
@@ -623,10 +626,12 @@ mod tests {
         let mut msg = test_append();
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("test_topic"));
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_string((current_millis() + delay_ms).to_string()),
-        );
+        msg.message_mut()
+            .put_property(
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                (current_millis() + delay_ms).to_string(),
+            )
+            .unwrap();
         msg
     }
 
@@ -733,10 +738,9 @@ mod tests {
         let mut msg = test_append();
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("timer_topic"));
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("1000"),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DELAY_MS, "1000")
+            .unwrap();
 
         let result = HookUtils::handle_schedule_message(&message_store_config, None, 18, &mut msg);
 
@@ -753,7 +757,7 @@ mod tests {
         msg.message_mut()
             .set_topic(CheetahString::from_static_str("delay_topic"));
         msg.metadata_mut().queue_id = 4;
-        msg.message_mut().set_delay_time_level(12);
+        msg.message_mut().set_delay_time_level(12).unwrap();
 
         let result = HookUtils::handle_schedule_message(&message_store_config, None, 3, &mut msg);
 

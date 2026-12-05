@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_property::MessageProperties;
+use rocketmq_model::message::Properties;
 
 pub trait MessageArrivingListener {
     /// This method is called when a new message arrives.
@@ -27,7 +27,7 @@ pub trait MessageArrivingListener {
     /// * `msg_store_time` - An i64 that represents the time when the message was stored.
     /// * `filter_bit_map` - A `Vec<u8>` that represents the filter bit map for the message.
     /// * `properties` - The properties of the message, looked up by key; a listener that needs the
-    ///   whole map can collect [`MessageProperties::iter`].
+    ///   whole map can collect [`Properties::iter`].
     fn arriving(
         &self,
         topic: &CheetahString,
@@ -36,6 +36,6 @@ pub trait MessageArrivingListener {
         tags_code: Option<i64>,
         msg_store_time: i64,
         filter_bit_map: Option<Vec<u8>>,
-        properties: Option<&MessageProperties>,
+        properties: Option<&Properties>,
     );
 }

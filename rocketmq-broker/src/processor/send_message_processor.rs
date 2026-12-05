@@ -33,7 +33,6 @@ use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_enum::MessageType;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
@@ -46,6 +45,7 @@ use rocketmq_model::common::TopicFilterType;
 use rocketmq_model::common::TopicSysFlag;
 use rocketmq_model::common::TopicSysFlag::build_sys_flag;
 use rocketmq_model::message::Properties;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::SysFlag;
 use rocketmq_model::utils::cleanup_policy_utils;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
@@ -164,9 +164,14 @@ impl SendHookMetadata {
     }
 }
 
+/// Remark for a request whose properties cannot take a field the Broker sets on it.
+fn broker_property_remark(error: PropertyError) -> String {
+    format!("the message properties cannot take a Broker field: {error}")
+}
+
 struct ParsedSendRequest {
     header: SendMessageRequestHeader,
-    properties: MessageProperties,
+    properties: Properties,
 }
 
 impl ParsedSendRequest {
@@ -175,7 +180,7 @@ impl ParsedSendRequest {
         wire.remove_base_where(is_broker_reserved_property);
         Some(Self {
             header,
-            properties: wire.into(),
+            properties: wire,
         })
     }
 }
@@ -562,7 +567,7 @@ where
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
-        request_properties: MessageProperties,
+        request_properties: Properties,
         mut mapping_context: TopicQueueMappingContext,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut response = self.pre_send_at(&policy, inbound_peer, request, &request_header).await;
@@ -615,18 +620,30 @@ where
         queue_id = message.queue_id();
         let topic = message.topic().clone();
         let properties = message.message_mut().properties_mut();
-        apply_indexed_topic_delivery_properties(&topic_config, &topic, properties, &mut queue_id);
-        if should_create_uniq_key(properties) {
-            properties.put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                MessageClientIDSetter::create_uniq_id_cheetah(),
-            );
+        let delivery = apply_indexed_topic_delivery_properties(&topic_config, &topic, properties, &mut queue_id)
+            .and_then(|()| {
+                if should_create_uniq_key(properties) {
+                    properties.set(
+                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                        MessageClientIDSetter::create_uniq_id_cheetah().as_str(),
+                    )
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = delivery {
+            return BrokerResponseParts::from_command(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(broker_property_remark(error)),
+            )?
+            .into_response_action();
         }
         let tra_flag = properties
-            .get_str(MessageConst::PROPERTY_TRANSACTION_PREPARED)
+            .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
             .is_some_and(|value| value.parse().unwrap_or(false));
         if cleanup_policy_utils::get_delete_policy(Some(&topic_config)) == CleanupPolicy::COMPACTION
-            && !valid_compaction_key(properties.get_str(MessageConst::PROPERTY_KEYS))
+            && !valid_compaction_key(properties.get(MessageConst::PROPERTY_KEYS))
         {
             return BrokerResponseParts::from_command(
                 response
@@ -635,10 +652,14 @@ where
             )?
             .into_response_action();
         }
-        properties.put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-            policy.broker_cluster_name.clone(),
-        );
+        if let Err(error) = properties.set(MessageConst::PROPERTY_CLUSTER, &policy.broker_cluster_name) {
+            return BrokerResponseParts::from_command(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(broker_property_remark(error)),
+            )?
+            .into_response_action();
+        }
         message.metadata_mut().queue_id = queue_id;
         let transactional = if tra_flag && !(message.reconsume_times() > 0 && message.message().delay_time_level() > 0)
         {
@@ -763,7 +784,7 @@ where
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
-        request_properties: MessageProperties,
+        request_properties: Properties,
         mut mapping_context: TopicQueueMappingContext,
     ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut response = self.pre_send_at(&policy, inbound_peer, request, &request_header).await;
@@ -815,10 +836,18 @@ where
             message.metadata_mut().sys_flag =
                 SysFlag::from_bits(request_header.sys_flag | MessageSysFlag::MULTI_TAGS_FLAG);
         }
-        message.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-            policy.broker_cluster_name.clone(),
-        );
+        if let Err(error) = message
+            .message_mut()
+            .properties_mut()
+            .set(MessageConst::PROPERTY_CLUSTER, &policy.broker_cluster_name)
+        {
+            return BrokerResponseParts::from_command(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(broker_property_remark(error)),
+            )?
+            .into_response_action();
+        }
         let mut response_header = SendMessageResponseHeader::default();
         let batch_uniq_id = MessageClientIDSetter::get_uniq_id(message.message());
         let is_inner_batch = batch_uniq_id.is_some() && QueueTypeUtils::is_batch_cq_arc_mut(Some(&topic_config));
@@ -839,10 +868,17 @@ where
             };
             message.metadata_mut().sys_flag =
                 SysFlag::from_bits(sys_flag | MessageSysFlag::NEED_UNWRAP_FLAG | MessageSysFlag::INNER_BATCH_FLAG);
-            message.message_mut().properties_mut().put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
-                cheetah_from_integer(inner_num),
-            );
+            if let Err(error) = message.message_mut().properties_mut().set(
+                MessageConst::PROPERTY_INNER_NUM,
+                cheetah_from_integer(inner_num).as_str(),
+            ) {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(broker_property_remark(error)),
+                )?
+                .into_response_action();
+            }
             response_header.set_batch_uniq_id(batch_uniq_id);
         }
         let start = Instant::now();
@@ -1374,10 +1410,16 @@ where
                 send_retry_message_to_dead_letter_queue_directly = true;
             }
             if reconsume_times > max_reconsume_times || send_retry_message_to_dead_letter_queue_directly {
-                message.message_mut().properties_mut().put(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL),
-                    CheetahString::from_static_str("-1"),
-                );
+                if let Err(error) = message
+                    .message_mut()
+                    .properties_mut()
+                    .set(MessageConst::PROPERTY_DELAY_TIME_LEVEL, "-1")
+                {
+                    response
+                        .with_code(ResponseCode::MessageIllegal)
+                        .with_remark(broker_property_remark(error));
+                    return false;
+                }
                 let topic_ = CheetahString::from_string(mix_all::get_dlq_topic(group_name.as_str()));
                 new_topic = &topic_;
                 let queue_id_int = self.inner.random_queue_id(retry_config::DLQ_NUMS_PER_GROUP) as i32;
@@ -1865,13 +1907,23 @@ where
                 ))
             }
         };
-        if stored.property(MessageConst::PROPERTY_RETRY_TOPIC).is_none() {
-            message.message_mut().properties_mut().put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
-                stored.topic.clone(),
-            );
+        let retry_properties = if stored.property(MessageConst::PROPERTY_RETRY_TOPIC).is_none() {
+            message
+                .message_mut()
+                .properties_mut()
+                .set(MessageConst::PROPERTY_RETRY_TOPIC, &stored.topic)
+        } else {
+            Ok(())
         }
-        message.message_mut().set_wait_store_msg_ok(false);
+        .and_then(|()| message.message_mut().set_wait_store_msg_ok(false));
+        if let Err(error) = retry_properties {
+            return Ok(Some(
+                self.context.command_factory.create_response_command_with_code_remark(
+                    ResponseCode::MessageIllegal,
+                    broker_property_remark(error),
+                ),
+            ));
+        }
         let mut delay_level = request_header.delay_level;
         let mut max_reconsume_times = subscription_group_config.retry_max_times();
         if request.rocketmq_version() >= RocketMqVersion::V3_4_9 {
@@ -1904,13 +1956,27 @@ where
                     ),
                 ));
             }
-            message.message_mut().set_delay_time_level(0);
+            if let Err(error) = message.message_mut().set_delay_time_level(0) {
+                return Ok(Some(
+                    self.context.command_factory.create_response_command_with_code_remark(
+                        ResponseCode::MessageIllegal,
+                        broker_property_remark(error),
+                    ),
+                ));
+            }
             true
         } else {
             if 0 == delay_level {
                 delay_level = retry_config::DEFAULT_RETRY_DELAY_LEVEL.saturating_add(stored.meta.reconsume_times);
             }
-            message.message_mut().set_delay_time_level(delay_level);
+            if let Err(error) = message.message_mut().set_delay_time_level(delay_level) {
+                return Ok(Some(
+                    self.context.command_factory.create_response_command_with_code_remark(
+                        ResponseCode::MessageIllegal,
+                        broker_property_remark(error),
+                    ),
+                ));
+            }
             false
         };
         message.message_mut().set_topic(new_topic.clone());
@@ -1923,7 +1989,14 @@ where
             .property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
             .map(CheetahString::from_slice)
             .unwrap_or_else(|| CheetahString::from_slice(stored.offset_msg_id().as_str()));
-        MessageAccessor::set_origin_message_id(message.message_mut(), origin_id);
+        if let Err(error) = MessageAccessor::set_origin_message_id(message.message_mut(), origin_id) {
+            return Ok(Some(
+                self.context.command_factory.create_response_command_with_code_remark(
+                    ResponseCode::MessageIllegal,
+                    broker_property_remark(error),
+                ),
+            ));
+        }
         let inner_topic = new_topic;
         let mut response = self.context.command_factory.create_success_response_command();
         if !self.check_broker_permission(&policy, &mut response) {
@@ -2021,7 +2094,7 @@ where
         inbound_peer: SocketAddr,
         request_header: &SendMessageRequestHeader,
         request: &RemotingCommand,
-        properties: &MessageProperties,
+        properties: &Properties,
     ) -> SendMessageContext {
         let namespace = NamespaceUtil::get_namespace_from_resource(request_header.topic.as_str());
 
@@ -2043,13 +2116,13 @@ where
         if let Some(value) = request.ext_field(BrokerStatsManager::COMMERCIAL_OWNER) {
             send_message_context.commercial_owner(CheetahString::from(value));
         }
-        if let Some(unique_key) = properties.get_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
+        if let Some(unique_key) = properties.get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
             send_message_context.msg_unique_key = CheetahString::from_slice(unique_key);
         } else {
             send_message_context.msg_unique_key = CheetahString::empty();
         }
 
-        if properties.contains_key(MessageConst::PROPERTY_SHARDING_KEY) {
+        if properties.get(MessageConst::PROPERTY_SHARDING_KEY).is_some() {
             send_message_context.msg_type = MessageType::OrderMsg;
         } else {
             send_message_context.msg_type = MessageType::NormalMsg;

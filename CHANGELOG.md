@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **refactor(model):** The producer `Message` now holds its body as `Option<Bytes>` and its properties as one `Properties`; `MessageBody` and `MessageProperties` are removed, and the transaction ID is derived from the properties instead of being stored. Property setters on `Message` and `MessageAccessor`, and `MessageClientIDSetter::set_uniq_id`, return a `PropertyError` for an invalid name or value or for properties over 65,535 bytes, so producers, the Broker and the Store reject such a message where the property is set instead of when it is encoded. A timer message whose properties cannot take the timer fields is dropped with a warning, and the end-transaction hook reports a transaction ID only after `SEND_OK`, as in Java ([#13603](https://github.com/mxsm/rocketmq-rust/issues/13603)).
 - **refactor(sre):** Name the HTTP-status-to-audit-result mapping helper explicitly ([#13489](https://github.com/mxsm/rocketmq-rust/issues/13489)).
 
 ### Added
@@ -17,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **fix(proxy):** The cluster and local Proxy now move a popped record that they cannot decode, such as a body that cannot be decompressed, to the receiving group's dead-letter queue and acknowledge it, as POP push consumers do, instead of leaving it for the Broker to revive forever. If the move fails or the receive deadline has passed, the record stays unacknowledged and is offered again. LMQ topics and records with a broken layout are unchanged ([#13607](https://github.com/mxsm/rocketmq-rust/issues/13607)).
 - **fix(client):** POP push consumers now move a popped record that they cannot decode, such as a body that cannot be decompressed, to the consumer group's dead-letter queue and acknowledge it, instead of leaving it for the Broker to revive forever. If the move fails, the record stays unacknowledged and is offered again. POP lite, LMQ topics, the Proxy POP paths and records with a broken layout are unchanged ([#13577](https://github.com/mxsm/rocketmq-rust/issues/13577)).
 - **fix(client):** Push and POP consumers now copy each message out of the pull or POP response before holding it, so a message waiting in the process queue no longer keeps its whole response buffer alive while flow control counts only its body. Lite-pull consumers hand pulled batches over whole and still share the buffer ([#13574](https://github.com/mxsm/rocketmq-rust/issues/13574)).
 - **fix(proxy):** gRPC pull consumers no longer re-pull the same offset forever when a pull response holds a record that cannot be decoded. The cluster and local Proxy now log and leave out that record and return the others with the next offset; a response whose record sizes are broken still fails ([#13563](https://github.com/mxsm/rocketmq-rust/issues/13563)).

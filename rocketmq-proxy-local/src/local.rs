@@ -155,6 +155,9 @@ use rocketmq_proxy_core::ProxyMessageExt;
 
 const LOCAL_LONG_POLL_TIMEOUT_MARGIN: Duration = Duration::from_millis(500);
 const LOCAL_REMOTING_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
+/// A negative delay level makes the Broker move a sent-back message to the dead-letter queue,
+/// whatever its reconsume count.
+const DEAD_LETTER_DELAY_LEVEL: i32 = -1;
 
 #[derive(Clone)]
 pub struct LocalBrokerCommandGateway {
@@ -1725,6 +1728,7 @@ async fn receive_message_via_broker(
     request: &ReceiveMessageRequest,
     caller_deadline: Option<Duration>,
 ) -> ProxyResult<ReceiveMessagePlan> {
+    let started = Instant::now();
     if let Some(name) = request
         .target
         .broker_name
@@ -1745,7 +1749,12 @@ async fn receive_message_via_broker(
         client.broker_name(),
         request.target.queue_id,
     );
-    process_pop_response(response, &queue, request.target.fifo)
+    let (plan, undecodable) = process_pop_response(response, &queue, request.target.fifo)?;
+    if let Some(record) = undecodable {
+        let remaining = caller_deadline.map(|deadline| deadline.saturating_sub(started.elapsed()));
+        dead_letter_undecodable_via_broker(client, request, &record, remaining).await;
+    }
+    Ok(plan)
 }
 
 async fn pull_message_via_broker(
@@ -1877,24 +1886,14 @@ async fn ack_message_entry_via_broker(
         .unwrap_or_else(|| request.topic.to_cheetah_string());
     let group_name = request.group.to_cheetah_string();
     let parsed = parse_receipt_handle(entry.receipt_handle.as_str(), topic_name.as_str(), group_name.as_str())?;
-    let header = AckMessageRequestHeader {
-        consumer_group: group_name,
-        topic: parsed.topic.clone(),
-        queue_id: parsed.queue_id,
-        extra_info: parsed.raw.clone(),
-        offset: parsed.queue_offset,
-        lite_topic: entry
+    let header = ack_request_header(
+        group_name,
+        &parsed,
+        entry
             .lite_topic
             .as_ref()
             .map(|topic| CheetahString::from(topic.as_str())),
-        topic_request_header: Some(TopicRequestHeader {
-            rpc_request_header: Some(RpcRequestHeader {
-                broker_name: Some(parsed.broker_name.clone()),
-                ..Default::default()
-            }),
-            lo: None,
-        }),
-    };
+    );
     let response = client
         .process_embedded_response(RemotingCommand::create_request_command(RequestCode::AckMessage, header))
         .await?;
@@ -1906,6 +1905,133 @@ async fn ack_message_entry_via_broker(
             invalid_receipt_handle_status()
         },
     )
+}
+
+fn ack_request_header(
+    consumer_group: CheetahString,
+    parsed: &ParsedReceiptHandle,
+    lite_topic: Option<CheetahString>,
+) -> AckMessageRequestHeader {
+    AckMessageRequestHeader {
+        consumer_group,
+        topic: parsed.topic.clone(),
+        queue_id: parsed.queue_id,
+        extra_info: parsed.raw.clone(),
+        offset: parsed.queue_offset,
+        lite_topic,
+        topic_request_header: Some(TopicRequestHeader {
+            rpc_request_header: Some(RpcRequestHeader {
+                broker_name: Some(parsed.broker_name.clone()),
+                ..Default::default()
+            }),
+            lo: None,
+        }),
+    }
+}
+
+/// Moves a popped record that could not be decoded to the dead-letter queue of the receiving
+/// group, then acknowledges it.
+///
+/// Decoding it again can never succeed, and the Broker revives an unacknowledged record after
+/// every invisible time, so it would otherwise come back forever. The record is sent back by its
+/// CommitLog offset, which the Broker reads without decompressing it. If either step fails or
+/// `remaining` runs out, the record stays unacknowledged and is offered again after the invisible
+/// time.
+async fn dead_letter_undecodable_via_broker(
+    client: &LocalBrokerCommandGateway,
+    request: &ReceiveMessageRequest,
+    record: &ProxyMessageExt,
+    remaining: Option<Duration>,
+) {
+    let group = request.group.to_cheetah_string();
+    match send_undecodable_to_dead_letter_queue_via_broker(client, request, &group, record, remaining).await {
+        Ok(()) => tracing::warn!(
+            group = %group,
+            topic = %record.topic(),
+            queue_id = record.queue_id,
+            queue_offset = record.queue_offset,
+            commit_log_offset = record.commit_log_offset,
+            "moved an undecodable POP message to the dead-letter queue"
+        ),
+        Err(error) => tracing::warn!(
+            group = %group,
+            topic = %record.topic(),
+            queue_id = record.queue_id,
+            queue_offset = record.queue_offset,
+            commit_log_offset = record.commit_log_offset,
+            error = %error,
+            "could not move an undecodable POP message to the dead-letter queue; it is offered again after the \
+             invisible time"
+        ),
+    }
+}
+
+async fn send_undecodable_to_dead_letter_queue_via_broker(
+    client: &LocalBrokerCommandGateway,
+    request: &ReceiveMessageRequest,
+    group: &CheetahString,
+    record: &ProxyMessageExt,
+    remaining: Option<Duration>,
+) -> ProxyResult<()> {
+    const OPERATION: &str = "moveUndecodablePopMessageToDeadLetterQueue";
+    let budget = remaining.map_or(LOCAL_REMOTING_RESPONSE_TIMEOUT, |remaining| {
+        remaining.min(LOCAL_REMOTING_RESPONSE_TIMEOUT)
+    });
+    let deadline = Instant::now() + budget;
+    let step_timeout = || {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(ProxyError::from(canonical::timed_out(
+                OPERATION,
+                budget.as_millis().min(u128::from(u64::MAX)) as u64,
+            )))
+        } else {
+            Ok(left)
+        }
+    };
+    let receipt = record
+        .property(MessageConst::PROPERTY_POP_CK)
+        .ok_or_else(|| ProxyError::invalid_receipt_handle("undecodable POP message has no receipt"))?;
+    let parsed = parse_receipt_handle(
+        receipt,
+        request.target.topic.to_cheetah_string().as_str(),
+        group.as_str(),
+    )?;
+    let send_back = ConsumerSendMsgBackRequestHeader {
+        offset: record.commit_log_offset,
+        group: group.clone(),
+        delay_level: DEAD_LETTER_DELAY_LEVEL,
+        origin_msg_id: Some(CheetahString::from_slice(record.msg_id.as_str())),
+        origin_topic: Some(parsed.topic.clone()),
+        unit_mode: false,
+        max_reconsume_times: None,
+        rpc_request_header: Some(RpcRequestHeader {
+            broker_name: Some(parsed.broker_name.clone()),
+            ..Default::default()
+        }),
+    };
+    let response = client
+        .process_embedded_response_with_timeout(
+            RemotingCommand::create_request_command(RequestCode::ConsumerSendMsgBack, send_back),
+            step_timeout()?,
+        )
+        .await?;
+    if ResponseCode::from(response.response_code()) != ResponseCode::Success {
+        return Err(broker_operation_error(OPERATION, &response));
+    }
+    let response = client
+        .process_embedded_response_with_timeout(
+            RemotingCommand::create_request_command(
+                RequestCode::AckMessage,
+                ack_request_header(group.clone(), &parsed, None),
+            ),
+            step_timeout()?,
+        )
+        .await?;
+    if ResponseCode::from(response.response_code()) != ResponseCode::Success {
+        return Err(broker_operation_error(OPERATION, &response));
+    }
+    Ok(())
 }
 
 async fn forward_message_to_dead_letter_queue_via_broker(
@@ -1949,7 +2075,7 @@ async fn forward_message_to_dead_letter_queue_via_broker(
     let header = ConsumerSendMsgBackRequestHeader {
         offset: message.meta.commit_log_offset,
         group,
-        delay_level: -1,
+        delay_level: DEAD_LETTER_DELAY_LEVEL,
         origin_msg_id: Some(CheetahString::from_slice(message.client_msg_id().as_str())),
         origin_topic: Some(message.topic),
         unit_mode: false,
@@ -2388,19 +2514,28 @@ fn build_send_result(
     Ok(result)
 }
 
+/// Builds the receive plan of a POP response. A record that could not be decoded is returned
+/// beside the plan with its receipt, so that it can be moved to the dead-letter queue.
 fn process_pop_response(
     response: EmbeddedResponse,
     queue: &MessageQueue,
     is_order: bool,
-) -> ProxyResult<ReceiveMessagePlan> {
+) -> ProxyResult<(ReceiveMessagePlan, Option<ProxyMessageExt>)> {
     match ResponseCode::from(response.response_code()) {
         ResponseCode::Success => {
             let response_header = decode_embedded_response_header::<PopMessageResponseHeader>(response.head())
                 .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
             let delivery_timestamp_ms = (response_header.pop_time > 0).then_some(response_header.pop_time as i64);
             let (_, body) = response.into_parts();
-            let mut messages: Vec<_> = decode_embedded_pop_messages(body, queue)?
+            let (decoded, undecodable) = decode_embedded_pop_messages(body, queue)?;
+            // The undecodable record directly follows the decoded ones, so appending it keeps
+            // every position and gives it the receipt a decodable record would get there. LMQ
+            // receipts need dispatch properties that it does not have.
+            let undecodable = undecodable.filter(|_| !mix_all::is_lmq(Some(queue.topic_str())));
+            let receipt_for_undecodable = undecodable.is_some();
+            let mut messages: Vec<_> = decoded
                 .into_iter()
+                .chain(undecodable)
                 .map(|message| ProxyMessageExt::from_stored(message, queue))
                 .collect();
             attach_pop_receipt_handles(
@@ -2410,6 +2545,7 @@ fn process_pop_response(
                 &response_header,
                 is_order,
             )?;
+            let undecodable = if receipt_for_undecodable { messages.pop() } else { None };
             let invisible_duration = Duration::from_millis(response_header.invisible_time.max(1));
             let status = if messages.is_empty() {
                 ProxyStatusMapper::from_payload_code(
@@ -2419,7 +2555,7 @@ fn process_pop_response(
             } else {
                 ProxyStatusMapper::ok_payload()
             };
-            Ok(ReceiveMessagePlan {
+            let plan = ReceiveMessagePlan {
                 status,
                 delivery_timestamp_ms,
                 messages: messages
@@ -2429,24 +2565,31 @@ fn process_pop_response(
                         invisible_duration,
                     })
                     .collect(),
-            })
+            };
+            Ok((plan, undecodable))
         }
-        ResponseCode::PollingFull => Ok(ReceiveMessagePlan {
-            status: ProxyStatusMapper::from_payload_code(
-                rocketmq_proxy_core::proto::v2::Code::TooManyRequests,
-                "broker polling queue is full",
-            ),
-            delivery_timestamp_ms: None,
-            messages: Vec::new(),
-        }),
-        ResponseCode::PollingTimeout | ResponseCode::PullNotFound => Ok(ReceiveMessagePlan {
-            status: ProxyStatusMapper::from_payload_code(
-                rocketmq_proxy_core::proto::v2::Code::MessageNotFound,
-                "no message available",
-            ),
-            delivery_timestamp_ms: None,
-            messages: Vec::new(),
-        }),
+        ResponseCode::PollingFull => Ok((
+            ReceiveMessagePlan {
+                status: ProxyStatusMapper::from_payload_code(
+                    rocketmq_proxy_core::proto::v2::Code::TooManyRequests,
+                    "broker polling queue is full",
+                ),
+                delivery_timestamp_ms: None,
+                messages: Vec::new(),
+            },
+            None,
+        )),
+        ResponseCode::PollingTimeout | ResponseCode::PullNotFound => Ok((
+            ReceiveMessagePlan {
+                status: ProxyStatusMapper::from_payload_code(
+                    rocketmq_proxy_core::proto::v2::Code::MessageNotFound,
+                    "no message available",
+                ),
+                delivery_timestamp_ms: None,
+                messages: Vec::new(),
+            },
+            None,
+        )),
         _ => Err(broker_operation_error("receiveMessage", &response)),
     }
 }
@@ -2555,9 +2698,7 @@ fn attach_pop_receipt_handles(
                 MessageConst::KEY_SEPARATOR,
                 cheetah_from_integer(message.queue_offset()).as_str(),
             ]);
-            message
-                .message
-                .put_property(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK), pop_ck)?;
+            message.message.put_property(MessageConst::PROPERTY_POP_CK, pop_ck)?;
         } else if message.property(MessageConst::PROPERTY_POP_CK).is_none() {
             let dispatch = message
                 .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
@@ -2617,10 +2758,9 @@ fn attach_pop_receipt_handles(
                 }
             }
         }
-        message.message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_FIRST_POP_TIME),
-            &first_pop_time,
-        )?;
+        message
+            .message
+            .put_property(MessageConst::PROPERTY_FIRST_POP_TIME, &first_pop_time)?;
         message.message.set_topic(topic_name.clone());
     }
     Ok(())
@@ -2876,9 +3016,16 @@ fn decode_embedded_pull_messages(body: EmbeddedResponseBody, queue: &MessageQueu
 
 /// Decodes a POP response up to the first record that cannot be decoded, across all segments.
 /// Receipts are matched to the Broker's offset lists by position, so the messages before that
-/// record keep valid receipts; the record and those after it are retried by the Broker after the
-/// invisible time.
-fn decode_embedded_pop_messages(body: EmbeddedResponseBody, queue: &MessageQueue) -> ProxyResult<Vec<StoredMessage>> {
+/// record keep valid receipts; the records after it are retried by the Broker after the invisible
+/// time.
+///
+/// Retrying the undecodable record itself can never succeed. When its topic and store metadata
+/// are still readable, it is returned without body or properties, so that it can get a receipt
+/// and be moved to the dead-letter queue.
+fn decode_embedded_pop_messages(
+    body: EmbeddedResponseBody,
+    queue: &MessageQueue,
+) -> ProxyResult<(Vec<StoredMessage>, Option<StoredMessage>)> {
     use rocketmq_protocol::message::frame::decode_batch_until_invalid;
     let segments = embedded_message_segments(body)?;
     let mut messages = Vec::new();
@@ -2886,7 +3033,7 @@ fn decode_embedded_pop_messages(body: EmbeddedResponseBody, queue: &MessageQueue
         let decoded =
             decode_batch_until_invalid(segment, EMBEDDED_MESSAGE_READ_POLICY).map_err(embedded_decode_error)?;
         messages.extend(decoded.messages);
-        if let Some(skipped) = decoded.skipped.first() {
+        if let Some(skipped) = decoded.skipped.into_iter().next() {
             tracing::warn!(
                 "stopped at an undecodable message in a local POP response, mq={}, segment={}, record={}, \
                  queue_offset={:?}, unread in this segment={}, later segments={}, error={}",
@@ -2898,10 +3045,15 @@ fn decode_embedded_pop_messages(body: EmbeddedResponseBody, queue: &MessageQueue
                 segments.len() - segment_index - 1,
                 skipped.error
             );
-            break;
+            let undecodable = skipped.header.map(|header| StoredMessage {
+                topic: header.topic,
+                meta: header.meta,
+                ..Default::default()
+            });
+            return Ok((messages, undecodable));
         }
     }
-    Ok(messages)
+    Ok((messages, None))
 }
 
 fn build_broker_config(config: &LocalConfig) -> BrokerConfig {
@@ -3139,19 +3291,74 @@ mod tests {
 
         let single =
             rocketmq_transport::api::EmbeddedResponseBody::Bytes(stored_frames(&[(5, false), (6, true), (7, false)]));
-        assert_eq!(
-            stored_offsets(super::decode_embedded_pop_messages(single, &queue).unwrap()),
-            [5]
-        );
+        let (decoded, undecodable) = super::decode_embedded_pop_messages(single, &queue).unwrap();
+        assert_eq!(stored_offsets(decoded), [5]);
+        let undecodable = undecodable.expect("the undecodable record keeps its store metadata");
+        assert_eq!(undecodable.meta.queue_offset, 6);
+        assert_eq!(undecodable.topic.as_str(), "TopicA");
+        assert!(undecodable.body.is_none(), "its body could not be decoded");
 
         let segmented = rocketmq_transport::api::EmbeddedResponseBody::Segments(vec![
             stored_frames(&[(5, false), (6, false)]),
             stored_frames(&[(7, true), (8, false)]),
             stored_frames(&[(9, false)]),
         ]);
+        let (decoded, undecodable) = super::decode_embedded_pop_messages(segmented, &queue).unwrap();
+        assert_eq!(stored_offsets(decoded), [5, 6]);
+        assert_eq!(undecodable.map(|record| record.meta.queue_offset), Some(7));
+    }
+
+    /// A found POP response over `stored_frames(records)` whose offset lists cover every record.
+    fn found_pop_response(records: &[(i64, bool)]) -> EmbeddedResponse {
+        let mut start = String::new();
+        ExtraInfoUtil::build_start_offset_info(&mut start, "TopicA", 7, records[0].0);
+        let mut offsets = String::new();
+        let queue_offsets: Vec<_> = records.iter().map(|&(offset, _)| offset as u64).collect();
+        ExtraInfoUtil::build_msg_offset_info(&mut offsets, "TopicA", 7, &queue_offsets);
+        embedded_response(
+            RemotingCommand::create_response_command_with_code_and_header(
+                ResponseCode::Success,
+                PopMessageResponseHeader {
+                    start_offset_info: Some(start.into()),
+                    msg_offset_info: Some(offsets.into()),
+                    pop_time: 1000,
+                    invisible_time: 5000,
+                    revive_qid: 2,
+                    ..Default::default()
+                },
+            )
+            .set_body(stored_frames(records)),
+        )
+    }
+
+    #[test]
+    fn local_pop_response_returns_the_undecodable_record_with_its_own_receipt() {
+        let queue = MessageQueue::from_parts("TopicA", "broker-a", 7);
+        let (plan, undecodable) =
+            process_pop_response(found_pop_response(&[(5, false), (6, true), (7, false)]), &queue, false)
+                .expect("an undecodable record must not fail the receive");
+
+        assert!(plan.status.is_ok());
+        let [delivered] = plan.messages.as_slice() else {
+            panic!("only the record before the undecodable one is delivered")
+        };
+        assert_eq!(delivered.message.queue_offset(), 5);
+        let undecodable = undecodable.expect("the undecodable record is handed back to be dead-lettered");
+        assert_eq!(undecodable.queue_offset(), 6);
+        let expected = ExtraInfoUtil::build_extra_info_with_offset(5, 1000, 5000, 2, "TopicA", "broker-a", 7, 6);
         assert_eq!(
-            stored_offsets(super::decode_embedded_pop_messages(segmented, &queue).unwrap()),
-            [5, 6]
+            undecodable.property(MessageConst::PROPERTY_POP_CK),
+            Some(expected.as_str()),
+            "its receipt must name its own queue offset"
+        );
+
+        let lmq = MessageQueue::from_parts("%LMQ%target", "broker-a", 7);
+        let (plan, undecodable) = process_pop_response(found_pop_response(&[(5, false), (6, true)]), &lmq, false)
+            .expect("an undecodable LMQ record must not fail the receive");
+        assert_eq!(plan.messages.len(), 1);
+        assert!(
+            undecodable.is_none(),
+            "an LMQ receipt needs dispatch properties the record does not have"
         );
     }
 
@@ -3466,10 +3673,12 @@ mod tests {
         ] {
             let response = embedded_response(RemotingCommand::create_response_command_with_code(response_code));
 
-            let result = process_pop_response(response, &MessageQueue::from_parts("TopicA", "broker-a", 0), false)
-                .expect("business receive response remains a normal outcome");
+            let (result, undecodable) =
+                process_pop_response(response, &MessageQueue::from_parts("TopicA", "broker-a", 0), false)
+                    .expect("business receive response remains a normal outcome");
 
             assert_eq!(result.status.code(), expected_code as i32);
+            assert!(undecodable.is_none());
         }
     }
 
@@ -4215,6 +4424,151 @@ mod tests {
                 .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             Some(CLIENT_ID)
         );
+        broker.shutdown().await;
+    }
+
+    /// Stores a record in queue 0 of `topic` whose header claims a zlib body that is not a zlib
+    /// stream, as a broken producer could send it.
+    async fn send_undecodable(broker: &EmbeddedLocalBroker, context: &ProxyContext, topic: &str, body: &'static [u8]) {
+        let mut entry = SendMessageEntry {
+            topic: ResourceIdentity::new("", topic),
+            client_message_id: "undecodable".to_owned(),
+            message: ProxyMessage::new(topic, body.to_vec()),
+            queue_id: Some(0),
+            broker_name: None,
+        };
+        entry.message.put_property("custom", "kept").unwrap();
+        let broker_name = CheetahString::from(broker.client.broker_name());
+        let command = build_send_message_request(&broker_name, "EmbeddedRawProducer", &mut entry).unwrap();
+        let mut header = command
+            .decode_command_custom_header::<SendMessageRequestHeader>()
+            .expect("send header");
+        header.sys_flag |= super::MessageSysFlag::COMPRESSED_FLAG | super::MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+        let mut command = RemotingCommand::create_request_command(RequestCode::SendMessage, header)
+            .set_body(bytes::Bytes::from_static(body));
+        command.make_custom_header_to_net();
+        let response = broker
+            .client
+            .with_context(context)
+            .process_embedded_response(command)
+            .await
+            .unwrap();
+        assert_eq!(ResponseCode::from(response.response_code()), ResponseCode::Success);
+    }
+
+    /// Pulls queue 0 of `topic` from offset 0 and decodes it without decompressing any body.
+    async fn pull_stored(
+        broker: &EmbeddedLocalBroker,
+        context: &ProxyContext,
+        topic: &str,
+    ) -> Vec<rocketmq_model::message::StoredMessage> {
+        let request = PullMessageRequest {
+            group: ResourceIdentity::new("", "EmbeddedRawReader"),
+            target: MessageQueueTarget {
+                topic: ResourceIdentity::new("", topic),
+                queue_id: 0,
+                broker_name: None,
+                broker_addr: None,
+            },
+            offset: 0,
+            batch_size: 16,
+            filter_expression: ConsumerFilterExpression {
+                expression_type: "TAG".into(),
+                expression: "*".into(),
+            },
+            long_polling_timeout: Duration::ZERO,
+        };
+        let header = build_pull_request_header(broker.client.broker_name(), &request);
+        let response = broker
+            .client
+            .with_context(context)
+            .process_embedded_response(RemotingCommand::create_request_command(
+                RequestCode::PullMessage,
+                header,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            ResponseCode::from(response.response_code()),
+            ResponseCode::Success,
+            "{:?}",
+            super::BrokerResponseMetadata::response_remark(&response)
+        );
+        let (_, body) = response.into_parts();
+        super::embedded_message_segments(body)
+            .unwrap()
+            .iter()
+            .flat_map(|segment| {
+                rocketmq_protocol::message::frame::decode_batch_with_policy(
+                    segment,
+                    rocketmq_protocol::message::frame::ReadPolicy::default(),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn embedded_pop_moves_an_undecodable_record_to_the_dead_letter_queue_and_acknowledges_it() {
+        const TOPIC: &str = "EmbeddedUndecodableTopic";
+        const GROUP: &str = "EmbeddedUndecodableGroup";
+        let broker = EmbeddedLocalBroker::start("proxy-local-undecodable-dlq").await;
+        let client = "198.51.100.42:51003".parse().unwrap();
+        let context = client_context("ReceiveMessage", Some(client));
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let send = |body: &[u8]| send_request(TOPIC, vec![ProxyMessage::new(TOPIC, body.to_vec())]);
+        sent(&messages.send_message(&context, &send(b"before")).await.unwrap()[0]);
+        send_undecodable(&broker, &context, TOPIC, b"not a zlib stream").await;
+
+        // A FIFO queue moves on only after every record of a POP is acknowledged, so the
+        // receive after the first one shows whether the undecodable record was.
+        let mut pop = embedded_pop_request(TOPIC, GROUP, broker.client.broker_name());
+        pop.target.fifo = true;
+        pop.batch_size = 16;
+        let first = consumer.receive_message(&context, &pop).await.unwrap();
+        let [before] = first.messages.as_slice() else {
+            panic!("expected only the decodable record: {:?}", first.status)
+        };
+        assert_eq!(before.message.body(), Some(&b"before"[..]));
+
+        let dead_letters = pull_stored(&broker, &context, &super::mix_all::get_dlq_topic(GROUP)).await;
+        let [dead_letter] = dead_letters.as_slice() else {
+            panic!("expected one dead letter, found {}", dead_letters.len())
+        };
+        assert_eq!(
+            dead_letter.body.as_deref(),
+            Some(&b"not a zlib stream"[..]),
+            "the Broker copies the stored record without decoding its body"
+        );
+        assert_eq!(dead_letter.property("custom"), Some("kept"));
+
+        let acknowledgments = consumer
+            .ack_message(
+                &context,
+                &super::AckMessageRequest {
+                    topic: pop.target.topic.clone(),
+                    group: pop.group.clone(),
+                    entries: vec![rocketmq_proxy_core::AckMessageEntry {
+                        message_id: before.message.msg_id().to_owned(),
+                        receipt_handle: before
+                            .message
+                            .property(MessageConst::PROPERTY_POP_CK)
+                            .unwrap()
+                            .to_owned(),
+                        lite_topic: None,
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        assert!(acknowledgments[0].status.is_ok(), "{:?}", acknowledgments[0].status);
+        sent(&messages.send_message(&context, &send(b"after")).await.unwrap()[0]);
+        let next = consumer.receive_message(&context, &pop).await.unwrap();
+        let [after] = next.messages.as_slice() else {
+            panic!("the queue must move past the dead-lettered record: {:?}", next.status)
+        };
+        assert_eq!(after.message.body(), Some(&b"after"[..]));
         broker.shutdown().await;
     }
 

@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use cheetah_string::CheetahString;
 use rocketmq_filter::expression::evaluation_context::EvaluationContext;
 
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::message::Properties;
 use std::cell::OnceCell;
 
@@ -25,7 +24,7 @@ type PropertyMap = HashMap<CheetahString, CheetahString>;
 
 enum PropertySource<'a> {
     Map(&'a PropertyMap),
-    Indexed(&'a MessageProperties),
+    Indexed(&'a Properties),
     Text(&'a str),
 }
 
@@ -43,7 +42,7 @@ impl<'a> MessageEvaluationContext<'a> {
         }
     }
 
-    pub(super) fn from_message(properties: Option<&'a MessageProperties>) -> Self {
+    pub(super) fn from_message(properties: Option<&'a Properties>) -> Self {
         Self {
             properties: properties.map(PropertySource::Indexed),
             map: OnceCell::new(),
@@ -79,7 +78,7 @@ impl EvaluationContext for MessageEvaluationContext<'_> {
     fn get_str(&self, name: &str) -> Option<&str> {
         match self.properties.as_ref()? {
             PropertySource::Map(map) => map.get(name).map(CheetahString::as_str),
-            PropertySource::Indexed(properties) => properties.get_str(name),
+            PropertySource::Indexed(properties) => properties.get(name),
             PropertySource::Text(text) => Properties::get_from_text(text, name),
         }
     }
@@ -108,7 +107,7 @@ mod tests {
     #[test]
     fn borrowed_and_map_lookups_agree_on_received_property_semantics() {
         let text = "ignored\u{2}color\u{1}red\u{2}empty\u{1}\u{2}color\u{1}blue";
-        let properties = MessageProperties::from_encoded(bytes::Bytes::from_static(text.as_bytes()));
+        let properties = Properties::from_bytes_lossy(bytes::Bytes::from_static(text.as_bytes())).unwrap();
         for context in [
             MessageEvaluationContext::from_wire(Some(text)),
             MessageEvaluationContext::from_message(Some(&properties)),

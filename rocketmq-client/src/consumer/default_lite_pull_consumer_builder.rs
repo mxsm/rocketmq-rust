@@ -152,7 +152,10 @@ impl DefaultLitePullConsumerBuilder {
         }
     }
 
-    /// Sets the name server address (required).
+    /// Sets an explicit NameServer address in the client configuration.
+    ///
+    /// If omitted, the builder uses the NameServer settings from
+    /// [`Self::client_options`], or from the default client options.
     ///
     /// # Examples
     ///

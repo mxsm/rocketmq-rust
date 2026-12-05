@@ -36,8 +36,8 @@ use futures_util::StreamExt;
 use parking_lot::Mutex;
 use parking_lot::RwLock;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::message::StoredMessage;
-use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_observability::metrics::store::StoreMetricsRecorder;
 use rocketmq_observability::metrics::timer::TimerMetricsRecorder;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -3050,7 +3050,10 @@ impl TimerMessageStore {
         let Some(mut message) = Self::convert_timer_message(message, false) else {
             return PreparedSlotEntry::Unsupported { source_offset };
         };
-        Self::ensure_delivery_token(&mut message, source_offset, generation);
+        if let Err(error) = Self::ensure_delivery_token(&mut message, source_offset, generation) {
+            warn!(%error, "drop timer message because its properties cannot take a delivery token");
+            return PreparedSlotEntry::Unsupported { source_offset };
+        }
         PreparedSlotEntry::Deliver {
             source_offset,
             message,
@@ -3059,16 +3062,25 @@ impl TimerMessageStore {
     }
 
     /// Gives a converted timer a delivery token when it was admitted without one.
-    fn ensure_delivery_token(message: &mut AppendMessage, source_offset: i64, generation: u64) {
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the properties cannot take the token.
+    fn ensure_delivery_token(
+        message: &mut AppendMessage,
+        source_offset: i64,
+        generation: u64,
+    ) -> Result<(), PropertyError> {
         let properties = message.message_mut().properties_mut();
-        if !properties.contains_key(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN) {
+        if properties.get(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN).is_none() {
             // V1 records predate admission-time tokens. The fallback is deterministic for
             // replay; new records always persist the token before entering the timer topic.
-            properties.put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
-                stable_delivery_token(source_offset, generation),
-            );
+            properties.set(
+                MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
+                stable_delivery_token(source_offset, generation).as_str(),
+            )?;
         }
+        Ok(())
     }
 
     /// Performs one planned entry and returns what to count for it, or `None` when the entry
@@ -3346,35 +3358,15 @@ impl TimerMessageStore {
         Self::timer_write(&message, target)
     }
 
-    /// Builds a timer write for `target`.
+    /// Builds a timer write for `target`, or `None` when the stored message has no body or its
+    /// properties cannot take the timer fields.
     fn timer_write(message: &StoredMessage, target: TimerWriteTarget) -> Option<AppendMessage> {
         let mut inner = AppendMessage::resend(message).ok()?;
         inner.set_append_wait(AppendWait::Skip);
-        inner.message_mut().properties_mut().put(
-            CheetahString::from_static_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
-            CheetahString::from_static_str("false"),
-        );
-        if matches!(target, TimerWriteTarget::NextRound) {
-            let properties = inner.message_mut().properties_mut();
-            if message.meta.store_timestamp > 0 {
-                properties.put(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS),
-                    cheetah_from_integer(message.meta.store_timestamp),
-                );
-            }
-            properties.put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS),
-                cheetah_from_integer(current_millis()),
-            );
-            let next_roll_times = properties
-                .get_str(MessageConst::PROPERTY_TIMER_ROLL_TIMES)
-                .and_then(|times| times.parse::<i32>().ok())
-                .unwrap_or_default()
-                .saturating_add(1);
-            properties.put(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ROLL_TIMES),
-                cheetah_from_integer(next_roll_times),
-            );
+        let next_round = matches!(target, TimerWriteTarget::NextRound);
+        if let Err(error) = Self::stamp_timer_write(&mut inner, message.meta.store_timestamp, next_round) {
+            warn!(%error, "drop timer message because its properties cannot take the timer fields");
+            return None;
         }
         if let TimerWriteTarget::Real { topic, queue_id } = target {
             inner.message_mut().set_topic(topic);
@@ -3402,6 +3394,39 @@ impl TimerMessageStore {
             }
         }
         Some(inner)
+    }
+
+    /// Sets the properties every timer write carries, plus the round bookkeeping of a write
+    /// back to the timer topic.
+    fn stamp_timer_write(
+        inner: &mut AppendMessage,
+        store_timestamp: i64,
+        next_round: bool,
+    ) -> Result<(), PropertyError> {
+        let properties = inner.message_mut().properties_mut();
+        properties.set(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false")?;
+        if next_round {
+            if store_timestamp > 0 {
+                properties.set(
+                    MessageConst::PROPERTY_TIMER_ENQUEUE_MS,
+                    itoa::Buffer::new().format(store_timestamp),
+                )?;
+            }
+            properties.set(
+                MessageConst::PROPERTY_TIMER_DEQUEUE_MS,
+                itoa::Buffer::new().format(current_millis()),
+            )?;
+            let next_roll_times = properties
+                .get(MessageConst::PROPERTY_TIMER_ROLL_TIMES)
+                .and_then(|times| times.parse::<i32>().ok())
+                .unwrap_or_default()
+                .saturating_add(1);
+            properties.set(
+                MessageConst::PROPERTY_TIMER_ROLL_TIMES,
+                itoa::Buffer::new().format(next_roll_times),
+            )?;
+        }
+        Ok(())
     }
 
     fn ensure_dequeue_cursor(&self, fallback_time_ms: i64) -> i64 {
@@ -3636,7 +3661,10 @@ pub(crate) fn real_topic_write(message: StoredMessage, source_offset: i64) -> Op
     let target = real_write_target(&message).ok()?;
     let generation = timer_generation(&message);
     let mut converted = TimerMessageStore::timer_write(&message, target)?;
-    TimerMessageStore::ensure_delivery_token(&mut converted, source_offset, generation);
+    if let Err(error) = TimerMessageStore::ensure_delivery_token(&mut converted, source_offset, generation) {
+        warn!(%error, "drop timer message because its properties cannot take a delivery token");
+        return None;
+    }
     Some(converted)
 }
 
@@ -4025,41 +4053,39 @@ mod tests {
     ) -> AppendMessage {
         let mut msg = test_append(CheetahString::from_static_str(TIMER_TOPIC));
         msg.message_mut().set_body(Some(Bytes::from_static(b"phase3-body")));
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            real_topic.clone(),
-        );
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            CheetahString::from_string(real_queue_id.to_string()),
-        );
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
-            CheetahString::from_string(deliver_ms.to_string()),
-        );
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_REAL_TOPIC, real_topic.clone())
+            .unwrap();
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, real_queue_id.to_string())
+            .unwrap();
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_OUT_MS, deliver_ms.to_string())
+            .unwrap();
         msg
     }
 
     fn build_delete_timer_message(real_topic: &CheetahString, unique_key: &str, deliver_ms: u64) -> AppendMessage {
         let mut msg = build_timer_message_with_queue_id(real_topic, 0, deliver_ms);
         msg.message_mut().set_body(Some(Bytes::from_static(b"0")));
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
-            build_delete_key(real_topic.as_str(), unique_key),
-        );
-        msg.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_string(unique_key.to_owned()),
-        );
+        msg.message_mut()
+            .put_property(
+                MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
+                build_delete_key(real_topic.as_str(), unique_key),
+            )
+            .unwrap();
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_key)
+            .unwrap();
         msg
     }
 
     fn build_java_delete_timer_message(real_topic: &CheetahString, unique_key: &str, deliver_ms: u64) -> AppendMessage {
         let mut message = build_delete_timer_message(real_topic, unique_key, deliver_ms);
-        message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
-            CheetahString::from_slice(unique_key),
-        );
+        message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY, unique_key)
+            .unwrap();
         message
     }
 
@@ -4614,10 +4640,10 @@ mod tests {
         let deliver_ms = current_millis().saturating_sub(2_000);
         let unique_key = "delete-me";
         let mut timer_message = build_timer_message(&real_topic, deliver_ms);
-        timer_message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str(unique_key),
-        );
+        timer_message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_key)
+            .unwrap();
         assert!(store.put_message(timer_message).await.is_ok());
         assert!(store
             .put_message(build_delete_timer_message(&real_topic, unique_key, deliver_ms))
@@ -4646,17 +4672,17 @@ mod tests {
         timer_message_store.set_should_running_dequeue(true);
         let deliver_ms = current_millis().saturating_sub(2_000);
         let mut deleted_message = build_timer_message(&real_topic, deliver_ms);
-        deleted_message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("deleted-key"),
-        );
+        deleted_message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "deleted-key")
+            .unwrap();
         assert!(store.put_message(deleted_message).await.is_ok());
 
         let mut survivor_message = build_timer_message(&real_topic, deliver_ms);
-        survivor_message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("survivor-key"),
-        );
+        survivor_message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "survivor-key")
+            .unwrap();
         assert!(store.put_message(survivor_message).await.is_ok());
 
         assert!(store
@@ -4732,10 +4758,10 @@ mod tests {
         let deliver_ms = clock.wall_time_ms() as u64 + 500;
         let unique_key = "recall-before-due";
         let mut target = build_timer_message(&real_topic, deliver_ms);
-        target.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str(unique_key),
-        );
+        target
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_key)
+            .unwrap();
         assert!(store.put_message(target).await.is_ok());
         store.reput_once().await;
         assert_eq!(timer_message_store.process_enqueue_stage(16), 1);
@@ -4772,18 +4798,24 @@ mod tests {
             let deliver_ms = current_millis().saturating_sub(2_000);
 
             let mut target = build_timer_message(&real_topic, deliver_ms);
-            target.message_mut().put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                CheetahString::from_static_str("cross-batch-target"),
-            );
+            target
+                .message_mut()
+                .put_property(
+                    MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                    "cross-batch-target",
+                )
+                .unwrap();
             assert!(store.put_message(target).await.is_ok());
 
             for filler_index in 1..tombstone_position - 1 {
                 let mut filler = build_timer_message(&real_topic, deliver_ms);
-                filler.message_mut().put_property(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                    CheetahString::from_string(format!("filler-{filler_index}")),
-                );
+                filler
+                    .message_mut()
+                    .put_property(
+                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                        format!("filler-{filler_index}"),
+                    )
+                    .unwrap();
                 assert!(store.put_message(filler).await.is_ok());
             }
             assert!(store
@@ -4826,10 +4858,13 @@ mod tests {
             .await
             .is_ok());
         let mut target = build_timer_message(&real_topic, deliver_ms);
-        target.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("restart-recall-target"),
-        );
+        target
+            .message_mut()
+            .put_property(
+                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                "restart-recall-target",
+            )
+            .unwrap();
         assert!(store.put_message(target).await.is_ok());
         store.reput_once().await;
 
@@ -4879,10 +4914,13 @@ mod tests {
         // The recalled message reaches the Timer topic only now, as a rolled message does, and
         // joins the slot that is being drained.
         let mut target = build_timer_message(&real_topic, deliver_ms);
-        target.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("late-recall-target"),
-        );
+        target
+            .message_mut()
+            .put_property(
+                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                "late-recall-target",
+            )
+            .unwrap();
         assert!(store.put_message(target).await.is_ok());
         store.reput_once().await;
         assert_eq!(timer_store.process_once().await, 2);
@@ -5006,10 +5044,10 @@ mod tests {
         for index in 0..MESSAGE_COUNT {
             let unique_key = format!("recall-half-{index}");
             let mut message = build_timer_message(&real_topic, deliver_ms);
-            message.message_mut().put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                CheetahString::from_string(unique_key),
-            );
+            message
+                .message_mut()
+                .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_key)
+                .unwrap();
             assert!(store.put_message(message).await.is_ok());
         }
         for index in 0..MESSAGE_COUNT / 2 {
@@ -5520,10 +5558,10 @@ mod tests {
         let deliver_ms = current_millis() + 60_000;
         let unique_key = "revise-key";
         let mut timer_message = build_timer_message(&real_topic, deliver_ms);
-        timer_message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str(unique_key),
-        );
+        timer_message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_key)
+            .unwrap();
         assert!(store.put_message(timer_message).await.is_ok());
         assert!(store
             .put_message(build_delete_timer_message(&real_topic, unique_key, deliver_ms))
@@ -5753,8 +5791,7 @@ mod tests {
 
     fn assert_encoded_properties_match(message: &AppendMessage) {
         let properties = message.message().properties();
-        let decoded =
-            rocketmq_model::message::Properties::decode_map(&properties.as_wire().unwrap().to_wire_string(), 0);
+        let decoded = rocketmq_model::message::Properties::decode_map(&properties.to_wire_string(), 0);
         assert_eq!(decoded.len(), properties.iter().count());
         for (key, value) in properties.iter() {
             assert_eq!(decoded.get(key).map(CheetahString::as_str), Some(value));

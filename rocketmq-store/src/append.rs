@@ -103,7 +103,7 @@ impl AppendMessage {
         if message.topic().is_empty() || message.topic().len() > i16::MAX as usize {
             return Err(AppendError::InvalidTopic);
         }
-        message.properties().as_wire()?;
+        message.properties();
         Ok(Self {
             message,
             metadata,
@@ -127,7 +127,7 @@ impl AppendMessage {
         message.set_topic(stored.topic.clone());
         message.set_flag(stored.meta.flag);
         message.set_body(Some(body.clone()));
-        *message.properties_mut() = stored.properties.clone().into();
+        *message.properties_mut() = stored.properties.clone();
         Self::from_request(
             message,
             AppendMetadata {
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(next.store_timestamp(), 0);
         assert_eq!(next.body_crc(), 0);
         assert!(!next.waits_for_store());
-        next.message_mut().set_tags("rerouted".into());
+        next.message_mut().set_tags("rerouted").unwrap();
         assert_eq!(source.properties.get(SystemKey::Tags), Some("original"));
         assert_eq!(next.message().tags(), Some("rerouted"));
         let mut skipped = source;

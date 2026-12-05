@@ -70,10 +70,10 @@ fn message(topic: &CheetahString, key: Option<&str>, body: &'static [u8]) -> App
     logical.set_body(Some(Bytes::from_static(body)));
     let mut message = AppendMessage::from_request(logical, Default::default()).unwrap();
     if let Some(key) = key {
-        message.message_mut().put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_KEYS),
-            CheetahString::from_string(key.to_owned()),
-        );
+        message
+            .message_mut()
+            .put_property(MessageConst::PROPERTY_KEYS, key)
+            .unwrap();
     }
     message
 }

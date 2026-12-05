@@ -164,12 +164,13 @@ impl Fixture {
         message
             .message_mut()
             .clear_property(MessageConst::PROPERTY_TIMER_DELAY_MS);
-        message.message_mut().put_property(
-            MessageConst::PROPERTY_TIMER_DELIVER_MS.into(),
-            ((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64)
-                .to_string()
-                .into(),
-        );
+        message
+            .message_mut()
+            .put_property(
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                ((wrapper.get_ck().get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64).to_string(),
+            )
+            .unwrap();
         let result = self.merge.context.store.put_specific(message).await.unwrap();
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
         wrapper.set_revive_queue_offset(result.append_message_result().unwrap().logics_offset);

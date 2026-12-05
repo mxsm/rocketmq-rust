@@ -73,24 +73,34 @@ impl Index {
         }
     }
 
+    #[inline]
     pub fn push(&mut self, span: Span, remaining_bytes: usize) {
         match self {
             Self::Inline { len, items } if usize::from(*len) < INLINE => {
                 items[usize::from(*len)] = span;
                 *len += 1;
             }
-            Self::Inline { items, .. } => {
-                let mut heap = Vec::with_capacity(INLINE + 1 + remaining_bytes / 8 + 4);
-                heap.extend_from_slice(items);
-                heap.push(span);
-                // Appending to a previously inline index has no base collision history.
-                // A complete base scan supplies its actual mask after indexing.
-                *self = Self::Heap {
-                    items: heap,
-                    repeated: u64::MAX,
-                };
-            }
+            Self::Inline { items, .. } => *self = Self::spill(items, span, remaining_bytes),
             Self::Heap { items, .. } => items.push(span),
+        }
+    }
+
+    /// Moves a full inline index to the heap.
+    ///
+    /// Kept out of line so that the parse loop's per-entry closure, which calls `push`, stays
+    /// small enough to inline. With this path inlined, the compiler outlined that closure and
+    /// parsing became a call per entry.
+    #[cold]
+    #[inline(never)]
+    fn spill(items: &[Span; INLINE], span: Span, remaining_bytes: usize) -> Self {
+        let mut heap = Vec::with_capacity(INLINE + 1 + remaining_bytes / 8 + 4);
+        heap.extend_from_slice(items);
+        heap.push(span);
+        // Appending to a previously inline index has no base collision history.
+        // A complete base scan supplies its actual mask after indexing.
+        Self::Heap {
+            items: heap,
+            repeated: u64::MAX,
         }
     }
 

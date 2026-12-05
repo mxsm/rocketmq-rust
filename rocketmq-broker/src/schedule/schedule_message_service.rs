@@ -1051,7 +1051,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         let mut append = AppendMessage::resend(source)?;
         let message = append.message_mut();
         message.set_topic(CheetahString::from_slice(topic));
-        message.set_wait_store_msg_ok(false);
+        message.set_wait_store_msg_ok(false)?;
         for property in [
             MessageConst::PROPERTY_DELAY_TIME_LEVEL,
             MessageConst::PROPERTY_TIMER_DELIVER_MS,

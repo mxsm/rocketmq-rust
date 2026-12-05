@@ -27,7 +27,6 @@ use tokio_util::task::TaskTracker;
 
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
@@ -437,29 +436,35 @@ impl ConsumeMessageOrderlyService {
                 return false;
             }
         };
-        *new_msg.properties_mut() = msg.properties.clone().into();
+        *new_msg.properties_mut() = msg.properties.clone();
+        new_msg.set_flag(msg.meta.flag);
         let origin_msg_id = msg
             .properties
             .get(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
             .map(CheetahString::from_slice)
             .unwrap_or_else(|| CheetahString::from_slice(msg.offset_msg_id().as_str()));
-        MessageAccessor::set_origin_message_id(&mut new_msg, origin_msg_id);
-        new_msg.set_flag(msg.meta.flag);
-        MessageAccessor::put_property(
-            &mut new_msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
-            msg.topic().to_owned(),
-        );
-        MessageAccessor::set_reconsume_time(
-            &mut new_msg,
-            CheetahString::from_string((msg.reconsume_times() + 1).to_string()),
-        );
-        MessageAccessor::set_max_reconsume_times(
-            &mut new_msg,
-            CheetahString::from_string(self.get_max_reconsume_times().to_string()),
-        );
-        MessageAccessor::clear_property(&mut new_msg, MessageConst::PROPERTY_TRANSACTION_PREPARED);
-        new_msg.set_delay_time_level(3 + msg.reconsume_times());
+        let max_reconsume_times = self.get_max_reconsume_times();
+        let retry_properties = (|| {
+            new_msg.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin_msg_id)?;
+            new_msg.put_property(MessageConst::PROPERTY_RETRY_TOPIC, msg.topic())?;
+            new_msg.put_property(
+                MessageConst::PROPERTY_RECONSUME_TIME,
+                (msg.meta.reconsume_times + 1).to_string(),
+            )?;
+            new_msg.put_property(
+                MessageConst::PROPERTY_MAX_RECONSUME_TIMES,
+                max_reconsume_times.to_string(),
+            )?;
+            new_msg.clear_property(MessageConst::PROPERTY_TRANSACTION_PREPARED);
+            new_msg.set_delay_time_level(3 + msg.meta.reconsume_times)
+        })();
+        if let Err(error) = retry_properties {
+            warn!(
+                "sendMessageBack skipped: retry message properties are invalid, group={} error={}",
+                self.consumer_group, error
+            );
+            return false;
+        }
         let Some(default_mqpush_consumer_impl) = self.consumer_impl() else {
             warn!(
                 "sendMessageBack skipped: DefaultMQPushConsumerImpl is not initialized, group={} msg={:?}",

@@ -18,7 +18,10 @@ use cheetah_string::CheetahString;
 
 use crate::common::message::message_single::Message;
 use crate::common::message::MessageConst;
+use crate::message::PropertyError;
 
+/// Java-style property helpers for [`Message`]. Each setter fails like
+/// [`Message::put_property`] and leaves the message unchanged on error.
 pub struct MessageAccessor;
 
 impl MessageAccessor {
@@ -29,8 +32,11 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `properties` - A `HashMap` containing the properties to set.
     #[inline]
-    pub fn set_properties(msg: &mut Message, properties: HashMap<CheetahString, CheetahString>) {
-        msg.set_properties(properties);
+    pub fn set_properties(
+        msg: &mut Message,
+        properties: HashMap<CheetahString, CheetahString>,
+    ) -> Result<(), PropertyError> {
+        msg.set_properties(properties)
     }
 
     /// Puts a property into a message.
@@ -41,8 +47,8 @@ impl MessageAccessor {
     /// * `name` - The name of the property.
     /// * `value` - The value of the property.
     #[inline]
-    pub fn put_property(msg: &mut Message, name: CheetahString, value: CheetahString) {
-        msg.put_property(name, value);
+    pub fn put_property(msg: &mut Message, name: CheetahString, value: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(name, value)
     }
 
     /// Clears a property from a message.
@@ -63,11 +69,8 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `unit` - The transfer flag value.
     #[inline]
-    pub fn set_transfer_flag(msg: &mut Message, unit: CheetahString) {
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRANSFER_FLAG),
-            unit,
-        );
+    pub fn set_transfer_flag(msg: &mut Message, unit: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(MessageConst::PROPERTY_TRANSFER_FLAG, unit)
     }
 
     /// Gets the transfer flag of a message.
@@ -91,11 +94,8 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `unit` - The correction flag value.
     #[inline]
-    pub fn set_correction_flag(msg: &mut Message, unit: CheetahString) {
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_CORRECTION_FLAG),
-            unit,
-        );
+    pub fn set_correction_flag(msg: &mut Message, unit: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(MessageConst::PROPERTY_CORRECTION_FLAG, unit)
     }
 
     /// Gets the correction flag of a message.
@@ -119,11 +119,8 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `origin_message_id` - The origin message ID value.
     #[inline]
-    pub fn set_origin_message_id(msg: &mut Message, origin_message_id: CheetahString) {
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID),
-            origin_message_id,
-        );
+    pub fn set_origin_message_id(msg: &mut Message, origin_message_id: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin_message_id)
     }
 
     /// Gets the origin message ID of a message.
@@ -149,8 +146,8 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `flag` - The MQ2 flag value.
     #[inline]
-    pub fn set_mq2_flag(msg: &mut Message, flag: CheetahString) {
-        msg.put_property(CheetahString::from_static_str(MessageConst::PROPERTY_MQ2_FLAG), flag);
+    pub fn set_mq2_flag(msg: &mut Message, flag: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(MessageConst::PROPERTY_MQ2_FLAG, flag)
     }
 
     /// Gets the MQ2 flag of a message.
@@ -174,11 +171,8 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `reconsume_times` - The reconsume time value.
     #[inline]
-    pub fn set_reconsume_time(msg: &mut Message, reconsume_times: CheetahString) {
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_RECONSUME_TIME),
-            reconsume_times,
-        );
+    pub fn set_reconsume_time(msg: &mut Message, reconsume_times: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(MessageConst::PROPERTY_RECONSUME_TIME, reconsume_times)
     }
 
     /// Gets the reconsume time of a message.
@@ -202,11 +196,8 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `max_reconsume_times` - The maximum reconsume times value.
     #[inline]
-    pub fn set_max_reconsume_times(msg: &mut Message, max_reconsume_times: CheetahString) {
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_MAX_RECONSUME_TIMES),
-            max_reconsume_times,
-        );
+    pub fn set_max_reconsume_times(msg: &mut Message, max_reconsume_times: CheetahString) -> Result<(), PropertyError> {
+        msg.put_property(MessageConst::PROPERTY_MAX_RECONSUME_TIMES, max_reconsume_times)
     }
 
     /// Gets the maximum reconsume times of a message.
@@ -232,11 +223,14 @@ impl MessageAccessor {
     /// * `msg` - A mutable reference to the message.
     /// * `property_consume_start_time_stamp` - The consume start timestamp value.
     #[inline]
-    pub fn set_consume_start_time_stamp(msg: &mut Message, property_consume_start_time_stamp: CheetahString) {
+    pub fn set_consume_start_time_stamp(
+        msg: &mut Message,
+        property_consume_start_time_stamp: CheetahString,
+    ) -> Result<(), PropertyError> {
         msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_CONSUME_START_TIMESTAMP),
+            MessageConst::PROPERTY_CONSUME_START_TIMESTAMP,
             property_consume_start_time_stamp,
-        );
+        )
     }
 
     /// Gets the consume start timestamp of a message.
@@ -277,8 +271,8 @@ mod tests {
         source.set_topic("topic".into());
         source.set_body(Some(Bytes::from_static(b"body")));
         source.set_flag(7);
-        source.put_property("key".into(), "value".into());
-        source.put_property("other".into(), "retained".into());
+        source.put_property("key", "value").unwrap();
+        source.put_property("other", "retained").unwrap();
 
         let cloned = MessageAccessor::clone_message(&source);
         assert_eq!(cloned.topic(), source.topic());
@@ -286,7 +280,7 @@ mod tests {
         assert_eq!(cloned.flag(), source.flag());
         assert!(cloned.properties().iter().eq(source.properties().iter()));
 
-        source.put_property("key".into(), "changed".into());
+        source.put_property("key", "changed").unwrap();
         assert_eq!(cloned.property("key"), Some("value"));
     }
 
@@ -294,7 +288,7 @@ mod tests {
     fn clone_message_without_body_retains_topic_and_properties() {
         let mut source = Message::default();
         source.set_topic("topic".into());
-        source.put_property("key".into(), "value".into());
+        source.put_property("key", "value").unwrap();
 
         let cloned = MessageAccessor::clone_message(&source);
         assert_eq!(cloned.get_body(), None);

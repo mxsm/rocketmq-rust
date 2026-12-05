@@ -220,11 +220,11 @@ fn incomplete_compaction_generation_and_active_store_lock_fail_closed() {
         .truncate(false)
         .open(store.join("lock"))
         .expect("lock file");
-    fs2::FileExt::try_lock_exclusive(&lock).expect("simulate Broker lock");
+    fs4::FileExt::try_lock(&lock).expect("simulate Broker lock");
     let error =
         run_preflight(&DowngradePreflightRequest::new("1.0.0", config)).expect_err("active Store lock must fail");
     assert_eq!(error.descriptor().code().as_str(), "storage.read.failed");
-    fs2::FileExt::unlock(&lock).expect("unlock fixture");
+    fs4::FileExt::unlock(&lock).expect("unlock fixture");
 }
 
 #[test]

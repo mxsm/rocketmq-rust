@@ -38,9 +38,10 @@ use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_property::MessageProperties;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::lite::to_lmq_name;
+use rocketmq_model::message::Properties;
+use rocketmq_model::message::PropertyError;
 
 /// Returns whether a compaction message has the Java-compatible raw `KEYS` identity.
 ///
@@ -76,20 +77,25 @@ pub fn apply_topic_delivery_properties(
     }
 }
 
+/// Applies [`apply_topic_delivery_properties`] to wire properties.
+///
+/// # Errors
+///
+/// Returns `TooLong` when the properties cannot take the Lite dispatch queue.
 pub(crate) fn apply_indexed_topic_delivery_properties(
     topic_config: &TopicConfig,
     parent_topic: &CheetahString,
-    properties: &mut MessageProperties,
+    properties: &mut Properties,
     queue_id: &mut i32,
-) {
-    let (remove_priority, lite_queue) =
-        topic_delivery(topic_config, parent_topic, queue_id, |key| properties.get_str(key));
+) -> Result<(), PropertyError> {
+    let (remove_priority, lite_queue) = topic_delivery(topic_config, parent_topic, queue_id, |key| properties.get(key));
     if remove_priority {
         properties.remove(MessageConst::PROPERTY_PRIORITY);
     }
     if let Some(lite_queue) = lite_queue {
-        properties.put(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), lite_queue);
+        properties.set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, &lite_queue)?;
     }
+    Ok(())
 }
 
 fn topic_delivery<'a>(

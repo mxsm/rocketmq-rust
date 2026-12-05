@@ -100,10 +100,7 @@ pub fn encode_message(message: &Message) -> rocketmq_error::Result<Bytes> {
 }
 
 fn frame_properties(message: &Message) -> rocketmq_error::Result<(&Properties, i16)> {
-    let props = message
-        .properties()
-        .as_wire()
-        .map_err(|e| crate::error::invalid_argument(e.to_string()))?;
+    let props = message.properties();
     let len = i16::try_from(props.encoded_len())
         .map_err(|_| crate::error::invalid_argument("message properties exceed the signed frame length"))?;
     Ok((props, len))
@@ -280,14 +277,13 @@ mod tests {
         let mut message = Message::default();
         let key = CheetahString::from_static_str("k");
         // One name byte and two wire separators.
-        message.put_property(
-            key.clone(),
-            CheetahString::from_string("v".repeat(i16::MAX as usize - 3)),
-        );
+        message
+            .put_property(key.clone(), "v".repeat(i16::MAX as usize - 3))
+            .unwrap();
         let mut out = BytesMut::new();
         encode_message_into(&message, &mut out).unwrap();
         let before = out.clone();
-        message.put_property(key, CheetahString::from_string("v".repeat(i16::MAX as usize - 2)));
+        message.put_property(key, "v".repeat(i16::MAX as usize - 2)).unwrap();
         assert!(encode_message_into(&message, &mut out).is_err());
         assert_eq!(out, before);
         let members = [Message::default(), message];
