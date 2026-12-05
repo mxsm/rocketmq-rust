@@ -2104,6 +2104,7 @@ async fn receive_message_inner(
     request: ReceiveMessageRequest,
     deadline: Option<Duration>,
 ) -> ProxyResult<ReceiveMessagePlan> {
+    let started = tokio::time::Instant::now();
     let client = state.client(config).await?;
     let broker_target = resolve_broker_target(
         client.as_ref(),
@@ -2117,7 +2118,7 @@ async fn receive_message_inner(
     .await?;
     let timeout_ms = effective_pop_timeout_ms(config, deadline, request.long_polling_timeout);
     let request_header = build_pop_request_header(&broker_target.broker_name, &request);
-    let pop_result = client
+    let mut pop_result = client
         .pop_message(
             &broker_target.broker_name,
             &broker_target.broker_addr,
@@ -2125,6 +2126,18 @@ async fn receive_message_inner(
             timeout_ms,
         )
         .await?;
+    if let Some(record) = pop_result.undecodable.take() {
+        let remaining = deadline.map(|deadline| deadline.saturating_sub(started.elapsed()));
+        cluster_dead_letter::dead_letter_undecodable(
+            client.as_ref(),
+            config,
+            &broker_target,
+            &request,
+            &record,
+            remaining,
+        )
+        .await;
+    }
 
     let queue = MessageQueue::from_parts(
         request.target.topic.to_cheetah_string(),
@@ -2307,7 +2320,7 @@ async fn forward_message_to_dead_letter_queue_inner(
         &actual_broker_name,
         &request,
         &parsed,
-        cluster_dead_letter::remaining_timeout_ms(deadline, timeout_ms)?,
+        cluster_dead_letter::remaining_timeout_ms(cluster_dead_letter::FORWARD_OPERATION, deadline, timeout_ms)?,
     )
     .await?;
 
@@ -2317,8 +2330,8 @@ async fn forward_message_to_dead_letter_queue_inner(
             Some(actual_broker_name.as_str()),
             &message,
             group_name.as_str(),
-            -1,
-            cluster_dead_letter::remaining_timeout_ms(deadline, timeout_ms)?,
+            cluster_dead_letter::DEAD_LETTER_DELAY_LEVEL,
+            cluster_dead_letter::remaining_timeout_ms(cluster_dead_letter::FORWARD_OPERATION, deadline, timeout_ms)?,
             request.max_delivery_attempts,
         )
         .await?;
@@ -2616,16 +2629,30 @@ async fn ack_message_entry_inner(
     let broker_addr = find_subscribe_broker_addr(client, &actual_broker_name, &parsed.topic)
         .await
         .ok_or_else(|| canonical::broker_not_found(&actual_broker_name))?;
-    let request_header = AckMessageRequestHeader {
-        consumer_group: group_name,
+    let request_header = ack_request_header(
+        group_name,
+        &parsed,
+        entry
+            .lite_topic
+            .as_ref()
+            .map(|topic| CheetahString::from(topic.as_str())),
+    );
+    let ack_result = client.ack_message(&broker_addr, request_header, timeout_ms).await?;
+    Ok(ack_status_to_payload(&ack_result))
+}
+
+fn ack_request_header(
+    consumer_group: CheetahString,
+    parsed: &ParsedReceiptHandle,
+    lite_topic: Option<CheetahString>,
+) -> AckMessageRequestHeader {
+    AckMessageRequestHeader {
+        consumer_group,
         topic: parsed.topic.clone(),
         queue_id: parsed.queue_id,
         extra_info: parsed.raw.clone(),
         offset: parsed.queue_offset,
-        lite_topic: entry
-            .lite_topic
-            .as_ref()
-            .map(|topic| CheetahString::from(topic.as_str())),
+        lite_topic,
         topic_request_header: Some(TopicRequestHeader {
             rpc_request_header: Some(RpcRequestHeader {
                 broker_name: Some(parsed.broker_name.clone()),
@@ -2633,9 +2660,7 @@ async fn ack_message_entry_inner(
             }),
             lo: None,
         }),
-    };
-    let ack_result = client.ack_message(&broker_addr, request_header, timeout_ms).await?;
-    Ok(ack_status_to_payload(&ack_result))
+    }
 }
 
 async fn change_invisible_duration_inner(

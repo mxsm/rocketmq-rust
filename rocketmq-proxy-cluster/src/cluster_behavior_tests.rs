@@ -43,6 +43,8 @@ mod concurrent_send;
 mod dead_letter;
 
 type EventLog = Arc<Mutex<Vec<&'static str>>>;
+/// Broker address, Broker name, consumer group and delay level of one send-back.
+type SendBackTarget = (String, Option<String>, String, i32);
 type SendScript = Arc<Mutex<VecDeque<Result<Option<SendResult>, CanonicalError>>>>;
 
 fn readiness_cluster() -> ClusterInfo {
@@ -142,8 +144,10 @@ struct ScriptedClientIo {
     pull_requests: Mutex<Vec<(PullMessageRequestHeader, u64)>>,
     send_backs: Mutex<VecDeque<Result<(), CanonicalError>>>,
     send_back_messages: Mutex<Vec<(StoredMessage, u64)>>,
+    send_back_targets: Mutex<Vec<SendBackTarget>>,
     pops: Mutex<VecDeque<Result<PopResult, CanonicalError>>>,
     acks: Mutex<VecDeque<Result<AckResult, CanonicalError>>>,
+    ack_requests: Mutex<Vec<(CheetahString, AckMessageRequestHeader)>>,
     broker_lookup_misses: AtomicUsize,
     route_panics: AtomicUsize,
     route_calls: AtomicUsize,
@@ -174,8 +178,10 @@ impl ScriptedClientIo {
             pull_requests: Mutex::new(Vec::new()),
             send_backs: Mutex::new(VecDeque::new()),
             send_back_messages: Mutex::new(Vec::new()),
+            send_back_targets: Mutex::new(Vec::new()),
             pops: Mutex::new(VecDeque::new()),
             acks: Mutex::new(VecDeque::new()),
+            ack_requests: Mutex::new(Vec::new()),
             broker_lookup_misses: AtomicUsize::new(0),
             route_panics: AtomicUsize::new(0),
             route_calls: AtomicUsize::new(0),
@@ -364,12 +370,13 @@ impl ClusterClientIo for ScriptedClientIo {
 
     async fn ack_message(
         &self,
-        _broker_addr: &CheetahString,
-        _request: AckMessageRequestHeader,
+        broker_addr: &CheetahString,
+        request: AckMessageRequestHeader,
         _timeout_millis: u64,
     ) -> Result<AckResult, CanonicalError> {
         self.record("client.ack");
         self.ack_calls.fetch_add(1, Ordering::AcqRel);
+        self.ack_requests.lock().unwrap().push((broker_addr.clone(), request));
         Self::scripted(&self.acks, "ack_message")
     }
 
@@ -470,15 +477,21 @@ impl ClusterClientIo for ScriptedClientIo {
 
     async fn consumer_send_message_back(
         &self,
-        _broker_addr: &str,
-        _broker_name: Option<&str>,
+        broker_addr: &str,
+        broker_name: Option<&str>,
         message: &StoredMessage,
-        _consumer_group: &str,
-        _delay_level: i32,
+        consumer_group: &str,
+        delay_level: i32,
         timeout_millis: u64,
         _max_consume_retry_times: i32,
     ) -> Result<(), CanonicalError> {
         self.record("client.send-back");
+        self.send_back_targets.lock().unwrap().push((
+            broker_addr.to_owned(),
+            broker_name.map(ToOwned::to_owned),
+            consumer_group.to_owned(),
+            delay_level,
+        ));
         self.send_back_messages
             .lock()
             .unwrap()

@@ -14,14 +14,110 @@
 
 use super::*;
 
-pub(super) fn remaining_timeout_ms(deadline: tokio::time::Instant, original_ms: u64) -> ProxyResult<u64> {
+/// A negative delay level makes the Broker move a sent-back message to the dead-letter queue,
+/// whatever its reconsume count.
+pub(super) const DEAD_LETTER_DELAY_LEVEL: i32 = -1;
+
+pub(super) const FORWARD_OPERATION: &str = "forward_message_to_dead_letter_queue";
+const MOVE_UNDECODABLE_OPERATION: &str = "move_undecodable_pop_message_to_dead_letter_queue";
+
+pub(super) fn remaining_timeout_ms(
+    operation: &'static str,
+    deadline: tokio::time::Instant,
+    original_ms: u64,
+) -> ProxyResult<u64> {
     let remaining = deadline
         .saturating_duration_since(tokio::time::Instant::now())
         .as_millis();
     if remaining == 0 {
-        return Err(canonical::timed_out("forward_message_to_dead_letter_queue", original_ms).into());
+        return Err(canonical::timed_out(operation, original_ms).into());
     }
     Ok(remaining.min(u128::from(original_ms)) as u64)
+}
+
+/// Moves a popped record that could not be decoded to the dead-letter queue of the receiving
+/// group, then acknowledges it.
+///
+/// Decoding it again can never succeed, and the Broker revives an unacknowledged record after
+/// every invisible time, so it would otherwise come back forever. The record is sent back by its
+/// CommitLog offset, which the Broker reads without decompressing it, to the Broker it was popped
+/// from. If either step fails or `remaining` runs out, the record stays unacknowledged and is
+/// offered again after the invisible time.
+pub(super) async fn dead_letter_undecodable(
+    client: &dyn ClusterClientIo,
+    config: &ClusterConfig,
+    broker: &BrokerTarget,
+    request: &ReceiveMessageRequest,
+    record: &StoredMessage,
+    remaining: Option<Duration>,
+) {
+    let group = request.group.to_cheetah_string();
+    match send_undecodable_to_dead_letter_queue(client, config, broker, request, &group, record, remaining).await {
+        Ok(ack) => tracing::warn!(
+            group = %group,
+            broker = %broker.broker_name,
+            topic = %record.topic,
+            queue_id = record.meta.queue_id,
+            queue_offset = record.meta.queue_offset,
+            commit_log_offset = record.meta.commit_log_offset,
+            ack = %ack,
+            "moved an undecodable POP message to the dead-letter queue"
+        ),
+        Err(error) => tracing::warn!(
+            group = %group,
+            broker = %broker.broker_name,
+            topic = %record.topic,
+            queue_id = record.meta.queue_id,
+            queue_offset = record.meta.queue_offset,
+            commit_log_offset = record.meta.commit_log_offset,
+            error = %error,
+            "could not move an undecodable POP message to the dead-letter queue; it is offered again after the \
+             invisible time"
+        ),
+    }
+}
+
+async fn send_undecodable_to_dead_letter_queue(
+    client: &dyn ClusterClientIo,
+    config: &ClusterConfig,
+    broker: &BrokerTarget,
+    request: &ReceiveMessageRequest,
+    group: &CheetahString,
+    record: &StoredMessage,
+    remaining: Option<Duration>,
+) -> ProxyResult<AckResult> {
+    if remaining.is_some_and(|remaining| remaining.is_zero()) {
+        return Err(canonical::timed_out(MOVE_UNDECODABLE_OPERATION, 0).into());
+    }
+    let timeout_ms = effective_request_timeout_ms(config.mq_client_api_timeout_ms, remaining);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let receipt = record
+        .property(MessageConst::PROPERTY_POP_CK)
+        .ok_or_else(|| ProxyError::invalid_receipt_handle("undecodable POP message has no receipt"))?;
+    let parsed = parse_receipt_handle(
+        receipt,
+        request.target.topic.to_cheetah_string().as_str(),
+        group.as_str(),
+    )?;
+    client
+        .consumer_send_message_back(
+            broker.broker_addr.as_str(),
+            Some(broker.broker_name.as_str()),
+            record,
+            group.as_str(),
+            DEAD_LETTER_DELAY_LEVEL,
+            remaining_timeout_ms(MOVE_UNDECODABLE_OPERATION, deadline, timeout_ms)?,
+            // The reconsume limit does not apply to a negative delay level.
+            0,
+        )
+        .await?;
+    Ok(client
+        .ack_message(
+            &broker.broker_addr,
+            ack_request_header(group.clone(), &parsed, None),
+            remaining_timeout_ms(MOVE_UNDECODABLE_OPERATION, deadline, timeout_ms)?,
+        )
+        .await?)
 }
 
 pub(super) async fn read_original_message(
