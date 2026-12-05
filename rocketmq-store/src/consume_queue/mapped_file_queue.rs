@@ -1184,7 +1184,8 @@ impl MappedFileQueue {
     /// * `commit_least_pages` - Minimum pages to commit
     ///
     /// # Returns
-    /// Returns true if commit succeeded
+    /// Returns `true` when the committed offset stays the same, including when
+    /// the segment lookup finds no file. Returns `false` when the offset changes.
     #[inline]
     pub fn commit(&self, commit_least_pages: i32) -> bool {
         self.flush_handle().commit(commit_least_pages)
