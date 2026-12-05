@@ -6,7 +6,7 @@ import { ConnectionStore } from '../services/connection.store';
 import { MessageService } from '../services/message.service';
 import { useAppStore, useNavigationState } from '../stores/app.store';
 import { useTopicCatalog } from '../features/topic/hooks/useTopicCatalog';
-import { buildMessageQuery, createMessageQueryController, defaultMessageQueryWindow, type MessageQueryDraft } from '../features/message/messageQuery';
+import { buildMessageQuery, createMessageQueryController, defaultMessageQueryWindow, messageResultPage, type MessageQueryDraft } from '../features/message/messageQuery';
 import { messageIdentity, messageTimestamp, visibleMessageText } from '../features/message/messageModel';
 import { MessageInspector, copyMessageValue } from '../features/message/components/MessageInspector';
 import { usePageRefresh } from '../app/layout/pageToolbar';
@@ -58,10 +58,7 @@ export function MessageView() {
     usePageRefresh({ refresh, pending: topics.pending || state.pending, refreshedAt: state.receivedAt });
     const result = state.result;
     useEffect(() => { if (selection === null && result?.items[0]) setSelection(messageIdentity(result.items[0])); }, [selection, result]);
-    const timeMode = result?.query.mode === 'time';
-    const pageCount = timeMode ? result.totalPages : Math.ceil((result?.items.length ?? 0) / 12);
-    const page = timeMode ? result.page : Math.min(localPage, Math.max(1, pageCount));
-    const rows = result ? timeMode ? result.items : result.items.slice((page - 1) * 12, page * 12) : [];
+    const { page, pageCount, items: rows } = messageResultPage(result, localPage);
     const selected = rows.find(item => messageIdentity(item) === selection);
     return <div className="ops-messages">
         <section className="ops-message-query" aria-label={t('Message query')}>
@@ -98,7 +95,7 @@ export function MessageView() {
                     <td>{visibleMessageText(message.topic)}</td><td>{visibleMessageText(message.tags || t('Not reported'))}</td><td>{visibleMessageText(message.keys || t('Not reported'))}</td><td>{messageTimestamp(message.storeTimestamp)}</td>
                 </tr>)}</tbody></table></div>
                 {!rows.length && <PageState kind="empty" title={t('No matching messages returned')} description={t('The query completed without reporting matching messages on this page.')} />}
-                {pageCount > 1 && <Pagination currentPage={page} totalPages={pageCount} disabled={state.pending} onPageChange={value => { if (timeMode) void controller.read(result.query, value); else setLocalPage(value); }} />}
+                {pageCount > 1 && <Pagination currentPage={page} totalPages={pageCount} disabled={state.pending} onPageChange={value => { if (result.query.mode === 'time') void controller.read(result.query, value); else setLocalPage(value); }} />}
             </>}
         </PageSection>
         {selected ? <MessageInspector key={messageIdentity(selected)} message={selected} disabled={state.pending || Boolean(state.error)} />

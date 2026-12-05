@@ -73,6 +73,18 @@ export interface MessageQueryResult {
     taskId: string | null;
 }
 
+const messagePageSize = 12;
+
+export function messageResultPage(result: MessageQueryResult | null, localPage: number) {
+    if (result?.query.mode === 'time') {
+        return { page: result.page, pageCount: result.totalPages, items: result.items };
+    }
+    const items = result?.items ?? [];
+    const pageCount = Math.ceil(items.length / messagePageSize);
+    const page = Math.min(localPage, Math.max(1, pageCount));
+    return { page, pageCount, items: items.slice((page - 1) * messagePageSize, page * messagePageSize) };
+}
+
 type QueryService = Pick<typeof MessageService, 'queryMessageByTopicKey' | 'queryMessageById' | 'queryMessagePageByTopic'>;
 interface QueryState { result: MessageQueryResult | null; pending: boolean; error: Feedback; receivedAt: number | null; }
 
@@ -113,7 +125,7 @@ export function createMessageQueryController(service: QueryService, contextIsCur
                     }
                     case 'time': {
                         const response = await service.queryMessagePageByTopic({ topic: query.topic, begin: query.begin, end: query.end,
-                            pageNum: page, pageSize: 12, taskId: restart ? undefined : previous?.taskId ?? undefined });
+                            pageNum: page, pageSize: messagePageSize, taskId: restart ? undefined : previous?.taskId ?? undefined });
                         result = { query, items: response.page.content, total: response.page.totalElements,
                             page: response.page.number + 1, totalPages: response.page.totalPages, taskId: response.taskId };
                         break;
