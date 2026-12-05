@@ -21,8 +21,8 @@ export function brokerRate(broker: ClusterBrokerCardItem, direction: 'produce' |
         : broker.rawStatus.getTransferedTps?.trim() ? broker.rawStatus.getTransferedTps : broker.rawStatus.getTransferredTps;
     const value = direction === 'produce' ? broker.produceTps : broker.consumeTps;
     const token = raw?.trim().split(/\s+/)[0] ?? '';
-    const decimal = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(token);
-    return !broker.statusLoadError && decimal && Number.isFinite(Number(token)) && Number.isFinite(value) ? value : null;
+    const decimal = /^\+?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(token);
+    return !broker.statusLoadError && decimal && Number.isFinite(Number(token)) && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 export function brokerTps(broker: ClusterBrokerCardItem): number | null {

@@ -31,3 +31,13 @@ it('requires actual finite rate observations and accepts the existing transfer-k
     expect(brokerTps({ ...broker, statusLoadError: 'Unavailable' })).toBeNull();
     expect(brokerTps({ ...broker, produceTps: Infinity })).toBeNull();
 });
+
+it('excludes negative rates from the Cluster details and total', () => {
+    const negativeProduce = { ...broker, produceTps: -2, rawStatus: { ...broker.rawStatus, putTps: '-2 1min' } };
+    expect(brokerTps(negativeProduce)).toBeNull();
+    expect(brokerRate(negativeProduce, 'produce')).toBeNull();
+    expect(brokerRate(negativeProduce, 'consume')).toBe(3);
+    expect(brokerRate({ ...negativeProduce, produceTps: 0 }, 'produce')).toBeNull();
+    expect(brokerRate({ ...broker, consumeTps: -2 }, 'consume')).toBeNull();
+    expect(brokerTps({ ...broker, produceTps: 0, rawStatus: { ...broker.rawStatus, putTps: '0' } })).toBe(3);
+});
