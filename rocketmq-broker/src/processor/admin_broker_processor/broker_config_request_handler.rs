@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::error::BrokerConfigError;
@@ -47,7 +49,6 @@ use rocketmq_store::CommitLogReadMode;
 mod store_pressure;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
-use sysinfo::Disks;
 use tracing::warn;
 
 use crate::auth::auth_admin_service::AuthAdminService;
@@ -1079,23 +1080,17 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
             mix_all::human_readable_byte_count(default_message_store.remain_how_many_data_to_flush(), false),
         );
         let store_path_root_dir = &self.broker_runtime_inner.message_store_config().store_path_root_dir;
-        let commit_log_dir = std::path::Path::new(store_path_root_dir.as_str());
-        if commit_log_dir.exists() {
-            match Disks::new_with_refreshed_list() {
-                Ok(disks) => {
-                    let path_str = commit_log_dir.to_str().unwrap();
-                    for disk in &disks {
-                        if disk.mount_point().to_str() == Some(path_str) {
-                            runtime_info.insert(
-                                "commitLogDirCapacity".to_string(),
-                                format!(
-                                    "Total : {}, Free : {}.",
-                                    mix_all::human_readable_byte_count(disk.total_space() as i64, false),
-                                    mix_all::human_readable_byte_count(disk.available_space() as i64, false,)
-                                ),
-                            );
-                        }
-                    }
+        if let Some(commit_log_dir) = store_capacity_query_path(Path::new(store_path_root_dir.as_str())) {
+            match fs4::statvfs(commit_log_dir) {
+                Ok(stats) => {
+                    runtime_info.insert(
+                        "commitLogDirCapacity".to_string(),
+                        format!(
+                            "Total : {}, Free : {}.",
+                            mix_all::human_readable_byte_count(stats.total_space() as i64, false),
+                            mix_all::human_readable_byte_count(stats.available_space() as i64, false),
+                        ),
+                    );
                 }
                 Err(_) => {
                     warn!("disk information is unavailable; omitting commit log capacity from runtime diagnostics");
@@ -1110,6 +1105,12 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
     fn is_special_service_running(&self) -> bool {
         true
     }
+}
+
+fn store_capacity_query_path(store_root: &Path) -> Option<PathBuf> {
+    // On Windows a relative path can make the volume query select the boot drive.
+    let path = std::path::absolute(store_root).ok()?;
+    path.is_dir().then_some(path)
 }
 
 fn legal_in_sync_ack_offset(runtime: &HARuntimeInfo) -> u64 {
@@ -1127,10 +1128,12 @@ fn legal_in_sync_ack_offset(runtime: &HARuntimeInfo) -> u64 {
 mod tests {
     use std::collections::HashMap;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::SystemTime;
 
     use super::legal_in_sync_ack_offset;
+    use super::store_capacity_query_path;
 
     use crate::config::broker_config::BrokerConfig;
     #[cfg(feature = "rocksdb_store")]
@@ -1313,6 +1316,36 @@ mod tests {
             .data_read_ahead_enabled());
 
         let _ = fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[test]
+    fn capacity_query_resolves_a_relative_store_root() {
+        let path = store_capacity_query_path(Path::new(".")).expect("existing store root");
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn capacity_query_skips_a_missing_store_root() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(store_capacity_query_path(&directory.path().join("missing")).is_none());
+    }
+
+    #[tokio::test]
+    async fn runtime_info_reports_capacity_for_a_store_subdirectory() {
+        let runtime = new_test_runtime("runtime-info-capacity", false).await;
+        let config = runtime.message_store_config();
+        let root = config.store_path_root_dir.as_str();
+        fs::create_dir_all(root).unwrap();
+        let info = BrokerConfigRequestHandler::new(runtime.admin_runtime_for_test()).prepare_runtime_info();
+        let _ = fs::remove_dir_all(root);
+
+        let capacity = info.get("commitLogDirCapacity").expect("store filesystem capacity");
+        assert!(capacity.starts_with("Total : "));
+        assert!(capacity.contains(", Free : "));
     }
 
     #[tokio::test]
