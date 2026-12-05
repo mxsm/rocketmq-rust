@@ -136,27 +136,13 @@ impl TopicQueueTable {
             .unwrap_or_default()
     }
 
-    /// Get the broker-to-queue mapping for a specific topic
+    /// Returns an owned map of public broker names to queue data for `topic`.
     ///
-    /// This method retrieves the `DashMap` containing the mapping of brokers to their
-    /// respective `QueueData` for a given topic. The returned value is an `Option`
-    /// that contains a reference to the inner `DashMap` if the topic exists.
+    /// Each value is a cloned `Arc` that shares the corresponding queue data
+    /// with the table. Returns `None` if the topic is absent.
     ///
     /// # Arguments
     /// * `topic` - A string slice representing the name of the topic to look up.
-    ///
-    /// # Returns
-    /// * `Option<HashMap<BrokerName, Arc<QueueData>>>`
-    ///   - `Some` if the topic exists, containing a public snapshot of brokers and their queue
-    ///     data.
-    ///   - `None` if the topic does not exist.
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// let topic_map = table.get_topic_queues_map("example_topic");
-    /// if let Some(broker_map) = topic_map {
-    ///     // Access broker-specific queue data
-    /// }
     pub fn get_topic_queues_map(&self, topic: &str) -> Option<HashMap<BrokerName, Arc<QueueData>>> {
         self.inner.get(topic).map(|brokers| {
             brokers
