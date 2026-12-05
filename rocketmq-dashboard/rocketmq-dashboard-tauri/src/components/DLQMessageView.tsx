@@ -6,7 +6,7 @@ import { ConnectionStore } from '../services/connection.store';
 import { useNavigationState } from '../stores/app.store';
 import { useConsumerCatalog } from '../features/consumer/hooks/useConsumerCatalog';
 import { buildDlqQuery, createDlqQueryController, dlqGroup, type DlqQueryDraft } from '../features/dlq/dlqQuery';
-import { defaultMessageQueryWindow } from '../features/message/messageQuery';
+import { defaultMessageQueryWindow, messageResultPage } from '../features/message/messageQuery';
 import { messageLookup, messageTimestamp, visibleMessageText } from '../features/message/messageModel';
 import { useDlqActions } from '../features/dlq/dlqActionContext';
 import { failedDlqSelection } from '../features/dlq/receipts';
@@ -69,10 +69,7 @@ export function DLQMessageView() {
     usePageRefresh({ refresh, pending: catalog.pending || state.pending, refreshedAt: state.receivedAt });
     const result = state.result;
     const group = result ? dlqGroup(result.query.topic) : '';
-    const timeMode = result?.query.mode === 'time';
-    const pageCount = timeMode ? result.totalPages : Math.ceil((result?.items.length ?? 0) / 12);
-    const page = timeMode ? result.page : Math.min(localPage, Math.max(1, pageCount));
-    const items = result ? timeMode ? result.items : result.items.slice((page - 1) * 12, page * 12) : [];
+    const { page, pageCount, items } = messageResultPage(result, localPage);
     const rows = [...new Map(items.map(message => [rowId(message), message])).values()];
     const selectedRows = rows.filter(message => selected.has(rowId(message)));
     const blocked = state.pending || Boolean(state.error);
@@ -111,7 +108,7 @@ export function DLQMessageView() {
                         <Button variant="outline" disabled={blocked} onClick={() => actions.open({ action: 'export', group, messages: [message], clientId: '', context })}>{t('Export')}</Button></div></td>
                 </tr>)}</tbody></table></div>
                 {!rows.length && <PageState kind="empty" title={t('No matching dead-letter messages')} />}
-                {pageCount > 1 && <Pagination currentPage={page} totalPages={pageCount} disabled={state.pending} onPageChange={value => { setSelected(new Set()); setDetail(null); if (timeMode) void controller.read(result.query, value); else setLocalPage(value); }} />}
+                {pageCount > 1 && <Pagination currentPage={page} totalPages={pageCount} disabled={state.pending} onPageChange={value => { setSelected(new Set()); setDetail(null); if (result.query.mode === 'time') void controller.read(result.query, value); else setLocalPage(value); }} />}
                 <div className="ops-dlq-selection"><span>{t('{length} selected', { length: selectedRows.length })}</span><div className="ops-message-actions"><Button icon={Send} disabled={blocked || !selectedRows.length} onClick={() => actions.open({ action: 'resend', group, messages: selectedRows, clientId, context })}>{t('Resend selected')}</Button>
                     <Button variant="outline" icon={Download} disabled={blocked || !selectedRows.length} onClick={() => actions.open({ action: 'export', group, messages: selectedRows, clientId: '', context })}>{t('Export CSV')}</Button></div></div>
                 {reviewNote && <p role="status" className="ops-message-note">{reviewNote}</p>}
