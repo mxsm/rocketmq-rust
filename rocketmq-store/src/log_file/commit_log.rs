@@ -3099,7 +3099,8 @@ mod tests {
         let mut msg = crate::append::test_message();
         assert_eq!(get_message_num(&configs, &msg), 1);
         msg.message_mut()
-            .put_property(MessageConst::PROPERTY_INNER_NUM.into(), "7".into());
+            .put_property(MessageConst::PROPERTY_INNER_NUM, "7")
+            .unwrap();
         assert_eq!(get_message_num(&configs, &msg), 1);
 
         msg.metadata_mut().sys_flag = SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG);
@@ -3110,7 +3111,8 @@ mod tests {
         configs.insert(msg.topic().clone(), Arc::new(config));
         assert_eq!(get_message_num(&configs, &msg), 7);
         msg.message_mut()
-            .put_property(MessageConst::PROPERTY_INNER_NUM.into(), "invalid".into());
+            .put_property(MessageConst::PROPERTY_INNER_NUM, "invalid")
+            .unwrap();
         assert_eq!(get_message_num(&configs, &msg), 1);
     }
 
