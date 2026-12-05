@@ -1555,10 +1555,13 @@ where
                     Ok(()) => match self.guards.try_consumer(estimated_protobuf_retained_bytes(&request)) {
                         Ok(_permit) => match self
                             .processor
-                            .forward_message_to_dead_letter_queue(&context.without_principal(), input)
+                            .forward_message_to_dead_letter_queue(&context.without_principal(), input.clone())
                             .await
                         {
-                            Ok(plan) => adapter::build_forward_message_to_dead_letter_queue_response(&plan),
+                            Ok(plan) => {
+                                consumer::reconcile_forward_result(&self.sessions, &context, &input, &plan);
+                                adapter::build_forward_message_to_dead_letter_queue_response(&plan)
+                            }
                             Err(error) => adapter::error_forward_message_to_dead_letter_queue_response(
                                 ProxyStatusMapper::from_error(&error),
                             ),
@@ -3648,6 +3651,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn forward_message_to_dead_letter_queue_success_stops_renewing_the_receipt() {
+        let service = test_service_with_services(
+            StaticRouteService::default(),
+            StaticMetadataService::default(),
+            Arc::new(StaticMessageService::with_send_status(SendStatus::SendOk)),
+            Arc::new(TestConsumerService::default()),
+        );
+        let tracked = service
+            .sessions
+            .track_receipt_handle(crate::session::ReceiptHandleRegistration {
+                client_id: "client-a".to_owned(),
+                group: ResourceIdentity::new("", "GroupA"),
+                topic: ResourceIdentity::new("", "TopicA"),
+                message_id: "msg-1".to_owned(),
+                receipt_handle: "handle-1".to_owned(),
+                invisible_duration: std::time::Duration::from_secs(30),
+                delivery_attempt: 3,
+                retry_backoff: SettingsBackoffPolicy::default(),
+            });
+
+        let mut request = Request::new(v2::ForwardMessageToDeadLetterQueueRequest {
+            group: Some(v2::Resource {
+                resource_namespace: String::new(),
+                name: "GroupA".to_owned(),
+            }),
+            topic: Some(v2::Resource {
+                resource_namespace: String::new(),
+                name: "TopicA".to_owned(),
+            }),
+            receipt_handle: "handle-1".to_owned(),
+            message_id: "msg-1".to_owned(),
+            delivery_attempt: 3,
+            max_delivery_attempts: 3,
+            lite_topic: None,
+        });
+        request
+            .metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+
+        let response = service
+            .forward_message_to_dead_letter_queue(request)
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(response.status.unwrap().code, v2::Code::Ok as i32);
+        assert!(
+            tracked.cancellation.is_cancelled(),
+            "a renewal would give the acknowledged message a new checkpoint"
+        );
+        assert_eq!(service.sessions.tracked_handle_count(), 0);
+        assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
+    }
+
+    #[tokio::test]
     async fn receive_uses_stored_max_attempts_to_forward_exhausted_message() {
         let consumer = Arc::new(TestConsumerService::default());
         let service = test_service_with_services(
@@ -4634,34 +4691,6 @@ mod tests {
             resource_namespace: "ns".to_owned(),
             name: name.to_owned(),
         };
-        let mut dlq = Request::new(v2::ForwardMessageToDeadLetterQueueRequest {
-            group: Some(resource("GroupA")),
-            topic: Some(resource("TopicA")),
-            message_id: properties.message_id.clone(),
-            receipt_handle: properties.receipt_handle.unwrap(),
-            delivery_attempt: 2,
-            max_delivery_attempts: 3,
-            lite_topic: None,
-        });
-        dlq.metadata_mut()
-            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
-        assert_eq!(
-            service
-                .forward_message_to_dead_letter_queue(dlq)
-                .await
-                .unwrap()
-                .into_inner()
-                .status
-                .unwrap()
-                .code,
-            v2::Code::Ok as i32
-        );
-        {
-            let requests = consumer.dlq_requests.lock().unwrap();
-            assert_eq!(requests[0].message_id, PUBLIC_ID);
-            assert_eq!(requests[0].topic, tracked.topic);
-            assert_eq!(requests[0].receipt_handle, tracked.receipt_handle);
-        }
 
         let mut renew = Request::new(v2::ChangeInvisibleDurationRequest {
             group: Some(resource("GroupA")),
@@ -4707,6 +4736,37 @@ mod tests {
         assert!(updated.cancellation.is_cancelled());
         assert_eq!(service.sessions.tracked_handle_count(), 0);
         assert_eq!(service.sessions.receipt_renewal_metrics_snapshot().live, 0);
+
+        // The forward request carries the public message ID. It comes last because a successful
+        // forward stops renewing the receipt.
+        let mut dlq = Request::new(v2::ForwardMessageToDeadLetterQueueRequest {
+            group: Some(resource("GroupA")),
+            topic: Some(resource("TopicA")),
+            message_id: properties.message_id.clone(),
+            receipt_handle: properties.receipt_handle.unwrap(),
+            delivery_attempt: 2,
+            max_delivery_attempts: 3,
+            lite_topic: None,
+        });
+        dlq.metadata_mut()
+            .insert("x-mq-client-id", MetadataValue::from_static("client-a"));
+        assert_eq!(
+            service
+                .forward_message_to_dead_letter_queue(dlq)
+                .await
+                .unwrap()
+                .into_inner()
+                .status
+                .unwrap()
+                .code,
+            v2::Code::Ok as i32
+        );
+        {
+            let requests = consumer.dlq_requests.lock().unwrap();
+            assert_eq!(requests[0].message_id, PUBLIC_ID);
+            assert_eq!(requests[0].topic, tracked.topic);
+            assert_eq!(requests[0].receipt_handle, tracked.receipt_handle);
+        }
     }
 
     #[tokio::test(start_paused = true)]

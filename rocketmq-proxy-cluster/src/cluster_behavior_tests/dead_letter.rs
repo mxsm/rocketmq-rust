@@ -48,7 +48,17 @@ fn client_with_message(message: Option<StoredMessage>) -> Arc<ScriptedClientIo> 
     };
     client.push_pull(PullResponse::new(status, 8, 0, 8, message.map(|message| vec![message])));
     client.send_backs.lock().unwrap().push_back(Ok(()));
+    client.push_ack(AckResult::default());
     client
+}
+
+async fn forward(
+    client: &Arc<ScriptedClientIo>,
+    request: ForwardMessageToDeadLetterQueueRequest,
+) -> ProxyResult<ForwardMessageToDeadLetterQueuePlan> {
+    let mut state = ClusterWorkerState::new();
+    state.client = Some(client.clone());
+    forward_message_to_dead_letter_queue_inner(&ClusterConfig::default(), &mut state, request, None).await
 }
 
 #[tokio::test]
@@ -142,6 +152,56 @@ async fn receipt_source_read_cannot_extend_the_original_deadline_or_start_a_late
     .is_err());
     assert_eq!(client.pull_calls.load(Ordering::Acquire), 1);
     assert!(client.send_back_messages.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_forwarded_message_is_acknowledged_with_its_receipt() {
+    let client = client_with_message(Some(original_message()));
+    let plan = forward(&client, request(CLIENT_ID)).await.expect("forward");
+    assert!(plan.status.is_ok());
+    {
+        let events = client.events.lock().unwrap();
+        assert_eq!(
+            events[events.len() - 2..],
+            ["client.send-back", "client.ack"],
+            "without the acknowledgement the Broker revives the message and it is forwarded again"
+        );
+    }
+    let acks = client.ack_requests.lock().unwrap();
+    assert_eq!(acks.len(), 1);
+    let (broker_addr, ack) = &acks[0];
+    assert_eq!(broker_addr.as_str(), "127.0.0.1:10911");
+    assert_eq!(ack.consumer_group.as_str(), "GroupA");
+    assert_eq!((ack.topic.as_str(), ack.queue_id, ack.offset), ("TopicA", 0, 7));
+    assert_eq!(ack.extra_info.as_str(), request(CLIENT_ID).receipt_handle);
+    assert!(ack.lite_topic.is_none());
+}
+
+#[tokio::test]
+async fn a_forwarded_lite_message_is_acknowledged_with_its_lite_topic() {
+    let mut message = original_message();
+    message.topic = "LiteTopicA".into();
+    let client = client_with_message(Some(message));
+    let mut request = request(CLIENT_ID);
+    request.lite_topic = Some("LiteTopicA".to_owned());
+    forward(&client, request).await.expect("forward");
+    let acks = client.ack_requests.lock().unwrap();
+    assert_eq!(acks.len(), 1);
+    assert_eq!(acks[0].1.lite_topic.as_deref(), Some("LiteTopicA"));
+}
+
+#[tokio::test]
+async fn a_failed_acknowledgement_does_not_fail_the_forward() {
+    let client = Arc::new(ScriptedClientIo::new(Arc::new(Mutex::new(Vec::new()))));
+    client.push_pull(PullResponse::new(PullStatus::Found, 8, 0, 8, vec![original_message()]));
+    client.send_backs.lock().unwrap().push_back(Ok(()));
+    client.push_ack_error("ack rejected");
+
+    let plan = forward(&client, request(CLIENT_ID))
+        .await
+        .expect("the dead-letter copy is already written");
+    assert!(plan.status.is_ok());
+    assert_eq!(client.ack_calls.load(Ordering::Acquire), 1);
 }
 
 const POP_BROKER_ADDR: &str = "127.0.0.1:10911";

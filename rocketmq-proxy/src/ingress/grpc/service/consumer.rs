@@ -22,6 +22,8 @@ use rocketmq_proxy_core::ChangeInvisibleDurationPlan;
 use rocketmq_proxy_core::ChangeInvisibleDurationRequest;
 use rocketmq_proxy_core::ClientSessionRegistry;
 use rocketmq_proxy_core::ClientSettingsSnapshot;
+use rocketmq_proxy_core::ForwardMessageToDeadLetterQueuePlan;
+use rocketmq_proxy_core::ForwardMessageToDeadLetterQueueRequest;
 use rocketmq_proxy_core::ProxyContextWithPrincipal;
 use rocketmq_proxy_core::ProxyResult;
 use rocketmq_proxy_core::ReceiptHandleRegistration;
@@ -118,6 +120,30 @@ pub fn reconcile_ack_result<C, P>(
                 entry.receipt_handle.as_str(),
             );
         }
+    }
+}
+
+/// Stops renewing the receipt of a message that was forwarded to the dead-letter queue.
+///
+/// The forward acknowledges the message. A later renewal would give it a new checkpoint on the
+/// Broker, which revives it after the new invisible time.
+pub fn reconcile_forward_result<C, P>(
+    sessions: &ClientSessionRegistry<C>,
+    context: &ProxyContextWithPrincipal<P>,
+    request: &ForwardMessageToDeadLetterQueueRequest,
+    plan: &ForwardMessageToDeadLetterQueuePlan,
+) {
+    let Some(client_id) = context.client_id() else {
+        return;
+    };
+    if plan.status.is_ok() {
+        let _ = sessions.remove_receipt_handle_matching(
+            client_id,
+            &request.group,
+            &request.topic,
+            request.message_id.as_str(),
+            request.receipt_handle.as_str(),
+        );
     }
 }
 

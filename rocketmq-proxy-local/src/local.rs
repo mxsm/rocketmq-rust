@@ -2074,14 +2074,14 @@ async fn forward_message_to_dead_letter_queue_via_broker(
     let message = source.resolve(decode_embedded_messages(body)?)?;
     let header = ConsumerSendMsgBackRequestHeader {
         offset: message.meta.commit_log_offset,
-        group,
+        group: group.clone(),
         delay_level: DEAD_LETTER_DELAY_LEVEL,
         origin_msg_id: Some(CheetahString::from_slice(message.client_msg_id().as_str())),
         origin_topic: Some(message.topic),
         unit_mode: false,
         max_reconsume_times: Some(request.max_delivery_attempts),
         rpc_request_header: Some(RpcRequestHeader {
-            broker_name: Some(parsed.broker_name),
+            broker_name: Some(parsed.broker_name.clone()),
             ..Default::default()
         }),
     };
@@ -2094,10 +2094,47 @@ async fn forward_message_to_dead_letter_queue_via_broker(
     if ResponseCode::from(response.response_code()) != ResponseCode::Success {
         return Err(broker_operation_error("forwardMessageToDeadLetterQueue", &response));
     }
+    acknowledge_forwarded_via_broker(client, request, group, &parsed).await;
 
     Ok(ForwardMessageToDeadLetterQueuePlan {
         status: ProxyStatusMapper::ok_payload(),
     })
+}
+
+/// Acknowledges a message that was just forwarded to the dead-letter queue.
+///
+/// Without the acknowledgement the Broker revives the message after the invisible time, and it is
+/// forwarded again, adding one more copy to the dead-letter queue each time. As in the Java Proxy,
+/// the forward still reports the send-back result: the copy is already written, so a failed
+/// acknowledgement is only logged.
+async fn acknowledge_forwarded_via_broker(
+    client: &LocalBrokerCommandGateway,
+    request: &ForwardMessageToDeadLetterQueueRequest,
+    group: CheetahString,
+    parsed: &ParsedReceiptHandle,
+) {
+    let header = ack_request_header(
+        group,
+        parsed,
+        request.lite_topic.as_deref().map(CheetahString::from_slice),
+    );
+    let failure = match client
+        .process_embedded_response(RemotingCommand::create_request_command(RequestCode::AckMessage, header))
+        .await
+    {
+        Ok(response) if ResponseCode::from(response.response_code()) == ResponseCode::Success => return,
+        Ok(response) => broker_operation_error("forwardMessageToDeadLetterQueue", &response).to_string(),
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(
+        group = %request.group.to_cheetah_string(),
+        topic = %parsed.topic,
+        queue_id = parsed.queue_id,
+        queue_offset = parsed.queue_offset,
+        error = %failure,
+        "could not acknowledge a message forwarded to the dead-letter queue; it is forwarded again after the \
+         invisible time"
+    );
 }
 
 async fn change_invisible_duration_via_broker(
@@ -4424,6 +4461,59 @@ mod tests {
                 .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
             Some(CLIENT_ID)
         );
+        broker.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn local_dead_letter_forward_acknowledges_the_forwarded_message() {
+        const TOPIC: &str = "EmbeddedDlqAckSource";
+        const GROUP: &str = "EmbeddedDlqAckGroup";
+        let broker = EmbeddedLocalBroker::start("proxy-local-dlq-ack").await;
+        let client = "198.51.100.43:51004".parse().unwrap();
+        let context = client_context("ForwardMessageToDeadLetterQueue", Some(client));
+        let consumer = super::LocalConsumerService::new(broker.client.clone());
+        let messages = super::LocalMessageService::new(broker.client.clone());
+        let send = |body: &[u8]| send_request(TOPIC, vec![ProxyMessage::new(TOPIC, body.to_vec())]);
+        sent(&messages.send_message(&context, &send(b"exhausted")).await.unwrap()[0]);
+
+        // A FIFO queue moves on only after the popped message is acknowledged, so the receive
+        // after the forward shows whether the forward acknowledged it.
+        let mut pop = embedded_pop_request(TOPIC, GROUP, broker.client.broker_name());
+        pop.target.fifo = true;
+        let first = consumer.receive_message(&context, &pop).await.unwrap();
+        let [exhausted] = first.messages.as_slice() else {
+            panic!("expected one source message: {:?}", first.status)
+        };
+        let forward = super::ForwardMessageToDeadLetterQueueRequest {
+            group: pop.group.clone(),
+            topic: pop.target.topic.clone(),
+            receipt_handle: exhausted
+                .message
+                .property(MessageConst::PROPERTY_POP_CK)
+                .unwrap()
+                .to_owned(),
+            message_id: exhausted.message.msg_id().to_owned(),
+            delivery_attempt: 3,
+            max_delivery_attempts: 3,
+            lite_topic: None,
+        };
+        let plan = consumer
+            .forward_message_to_dead_letter_queue(&context, &forward)
+            .await
+            .unwrap();
+        assert!(plan.status.is_ok(), "{:?}", plan.status);
+        let dead_letters = pull_stored(&broker, &context, &super::mix_all::get_dlq_topic(GROUP)).await;
+        let [dead_letter] = dead_letters.as_slice() else {
+            panic!("expected one dead letter, found {}", dead_letters.len())
+        };
+        assert_eq!(dead_letter.body.as_deref(), Some(&b"exhausted"[..]));
+
+        sent(&messages.send_message(&context, &send(b"next")).await.unwrap()[0]);
+        let next = consumer.receive_message(&context, &pop).await.unwrap();
+        let [next] = next.messages.as_slice() else {
+            panic!("the queue must move past the forwarded message: {:?}", next.status)
+        };
+        assert_eq!(next.message.body(), Some(&b"next"[..]));
         broker.shutdown().await;
     }
 
