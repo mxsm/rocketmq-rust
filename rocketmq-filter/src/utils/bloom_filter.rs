@@ -60,7 +60,7 @@ impl BloomFilter {
     ///
     /// # Formula
     ///
-    /// - k = ceil(ln(0.5) / ln(error_rate))
+    /// - `k = ceil(ln(error_rate) / ln(0.5))`, where `error_rate = f / 100.0`.
     /// - m = ceil(n * ln(1/error_rate) / (ln(2)^2))
     /// - m adjusted to be multiple of 8
     pub fn create_by_fn(f: i32, n: i32) -> Result<Self> {
@@ -73,8 +73,7 @@ impl BloomFilter {
 
         let error_rate = f as f64 / 100.0;
 
-        // Calculate optimal k: k = ln(2) * (m/n) ≈ 0.693 * (m/n)
-        // Simplified: when p=0.5, k = ln(0.5) / ln(error_rate)
+        // Round the hash count up for the requested false-positive rate.
         let k = (Self::log_mn(0.5, error_rate)).ceil() as i32;
 
         if k < 1 {
