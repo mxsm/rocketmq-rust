@@ -4031,9 +4031,7 @@ mod tests {
     fn remoting_batch_preserves_member_text_and_rejects_an_incomplete_next_record() {
         let wire = "broken\x02UNIQ_KEY\x01first\x02UNIQ_KEY\x01last";
         let mut message = Message::builder().topic("TopicA").body_slice(b"body").build_unchecked();
-        *message.properties_mut() = rocketmq_model::message::Properties::from_text(wire.into())
-            .unwrap()
-            .into();
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(wire.into()).unwrap();
         let mut batch = MessageDecoder::encode_messages(&[message]).unwrap().to_vec();
         let header = SendMessageRequestHeader {
             batch: Some(true),
@@ -4110,7 +4108,7 @@ mod tests {
             .topic("TopicA")
             .body_slice(b"hello-1")
             .build_unchecked();
-        *first.properties_mut() = properties.clone().into();
+        *first.properties_mut() = properties;
         let second = Message::builder()
             .topic("TopicA")
             .body_slice(b"hello-2")
