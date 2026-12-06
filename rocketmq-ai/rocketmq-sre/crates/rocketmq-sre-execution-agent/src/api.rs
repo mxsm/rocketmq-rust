@@ -45,8 +45,8 @@ use crate::ExecutionAgent;
 use crate::ExecutionAgentCapabilities;
 use crate::ExecutionAgentConfig;
 use crate::ExecutionAgentError;
-use crate::ExecutionAgentOperationOutcome;
 use crate::ExecutionAgentRejection;
+use crate::ExecutionAgentReply;
 use crate::FenceAckSigner;
 use crate::HttpLeaseAuthorityClient;
 use crate::LoggerLevelTtlHandler;
@@ -384,8 +384,8 @@ async fn precheck(
 ) -> Result<Json<AgentReadResult>, ExecutionAgentApiFailure> {
     authorize(&state, &headers)?;
     match state.agent.read_state(&request).await? {
-        ExecutionAgentOperationOutcome::Accepted(result) => Ok(Json(result)),
-        ExecutionAgentOperationOutcome::Rejected(rejection) => Err(rejection.into()),
+        ExecutionAgentReply::Accepted(result) => Ok(Json(result)),
+        ExecutionAgentReply::Rejected(rejection) => Err(rejection.into()),
     }
 }
 
@@ -396,8 +396,8 @@ async fn dispatch(
 ) -> Result<Json<AgentDispatchResponse>, ExecutionAgentApiFailure> {
     authorize(&state, &headers)?;
     match state.agent.dispatch(&request).await {
-        Ok(ExecutionAgentOperationOutcome::Accepted(response)) => Ok(Json(response)),
-        Ok(ExecutionAgentOperationOutcome::Rejected(rejection)) => {
+        Ok(ExecutionAgentReply::Accepted(response)) => Ok(Json(response)),
+        Ok(ExecutionAgentReply::Rejected(rejection)) => {
             tracing::warn!(
                 error_code = rejection.http_classification().1,
                 action = request.request.action.id(),
@@ -425,8 +425,8 @@ async fn reconcile(
 ) -> Result<Json<ReconcileEffectResponse>, ExecutionAgentApiFailure> {
     authorize(&state, &headers)?;
     match state.agent.reconcile_effect(&request).await? {
-        ExecutionAgentOperationOutcome::Accepted(response) => Ok(Json(response)),
-        ExecutionAgentOperationOutcome::Rejected(rejection) => Err(rejection.into()),
+        ExecutionAgentReply::Accepted(response) => Ok(Json(response)),
+        ExecutionAgentReply::Rejected(rejection) => Err(rejection.into()),
     }
 }
 
@@ -437,11 +437,11 @@ async fn advance_fence(
 ) -> Result<Json<AdvanceFenceResponse>, ExecutionAgentApiFailure> {
     authorize(&state, &headers)?;
     match state.agent.advance_fence(&request).await? {
-        ExecutionAgentOperationOutcome::Accepted(fence_ack) => Ok(Json(AdvanceFenceResponse {
+        ExecutionAgentReply::Accepted(fence_ack) => Ok(Json(AdvanceFenceResponse {
             schema_version: crate::EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
             fence_ack,
         })),
-        ExecutionAgentOperationOutcome::Rejected(rejection) => Err(rejection.into()),
+        ExecutionAgentReply::Rejected(rejection) => Err(rejection.into()),
     }
 }
 
