@@ -1557,16 +1557,15 @@ impl MappedFileQueue {
             .compatibility_count()
     }
 
-    /// Delete expired files by offset
-    ///
-    /// This method deletes files based on consumption progress.
+    /// Requests cleanup of mapped files eligible at the given physical offset.
     ///
     /// # Arguments
     /// * `offset` - The minimum physical offset still needed
     /// * `unit_size` - Size of each unit (for ConsumeQueue, typically CQ_STORE_UNIT_SIZE)
     ///
     /// # Returns
-    /// Number of files deleted
+    /// Counts files removed from the namespace in legacy mode and retirement
+    /// tickets accepted in managed mode. Neither count measures disk space freed.
     pub fn delete_expired_file_by_offset(&self, offset: i64, unit_size: i32) -> i32 {
         let _maintenance_guard = self.runtime_state.commit_lock().lock();
         let files = self.storage.mapped_files().snapshot();
