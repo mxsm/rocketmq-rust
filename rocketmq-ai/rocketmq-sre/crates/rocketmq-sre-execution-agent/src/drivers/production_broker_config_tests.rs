@@ -177,7 +177,7 @@ async fn journal_is_append_only_idempotent_and_detects_conflicts() {
         Err(failure) if failure.code() == crate::AgentStoreFailureCode::IdempotencyConflict
     ));
 
-    let outcome = BrokerConfigPatchApplyOutcome::Applied {
+    let outcome = BrokerConfigCasResult::Applied {
         previous_generation: 7,
         generation: 8,
     };
@@ -290,7 +290,7 @@ async fn real_broker_generation_cas_rejects_stale_write_and_rolls_back() {
         .await;
 
     let scenario = async {
-        let BrokerConfigPatchApplyOutcome::Applied {
+        let BrokerConfigCasResult::Applied {
             previous_generation,
             generation: forward_generation,
         } = forward.map_err(|error| format!("forward patch failed: {error:?}"))?
@@ -326,7 +326,7 @@ async fn real_broker_generation_cas_rejects_stale_write_and_rolls_back() {
             .await
             .map_err(|error| format!("stale patch returned an unknown result: {error:?}"))?;
         if stale
-            != (BrokerConfigPatchApplyOutcome::GenerationConflict {
+            != (BrokerConfigCasResult::GenerationConflict {
                 expected_generation: before.generation,
                 actual_generation: forward_generation,
             })
@@ -352,7 +352,7 @@ async fn real_broker_generation_cas_rejects_stale_write_and_rolls_back() {
     cleanup_schema(&pool, &schema).await;
 
     let forward_generation = scenario.expect("real generation-CAS scenario");
-    let BrokerConfigPatchApplyOutcome::Applied {
+    let BrokerConfigCasResult::Applied {
         previous_generation,
         generation: rollback_generation,
     } = rollback.expect("inverse patch at latest generation")

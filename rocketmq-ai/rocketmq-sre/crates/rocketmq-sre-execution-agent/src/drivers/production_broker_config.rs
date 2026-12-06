@@ -42,8 +42,8 @@ use sqlx::Row;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use super::BrokerConfigCasResult;
 use super::BrokerConfigPatch;
-use super::BrokerConfigPatchApplyOutcome;
 use super::BrokerConfigPatchClient;
 use super::BrokerConfigPatchRestore;
 use super::BrokerConfigPatchState;
@@ -174,11 +174,11 @@ impl BrokerConfigJournal {
         operation_id: &str,
         direction: OperationDirection,
         expected_generation: u64,
-        outcome: BrokerConfigPatchApplyOutcome,
+        outcome: BrokerConfigCasResult,
         recorded_at: DateTime<Utc>,
     ) -> Result<(), AgentStoreFailure> {
         let (outcome_code, observed_generation, result_snapshot) = match outcome {
-            BrokerConfigPatchApplyOutcome::Applied {
+            BrokerConfigCasResult::Applied {
                 previous_generation,
                 generation,
             } => (
@@ -189,7 +189,7 @@ impl BrokerConfigJournal {
                     "generation": generation,
                 }),
             ),
-            BrokerConfigPatchApplyOutcome::GenerationConflict {
+            BrokerConfigCasResult::GenerationConflict {
                 expected_generation,
                 actual_generation,
             } => (
@@ -406,7 +406,7 @@ impl ProductionBrokerConfigPatchClient {
         broker_addr: &str,
         expected_generation: u64,
         patch: &BrokerConfigPatch,
-    ) -> Result<BrokerConfigPatchApplyOutcome, crate::ExecutionAgentRequestFailure> {
+    ) -> Result<BrokerConfigCasResult, crate::ExecutionAgentRequestFailure> {
         let request = PatchBrokerConfigRequest {
             broker_addr: broker_addr.to_owned(),
             expected_generation,
@@ -423,14 +423,14 @@ impl ProductionBrokerConfigPatchClient {
             BrokerConfigPatchResult::Applied {
                 previous_generation,
                 generation,
-            } => BrokerConfigPatchApplyOutcome::Applied {
+            } => BrokerConfigCasResult::Applied {
                 previous_generation,
                 generation,
             },
             BrokerConfigPatchResult::GenerationConflict {
                 expected_generation,
                 actual_generation,
-            } => BrokerConfigPatchApplyOutcome::GenerationConflict {
+            } => BrokerConfigCasResult::GenerationConflict {
                 expected_generation,
                 actual_generation,
             },
@@ -446,11 +446,11 @@ impl BrokerConfigPatchClient for ProductionBrokerConfigPatchClient {
     fn patch_broker_config<'a>(
         &'a self,
         request: &'a BrokerConfigPatchWrite,
-    ) -> DriverFuture<'a, BrokerConfigPatchApplyOutcome> {
+    ) -> DriverFuture<'a, BrokerConfigCasResult> {
         Box::pin(async move {
             let live = self.live_state(&request.broker_addr).await?;
             if live.generation != request.expected_generation {
-                return Ok(BrokerConfigPatchApplyOutcome::GenerationConflict {
+                return Ok(BrokerConfigCasResult::GenerationConflict {
                     expected_generation: request.expected_generation,
                     actual_generation: live.generation,
                 });
@@ -492,7 +492,7 @@ impl BrokerConfigPatchClient for ProductionBrokerConfigPatchClient {
     fn restore_broker_config<'a>(
         &'a self,
         request: &'a BrokerConfigPatchRestore,
-    ) -> DriverFuture<'a, BrokerConfigPatchApplyOutcome> {
+    ) -> DriverFuture<'a, BrokerConfigCasResult> {
         Box::pin(async move {
             let before = self
                 .journal
@@ -503,7 +503,7 @@ impl BrokerConfigPatchClient for ProductionBrokerConfigPatchClient {
             }
             let live = self.live_state(&request.broker_addr).await?;
             if !patch_matches(&before.forward_patch, &live.values) {
-                return Ok(BrokerConfigPatchApplyOutcome::GenerationConflict {
+                return Ok(BrokerConfigCasResult::GenerationConflict {
                     expected_generation: before.expected_generation.saturating_add(1),
                     actual_generation: live.generation,
                 });

@@ -88,7 +88,7 @@ pub struct BrokerConfigPatchRestore {
 
 /// Known outcome of a Broker generation-CAS operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BrokerConfigPatchApplyOutcome {
+pub enum BrokerConfigCasResult {
     Applied {
         previous_generation: u64,
         generation: u64,
@@ -111,12 +111,12 @@ pub trait BrokerConfigPatchClient: Send + Sync {
     fn patch_broker_config<'a>(
         &'a self,
         request: &'a BrokerConfigPatchWrite,
-    ) -> DriverFuture<'a, BrokerConfigPatchApplyOutcome>;
+    ) -> DriverFuture<'a, BrokerConfigCasResult>;
 
     fn restore_broker_config<'a>(
         &'a self,
         request: &'a BrokerConfigPatchRestore,
-    ) -> DriverFuture<'a, BrokerConfigPatchApplyOutcome>;
+    ) -> DriverFuture<'a, BrokerConfigCasResult>;
 }
 
 /// Closed Topic fields supported by the supervised patch action.
