@@ -10,7 +10,7 @@ vi.mock('../api/broker_api', () => ({
 
 function renderDetailPage() {
   return render(
-    <MemoryRouter initialEntries={['/brokers/broker-a']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={['/brokers/broker-a']}>
       <Routes>
         <Route path="/brokers/:brokerName" element={<BrokerDetailPage />} />
       </Routes>

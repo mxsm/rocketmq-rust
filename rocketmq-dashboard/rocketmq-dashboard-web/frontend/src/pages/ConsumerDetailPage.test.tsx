@@ -141,7 +141,7 @@ function ConcurrentTransitionSwitch() {
   const navigate = useNavigate();
   return (
     <>
-      <button type="button" onClick={() => startTransition(() => navigate('/consumers/inventory-service'))}>
+      <button type="button" onClick={() => startTransition(() => void navigate('/consumers/inventory-service'))}>
         Start suspended inventory transition
       </button>
       <button type="button" onClick={() => flushSync(() => navigate('/consumers/order-service'))}>

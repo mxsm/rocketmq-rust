@@ -9,7 +9,7 @@ import { ApiClientError } from '../api/client';
 import { formatMessage, localePreference, readLocale, selectLocale } from '.';
 
 function renderLogin() {
-  return render(<MemoryRouter initialEntries={['/login']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><App /></MemoryRouter>);
+  return render(<MemoryRouter initialEntries={['/login']}><App /></MemoryRouter>);
 }
 
 afterEach(() => {

@@ -68,7 +68,7 @@ describe('AclPage', () => {
   it('finishes broker discovery when React Strict Mode probes the mount lifecycle', async () => {
     render(
       <StrictMode>
-        <MemoryRouter initialEntries={['/acl']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <MemoryRouter initialEntries={['/acl']}>
           <AclPage />
         </MemoryRouter>
       </StrictMode>
