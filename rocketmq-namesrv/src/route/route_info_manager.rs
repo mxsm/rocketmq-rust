@@ -1683,6 +1683,12 @@ fn build_acting_master_route_data(route_data: &TopicRouteData) -> Option<TopicRo
 }
 
 impl RouteInfoManager {
+    /// Waits asynchronously for this request handler's turn to mutate routes; see
+    /// [`RouteMutationCoordinator::request_turn`].
+    pub(crate) async fn mutation_request_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.route_mutations.request_turn().await
+    }
+
     /// Get the number of brokers currently tracked as live.
     pub fn active_broker_count(&self) -> usize {
         self.broker_live_table.len()

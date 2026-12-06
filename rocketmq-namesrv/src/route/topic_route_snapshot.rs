@@ -111,6 +111,13 @@ impl TopicRouteView {
 /// acquire it; they load one immutable per-topic snapshot instead.
 pub(crate) struct RouteMutationCoordinator {
     mutation_gate: Mutex<()>,
+    /// One turn for request handlers that are about to take `mutation_gate`.
+    ///
+    /// The gate is a synchronous lock, so a request waiting for it would block its Tokio worker
+    /// for as long as the mutations ahead of it take. Handlers wait for this turn asynchronously
+    /// instead, so at most one of them holds or waits on the gate at a time and the other workers
+    /// stay free for route reads.
+    request_turn: tokio::sync::Semaphore,
     snapshots: DashMap<RouteTopicName, Arc<ArcSwapOption<TopicRouteSnapshot>>>,
     next_version: AtomicU64,
     metrics: rocketmq_observability::metrics::namesrv::NameServerMetrics,
@@ -124,10 +131,21 @@ impl RouteMutationCoordinator {
     pub(crate) fn with_metrics(metrics: rocketmq_observability::metrics::namesrv::NameServerMetrics) -> Self {
         Self {
             mutation_gate: Mutex::new(()),
+            request_turn: tokio::sync::Semaphore::new(1),
             snapshots: DashMap::new(),
             next_version: AtomicU64::new(0),
             metrics,
         }
+    }
+
+    /// Waits, without blocking the worker, until this request handler may take the mutation gate.
+    ///
+    /// Hold the returned permit across the synchronous mutation. The batch unregistration worker
+    /// takes a turn too; only its synchronous fallback, used when the queue is unavailable, takes
+    /// the gate directly. Management reads take the gate without a turn, so they wait for at most
+    /// the mutation in progress. The semaphore is never closed, so the permit is always present.
+    pub(crate) async fn request_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        self.request_turn.acquire().await.ok()
     }
 
     pub(crate) fn begin_mutation(&self) -> RouteMutationGuard<'_> {
