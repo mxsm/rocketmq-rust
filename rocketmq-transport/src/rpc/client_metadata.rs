@@ -154,24 +154,20 @@ impl ClientMetadata {
 
         let mut mq_end_points_of_broker = HashMap::new();
         let mut mapping_infos_by_scope = HashMap::new();
-        for (broker_name, info) in topic_queue_mapping_by_broker.iter() {
-            if let Some(scope_inner) = info.scope.as_ref() {
-                mapping_infos_by_scope
-                    .entry(scope_inner.to_string())
-                    .or_insert_with(HashMap::new)
-                    .insert(broker_name.to_string(), info.clone());
+        for info in topic_queue_mapping_by_broker.values() {
+            if let Some(scope) = info.scope.as_deref() {
+                mapping_infos_by_scope.entry(scope).or_insert_with(Vec::new).push(info);
             }
         }
 
-        for (scope, topic_queue_mapping_info_map) in mapping_infos_by_scope {
-            let mut mq_endpoints: HashMap<MessageQueue, TopicQueueMappingInfo> = HashMap::new();
-            let mut mapping_infos: Vec<_> = topic_queue_mapping_info_map.iter().collect();
-            mapping_infos.sort_by_key(|b| std::cmp::Reverse(b.1.epoch));
+        for (scope, mut mapping_infos) in mapping_infos_by_scope {
+            let mut mq_endpoints: HashMap<MessageQueue, &TopicQueueMappingInfo> = HashMap::new();
+            mapping_infos.sort_by_key(|info| std::cmp::Reverse(info.epoch));
 
             let mut max_total_nums = 0;
             let max_total_num_of_epoch = -1;
 
-            for (_, info) in mapping_infos {
+            for info in mapping_infos {
                 if info.epoch >= max_total_num_of_epoch && info.total_queues > max_total_nums {
                     max_total_nums = info.total_queues;
                 }
@@ -184,27 +180,24 @@ impl ClientMetadata {
                     );
                     continue;
                 };
-                let Some(scope) = info.scope.as_ref() else {
-                    continue;
-                };
                 for global_id in curr_id_map.keys() {
                     let mq = MessageQueue::from_parts(
                         topic,
-                        TopicQueueMappingUtils::get_mock_broker_name(scope.as_str()),
+                        TopicQueueMappingUtils::get_mock_broker_name(scope),
                         *global_id,
                     );
                     if let Some(old_info) = mq_endpoints.get(&mq) {
                         if old_info.epoch <= info.epoch {
-                            mq_endpoints.insert(mq, info.clone());
+                            mq_endpoints.insert(mq, info);
                         }
                     } else {
-                        mq_endpoints.insert(mq, info.clone());
+                        mq_endpoints.insert(mq, info);
                     }
                 }
             }
 
             for i in 0..max_total_nums {
-                let mq = MessageQueue::from_parts(topic, TopicQueueMappingUtils::get_mock_broker_name(&scope), i);
+                let mq = MessageQueue::from_parts(topic, TopicQueueMappingUtils::get_mock_broker_name(scope), i);
                 let broker_name = mq_endpoints
                     .get(&mq)
                     .and_then(|info| info.bname.clone())
