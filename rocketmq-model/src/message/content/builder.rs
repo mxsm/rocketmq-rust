@@ -24,7 +24,11 @@ use crate::message::SystemKey;
 
 /// Builder for constructing messages.
 ///
-/// Property setters keep the first property error and [`Self::build`] returns it.
+/// Setters such as [`Self::tags`] save the first error encountered while
+/// setting a system property. [`Self::build`] checks that a topic is present
+/// before reporting a saved error. [`Self::raw_property`] reports errors
+/// from setting a user property immediately. [`Self::try_priority`] rejects
+/// a negative priority immediately.
 ///
 /// # Examples
 ///
