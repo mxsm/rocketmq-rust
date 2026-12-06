@@ -974,11 +974,12 @@ impl NameServerRuntime {
         }
     }
 
-    /// Initialize and configure request processor pipeline
+    /// Builds the NameServer request processor pipeline.
     ///
-    /// Creates specialized processors for different request types:
-    /// - ClientRequestProcessor: Handles topic route queries
-    /// - DefaultRequestProcessor: Handles all other requests
+    /// Registers `ClusterTestRequestProcessor` for `RequestCode::GetRouteinfoByTopic`
+    /// when `cluster_test` is enabled and `ClientRequestProcessor` otherwise.
+    /// In both modes, `DefaultRequestProcessor` handles request codes without
+    /// an explicitly registered processor.
     #[inline]
     fn init_processors(&self) -> NameServerRequestProcessor {
         let runtime_handle = NameServerRuntimeHandle::new(&self.inner);
