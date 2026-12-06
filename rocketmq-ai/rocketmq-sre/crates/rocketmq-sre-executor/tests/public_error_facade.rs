@@ -15,8 +15,8 @@
 use std::error::Error;
 
 use rocketmq_sre_executor::ExecutionDisabled;
+use rocketmq_sre_executor::ExecutorDecision;
 use rocketmq_sre_executor::ExecutorError;
-use rocketmq_sre_executor::ExecutorOperationOutcome;
 use rocketmq_sre_executor::ExecutorRejection;
 use rocketmq_sre_executor::reject_execution;
 
@@ -28,8 +28,8 @@ fn executor_exports_one_operational_error_and_closed_rejections() {
     requires_error::<ExecutorError>();
     requires_closed_outcome(ExecutorRejection::PreconditionChanged);
     assert_eq!(
-        ExecutorOperationOutcome::<()>::rejected(ExecutorRejection::PreconditionChanged),
-        ExecutorOperationOutcome::Rejected(ExecutorRejection::PreconditionChanged)
+        ExecutorDecision::<()>::rejected(ExecutorRejection::PreconditionChanged),
+        ExecutorDecision::Rejected(ExecutorRejection::PreconditionChanged)
     );
     assert_eq!(
         ExecutorRejection::PreconditionChanged.to_string(),

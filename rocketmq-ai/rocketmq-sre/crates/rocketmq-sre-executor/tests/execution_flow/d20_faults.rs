@@ -228,7 +228,7 @@ async fn d20_second_pre_unknown_after_confirmed_effect_records_manual_handoff_wi
     }
     harness.fixture.request.plan = plan;
     let outcome = harness.executor.execute(&harness.fixture.request).await.unwrap();
-    let rocketmq_sre_executor::ExecutorOperationOutcome::Accepted(outcome) = outcome else {
+    let rocketmq_sre_executor::ExecutorDecision::Accepted(outcome) = outcome else {
         panic!("expected durable manual handoff")
     };
     assert_eq!(outcome.state, ExecutionState::Escalated);
@@ -255,10 +255,7 @@ async fn d20_first_pre_unknown_stops_before_any_target_write_or_compensation() {
     let harness =
         build_execution_for_action(&[unavailable], false, ExecutionAction::ProxyScaleOutOne, |agent| agent).await;
     let outcome = harness.executor.execute(&harness.fixture.request).await.unwrap();
-    assert!(matches!(
-        outcome,
-        rocketmq_sre_executor::ExecutorOperationOutcome::Rejected(_)
-    ));
+    assert!(matches!(outcome, rocketmq_sre_executor::ExecutorDecision::Rejected(_)));
     assert!(harness.dispatches.lock().unwrap().is_empty());
     let intents: i64 =
         sqlx::query_scalar("SELECT count(*) FROM execution_steps WHERE execution_id=$1 AND record_kind='intent'")

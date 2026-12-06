@@ -56,8 +56,8 @@ use crate::ExecutionJournal;
 use crate::ExecutionPrechecker;
 use crate::ExecutionVerifier;
 use crate::ExecutorAuthorityClient;
+use crate::ExecutorDecision;
 use crate::ExecutorError;
-use crate::ExecutorOperationOutcome;
 use crate::ExecutorRejection;
 use crate::ExecutorRequestFailure;
 use crate::ResourceLock;
@@ -206,20 +206,18 @@ impl ChangeExecutor {
     pub async fn read_precondition(
         &self,
         request: &AgentReadRequest,
-    ) -> Result<ExecutorOperationOutcome<AgentReadResult>, ExecutorError> {
+    ) -> Result<ExecutorDecision<AgentReadResult>, ExecutorError> {
         let result = match self.read_owned(self.agent.precheck(request)).await {
             Ok(result) => result,
             Err(ExecutorRequestFailure::Rejected(rejection)) => {
-                return Ok(ExecutorOperationOutcome::rejected(rejection));
+                return Ok(ExecutorDecision::rejected(rejection));
             }
             Err(ExecutorRequestFailure::Operational(error)) => return Err(error),
         };
         if !result.ready || !result.reason_codes.is_empty() || !is_sha256_digest(&result.precondition_hash) {
-            return Ok(ExecutorOperationOutcome::rejected(
-                ExecutorRejection::PreconditionChanged,
-            ));
+            return Ok(ExecutorDecision::rejected(ExecutorRejection::PreconditionChanged));
         }
-        Ok(ExecutorOperationOutcome::accepted(result))
+        Ok(ExecutorDecision::accepted(result))
     }
 
     /// Executes every approved step in order and stops before Phase 3 generic
@@ -234,10 +232,7 @@ impl ChangeExecutor {
     ///
     /// Expected refusals are returned as a closed rejection. Operational
     /// dependency failures remain opaque errors.
-    pub async fn execute(
-        &self,
-        request: &ExecutionRequest,
-    ) -> Result<ExecutorOperationOutcome<ExecuteOutcome>, ExecutorError> {
+    pub async fn execute(&self, request: &ExecutionRequest) -> Result<ExecutorDecision<ExecuteOutcome>, ExecutorError> {
         self.metrics.execution_total.fetch_add(1, Ordering::Relaxed);
         self.metrics.active_executions.fetch_add(1, Ordering::Relaxed);
         let _active = ActiveExecution(Arc::clone(&self.metrics));
@@ -261,10 +256,7 @@ impl ChangeExecutor {
     /// Returns a closed rejection when the execution is not recoverable or an
     /// effect is not proven absent. Durable and dependency failures remain
     /// opaque errors.
-    pub async fn recover_execution(
-        &self,
-        id: ExecutionId,
-    ) -> Result<ExecutorOperationOutcome<ExecuteOutcome>, ExecutorError> {
+    pub async fn recover_execution(&self, id: ExecutionId) -> Result<ExecutorDecision<ExecuteOutcome>, ExecutorError> {
         self.metrics.execution_total.fetch_add(1, Ordering::Relaxed);
         self.metrics.replay_total.fetch_add(1, Ordering::Relaxed);
         self.metrics.active_executions.fetch_add(1, Ordering::Relaxed);
@@ -299,10 +291,10 @@ impl ChangeExecutor {
             }
             summary.attempted = summary.attempted.saturating_add(1);
             match self.recover_execution(id).await {
-                Ok(ExecutorOperationOutcome::Accepted(outcome)) if outcome.state == ExecutionState::RolledBack => {
+                Ok(ExecutorDecision::Accepted(outcome)) if outcome.state == ExecutionState::RolledBack => {
                     summary.recovered = summary.recovered.saturating_add(1);
                 }
-                Ok(ExecutorOperationOutcome::Accepted(_) | ExecutorOperationOutcome::Rejected(_)) => {
+                Ok(ExecutorDecision::Accepted(_) | ExecutorDecision::Rejected(_)) => {
                     summary.blocked = summary.blocked.saturating_add(1);
                 }
                 Err(error) => return Err(ExecutorRequestFailure::Operational(error)),
@@ -885,12 +877,10 @@ impl Drop for ActiveExecution {
     }
 }
 
-fn executor_outcome<T>(
-    result: Result<T, ExecutorRequestFailure>,
-) -> Result<ExecutorOperationOutcome<T>, ExecutorError> {
+fn executor_outcome<T>(result: Result<T, ExecutorRequestFailure>) -> Result<ExecutorDecision<T>, ExecutorError> {
     match result {
-        Ok(value) => Ok(ExecutorOperationOutcome::accepted(value)),
-        Err(ExecutorRequestFailure::Rejected(rejection)) => Ok(ExecutorOperationOutcome::rejected(rejection)),
+        Ok(value) => Ok(ExecutorDecision::accepted(value)),
+        Err(ExecutorRequestFailure::Rejected(rejection)) => Ok(ExecutorDecision::rejected(rejection)),
         Err(ExecutorRequestFailure::Operational(error)) => Err(error),
     }
 }
@@ -900,8 +890,8 @@ mod outcome_tests {
     use std::error::Error;
 
     use super::executor_outcome;
+    use crate::ExecutorDecision;
     use crate::ExecutorError;
-    use crate::ExecutorOperationOutcome;
     use crate::ExecutorRejection;
     use crate::ExecutorRequestFailure;
 
@@ -940,7 +930,7 @@ mod outcome_tests {
         ] {
             assert_eq!(
                 executor_outcome::<()>(Err(failure)).expect("explicit refusal is not operational"),
-                ExecutorOperationOutcome::rejected(expected)
+                ExecutorDecision::rejected(expected)
             );
         }
     }
