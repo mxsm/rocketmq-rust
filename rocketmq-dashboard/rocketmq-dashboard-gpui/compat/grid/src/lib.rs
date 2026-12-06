@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Forwards GPUI's pinned Taffy API to a compatible release using grid 1.x.
+//! Supplies the grid type used by Taffy 0.9.0 from the patched upstream crate.
 
-pub use taffy_upstream::*;
+#![no_std]
+
+pub use grid_upstream::Grid;

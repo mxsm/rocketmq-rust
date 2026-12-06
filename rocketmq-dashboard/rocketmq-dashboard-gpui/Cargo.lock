@@ -2791,7 +2791,7 @@ dependencies = [
  "smol",
  "stacksafe",
  "strum 0.27.2",
- "taffy 0.9.0",
+ "taffy",
  "thiserror 2.0.18",
  "usvg",
  "uuid",
@@ -3043,9 +3043,19 @@ dependencies = [
 
 [[package]]
 name = "grid"
+version = "0.18.0"
+dependencies = [
+ "grid 1.0.1",
+]
+
+[[package]]
+name = "grid"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b40ca9252762c466af32d0b1002e91e4e1bc5398f77455e55474deb466355ff5"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "h2"
@@ -7572,18 +7582,11 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.9.0"
-dependencies = [
- "taffy 0.10.1",
-]
-
-[[package]]
-name = "taffy"
-version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aea22054047c16c3f34d3ac473a2170be1424b1115b2a3adcf28cfb067c88859"
+checksum = "a13e5d13f79d558b5d353a98072ca8ca0e99da429467804de959aa8c83c9a004"
 dependencies = [
  "arrayvec",
- "grid",
+ "grid 0.18.0",
  "serde",
  "slotmap",
 ]
