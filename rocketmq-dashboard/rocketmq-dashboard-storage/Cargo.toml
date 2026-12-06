@@ -16,7 +16,7 @@ publish = false
 [features]
 default = []
 sqlite = ["dep:sqlx", "sqlx/sqlite"]
-mysql = ["dep:sqlx", "sqlx/mysql"]
+mysql = ["dep:sqlx", "sqlx/mysql-rsa"]
 postgres = ["dep:sqlx", "sqlx/postgres"]
 
 [dependencies]
@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
-sqlx = { version = "0.8.6", optional = true, default-features = false, features = ["runtime-tokio-rustls"] }
+sqlx = { version = "0.9.1", optional = true, default-features = false, features = ["runtime-tokio", "tls-rustls"] }
 
 [dev-dependencies]
 tempfile = "3"

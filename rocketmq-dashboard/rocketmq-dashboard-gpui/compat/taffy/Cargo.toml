@@ -1,0 +1,16 @@
+# Copyright 2026 The RocketMQ Rust Authors
+# Licensed under the Apache License, Version 2.0 (the "License").
+# You may obtain a copy of the License at https://www.apache.org/licenses/LICENSE-2.0
+
+[package]
+name = "taffy"
+version = "0.9.0"
+edition = "2024"
+rust-version = "1.95.0"
+license = "Apache-2.0"
+publish = false
+description = "Compatibility adapter for GPUI's pinned Taffy dependency"
+
+[dependencies]
+# Cargo cannot select 0.9.2 alongside the 0.9.0 patch from the same source.
+taffy-upstream = { package = "taffy", version = "0.10.1" }

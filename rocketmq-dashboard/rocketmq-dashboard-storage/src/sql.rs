@@ -148,18 +148,16 @@ impl SqlStore {
                     1,
                 ));
             }
-            let payload = if self.engine == StorageEngine::MySql {
-                "LONGTEXT"
-            } else {
-                "TEXT"
-            };
-            let table_options = if self.engine == StorageEngine::MySql {
-                " ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4"
-            } else {
-                ""
-            };
-            let documents = format!("CREATE TABLE IF NOT EXISTS native_dashboard_document (document_name VARCHAR(32) PRIMARY KEY, storage_revision BIGINT NOT NULL, payload {payload} NOT NULL, written_at_ms BIGINT NOT NULL){table_options}");
-            sqlx::query(&documents).execute(pool).await.map_err(query_error)?;
+            let mut documents = QueryBuilder::new(
+                "CREATE TABLE IF NOT EXISTS native_dashboard_document (document_name VARCHAR(32) PRIMARY KEY, storage_revision BIGINT NOT NULL, payload ",
+            );
+            let mysql = self.engine == StorageEngine::MySql;
+            documents.push(if mysql { "LONGTEXT" } else { "TEXT" });
+            documents.push(" NOT NULL, written_at_ms BIGINT NOT NULL)");
+            if mysql {
+                documents.push(" ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4");
+            }
+            documents.build().execute(pool).await.map_err(query_error)?;
             let leases = if self.engine == StorageEngine::MySql {
                 "CREATE TABLE IF NOT EXISTS native_dashboard_history_lease (environment_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY, holder_id VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL, fencing_token BIGINT NOT NULL, expires_at_ms BIGINT NOT NULL) ENGINE=InnoDB"
             } else {

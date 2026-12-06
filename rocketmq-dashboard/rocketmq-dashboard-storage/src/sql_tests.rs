@@ -19,7 +19,7 @@ use crate::{
 
 use super::*;
 
-async fn execute(store: &SqlStore, statement: &str) {
+async fn execute(store: &SqlStore, statement: &'static str) {
     with_pool!(store, pool, {
         sqlx::query(statement).execute(pool).await.unwrap();
     });

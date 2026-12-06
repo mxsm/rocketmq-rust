@@ -15,12 +15,15 @@
 
 [workspace]
 # This is a standalone project, not part of the parent workspace
-members = ["compat/xattr"]
+members = ["compat/xattr", "compat/taffy"]
 
 [patch.crates-io]
 # GPUI's zed-async-tar still requires xattr 0.2, which uses libc::ENOATTR on Linux.
 # Remove the adapter once that dependency accepts the maintained xattr API.
 xattr = { path = "compat/xattr" }
+# GPUI 0.2.2 pins Taffy 0.9.0, which pulls in grid 0.18.
+# Remove this adapter once GPUI accepts Taffy 0.9.2 or later.
+taffy = { path = "compat/taffy" }
 
 [package]
 name         = "rocketmq-dashboard-gpui"
