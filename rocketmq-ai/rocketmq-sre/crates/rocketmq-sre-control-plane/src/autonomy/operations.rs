@@ -245,7 +245,7 @@ pub(crate) struct ModelUsageMetrics {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct ActionOutcomeBreakdown {
+pub(crate) struct ActionVersionMetrics {
     pub(crate) cluster_id: ClusterId,
     pub(crate) action_id: String,
     pub(crate) action_version: String,
@@ -316,7 +316,7 @@ pub(crate) struct AutonomyOperationalReport {
     pub(crate) feedback: AutonomyFeedbackMetrics,
     pub(crate) savings: AutomationSavingsMetrics,
     pub(crate) model_usage: ModelUsageMetrics,
-    pub(crate) action_breakdown: Vec<ActionOutcomeBreakdown>,
+    pub(crate) action_breakdown: Vec<ActionVersionMetrics>,
     pub(crate) model_breakdown: Vec<ModelCostBreakdown>,
     pub(crate) incident_costs: Vec<IncidentModelCost>,
     pub(crate) version_effects: Vec<VersionEffectComparison>,
