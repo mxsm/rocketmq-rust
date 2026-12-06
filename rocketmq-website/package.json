@@ -61,6 +61,7 @@
     "sockjs": {
       "uuid": "^11.1.1",
       "websocket-driver": "^0.8.3"
-    }
+    },
+    "serialize-javascript@^6.0.0": "^7.1.3"
   }
 }
