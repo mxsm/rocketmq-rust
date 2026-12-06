@@ -72,11 +72,74 @@ pub(super) fn parse_charset(value: &str) -> Result<String, String> {
     }
 }
 
+/// Returns `true` when the label selects the ISO-8859-1 charset. The WHATWG
+/// Encoding Standard maps `ISO-8859-1` to windows-1252, but the admin CLI
+/// follows the Java tool behavior of decoding each byte as its Latin-1 code
+/// point, so these labels need to be detected before label resolution.
+fn is_latin1_label(label: &str) -> bool {
+    let normalized: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    matches!(normalized.as_str(), "iso88591" | "latin1" | "l1")
+}
+
+/// Validates that the body only contains ASCII bytes, two-byte GBK sequences
+/// (lead byte `0x81..=0xFE`, trail byte `0x40..=0x7E` or `0x80..=0xFE`), or a
+/// standalone `0x80` (Euro sign). Java's GBK decoder rejects the four-byte
+/// GB18030 sequences that the WHATWG GBK decoder accepts, so those fall back
+/// to `BINARY` here as well.
+fn is_valid_gbk(body: &[u8]) -> bool {
+    let mut i = 0;
+    while i < body.len() {
+        let lead = body[i];
+        if lead == 0x80 {
+            i += 1;
+            continue;
+        }
+        if lead < 0x80 {
+            i += 1;
+            continue;
+        }
+        if !(0x81..=0xFE).contains(&lead) {
+            return false;
+        }
+        match body.get(i + 1) {
+            Some(&trail) if (0x40..=0x7E).contains(&trail) || (0x80..=0xFE).contains(&trail) => {
+                i += 2;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Decodes a message body with the selected charset, falling back to
 /// `BINARY` when the bytes are not valid for that charset.
+///
+/// - UTF-8 keeps the previous `std::str::from_utf8` behavior: no byte order
+///   mark sniffing or stripping, and invalid bytes fall back to `BINARY`.
+/// - ISO-8859-1 decodes byte for byte (unlike the WHATWG label, which
+///   resolves to windows-1252).
+/// - GBK additionally rejects four-byte GB18030 sequences, matching the
+///   Java admin tools, so malformed input falls back to `BINARY`.
 pub(super) fn decode_message_body(body: &[u8], charset_name: &str) -> String {
-    match encoding_rs::Encoding::for_label(charset_name.trim().as_bytes()) {
+    let label = charset_name.trim();
+    if is_latin1_label(label) {
+        return body.iter().map(|&b| b as char).collect();
+    }
+    match encoding_rs::Encoding::for_label(label.as_bytes()) {
         Some(encoding) => {
+            if encoding == encoding_rs::UTF_8 {
+                return match std::str::from_utf8(body) {
+                    Ok(text) => text.to_string(),
+                    Err(_) => "BINARY".to_string(),
+                };
+            }
+            if encoding == encoding_rs::GBK && !is_valid_gbk(body) {
+                return "BINARY".to_string();
+            }
             let (text, _, had_errors) = encoding.decode(body);
             if had_errors {
                 "BINARY".to_string()
@@ -121,20 +184,27 @@ mod tests {
     fn decodes_bodies_with_the_selected_charset() {
         // "中文" encoded as GBK.
         assert_eq!(decode_message_body(&[0xD6, 0xD0, 0xCE, 0xC4], "GBK"), "中文");
-        // "café" encoded as ISO-8859-1.
+        // "café" encoded as ISO-8859-1, byte for byte (no windows-1252 remap).
         assert_eq!(decode_message_body(b"caf\xE9", "ISO-8859-1"), "café");
-        // UTF-8 round trip and empty body.
+        assert_eq!(decode_message_body(&[0x80], "ISO-8859-1"), "\u{0080}");
+        // UTF-8 round trip, empty body, and a kept byte order mark.
         assert_eq!(decode_message_body("café".as_bytes(), "UTF-8"), "café");
         assert_eq!(decode_message_body(&[], "UTF-8"), "");
+        assert_eq!(decode_message_body(&[0xEF, 0xBB, 0xBF, b'A'], "UTF-8"), "\u{FEFF}A");
     }
 
     #[test]
     fn falls_back_to_binary_for_malformed_bodies() {
-        // GBK bytes are invalid UTF-8, and a truncated GBK sequence falls back to
-        // BINARY (note: some UTF-8 byte sequences happen to be valid GBK, so use
-        // a truncated sequence for the GBK failure case).
+        // A UTF-16 BOM is not valid UTF-8, and the previous from_utf8
+        // behavior must be kept (no BOM sniffing).
+        assert_eq!(decode_message_body(&[0xFF, 0xFE, 0x41, 0x00], "UTF-8"), "BINARY");
+        // GBK bytes are invalid UTF-8, and a truncated GBK sequence falls back
+        // to BINARY.
         assert_eq!(decode_message_body(&[0xD6, 0xD0, 0xCE, 0xC4], "UTF-8"), "BINARY");
         assert_eq!(decode_message_body(&[0xD6, 0xD0, 0xCE], "GBK"), "BINARY");
+        // Four-byte GB18030 sequences are rejected by Java's GBK decoder, so
+        // they fall back to BINARY here as well.
+        assert_eq!(decode_message_body(&[0x81, 0x30, 0x81, 0x30], "GBK"), "BINARY");
     }
 }
 
