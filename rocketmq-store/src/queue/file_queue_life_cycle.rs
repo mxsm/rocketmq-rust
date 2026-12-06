@@ -100,10 +100,11 @@ pub trait FileQueueLifeCycle: Swappable {
     /// `true` if the first file is available, `false` otherwise.
     fn is_first_file_available(&self) -> bool;
 
-    /// Checks if the first file in the queue exists on the storage medium.
+    /// Returns whether the queue tracks a first mapped file.
     ///
-    /// # Returns
-    /// `true` if the first file exists, `false` otherwise.
+    /// The mapped-file implementations inspect the current in-memory file list
+    /// without probing the filesystem. Use [`Self::is_first_file_available`] to
+    /// check whether the first tracked file is available for operations.
     fn is_first_file_exist(&self) -> bool;
 }
 
