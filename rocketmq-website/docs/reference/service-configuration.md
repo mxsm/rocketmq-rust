@@ -53,7 +53,7 @@ needWaitForService = false
 | `needWaitForService` | bool / `false` | Enables the configured startup waiting behavior; restart required. |
 | `waitSecondsForService` | i32 / `45` | Seconds, range `0..=3600`; distinct from scan intervals in milliseconds. |
 | `namesrvRouteResponseCacheEnable` | bool / `false` | Runtime-selectable route response cache behavior. Cache capacity and shard settings are separate configuration fields. |
-| `enableRegistrationDelta` | bool / `false` | Registration-delta setting; do not infer wire compatibility merely from enabling it. |
+| `enableRegistrationDelta` | bool / `true` | Publishes only the topic routes a registration changed. Set `false` to roll back to full route rebuilds; read at startup only. |
 | `enableControllerInNamesrv` | bool / `false` | Requires the `embedded-controller` feature; without it, startup fails. This is separate from ordinary NameServer route service. |
 
 ### Administrative update behavior

@@ -53,7 +53,7 @@ needWaitForService = false
 | `needWaitForService` | bool / `false` | 启用配置的启动等待行为，需要重启。 |
 | `waitSecondsForService` | i32 / `45` | 单位为秒，范围 `0..=3600`，与毫秒级扫描间隔不同。 |
 | `namesrvRouteResponseCacheEnable` | bool / `false` | 可在运行时切换的路由响应缓存行为；缓存容量与分片数为独立字段。 |
-| `enableRegistrationDelta` | bool / `false` | 注册增量设置，不能仅凭启用该字段推断线协议兼容性。 |
+| `enableRegistrationDelta` | bool / `true` | 注册时只发布有变化的 Topic 路由。设为 `false` 回退为全量重建路由；仅在启动时读取。 |
 | `enableControllerInNamesrv` | bool / `false` | 要求 `embedded-controller` feature；未编译该能力时启动失败。它与普通 NameServer 路由服务不同。 |
 
 ### 管理接口更新行为

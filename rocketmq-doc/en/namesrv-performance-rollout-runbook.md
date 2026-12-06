@@ -70,7 +70,7 @@ Feature order is independent and reversible:
 1. keep `namesrvWorkloadAdmissionObserveOnly=true`;
 2. move `expiryIndexMode` from `off` to `shadow`, then `active` only after zero mismatch;
 3. enable typed zone shadow, compare digests, then enable typed filtering;
-4. enable registration delta only after unchanged/delta counters and mixed parity agree;
+4. registration delta is on by default; set `enableRegistrationDelta=false` and restart to roll back if unchanged/delta counters or mixed-version route digests disagree;
 5. enable the route response cache last and only while RSS stays within budget.
 
 ## Automatic rollback triggers

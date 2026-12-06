@@ -78,8 +78,9 @@ namesrvRouteResponseCacheMaxEntries = 10000
 namesrvRouteResponseCacheMaxSingleResponseBytes = 1048576
 namesrvRouteResponseCacheShards = 16
 
-# Registration delta
-enableRegistrationDelta = false
+# Registration delta: publish only the topic routes a registration changed.
+# Default: true. Set false to roll back to full rebuilds (read at startup only).
+enableRegistrationDelta = true
 
 # Interval of periodic scanning for non-active broker (milliseconds)
 scanNotActiveBrokerInterval = 5000

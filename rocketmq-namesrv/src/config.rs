@@ -711,7 +711,10 @@ pub struct NamesrvConfig {
     )]
     pub namesrv_workload_admission_timeout_millis: u64,
 
-    #[serde(alias = "enableRegistrationDelta", default)]
+    /// Publish only the topic routes a registration changed instead of rebuilding every route of
+    /// the registering broker. On by default; set it to `false` to roll back to full rebuilds.
+    /// Read at startup only.
+    #[serde(alias = "enableRegistrationDelta", default = "defaults::default_true")]
     pub enable_registration_delta: bool,
 
     #[serde(
@@ -869,7 +872,7 @@ impl Default for NamesrvConfig {
             namesrv_workload_admission_enable: true,
             namesrv_workload_admission_observe_only: true,
             namesrv_workload_admission_timeout_millis: defaults::namesrv_workload_admission_timeout_millis(),
-            enable_registration_delta: false,
+            enable_registration_delta: true,
             cluster_test_route_cache_positive_ttl_millis: defaults::cluster_test_route_cache_positive_ttl_millis(),
             cluster_test_route_cache_negative_ttl_millis: defaults::cluster_test_route_cache_negative_ttl_millis(),
             cluster_test_route_cache_max_entries: defaults::cluster_test_route_cache_max_entries(),
@@ -1569,7 +1572,7 @@ mod tests {
         assert!(config.namesrv_workload_admission_enable);
         assert!(config.namesrv_workload_admission_observe_only);
         assert_eq!(config.namesrv_workload_admission_timeout_millis, 100);
-        assert!(!config.enable_registration_delta);
+        assert!(config.enable_registration_delta);
         assert_eq!(config.cluster_test_route_cache_positive_ttl_millis, 1_000);
         assert_eq!(config.cluster_test_route_cache_negative_ttl_millis, 250);
         assert_eq!(config.cluster_test_route_cache_max_entries, 1_000);
@@ -1612,6 +1615,15 @@ mod tests {
 
         let disabled: NamesrvConfig = serde_json::from_str(r#"{"allowInsecurePublicListener":false}"#).unwrap();
         assert!(!disabled.allow_insecure_public_listener);
+    }
+
+    #[test]
+    fn registration_delta_is_on_unless_a_config_file_turns_it_off() {
+        let omitted: NamesrvConfig = serde_json::from_str("{}").unwrap();
+        assert!(omitted.enable_registration_delta);
+
+        let disabled: NamesrvConfig = serde_json::from_str(r#"{"enableRegistrationDelta":false}"#).unwrap();
+        assert!(!disabled.enable_registration_delta);
     }
 
     #[test]

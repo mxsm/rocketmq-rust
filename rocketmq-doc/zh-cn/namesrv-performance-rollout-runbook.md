@@ -55,7 +55,7 @@ TLS reload 依赖部署环境的证书轮换驱动；通过 `-TlsReloadScript` �
 5. **全量**：稳定经过一个完整业务峰值周期后再移除 Java 节点。
 
 功能开关顺序：workload admission 保持 observe-only；expiry `off→shadow→active`；
-typed zone 先 shadow；registration delta 在 mixed parity 后开启；route response
+typed zone 先 shadow；registration delta 默认开启，unchanged/delta 计数或混合版本路由 digest 不一致时设 `enableRegistrationDelta=false` 并重启回退；route response
 cache 最后开启且必须监控 RSS。每个开关均独立可回退。
 
 ## 自动回滚条件
