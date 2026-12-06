@@ -474,15 +474,12 @@ impl BrokerLiveTable {
             .collect()
     }
 
-    /// Get expired brokers
+    /// Collects the addresses of brokers considered expired at `current_time`,
+    /// a timestamp in milliseconds.
     ///
-    /// Returns brokers whose last heartbeat exceeds their timeout threshold.
-    ///
-    /// # Arguments
-    /// * `current_time` - Current timestamp in milliseconds
-    ///
-    /// # Returns
-    /// Vector of expired broker address info
+    /// A broker is included when the time since its last heartbeat reaches or
+    /// exceeds its heartbeat timeout, or when its associated session is closed.
+    /// The scan leaves the entries in the table.
     pub fn get_expired_brokers(&self, current_time: u64) -> Vec<Arc<BrokerAddrInfo>> {
         self.inner
             .iter()
