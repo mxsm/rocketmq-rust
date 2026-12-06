@@ -33,9 +33,9 @@ use self::audit::ReadAudit;
 use self::audit::ReadAuditOutcome;
 use self::mcp::McpReadAdapter;
 use self::policy::ReadPolicy;
-use crate::ConnectorAdmissionOutcome;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorConfig;
+use crate::ConnectorDecision;
 use crate::ConnectorError;
 use crate::EvidenceOperation;
 use crate::mcp::McpGateway;
@@ -165,22 +165,22 @@ where
         &'policy self,
         context: &'context ReadContext<'context>,
         audit_target: Option<ReadAuditTarget>,
-    ) -> ConnectorAdmissionOutcome<ReadSession<'policy, 'context>> {
+    ) -> ConnectorDecision<ReadSession<'policy, 'context>> {
         let started_at = Instant::now();
         if let Err(rejection) = self.policy.authorize(context) {
             self.audit_denial(audit_target, rejection, started_at, context.correlation_id)
                 .await;
-            return ConnectorAdmissionOutcome::Rejected(rejection);
+            return ConnectorDecision::Rejected(rejection);
         }
         let permit = match self.policy.enter().await {
             Ok(permit) => permit,
             Err(rejection) => {
                 self.audit_denial(audit_target, rejection, started_at, context.correlation_id)
                     .await;
-                return ConnectorAdmissionOutcome::Rejected(rejection);
+                return ConnectorDecision::Rejected(rejection);
             }
         };
-        ConnectorAdmissionOutcome::Accepted(ReadSession {
+        ConnectorDecision::Accepted(ReadSession {
             context,
             _permit: permit,
         })
@@ -491,7 +491,7 @@ mod tests {
     async fn mcp_read<'a>(
         gateway: &ReadGateway<FakeAdapter, FakeAdapter>,
         context: &'a ReadContext<'a>,
-    ) -> Result<ConnectorAdmissionOutcome<SourceOutput>, ConnectorError> {
+    ) -> Result<ConnectorDecision<SourceOutput>, ConnectorError> {
         let admission = gateway
             .admit(
                 context,
@@ -499,21 +499,21 @@ mod tests {
             )
             .await;
         let session = match admission {
-            ConnectorAdmissionOutcome::Accepted(session) => session,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            ConnectorDecision::Accepted(session) => session,
+            ConnectorDecision::Rejected(rejection) => {
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
         };
         gateway
             .mcp_query(&session, &EvidenceOperation::ClusterOverview)
             .await
-            .map(ConnectorAdmissionOutcome::Accepted)
+            .map(ConnectorDecision::Accepted)
     }
 
     async fn admin_read<'a>(
         gateway: &ReadGateway<FakeAdapter, FakeAdapter>,
         context: &'a ReadContext<'a>,
-    ) -> Result<ConnectorAdmissionOutcome<SourceOutput>, ConnectorError> {
+    ) -> Result<ConnectorDecision<SourceOutput>, ConnectorError> {
         let admission = gateway
             .admit(
                 context,
@@ -521,21 +521,21 @@ mod tests {
             )
             .await;
         let session = match admission {
-            ConnectorAdmissionOutcome::Accepted(session) => session,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            ConnectorDecision::Accepted(session) => session,
+            ConnectorDecision::Rejected(rejection) => {
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
         };
         gateway
             .admin_query(&session, "admin/brokers")
             .await
-            .map(ConnectorAdmissionOutcome::Accepted)
+            .map(ConnectorDecision::Accepted)
     }
 
-    fn accepted_output(outcome: ConnectorAdmissionOutcome<SourceOutput>) -> SourceOutput {
+    fn accepted_output(outcome: ConnectorDecision<SourceOutput>) -> SourceOutput {
         match outcome {
-            ConnectorAdmissionOutcome::Accepted(output) => output,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
+            ConnectorDecision::Accepted(output) => output,
+            ConnectorDecision::Rejected(rejection) => {
                 panic!("test read admission unexpectedly rejected: {rejection:?}");
             }
         }
@@ -625,7 +625,7 @@ mod tests {
             let outcome = mcp_read(&gateway, &denied)
                 .await
                 .expect("admission rejection is not operational");
-            let ConnectorAdmissionOutcome::Rejected(rejection) = outcome else {
+            let ConnectorDecision::Rejected(rejection) = outcome else {
                 panic!("scope must be denied");
             };
             assert!(matches!(
@@ -673,7 +673,7 @@ mod tests {
                 .expect("admission rejection is not operational");
             assert!(matches!(
                 outcome,
-                ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::InvalidEvidenceQuery)
+                ConnectorDecision::Rejected(ConnectorAdmissionRejection::InvalidEvidenceQuery)
             ));
         }
         assert_eq!(gateway.mcp.calls.load(Ordering::Relaxed), 0);
@@ -707,7 +707,7 @@ mod tests {
 
         assert!(matches!(
             outcome,
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::RateLimited)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::RateLimited)
         ));
         assert_eq!(gateway.admin.calls.load(Ordering::Relaxed), 0);
         assert_eq!(gateway.audit_events().await[1].outcome, ReadAuditOutcome::RateLimited);
@@ -733,7 +733,7 @@ mod tests {
                 Some(ReadAuditTarget::new(ReadAdapterKind::Mcp, "logical_query")),
             )
             .await;
-        let ConnectorAdmissionOutcome::Accepted(held) = held else {
+        let ConnectorDecision::Accepted(held) = held else {
             panic!("first admission must be accepted");
         };
         let second_cancel = CancelSignal::default();
@@ -744,7 +744,7 @@ mod tests {
             .expect("concurrency rejection is not operational");
         assert!(matches!(
             outcome,
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::RateLimited)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::RateLimited)
         ));
         assert_eq!(gateway.admin.calls.load(Ordering::Relaxed), 0);
 
@@ -775,7 +775,7 @@ mod tests {
             .expect("cancellation rejection is not operational");
         assert!(matches!(
             outcome,
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::QueryCancelled)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::QueryCancelled)
         ));
         assert_eq!(
             cancelled_gateway.audit_events().await[0].outcome,
