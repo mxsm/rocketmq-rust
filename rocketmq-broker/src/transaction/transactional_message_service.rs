@@ -37,15 +37,12 @@ pub(crate) trait TransactionalMessageService: Sync + 'static {
     /// A `PutMessageResult` indicating the result of the message preparation.
     async fn prepare_message(&self, message_inner: AppendMessage) -> PutMessageResult;
 
-    /// Deletes a prepared transactional message.
+    /// Queues the prepared message's queue offset for inclusion in a batched
+    /// transaction removal record.
     ///
-    /// # Arguments
-    ///
-    /// * `message_ext` - The external message to be deleted.
-    ///
-    /// # Returns
-    ///
-    /// A boolean indicating whether the message was successfully deleted.
+    /// Returns `true` if the operation queue accepts the offset and `false` if
+    /// it cannot be queued. Acceptance does not confirm that the removal record
+    /// has been written to the store.
     async fn delete_prepare_message(&self, message_ext: &StoredMessage) -> bool;
 
     /// Commits a transactional message.
