@@ -135,8 +135,8 @@ impl QueryMsgByUniqueKeySubCommand {
         }
         body_tmp_file_path.push(filename);
 
-        let body = msg.body().map(|b| b.to_vec()).unwrap_or_default();
-        fs::write(&body_tmp_file_path, &body)
+        let body = msg.body().map(AsRef::as_ref).unwrap_or_default();
+        fs::write(&body_tmp_file_path, body)
             .map_err(|source| crate::errors::io_failed_by("write_message_body", source))?;
 
         Ok(body_tmp_file_path)
