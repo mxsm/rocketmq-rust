@@ -298,7 +298,9 @@ async fn run_batch_unregistration_service(
         let route_info_manager = runtime.route_info_manager();
         // Queue behind request handlers asynchronously instead of blocking this worker on the gate.
         let mutation_turn = route_info_manager.mutation_request_turn().await;
-        route_info_manager.un_register_broker_requests(unregistration_requests);
+        route_info_manager
+            .un_register_broker_requests_cooperatively(unregistration_requests)
+            .await;
         drop(mutation_turn);
         metrics.record_unregistration_batch(batch_len);
         drop(registrations);

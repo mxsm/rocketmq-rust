@@ -72,6 +72,7 @@ use tracing::warn;
 
 use crate::bootstrap::NameServerRuntimeHandle;
 use crate::processor::NAMESPACE_ORDER_TOPIC_CONFIG;
+use crate::route::route_info_manager::BrokerRegistration;
 use crate::route::types::BrokerSession;
 use crate::NamesrvConfig;
 
@@ -341,23 +342,26 @@ impl DefaultRequestProcessor {
             .map_err(|_| crate::namesrv_error::invalid_configuration("heartbeatTimeoutMillis"))?;
         let route_info_manager = self.name_server_runtime_handle.route_info_manager();
         // Decode above runs concurrently; only the mutation waits for its turn, asynchronously,
-        // so registrations queued behind one another do not each block a worker.
+        // so registrations queued behind one another do not each block a worker. The registration
+        // itself yields between short holds of the mutation gate.
         let _mutation_turn = route_info_manager.mutation_request_turn().await;
-        let register_broker_result = route_info_manager.register_broker_session(
-            request_header.cluster_name,
-            request_header.broker_addr,
-            request_header.broker_name,
-            request_header.broker_id,
-            request_header.ha_server_addr,
-            request
-                .ext_fields()
-                .and_then(|map| map.get(mix_all::ZONE_NAME).cloned()),
-            heartbeat_timeout_millis,
-            request_header.enable_acting_master,
-            topic_config_wrapper,
-            filter_server_list,
-            broker_session,
-        )?;
+        let register_broker_result = route_info_manager
+            .register_broker_cooperatively(BrokerRegistration {
+                cluster_name: request_header.cluster_name,
+                broker_addr: request_header.broker_addr,
+                broker_name: request_header.broker_name,
+                broker_id: request_header.broker_id,
+                ha_server_addr: request_header.ha_server_addr,
+                zone_name: request
+                    .ext_fields()
+                    .and_then(|map| map.get(mix_all::ZONE_NAME).cloned()),
+                timeout_millis: heartbeat_timeout_millis,
+                enable_acting_master: request_header.enable_acting_master,
+                topic_config_wrapper,
+                filter_server_list,
+                broker_session,
+            })
+            .await?;
         let Some(register_broker_result) = register_broker_result else {
             // Java answers a registration its route manager refuses with a null result this way.
             return Ok(self.command_factory.create_response_command_with_code_remark(

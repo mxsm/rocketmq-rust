@@ -117,6 +117,13 @@ impl TopicQueueTable {
             .and_then(|brokers| brokers.get(broker).map(|entry| Arc::clone(entry.value())))
     }
 
+    /// Whether `broker` has queue data for `topic`, without cloning it.
+    pub fn contains_queue(&self, topic: &str, broker: &str) -> bool {
+        self.inner
+            .get(topic)
+            .is_some_and(|brokers| brokers.contains_key(broker))
+    }
+
     /// Get all queue data for a topic
     ///
     /// # Arguments

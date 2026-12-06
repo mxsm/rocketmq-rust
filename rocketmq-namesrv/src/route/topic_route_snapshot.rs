@@ -120,6 +120,9 @@ pub(crate) struct RouteMutationCoordinator {
     request_turn: tokio::sync::Semaphore,
     snapshots: DashMap<RouteTopicName, Arc<ArcSwapOption<TopicRouteSnapshot>>>,
     next_version: AtomicU64,
+    /// Count of completed mutations, raised while the gate is still held. A reader that saw no
+    /// change across some work knows no mutation completed or overlapped it.
+    mutation_epoch: AtomicU64,
     metrics: rocketmq_observability::metrics::namesrv::NameServerMetrics,
 }
 
@@ -134,6 +137,7 @@ impl RouteMutationCoordinator {
             request_turn: tokio::sync::Semaphore::new(1),
             snapshots: DashMap::new(),
             next_version: AtomicU64::new(0),
+            mutation_epoch: AtomicU64::new(0),
             metrics,
         }
     }
@@ -146,6 +150,16 @@ impl RouteMutationCoordinator {
     /// the mutation in progress. The semaphore is never closed, so the permit is always present.
     pub(crate) async fn request_turn(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
         self.request_turn.acquire().await.ok()
+    }
+
+    /// The number of mutations completed so far; see `mutation_epoch`.
+    ///
+    /// Read it before an unlocked read of the source tables, then compare it under the gate: if
+    /// it is unchanged, no mutation completed after the read began, and none was in progress
+    /// while it ran, because a mutation in progress completes, and raises the epoch, before the
+    /// gate is free.
+    pub(crate) fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch.load(Ordering::Acquire)
     }
 
     pub(crate) fn begin_mutation(&self) -> RouteMutationGuard<'_> {
@@ -227,6 +241,8 @@ impl RouteMutationGuard<'_> {
 
 impl Drop for RouteMutationGuard<'_> {
     fn drop(&mut self) {
+        // Runs before the gate field is released.
+        self.coordinator.mutation_epoch.fetch_add(1, Ordering::Release);
         self.coordinator
             .metrics
             .record_mutation_hold(self.hold_started.elapsed());
