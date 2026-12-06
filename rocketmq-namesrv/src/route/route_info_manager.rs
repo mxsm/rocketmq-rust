@@ -510,14 +510,16 @@ impl RouteInfoManager {
         self.publish_topic_route_snapshots(&route_mutation, dirty_topics);
 
         // Step 7: Handle master address for slaves
-        // Protected by broker write lock - consistent read of master info
+        // Protected by broker write lock - consistent read of master info. As in Java, a slave
+        // learns the master only while the master is live, so it never switches to an address
+        // that has stopped heartbeating.
         if !is_master {
             if let Some(master_addr) = self.get_master_address(&broker_name)? {
-                result.master_addr = master_addr.clone();
                 if let Some(master_live_info) = self.get_broker_live_info(&cluster_name, &master_addr) {
                     if let Some(ref ha_addr) = master_live_info.ha_server_addr {
                         result.ha_server_addr = ha_addr.clone();
                     }
+                    result.master_addr = master_addr;
                 }
             }
         }
@@ -2451,6 +2453,67 @@ mod tests {
         drop(harness);
         tokio::task::yield_now().await;
         let _ = runtime_context.shutdown_tasks(std::time::Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test]
+    async fn slave_learns_the_master_only_while_the_master_is_live() {
+        let (_bootstrap, manager) = test_route_manager();
+        let runtime_context = RuntimeContext::from_current("namesrv-slave-master-test");
+        // Each broker registers over its own connection, as in a real cluster.
+        let mut harnesses = Vec::new();
+        for channel in ["namesrv-master-channel", "namesrv-slave-channel"] {
+            harnesses.push(
+                LocalChannelHarness::new(runtime_context.service_context(channel).task_group().clone())
+                    .await
+                    .expect("test channel should build"),
+            );
+        }
+        let cluster_name = CheetahString::from_static_str("ha-cluster");
+        let broker_name = CheetahString::from_static_str("ha-broker");
+        let master_addr = CheetahString::from_static_str("127.0.0.1:10911");
+        let master_ha_addr = CheetahString::from_static_str("127.0.0.1:10912");
+        let slave_addr = CheetahString::from_static_str("127.0.0.1:20911");
+        // A first registration that carries a single topic is refused under an existing broker
+        // name (Java does the same), so the brokers register two topics.
+        let topics = [
+            CheetahString::from_static_str("ha-topic"),
+            CheetahString::from_static_str("ha-topic-two"),
+        ];
+        let register = |broker_addr: &CheetahString, broker_id: u64, ha_server_addr: &CheetahString| {
+            manager
+                .register_broker_session(
+                    cluster_name.clone(),
+                    broker_addr.clone(),
+                    broker_name.clone(),
+                    broker_id,
+                    ha_server_addr.clone(),
+                    None,
+                    Some(60_000),
+                    Some(false),
+                    registration_wrapper_with_topics(1, &[(&topics[0], 4), (&topics[1], 4)]),
+                    Vec::new(),
+                    test_broker_session(harnesses[usize::from(broker_id != mix_all::MASTER_ID)].remote_address()),
+                )
+                .expect("registration should succeed")
+        };
+
+        let before_master = register(&slave_addr, 1, &slave_addr);
+        assert!(before_master.master_addr.is_empty());
+        assert!(before_master.ha_server_addr.is_empty());
+
+        register(&master_addr, mix_all::MASTER_ID, &master_ha_addr);
+        let master_live = register(&slave_addr, 1, &slave_addr);
+        assert_eq!(master_live.master_addr, master_addr);
+        assert_eq!(master_live.ha_server_addr, master_ha_addr);
+
+        // The master stays in the broker table but has stopped heartbeating.
+        manager
+            .broker_live_table
+            .remove(&BrokerAddrInfo::new(cluster_name.clone(), master_addr.clone()))
+            .expect("the master should be live before removal");
+        let master_not_live = register(&slave_addr, 1, &slave_addr);
+        assert!(master_not_live.master_addr.is_empty());
+        assert!(master_not_live.ha_server_addr.is_empty());
     }
 
     #[test]

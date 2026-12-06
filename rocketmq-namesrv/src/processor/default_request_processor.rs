@@ -300,10 +300,10 @@ impl DefaultRequestProcessor {
             .decode_command_custom_header::<RegisterBrokerRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
         if !check_sum_crc32(request, &request_header) {
-            return Ok(error_response(
-                PublicErrorView::descriptor_only(&CORE_ARGUMENT_INVALID),
-                RemotingErrorTarget::Fresh(&self.command_factory),
-            ));
+            // Java answers a checksum mismatch with SYSTEM_ERROR and this exact remark.
+            return Ok(self
+                .command_factory
+                .create_response_command_with_code_remark(RemotingSysResponseCode::SystemError, "crc32 not match"));
         }
 
         let mut response_command = self.command_factory.create_success_response_command();
@@ -369,9 +369,9 @@ impl DefaultRequestProcessor {
         }
         Ok(response_command
             .set_code(RemotingSysResponseCode::Success)
-            .set_command_custom_header(RegisterBrokerResponseHeader::new(
-                Some(register_broker_result.ha_server_addr),
-                Some(register_broker_result.master_addr),
+            .set_command_custom_header(register_broker_response_header(
+                register_broker_result.ha_server_addr,
+                register_broker_result.master_addr,
             )))
     }
 
@@ -775,6 +775,17 @@ fn extract_register_broker_body_from_request(
         .set_state_version(0);
 
     Ok(register_broker_body)
+}
+
+/// Builds the RegisterBroker response header the way Java does: an address the NameServer does not
+/// know is left out (null in Java) rather than sent as an empty string. A Java slave applies any
+/// non-null `haServerAddr`, so an empty one would replace its HA master address with "".
+fn register_broker_response_header(
+    ha_server_addr: CheetahString,
+    master_addr: CheetahString,
+) -> RegisterBrokerResponseHeader {
+    let known = |addr: CheetahString| (!addr.is_empty()).then_some(addr);
+    RegisterBrokerResponseHeader::new(known(ha_server_addr), known(master_addr))
 }
 
 fn check_sum_crc32(request: &RemotingCommand, request_header: &RegisterBrokerRequestHeader) -> bool {

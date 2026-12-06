@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -227,14 +226,13 @@ impl<MS: BrokerAdminStore> BrokerRegistrationRuntime<MS> {
         }
 
         let broker_config = broker_config.unwrap_or_else(|| self.config.broker_snapshot());
-        let (raw_topic_config_table, split_data_version, final_data_version) =
-            self.topic_config_manager.full_registration_snapshot(
+        let batches = self
+            .topic_config_manager
+            .full_registration_snapshot(
                 broker_config.enable_split_registration,
                 broker_config.split_registration_size,
-            );
-        let mut topic_config_table = raw_topic_config_table
-            .into_values()
-            .map(|topic_config| {
+            )
+            .into_batches(|topic_config| {
                 let topic_config =
                     Self::topic_config_for_registration_with_permission(&topic_config, broker_config.broker_permission);
                 let topic_name = topic_config
@@ -242,16 +240,16 @@ impl<MS: BrokerAdminStore> BrokerRegistrationRuntime<MS> {
                     .clone()
                     .ok_or(BrokerRegistrationError::MissingTopicName)?;
                 Ok((topic_name, topic_config))
-            })
-            .collect::<Result<HashMap<_, _>, BrokerRegistrationError>>()?;
+            })?;
 
-        if let Some(split_data_version) = split_data_version {
+        for (topic_config_table, split_data_version) in batches.split {
             let wrapper = self
                 .topic_config_manager
-                .build_serialize_wrapper(topic_config_table.clone(), split_data_version);
+                .build_serialize_wrapper(topic_config_table, split_data_version);
             self.register_wrapper(wrapper, check_order_config, oneway).await?;
-            topic_config_table.clear();
         }
+        let topic_config_table = batches.remaining;
+        let final_data_version = batches.final_data_version;
 
         let topic_queue_mapping_info_map = self
             .topic_queue_mapping_manager

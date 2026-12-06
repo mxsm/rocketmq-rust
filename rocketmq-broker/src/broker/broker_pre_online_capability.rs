@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -401,30 +400,29 @@ impl BrokerRegistrationCapability {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(pre_online_unavailable("broker lifecycle"));
         }
-        let (raw_topic_config_table, split_data_version, final_data_version) = topic_config_manager
+        let batches = topic_config_manager
             .full_registration_snapshot(
                 self.policy.enable_split_registration,
                 self.policy.split_registration_size,
-            );
-        let mut topic_config_table = raw_topic_config_table
-            .into_values()
-            .map(|topic_config| {
+            )
+            .into_batches(|topic_config| {
                 let topic_config = self.topic_config_for_registration(&topic_config);
-                (
-                    topic_config
-                        .topic_name
-                        .clone()
-                        .expect("registered topic config requires topic_name"),
-                    topic_config,
-                )
-            })
-            .collect::<HashMap<_, _>>();
+                let topic_name = topic_config.topic_name.clone().ok_or_else(|| {
+                    crate::broker_error::broker_operation_failed(
+                        "broker_pre_online",
+                        -1,
+                        "registration snapshot contains a topic without a name",
+                    )
+                })?;
+                Ok::<_, SharedError>((topic_name, topic_config))
+            })?;
 
-        if let Some(split_data_version) = split_data_version {
-            let wrapper = topic_config_manager.build_serialize_wrapper(topic_config_table.clone(), split_data_version);
+        for (topic_config_table, split_data_version) in batches.split {
+            let wrapper = topic_config_manager.build_serialize_wrapper(topic_config_table, split_data_version);
             self.register_wrapper(wrapper).await;
-            topic_config_table.clear();
         }
+        let topic_config_table = batches.remaining;
+        let final_data_version = batches.final_data_version;
 
         let topic_queue_mapping_info_map = topic_queue_mapping_manager
             .snapshot_topic_queue_mapping_table()
