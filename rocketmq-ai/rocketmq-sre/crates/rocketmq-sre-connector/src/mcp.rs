@@ -45,7 +45,7 @@ use tokio::sync::Semaphore;
 
 use crate::CapabilityManifest;
 use crate::CapabilityManifestVerification;
-use crate::ConnectorAdmissionOutcome;
+use crate::ConnectorDecision;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorCapabilityRejection;
 use crate::ConnectorConfig;
@@ -116,8 +116,8 @@ pub(crate) trait McpGateway: Sync + 'static {
         async { Err(ConnectorError::source("MCP System Resource is unavailable")) }
     }
 
-    async fn ensure_cluster_active(&self, _cluster: &str) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
-        async { Ok(ConnectorAdmissionOutcome::Accepted(())) }
+    async fn ensure_cluster_active(&self, _cluster: &str) -> Result<ConnectorDecision<()>, ConnectorError> {
+        async { Ok(ConnectorDecision::Accepted(())) }
     }
 
     async fn close(&self);
@@ -825,16 +825,16 @@ impl RmcpGateway {
     async fn ensure_control_plane_cluster_active(
         &self,
         cluster: &str,
-    ) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
+    ) -> Result<ConnectorDecision<()>, ConnectorError> {
         let Some(control_plane) = &self.config.control_plane else {
-            return Ok(ConnectorAdmissionOutcome::Accepted(()));
+            return Ok(ConnectorDecision::Accepted(()));
         };
         let client = self
             .control_plane_http
             .as_ref()
             .ok_or_else(|| ConnectorError::configuration("control-plane mTLS HTTP client is not configured"))?;
         if self.config.cluster_ids.get(cluster) != Some(&control_plane.cluster_id) {
-            return Ok(ConnectorAdmissionOutcome::Rejected(
+            return Ok(ConnectorDecision::Rejected(
                 ConnectorAdmissionRejection::ClusterNotAllowed,
             ));
         }
@@ -857,12 +857,12 @@ impl RmcpGateway {
         match response.status() {
             status if status.is_success() => {}
             reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(
+                return Ok(ConnectorDecision::Rejected(
                     ConnectorAdmissionRejection::UnauthorizedScope,
                 ));
             }
             reqwest::StatusCode::NOT_FOUND => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(
+                return Ok(ConnectorDecision::Rejected(
                     ConnectorAdmissionRejection::ClusterNotAllowed,
                 ));
             }
@@ -879,13 +879,13 @@ impl RmcpGateway {
             || state.external_cluster_key != cluster
             || state.effective_access_profile != "read_only"
         {
-            return Ok(ConnectorAdmissionOutcome::Rejected(
+            return Ok(ConnectorDecision::Rejected(
                 ConnectorAdmissionRejection::ClusterNotAllowed,
             ));
         }
         match state.state.as_str() {
-            "ready_read_only" => Ok(ConnectorAdmissionOutcome::Accepted(())),
-            "offboarded" | "rejected" => Ok(ConnectorAdmissionOutcome::Rejected(
+            "ready_read_only" => Ok(ConnectorDecision::Accepted(())),
+            "offboarded" | "rejected" => Ok(ConnectorDecision::Rejected(
                 ConnectorAdmissionRejection::ClusterNotAllowed,
             )),
             "pending" | "handshaking" | "read_only_degraded" => Err(ConnectorError::source(
@@ -969,7 +969,7 @@ impl McpGateway for RmcpGateway {
         self.read_system_resource_once(uri).await
     }
 
-    async fn ensure_cluster_active(&self, cluster: &str) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
+    async fn ensure_cluster_active(&self, cluster: &str) -> Result<ConnectorDecision<()>, ConnectorError> {
         self.ensure_control_plane_cluster_active(cluster).await
     }
 

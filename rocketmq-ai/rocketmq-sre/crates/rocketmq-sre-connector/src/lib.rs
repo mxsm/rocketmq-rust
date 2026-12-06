@@ -45,7 +45,7 @@ pub use config::ConnectorConfig;
 pub use config::ControlPlaneConfig;
 pub use engine::ConnectorCapabilitiesView;
 pub use engine::EvidenceQueryRequest;
-pub use error::ConnectorAdmissionOutcome;
+pub use error::ConnectorDecision;
 pub use error::ConnectorAdmissionRejection;
 pub use error::ConnectorError;
 pub use error::ConnectorErrorView;

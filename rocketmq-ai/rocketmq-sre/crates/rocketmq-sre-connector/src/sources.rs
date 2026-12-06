@@ -87,7 +87,7 @@ use self::required_signals::RequiredSignalsSource;
 use self::runtime_diagnostics::RuntimeDiagnosticsSource;
 use self::tempo::TempoSource;
 use self::topology::TopologySource;
-use crate::ConnectorAdmissionOutcome;
+use crate::ConnectorDecision;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorConfig;
 use crate::ConnectorError;
@@ -259,9 +259,9 @@ where
         operation: Option<&EvidenceOperation>,
         deadline: DateTime<Utc>,
         cancel: &CancelSignal,
-    ) -> Result<ConnectorAdmissionOutcome<EvidenceSnapshot>, ConnectorError> {
+    ) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
         if let Err(rejection) = self.validate_bounds(&query, deadline) {
-            return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            return Ok(ConnectorDecision::Rejected(rejection));
         }
         let context = ReadContext {
             tenant_id: query.tenant_id,
@@ -276,12 +276,12 @@ where
         };
         let source = match normalize_source(&query.source) {
             Ok(source) => source,
-            Err(rejection) => return Ok(ConnectorAdmissionOutcome::Rejected(rejection)),
+            Err(rejection) => return Ok(ConnectorDecision::Rejected(rejection)),
         };
         let session = match self.read_gateway.admit(&context, gateway_audit_target(source)).await {
-            ConnectorAdmissionOutcome::Accepted(session) => session,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            ConnectorDecision::Accepted(session) => session,
+            ConnectorDecision::Rejected(rejection) => {
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
         };
         let cache_key = cache_key(source, &query, external_cluster)?;
@@ -289,7 +289,7 @@ where
             && let Some(output) = self.cached(key).await
         {
             if let Err(rejection) = validate_query_completion(&context) {
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
             pseudonymize_evidence_resource(&mut query.resource, self.config.pseudonymization_key());
             return capture(query, output);
@@ -382,7 +382,7 @@ where
             "bounded evidence source query completed"
         );
         if let Err(rejection) = validate_query_completion(&context) {
-            return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            return Ok(ConnectorDecision::Rejected(rejection));
         }
         if let Some(key) = cache_key {
             self.insert_cache(key, output.clone()).await;
@@ -398,7 +398,7 @@ where
         subject: &str,
         deadline: DateTime<Utc>,
         cancel: &CancelSignal,
-    ) -> Result<ConnectorAdmissionOutcome<InventoryUpload>, ConnectorError> {
+    ) -> Result<ConnectorDecision<InventoryUpload>, ConnectorError> {
         let observed_at = Utc::now();
         let context = ReadContext {
             tenant_id: self.config.tenant_id,
@@ -416,9 +416,9 @@ where
             .admit(&context, Some(ReadAuditTarget::new(ReadAdapterKind::Mcp, "inventory")))
             .await
         {
-            ConnectorAdmissionOutcome::Accepted(session) => session,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            ConnectorDecision::Accepted(session) => session,
+            ConnectorDecision::Rejected(rejection) => {
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
         };
         // Inventory contains several large adapter futures. Keep this child
@@ -436,9 +436,9 @@ where
         ))
         .await?;
         if let Err(rejection) = validate_query_completion(&context) {
-            return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            return Ok(ConnectorDecision::Rejected(rejection));
         }
-        Ok(ConnectorAdmissionOutcome::Accepted(inventory))
+        Ok(ConnectorDecision::Accepted(inventory))
     }
 
     #[allow(
@@ -1118,7 +1118,7 @@ fn pseudonymize_evidence_resource(resource: &mut String, pseudonym_key: &[u8]) {
 fn capture(
     query: EvidenceQuery,
     output: SourceOutput,
-) -> Result<ConnectorAdmissionOutcome<EvidenceSnapshot>, ConnectorError> {
+) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
     let correlation_id = query.correlation_id;
     let snapshot = EvidenceSnapshot::capture(
         query,
@@ -1129,7 +1129,7 @@ fn capture(
     let mut snapshot = match snapshot {
         Ok(snapshot) => snapshot,
         Err(source) if std::error::Error::source(&source).is_none() => {
-            return Ok(ConnectorAdmissionOutcome::Rejected(
+            return Ok(ConnectorDecision::Rejected(
                 ConnectorAdmissionRejection::InvalidEvidenceQuery,
             ));
         }
@@ -1150,7 +1150,7 @@ fn capture(
     {
         snapshot = namesrv_route::bounded_capture(snapshot)?;
     }
-    Ok(ConnectorAdmissionOutcome::Accepted(snapshot))
+    Ok(ConnectorDecision::Accepted(snapshot))
 }
 
 fn exposure_for_source(source: &str) -> EvidenceExposure {
@@ -1440,7 +1440,7 @@ mod tests {
                 )
                 .await
                 .expect("admission outcome"),
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::UnauthorizedScope)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::UnauthorizedScope)
         ));
         let outcome = manager
             .query(
@@ -1453,7 +1453,7 @@ mod tests {
             )
             .await
             .expect("fail-closed evidence");
-        let ConnectorAdmissionOutcome::Accepted(snapshot) = outcome else {
+        let ConnectorDecision::Accepted(snapshot) = outcome else {
             panic!("valid query must be admitted");
         };
 

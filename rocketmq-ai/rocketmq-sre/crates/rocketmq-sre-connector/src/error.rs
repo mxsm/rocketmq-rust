@@ -106,12 +106,12 @@ impl Display for ConnectorAdmissionRejection {
 /// Result of a connector read after separating expected admission refusal from
 /// an operational [`ConnectorError`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ConnectorAdmissionOutcome<T> {
+pub enum ConnectorDecision<T> {
     Accepted(T),
     Rejected(ConnectorAdmissionRejection),
 }
 
-impl<T> ConnectorAdmissionOutcome<T> {
+impl<T> ConnectorDecision<T> {
     #[must_use]
     pub const fn accepted(value: T) -> Self {
         Self::Accepted(value)

@@ -87,8 +87,8 @@ fn evidence(source: &str, resource: &str, output: SourceOutput) -> EvidenceSnaps
         time_range: TimeRange::new(at() - ChronoDuration::minutes(5), at()).unwrap(),
     };
     match capture(query, output).unwrap() {
-        ConnectorAdmissionOutcome::Accepted(snapshot) => snapshot,
-        ConnectorAdmissionOutcome::Rejected(reason) => panic!("fixture rejected: {reason:?}"),
+        ConnectorDecision::Accepted(snapshot) => snapshot,
+        ConnectorDecision::Rejected(reason) => panic!("fixture rejected: {reason:?}"),
     }
 }
 

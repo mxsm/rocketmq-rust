@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::ConnectorAdmissionOutcome;
+use crate::ConnectorDecision;
 use crate::ConnectorConfig;
 use crate::ConnectorEngine;
 use crate::ConnectorError;
@@ -332,7 +332,7 @@ where
                         )
                         .await;
                     let response = match result {
-                        Ok(ConnectorAdmissionOutcome::Accepted(evidence)) => ConnectorResponseEnvelope {
+                        Ok(ConnectorDecision::Accepted(evidence)) => ConnectorResponseEnvelope {
                             schema: channel_schema(),
                             session_id,
                             correlation_id,
@@ -341,7 +341,7 @@ where
                             error_code: None,
                             retryable: false,
                         },
-                        Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => ConnectorResponseEnvelope {
+                        Ok(ConnectorDecision::Rejected(rejection)) => ConnectorResponseEnvelope {
                             schema: channel_schema(),
                             session_id,
                             correlation_id,
@@ -416,8 +416,8 @@ where
 
     async fn try_inventory_upload(&self, force: bool, cancel: &CancelSignal) {
         match self.upload_inventory(force, cancel).await {
-            Ok(ConnectorAdmissionOutcome::Accepted(())) => {}
-            Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => {
+            Ok(ConnectorDecision::Accepted(())) => {}
+            Ok(ConnectorDecision::Rejected(rejection)) => {
                 tracing::warn!(
                     code = rejection.failure().as_str(),
                     retryable = rejection.retryable(),
@@ -444,7 +444,7 @@ where
         &self,
         force: bool,
         cancel: &CancelSignal,
-    ) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
+    ) -> Result<ConnectorDecision<()>, ConnectorError> {
         // One absolute budget covers readiness, source reads, projection and
         // HTTP upload. No stage renews time already consumed by an earlier one.
         let deadline = self.inventory_deadline();
@@ -455,16 +455,16 @@ where
                 .await
                 .is_some_and(|last| last.elapsed() < INVENTORY_REFRESH_MIN)
         {
-            return Ok(ConnectorAdmissionOutcome::Accepted(()));
+            return Ok(ConnectorDecision::Accepted(()));
         }
         let inventory = match self
             .connector
             .inventory(self.config.cluster_id, &self.config.connector_subject, deadline, cancel)
             .await?
         {
-            ConnectorAdmissionOutcome::Accepted(inventory) => inventory,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            ConnectorDecision::Accepted(inventory) => inventory,
+            ConnectorDecision::Rejected(rejection) => {
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
         };
         let path = format!("/internal/v1/connectors/v1/{}/inventory", self.session_id);
@@ -472,7 +472,7 @@ where
         bounded_response(response, MAX_CHANNEL_RESPONSE_BYTES, deadline, cancel).await?;
         bounded_future(deadline, cancel, async { Ok(()) }).await?;
         *self.last_inventory_upload.lock().await = Some(Instant::now());
-        Ok(ConnectorAdmissionOutcome::Accepted(()))
+        Ok(ConnectorDecision::Accepted(()))
     }
 
     async fn deliver_response(&self, response: ConnectorResponseEnvelope) -> Result<(), ConnectorError> {

@@ -30,7 +30,7 @@ use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 use crate::CapabilityManifest;
-use crate::ConnectorAdmissionOutcome;
+use crate::ConnectorDecision;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorConfig;
 use crate::ConnectorError;
@@ -121,7 +121,7 @@ where
         self.config.control_plane.is_some()
     }
 
-    pub(crate) async fn reconcile(&self) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
+    pub(crate) async fn reconcile(&self) -> Result<ConnectorDecision<()>, ConnectorError> {
         match self.gateway.handshake().await {
             Ok(capabilities)
                 if capabilities.len() == self.config.cluster_allowlist.len()
@@ -131,10 +131,10 @@ where
             {
                 for cluster in capabilities.keys() {
                     match self.gateway.ensure_cluster_active(cluster).await {
-                        Ok(ConnectorAdmissionOutcome::Accepted(())) => {}
-                        Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => {
+                        Ok(ConnectorDecision::Accepted(())) => {}
+                        Ok(ConnectorDecision::Rejected(rejection)) => {
                             self.record_collection_block(rejection.failure()).await;
-                            return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+                            return Ok(ConnectorDecision::Rejected(rejection));
                         }
                         Err(error) => {
                             self.record_collection_block(error.failure()).await;
@@ -148,12 +148,12 @@ where
                     capabilities,
                     last_error_code: None,
                 };
-                Ok(ConnectorAdmissionOutcome::Accepted(()))
+                Ok(ConnectorDecision::Accepted(()))
             }
             Ok(_) => {
                 let rejection = ConnectorAdmissionRejection::CapabilityMismatch;
                 self.record_error(rejection.failure()).await;
-                Ok(ConnectorAdmissionOutcome::Rejected(rejection))
+                Ok(ConnectorDecision::Rejected(rejection))
             }
             Err(error) => {
                 self.record_error(error.failure()).await;
@@ -215,9 +215,9 @@ where
         &self,
         request: EvidenceQueryRequest,
         subject: &str,
-    ) -> Result<ConnectorAdmissionOutcome<EvidenceSnapshot>, ConnectorError> {
+    ) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
         if let Err(rejection) = self.validate_request(&request) {
-            return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            return Ok(ConnectorDecision::Rejected(rejection));
         }
         let deadline = Utc::now()
             + chrono::Duration::from_std(self.config.request_timeout).unwrap_or_else(|_| chrono::Duration::seconds(15));
@@ -238,7 +238,7 @@ where
         subject: &str,
         deadline: DateTime<Utc>,
         cancel: &CancelSignal,
-    ) -> Result<ConnectorAdmissionOutcome<EvidenceSnapshot>, ConnectorError> {
+    ) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
         let external_cluster = self
             .config
             .cluster_ids
@@ -247,10 +247,10 @@ where
             .ok_or(ConnectorAdmissionRejection::ClusterNotAllowed);
         let external_cluster = match external_cluster {
             Ok(cluster) => cluster,
-            Err(rejection) => return Ok(ConnectorAdmissionOutcome::Rejected(rejection)),
+            Err(rejection) => return Ok(ConnectorDecision::Rejected(rejection)),
         };
         if let Err(rejection) = self.validate_query_boundary(&query, &external_cluster) {
-            return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+            return Ok(ConnectorDecision::Rejected(rejection));
         }
         self.collect(query, &external_cluster, subject, None, deadline, cancel)
             .await
@@ -262,7 +262,7 @@ where
         subject: &str,
         deadline: DateTime<Utc>,
         cancel: &CancelSignal,
-    ) -> Result<ConnectorAdmissionOutcome<InventoryUpload>, ConnectorError> {
+    ) -> Result<ConnectorDecision<InventoryUpload>, ConnectorError> {
         let external_cluster = self
             .config
             .cluster_ids
@@ -271,21 +271,21 @@ where
             .ok_or(ConnectorAdmissionRejection::ClusterNotAllowed);
         let external_cluster = match external_cluster {
             Ok(cluster) => cluster,
-            Err(rejection) => return Ok(ConnectorAdmissionOutcome::Rejected(rejection)),
+            Err(rejection) => return Ok(ConnectorDecision::Rejected(rejection)),
         };
         if !bounded_future(deadline, cancel, async { Ok(self.is_mcp_ready().await) }).await? {
             match bounded_future(deadline, cancel, Box::pin(self.reconcile())).await? {
-                ConnectorAdmissionOutcome::Accepted(()) => {}
-                ConnectorAdmissionOutcome::Rejected(rejection) => {
-                    return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+                ConnectorDecision::Accepted(()) => {}
+                ConnectorDecision::Rejected(rejection) => {
+                    return Ok(ConnectorDecision::Rejected(rejection));
                 }
             }
         }
         match bounded_future(deadline, cancel, self.gateway.ensure_cluster_active(external_cluster)).await {
-            Ok(ConnectorAdmissionOutcome::Accepted(())) => {}
-            Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => {
+            Ok(ConnectorDecision::Accepted(())) => {}
+            Ok(ConnectorDecision::Rejected(rejection)) => {
                 self.record_collection_block(rejection.failure()).await;
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
             Err(error) => {
                 self.record_collection_block(error.failure()).await;
@@ -307,7 +307,7 @@ where
         operation: Option<&EvidenceOperation>,
         deadline: DateTime<Utc>,
         cancel: &CancelSignal,
-    ) -> Result<ConnectorAdmissionOutcome<EvidenceSnapshot>, ConnectorError> {
+    ) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
         let requires_mcp = match query.source.as_str() {
             "runtime" | "runtime-diagnostics" => {
                 !matches!(query.resource.as_str(), "proxy/diagnostics" | "remoting/diagnostics")
@@ -321,17 +321,17 @@ where
                 .await
                 .map_err(|error| error.with_correlation_id(query.correlation_id))?
             {
-                ConnectorAdmissionOutcome::Accepted(()) => {}
-                ConnectorAdmissionOutcome::Rejected(rejection) => {
-                    return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+                ConnectorDecision::Accepted(()) => {}
+                ConnectorDecision::Rejected(rejection) => {
+                    return Ok(ConnectorDecision::Rejected(rejection));
                 }
             }
         }
         match self.gateway.ensure_cluster_active(external_cluster).await {
-            Ok(ConnectorAdmissionOutcome::Accepted(())) => {}
-            Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => {
+            Ok(ConnectorDecision::Accepted(())) => {}
+            Ok(ConnectorDecision::Rejected(rejection)) => {
                 self.record_collection_block(rejection.failure()).await;
-                return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
+                return Ok(ConnectorDecision::Rejected(rejection));
             }
             Err(error) => {
                 self.record_collection_block(error.failure()).await;
@@ -448,11 +448,11 @@ mod tests {
             Ok(self.wire.clone())
         }
 
-        async fn ensure_cluster_active(&self, _cluster: &str) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
+        async fn ensure_cluster_active(&self, _cluster: &str) -> Result<ConnectorDecision<()>, ConnectorError> {
             if self.active.load(Ordering::SeqCst) {
-                Ok(ConnectorAdmissionOutcome::Accepted(()))
+                Ok(ConnectorDecision::Accepted(()))
             } else {
-                Ok(ConnectorAdmissionOutcome::Rejected(
+                Ok(ConnectorDecision::Rejected(
                     ConnectorAdmissionRejection::ClusterNotAllowed,
                 ))
             }
@@ -604,12 +604,12 @@ mod tests {
                 .evidence(request.clone(), "test-subject")
                 .await
                 .expect("admission outcome"),
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::TenantMismatch)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::TenantMismatch)
         ));
         request.query.tenant_id = tenant_id;
         assert!(matches!(
             engine.evidence(request, " ").await.expect("source admission outcome"),
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::UnauthorizedScope)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::UnauthorizedScope)
         ));
     }
 
@@ -648,7 +648,7 @@ mod tests {
                 .evidence(request, "test-subject")
                 .await
                 .expect("admission outcome"),
-            ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
+            ConnectorDecision::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
         ));
         assert_eq!(gateway.query_count.load(Ordering::SeqCst), 1);
         assert!(!engine.is_ready().await);
@@ -687,7 +687,7 @@ mod tests {
             gateway.active.store(false, Ordering::SeqCst);
             assert!(matches!(
                 read(query).await.unwrap(),
-                ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
+                ConnectorDecision::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
             ));
         }
         assert!(!engine.is_mcp_ready().await);
@@ -732,10 +732,10 @@ mod tests {
         );
     }
 
-    fn accepted_evidence(outcome: ConnectorAdmissionOutcome<EvidenceSnapshot>) -> EvidenceSnapshot {
+    fn accepted_evidence(outcome: ConnectorDecision<EvidenceSnapshot>) -> EvidenceSnapshot {
         match outcome {
-            ConnectorAdmissionOutcome::Accepted(snapshot) => snapshot,
-            ConnectorAdmissionOutcome::Rejected(rejection) => {
+            ConnectorDecision::Accepted(snapshot) => snapshot,
+            ConnectorDecision::Rejected(rejection) => {
                 panic!("expected evidence admission, got {rejection:?}");
             }
         }

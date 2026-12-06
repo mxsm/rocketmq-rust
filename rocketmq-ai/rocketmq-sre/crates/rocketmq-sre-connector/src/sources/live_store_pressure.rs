@@ -31,7 +31,7 @@ use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, Finding
 use serde_json::{Value, json};
 
 use super::CancelSignal;
-use crate::{ConnectorAdmissionOutcome, ConnectorAdmissionRejection, ConnectorConfig, ConnectorEngine, RmcpGateway};
+use crate::{ConnectorDecision, ConnectorAdmissionRejection, ConnectorConfig, ConnectorEngine, RmcpGateway};
 
 type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -111,7 +111,7 @@ fn live_store_pressure_uses_fixed_canonical_read_and_owned_shutdown() -> TestRes
             .await?;
             Box::pin(engine.initialize_sources(context.component("evidence-sources"))).await;
             eprintln!("live Store source stage: sources initialized");
-            if Box::pin(engine.reconcile()).await? != ConnectorAdmissionOutcome::Accepted(()) {
+            if Box::pin(engine.reconcile()).await? != ConnectorDecision::Accepted(()) {
                 return Err(io::Error::other("live MCP compatibility handshake was rejected").into());
             }
             eprintln!("live Store source stage: MCP compatibility verified");
@@ -140,8 +140,8 @@ fn live_store_pressure_uses_fixed_canonical_read_and_owned_shutdown() -> TestRes
             )?;
             read.await?;
             let snapshot = match receiver.await?? {
-                ConnectorAdmissionOutcome::Accepted(snapshot) => snapshot,
-                ConnectorAdmissionOutcome::Rejected(_) => {
+                ConnectorDecision::Accepted(snapshot) => snapshot,
+                ConnectorDecision::Rejected(_) => {
                     return Err(io::Error::other("fixed live Store source read was rejected").into());
                 }
             };
@@ -189,8 +189,8 @@ fn live_store_pressure_uses_fixed_canonical_read_and_owned_shutdown() -> TestRes
             "reason_codes": report.findings.iter().map(|finding| &finding.reason_code).collect::<Vec<_>>(),
             "missing_required_evidence": report.missing_required_evidence,
         },
-        "tenant_boundary_rejected": matches!(tenant_rejection, ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::TenantMismatch)),
-        "cluster_boundary_rejected": matches!(cluster_rejection, ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)),
+        "tenant_boundary_rejected": matches!(tenant_rejection, ConnectorDecision::Rejected(ConnectorAdmissionRejection::TenantMismatch)),
+        "cluster_boundary_rejected": matches!(cluster_rejection, ConnectorDecision::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)),
         "owned_runtime_shutdown_completed": shutdown.is_healthy(),
         "shutdown": shutdown,
     });
@@ -205,11 +205,11 @@ fn live_store_pressure_uses_fixed_canonical_read_and_owned_shutdown() -> TestRes
     );
     assert!(matches!(
         tenant_rejection,
-        ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::TenantMismatch)
+        ConnectorDecision::Rejected(ConnectorAdmissionRejection::TenantMismatch)
     ));
     assert!(matches!(
         cluster_rejection,
-        ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
+        ConnectorDecision::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
     ));
     assert_eq!(snapshot.tenant_id, config.tenant_id);
     assert_eq!(snapshot.cluster_id, config.cluster_ids[CLUSTER]);

@@ -362,7 +362,7 @@ async fn live_nameserver_route_origin_identifies_each_generation_and_refresh() {
         resource: "namesrv-route/TBW102".into(),
         time_range: TimeRange::new(context.time_range_start, context.time_range_end).unwrap(),
     };
-    let crate::ConnectorAdmissionOutcome::Accepted(snapshot) = crate::sources::capture(query, output.unwrap()).unwrap()
+    let crate::ConnectorDecision::Accepted(snapshot) = crate::sources::capture(query, output.unwrap()).unwrap()
     else {
         panic!("expected a valid two-peer route capture");
     };
