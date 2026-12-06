@@ -67,7 +67,7 @@ impl std::fmt::Debug for ExecutorRejection {
 /// Result of an Executor operation after expected, fail-closed refusal has
 /// been separated from an operational [`ExecutorError`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ExecutorOperationOutcome<T> {
+pub enum ExecutorDecision<T> {
     /// The requested operation completed successfully.
     Accepted(T),
     /// The requested operation was refused without an operational failure.
@@ -139,7 +139,7 @@ impl std::fmt::Display for ExecutorRequestFailure {
     }
 }
 
-impl<T> ExecutorOperationOutcome<T> {
+impl<T> ExecutorDecision<T> {
     #[must_use]
     pub const fn accepted(value: T) -> Self {
         Self::Accepted(value)
@@ -150,7 +150,7 @@ impl<T> ExecutorOperationOutcome<T> {
         Self::Rejected(rejection)
     }
 
-    /// Converts the closed operation outcome into a standard result without
+    /// Converts the closed decision into a standard result without
     /// promoting the rejection to an operational error.
     pub fn into_result(self) -> Result<T, ExecutorRejection> {
         match self {
