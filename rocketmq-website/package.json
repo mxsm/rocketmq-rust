@@ -52,6 +52,9 @@
     "npm": ">=9.0"
   },
   "overrides": {
+    "@docusaurus/core": {
+      "tinypool": "^2.1.2"
+    },
     "@docusaurus/theme-mermaid": {
       "mermaid": {
         ".": "^11.17.2",

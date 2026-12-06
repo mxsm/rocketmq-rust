@@ -13,6 +13,7 @@ export default defineConfig(({ mode }) => {
       setupFiles: ['./src/test/setup.ts'],
       css: true,
       globals: true,
+      mockReset: true,
       restoreMocks: true
     },
     server: {
