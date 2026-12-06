@@ -389,37 +389,26 @@ pub trait AssignmentControl: Send + Sync {
 
 #[allow(async_fn_in_trait)]
 pub trait MessagePoll: Send + Sync {
-    /// Fetches the next batch of messages without allocating owned copies.
+    /// Fetches a batch of shared message handles using the configured default
+    /// poll timeout. Returns an empty vector if no messages arrive within it.
+    /// This function does not block the calling thread.
     ///
-    /// Returns immutable `Arc<StoredMessage>` handles without heap allocation or deep cloning.
-    /// The returned handles remain valid until
-    /// they are dropped. Messages that need to outlive the poll scope must be cloned explicitly.
-    ///
-    /// This method uses the default poll timeout configured for the consumer.
-    ///
-    /// # Performance
-    ///
-    /// Message contents are not copied. For workloads processing messages without long-term
-    /// storage, this eliminates allocation overhead compared to [`poll()`](Self::poll).
+    /// Each `Arc<StoredMessage>` can be moved out of the batch and kept after
+    /// polling. Cloning the handle shares the message with another owner.
+    /// `DefaultLitePullConsumer` avoids the per-message clone performed by
+    /// [`Self::poll`]. Preparing the batch can still allocate, for example when
+    /// removing a namespace.
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// let messages = consumer.poll_zero_copy().await;
-    /// for msg in &messages {
-    ///     process_message(msg);
+    /// ```no_run
+    /// use std::sync::Arc;
+    /// use rocketmq_client_rust::{MessagePoll, StoredMessage};
+    ///
+    /// async fn keep_first(consumer: &impl MessagePoll) -> Option<Arc<StoredMessage>> {
+    ///     consumer.poll_zero_copy().await.into_iter().next()
     /// }
-    ///
-    /// // Clone only filtered messages
-    /// let messages = consumer.poll_zero_copy().await;
-    /// let important: Vec<StoredMessage> = messages.into_iter()
-    ///     .filter(|msg| is_important(msg))
-    ///     .map(|msg| (*msg).clone())
-    ///     .collect();
     /// ```
-    ///
-    /// Returns an empty vector if no messages are available within the default timeout period.
-    /// This function does not block the calling thread.
     async fn poll_zero_copy(&self) -> Vec<std::sync::Arc<StoredMessage>>;
 
     /// Fetches the next batch of messages without allocating owned copies, with a specified
