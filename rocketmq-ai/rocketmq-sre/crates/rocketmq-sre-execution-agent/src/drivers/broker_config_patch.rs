@@ -27,8 +27,8 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::AgentActionHandler;
+use super::BrokerConfigCasResult;
 use super::BrokerConfigPatch;
-use super::BrokerConfigPatchApplyOutcome;
 use super::BrokerConfigPatchClient;
 use super::BrokerConfigPatchRestore;
 use super::BrokerConfigPatchState;
@@ -214,13 +214,9 @@ where
     }
 }
 
-fn dispatch_outcome(
-    operation_id: &str,
-    outcome: BrokerConfigPatchApplyOutcome,
-    compensation: bool,
-) -> DriverActionReport {
+fn dispatch_outcome(operation_id: &str, outcome: BrokerConfigCasResult, compensation: bool) -> DriverActionReport {
     match outcome {
-        BrokerConfigPatchApplyOutcome::Applied { .. } => DriverActionReport {
+        BrokerConfigCasResult::Applied { .. } => DriverActionReport {
             operation_id: operation_id.to_owned(),
             outcome_code: if compensation {
                 "broker_config_inverse_patch_applied"
@@ -235,7 +231,7 @@ fn dispatch_outcome(
             }
             .to_owned(),
         },
-        BrokerConfigPatchApplyOutcome::GenerationConflict { .. } => DriverActionReport {
+        BrokerConfigCasResult::GenerationConflict { .. } => DriverActionReport {
             operation_id: operation_id.to_owned(),
             outcome_code: if compensation {
                 "broker_config_rollback_generation_conflict"

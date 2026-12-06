@@ -84,11 +84,11 @@ impl BrokerConfigPatchClient for FakeBrokerConfigClient {
     fn patch_broker_config<'a>(
         &'a self,
         request: &'a BrokerConfigPatchWrite,
-    ) -> DriverFuture<'a, BrokerConfigPatchApplyOutcome> {
+    ) -> DriverFuture<'a, BrokerConfigCasResult> {
         Box::pin(async move {
             let mut state = self.state.lock().expect("fake state lock");
             if state.generation != request.expected_generation {
-                return Ok(BrokerConfigPatchApplyOutcome::GenerationConflict {
+                return Ok(BrokerConfigCasResult::GenerationConflict {
                     expected_generation: request.expected_generation,
                     actual_generation: state.generation,
                 });
@@ -99,7 +99,7 @@ impl BrokerConfigPatchClient for FakeBrokerConfigClient {
             state.generation += 1;
             state.last_operation_id = Some(request.operation_id.clone());
             self.writes.lock().expect("fake writes lock").push(request.clone());
-            Ok(BrokerConfigPatchApplyOutcome::Applied {
+            Ok(BrokerConfigCasResult::Applied {
                 previous_generation,
                 generation: state.generation,
             })
@@ -109,7 +109,7 @@ impl BrokerConfigPatchClient for FakeBrokerConfigClient {
     fn restore_broker_config<'a>(
         &'a self,
         request: &'a BrokerConfigPatchRestore,
-    ) -> DriverFuture<'a, BrokerConfigPatchApplyOutcome> {
+    ) -> DriverFuture<'a, BrokerConfigCasResult> {
         Box::pin(async move {
             let before = self
                 .before
@@ -123,7 +123,7 @@ impl BrokerConfigPatchClient for FakeBrokerConfigClient {
             state.generation += 1;
             state.last_operation_id = Some(request.operation_id.clone());
             self.restores.lock().expect("fake restores lock").push(request.clone());
-            Ok(BrokerConfigPatchApplyOutcome::Applied {
+            Ok(BrokerConfigCasResult::Applied {
                 previous_generation,
                 generation: state.generation,
             })
