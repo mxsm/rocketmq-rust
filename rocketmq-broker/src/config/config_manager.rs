@@ -61,15 +61,11 @@ pub trait ConfigManager {
         }
     }
 
-    /// Loads the configuration from a backup file.
+    /// Attempts to load the backup at the configuration path with `.bak` appended.
     ///
-    /// This method attempts to load the configuration from a backup file whose path is returned by
-    /// `config_file_path` with ".bak" appended. If the file content is not empty, it decodes
-    /// the content and logs a success message.
-    ///
-    /// # Returns
-    /// * `true` if the configuration is successfully loaded and decoded.
-    /// * `false` if the configuration loading fails.
+    /// The default implementation returns `true` for a missing or zero-length
+    /// backup without calling `decode`. For nonempty contents, it calls `decode`
+    /// and returns `true` when that call returns. Other read failures return `false`.
     fn load_bak(&self) -> bool {
         let file_name = self.config_file_path();
         if let Ok(ref content) = file_utils::file_to_string(format!("{}{}", file_name, ".bak").as_str()) {
