@@ -3416,6 +3416,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn register_broker_crc_mismatch_answers_like_java() {
+        let bootstrap = build_default_bootstrap();
+        let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))
+            .await
+            .unwrap();
+        let cluster_name = CheetahString::from_static_str("cluster-crc");
+        let broker_name = CheetahString::from_static_str("broker-crc");
+        let broker_addr = CheetahString::from_static_str("10.0.0.20:10911");
+        let request = register_broker_request(
+            &cluster_name,
+            &broker_name,
+            &broker_addr,
+            MASTER_ID,
+            &broker_addr,
+            &CheetahString::from_static_str("zone-crc"),
+            false,
+            topic_config_wrapper(&[("crc-topic", 0, PermName::PERM_READ | PermName::PERM_WRITE)]),
+            Vec::new(),
+        );
+        let mut request = request.set_body(b"tampered register body".to_vec());
+
+        let response = process_with_default_processor(&bootstrap, &harness, &mut request).await;
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
+        assert_eq!(response.remark().map(|remark| remark.as_str()), Some("crc32 not match"));
+        assert!(bootstrap
+            .name_server_runtime
+            .inner
+            .route_info_manager()
+            .get_all_cluster_info()
+            .broker_addr_table
+            .is_none_or(|brokers| brokers.is_empty()));
+    }
+
+    #[tokio::test]
     async fn register_broker_via_default_processor_populates_route_contract() {
         let bootstrap = build_default_bootstrap();
         let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))
@@ -3451,14 +3486,14 @@ mod tests {
         let response_header = response
             .read_custom_header_ref::<RegisterBrokerResponseHeader>()
             .expect("register broker should include a response header");
-        assert_eq!(
-            response_header.master_addr.as_ref().map(|value| value.as_str()),
-            Some("")
-        );
-        assert_eq!(
-            response_header.ha_server_addr.as_ref().map(|value| value.as_str()),
-            Some("")
-        );
+        // A master has no master to report. Java leaves both addresses null, so they must not
+        // reach the wire as empty strings.
+        assert_eq!(response_header.master_addr, None);
+        assert_eq!(response_header.ha_server_addr, None);
+        let mut wire_response = response.clone();
+        wire_response.make_custom_header_to_net();
+        assert_eq!(wire_response.ext_field("masterAddr"), None);
+        assert_eq!(wire_response.ext_field("haServerAddr"), None);
 
         let cluster_info = bootstrap
             .name_server_runtime

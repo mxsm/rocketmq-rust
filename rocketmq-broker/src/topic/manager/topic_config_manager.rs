@@ -53,6 +53,7 @@ use crate::broker_path_config_helper::get_topic_config_path;
 #[cfg(feature = "rocksdb_store")]
 use crate::config::rocksdb_manager::RocksDbBrokerConfigManager;
 use crate::metrics::broker_metrics_manager::BrokerMetricsManager;
+use crate::topic::manager::full_registration::FullRegistrationSnapshot;
 
 pub(crate) struct TopicConfigManager {
     topic_config_table: Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
@@ -409,27 +410,32 @@ impl TopicConfigManager {
         (topic_configs, data_version.clone())
     }
 
+    /// Captures every topic configuration and reserves the versions of one full registration.
+    ///
+    /// With split registration enabled, one version is reserved for each full batch and one for
+    /// the final request, matching the Java Broker.
     pub(crate) fn full_registration_snapshot(
         &self,
         split_registration: bool,
         split_registration_size: i32,
-    ) -> (HashMap<CheetahString, TopicConfig>, Option<DataVersion>, DataVersion) {
+    ) -> FullRegistrationSnapshot {
         let mut data_version = self.metadata_transition.lock();
-        let topic_config_table = self
+        let topic_configs = self
             .topic_config_table
             .iter()
-            .map(|entry| (entry.key().clone(), entry.value().as_ref().clone()))
-            .collect::<HashMap<_, _>>();
-        let split_data_version = if split_registration && topic_config_table.len() as i32 >= split_registration_size {
-            data_version.next_version();
-            Some(data_version.clone())
-        } else {
-            None
-        };
-        if split_registration {
-            data_version.next_version();
-        }
-        (topic_config_table, split_data_version, data_version.clone())
+            .map(|entry| entry.value().as_ref().clone())
+            .collect();
+        let current_data_version = data_version.clone();
+        FullRegistrationSnapshot::reserve(
+            topic_configs,
+            split_registration,
+            split_registration_size,
+            current_data_version,
+            || {
+                data_version.next_version();
+                data_version.clone()
+            },
+        )
     }
 
     pub(crate) fn update_message_store_policy(&self, message_store_config: &MessageStoreConfig) {
@@ -1985,13 +1991,22 @@ mod tests {
     fn split_registration_reserves_versions_with_the_captured_table() {
         let (_temp_dir, manager) = test_topic_config_manager();
         manager.put_topic_config(TopicConfig::with_queues("SplitTopic", 1, 1));
+        let base = manager.data_version().counter();
 
-        let (table, split_version, final_version) = manager.full_registration_snapshot(true, 1);
+        let batches = manager
+            .full_registration_snapshot(true, 1)
+            .into_batches(|config| {
+                let name = config.topic_name.clone().ok_or("missing topic name")?;
+                Ok::<_, &str>((name, config))
+            })
+            .expect("captured topics are named");
 
-        assert_eq!(table.len(), 1);
-        assert_eq!(split_version.expect("split version should be reserved").counter(), 1);
-        assert_eq!(final_version.counter(), 2);
-        assert_eq!(manager.data_version(), final_version);
+        assert_eq!(batches.split.len(), 1);
+        assert_eq!(batches.split[0].0.len(), 1);
+        assert_eq!(batches.split[0].1.counter(), base + 1);
+        assert!(batches.remaining.is_empty());
+        assert_eq!(batches.final_data_version.counter(), base + 2);
+        assert_eq!(manager.data_version(), batches.final_data_version);
     }
 
     #[test]

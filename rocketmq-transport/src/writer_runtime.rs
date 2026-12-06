@@ -164,13 +164,20 @@ impl LaneSender {
     }
 }
 
+/// Reserves `bytes` of a lane's queued-byte budget.
+///
+/// The budget bounds the backlog, not the size of one write: the codec has already limited each
+/// frame to the maximum frame size. An empty lane therefore admits one write larger than `limit`,
+/// so such a write (for example a RegisterBroker body above the 1 MiB control budget) waits for
+/// the lane to drain instead of being rejected forever. Every later write is refused until the
+/// oversized one leaves the queue.
 fn try_reserve_bytes(counter: &AtomicUsize, limit: usize, bytes: usize) -> bool {
     let mut current = counter.load(Ordering::Acquire);
     loop {
         let Some(next) = current.checked_add(bytes) else {
             return false;
         };
-        if next > limit {
+        if next > limit && current != 0 {
             return false;
         }
         match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
@@ -952,6 +959,33 @@ mod queue_regression_tests {
         assert!(try_reserve_bytes(&bytes, 8, 8));
         assert!(!try_reserve_bytes(&bytes, 8, 1));
         assert_eq!(bytes.load(Ordering::Acquire), 8);
+    }
+
+    #[test]
+    fn empty_budget_admits_one_oversized_write() {
+        let bytes = AtomicUsize::new(0);
+        assert!(try_reserve_bytes(&bytes, 8, 20));
+        assert!(!try_reserve_bytes(&bytes, 8, 1));
+        assert_eq!(bytes.load(Ordering::Acquire), 20);
+
+        bytes.fetch_sub(20, Ordering::AcqRel);
+        assert!(try_reserve_bytes(&bytes, 8, 1));
+        assert!(!try_reserve_bytes(&bytes, 8, 20));
+    }
+
+    #[tokio::test]
+    async fn control_write_above_the_byte_budget_waits_only_for_an_empty_lane() {
+        let (lanes, mut receivers) = writer_lanes(queue_config());
+        // Larger than `control_max_bytes` (256), as a RegisterBroker body above 1 MiB is in production.
+        expect_enqueued(lanes.try_send(AdmissionClass::Control, queued_write("register", 512)));
+        expect_full(lanes.try_send(AdmissionClass::Control, queued_write("heartbeat", 16)));
+
+        match receivers.recv().await {
+            WriterEvent::Write(envelope) => assert_eq!(label(&envelope.into_write()), "register"),
+            _ => panic!("the oversized control write is delivered"),
+        }
+        expect_enqueued(lanes.try_send(AdmissionClass::Control, queued_write("heartbeat", 16)));
+        expect_full(lanes.try_send(AdmissionClass::Control, queued_write("register", 512)));
     }
 
     #[tokio::test]
