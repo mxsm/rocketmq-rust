@@ -63,7 +63,7 @@ impl std::fmt::Debug for ExecutionAgentRejection {
 /// Result of an Agent operation after expected, fail-closed refusal has been
 /// separated from an operational [`ExecutionAgentError`].
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ExecutionAgentOperationOutcome<T> {
+pub enum ExecutionAgentReply<T> {
     /// The requested operation completed successfully.
     Accepted(T),
     /// The requested operation was refused without an operational failure.
@@ -141,7 +141,7 @@ impl std::fmt::Display for ExecutionAgentRequestFailure {
     }
 }
 
-impl<T> ExecutionAgentOperationOutcome<T> {
+impl<T> ExecutionAgentReply<T> {
     #[must_use]
     pub const fn accepted(value: T) -> Self {
         Self::Accepted(value)

@@ -32,7 +32,7 @@ use crate::AgentEffectRecord;
 use crate::AgentEffectStore;
 use crate::DispatchBarrier;
 use crate::ExecutionAgentError;
-use crate::ExecutionAgentOperationOutcome;
+use crate::ExecutionAgentReply;
 use crate::ExecutionAgentRequestFailure;
 use crate::FenceAckSigner;
 use crate::LeaseAuthorityClient;
@@ -138,7 +138,7 @@ impl ExecutionAgent {
     pub async fn read_state(
         &self,
         request: &AgentReadRequest,
-    ) -> Result<ExecutionAgentOperationOutcome<AgentReadResult>, ExecutionAgentError> {
+    ) -> Result<ExecutionAgentReply<AgentReadResult>, ExecutionAgentError> {
         execution_agent_outcome(self.read_state_inner(request).await)
     }
 
@@ -178,7 +178,7 @@ impl ExecutionAgent {
     pub async fn dispatch(
         &self,
         request: &AgentDispatchRequest,
-    ) -> Result<ExecutionAgentOperationOutcome<AgentDispatchResponse>, ExecutionAgentError> {
+    ) -> Result<ExecutionAgentReply<AgentDispatchResponse>, ExecutionAgentError> {
         execution_agent_outcome(self.dispatch_inner(request).await)
     }
 
@@ -340,7 +340,7 @@ impl ExecutionAgent {
     pub async fn reconcile_effect(
         &self,
         request: &ReconcileEffectRequest,
-    ) -> Result<ExecutionAgentOperationOutcome<ReconcileEffectResponse>, ExecutionAgentError> {
+    ) -> Result<ExecutionAgentReply<ReconcileEffectResponse>, ExecutionAgentError> {
         execution_agent_outcome(self.reconcile_effect_inner(request).await)
     }
 
@@ -403,7 +403,7 @@ impl ExecutionAgent {
     pub async fn advance_fence(
         &self,
         request: &AdvanceFenceRequest,
-    ) -> Result<ExecutionAgentOperationOutcome<FenceAck>, ExecutionAgentError> {
+    ) -> Result<ExecutionAgentReply<FenceAck>, ExecutionAgentError> {
         execution_agent_outcome(self.advance_fence_inner(request).await)
     }
 
@@ -474,12 +474,10 @@ impl ExecutionAgent {
 
 fn execution_agent_outcome<T>(
     result: Result<T, ExecutionAgentRequestFailure>,
-) -> Result<ExecutionAgentOperationOutcome<T>, ExecutionAgentError> {
+) -> Result<ExecutionAgentReply<T>, ExecutionAgentError> {
     match result {
-        Ok(value) => Ok(ExecutionAgentOperationOutcome::accepted(value)),
-        Err(ExecutionAgentRequestFailure::Rejected(rejection)) => {
-            Ok(ExecutionAgentOperationOutcome::rejected(rejection))
-        }
+        Ok(value) => Ok(ExecutionAgentReply::accepted(value)),
+        Err(ExecutionAgentRequestFailure::Rejected(rejection)) => Ok(ExecutionAgentReply::rejected(rejection)),
         Err(ExecutionAgentRequestFailure::Operational(error)) => Err(error),
     }
 }
