@@ -45,11 +45,23 @@ impl PrintCharset {
         let decoded = match self {
             Self::Ascii if !bytes.is_ascii() => None,
             Self::Utf8 | Self::Ascii => std::str::from_utf8(bytes).ok().map(Cow::Borrowed),
-            Self::Gbk => encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(bytes),
+            Self::Gbk => decode_gbk(bytes),
             Self::Latin1 => Some(Cow::Owned(bytes.iter().copied().map(char::from).collect())),
         };
         decoded.unwrap_or(Cow::Borrowed("BINARY"))
     }
+}
+
+fn decode_gbk(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    // encoding_rs uses the GB18030 decoder for GBK, so validate the narrower GBK byte ranges first.
+    let mut remaining = bytes;
+    while !remaining.is_empty() {
+        remaining = match remaining {
+            [0x00..=0x7f, rest @ ..] | [0x81..=0xfe, 0x40..=0x7e | 0x80..=0xfe, rest @ ..] => rest,
+            _ => return None,
+        };
+    }
+    encoding_rs::GBK.decode_without_bom_handling_and_without_replacement(bytes)
 }
 
 pub(super) fn print_messages(messages: &[StoredMessage], charset: PrintCharset, print_body: bool) {
@@ -67,6 +79,9 @@ mod tests {
     fn decodes_the_selected_charset_and_preserves_binary_fallback() {
         let gbk = PrintCharset::parse(" gbk ").unwrap();
         assert_eq!(gbk.body(Some(&[0xd6, 0xd0, 0xce, 0xc4]), true), "中文");
+        assert_eq!(gbk.body(Some(&[0x31, 0xd6, 0xd0, 0x30]), true), "1中0");
+        assert_eq!(gbk.body(Some(&[0x81, 0x30, 0x81, 0x30]), true), "BINARY");
+        assert_eq!(gbk.body(Some(&[0x80]), true), "BINARY");
         assert_eq!(gbk.body(Some(&[0x81]), true), "BINARY");
         assert_eq!(PrintCharset::Latin1.body(Some(b"caf\xe9"), true), "café");
         assert_eq!(PrintCharset::Ascii.body(Some(&[0xe9]), true), "BINARY");
