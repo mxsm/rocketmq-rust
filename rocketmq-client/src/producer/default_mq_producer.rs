@@ -128,8 +128,11 @@ pub struct ProducerConfig {
     /// Maximum timeout for sending messages per request (milliseconds).
     /// None means no limit.
     send_msg_max_timeout_per_request: Option<u32>,
-    /// Compress message body threshold, namely, message body
-    /// larger than 4k will be compressed on default.
+    /// Minimum body size in bytes for attempting single-message compression.
+    ///
+    /// Defaults to 4,096 bytes. A body at the threshold is eligible.
+    /// If no compressor is configured or compression fails, the producer
+    /// sends the original body.
     compress_msg_body_over_howmuch: u32,
     /// Maximum number of retry to perform internally before claiming sending failure in
     /// synchronous mode. This may potentially cause message duplication which is up to application
