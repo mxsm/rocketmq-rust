@@ -40,8 +40,8 @@ use std::pin::Pin;
 
 use rocketmq_sre_contracts::AgentStepRequest;
 
+pub use admin_core::BrokerConfigCasResult;
 pub use admin_core::BrokerConfigPatch;
-pub use admin_core::BrokerConfigPatchApplyOutcome;
 pub use admin_core::BrokerConfigPatchClient;
 pub use admin_core::BrokerConfigPatchRestore;
 pub use admin_core::BrokerConfigPatchState;
