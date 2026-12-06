@@ -75,8 +75,9 @@ pub trait EvaluationContext {
 ///
 /// - **Efficient Storage**: Uses `HashMap` with `ahash::RandomState` for fast lookups
 /// - **Memory Efficient**: Leverages `CheetahString` for optimized string storage
-/// - **Immutable After Construction**: Properties can be set during initialization, but the context
-///   is typically used in a read-only manner during evaluation
+/// - With `&mut self`, callers can update properties after construction.
+///   Use [`Self::put`] to insert or replace a value, [`Self::remove`] to
+///   remove one property, and [`Self::clear`] to remove all properties.
 ///
 /// # Thread Safety
 ///
