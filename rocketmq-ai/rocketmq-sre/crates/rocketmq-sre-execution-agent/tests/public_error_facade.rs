@@ -15,8 +15,8 @@
 use std::error::Error;
 
 use rocketmq_sre_execution_agent::ExecutionAgentError;
-use rocketmq_sre_execution_agent::ExecutionAgentOperationOutcome;
 use rocketmq_sre_execution_agent::ExecutionAgentRejection;
+use rocketmq_sre_execution_agent::ExecutionAgentReply;
 
 #[test]
 fn execution_agent_exports_one_operational_error_and_closed_rejections() {
@@ -26,8 +26,8 @@ fn execution_agent_exports_one_operational_error_and_closed_rejections() {
     requires_error::<ExecutionAgentError>();
     requires_closed_outcome(ExecutionAgentRejection::FenceRejected);
     assert_eq!(
-        ExecutionAgentOperationOutcome::<()>::rejected(ExecutionAgentRejection::FenceRejected),
-        ExecutionAgentOperationOutcome::Rejected(ExecutionAgentRejection::FenceRejected)
+        ExecutionAgentReply::<()>::rejected(ExecutionAgentRejection::FenceRejected),
+        ExecutionAgentReply::Rejected(ExecutionAgentRejection::FenceRejected)
     );
     assert_eq!(
         ExecutionAgentRejection::FenceRejected.to_string(),

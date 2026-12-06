@@ -31,7 +31,7 @@ use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, Finding
 use serde_json::json;
 
 use super::CancelSignal;
-use crate::{ConnectorDecision, ConnectorAdmissionRejection, ConnectorConfig, ConnectorEngine, RmcpGateway};
+use crate::{ConnectorAdmissionRejection, ConnectorConfig, ConnectorDecision, ConnectorEngine, RmcpGateway};
 
 type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const CLUSTER: &str = "Local-c04-namesrv";

@@ -3507,6 +3507,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn route_mutation_requests_wait_for_the_mutation_turn_asynchronously() {
+        let bootstrap = build_default_bootstrap();
+        let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))
+            .await
+            .unwrap();
+        let cluster_name = CheetahString::from_static_str("cluster-turn");
+        let broker_name = CheetahString::from_static_str("broker-turn");
+        let broker_addr = CheetahString::from_static_str("10.0.0.40:10911");
+        let perm = PermName::PERM_READ | PermName::PERM_WRITE;
+        let mut register = register_broker_request(
+            &cluster_name,
+            &broker_name,
+            &broker_addr,
+            MASTER_ID,
+            &broker_addr,
+            &CheetahString::from_static_str("zone-turn"),
+            false,
+            topic_config_wrapper(&[("turn-topic", 0, perm)]),
+            Vec::new(),
+        );
+        let mut wipe = RemotingCommand::create_request_command(
+            RequestCode::WipeWritePermOfBroker,
+            WipeWritePermOfBrokerRequestHeader::new(broker_name.clone()),
+        );
+        wipe.make_custom_header_to_net();
+        let route_info_manager = bootstrap.name_server_runtime.inner.route_info_manager();
+
+        let turn = route_info_manager
+            .mutation_request_turn()
+            .await
+            .expect("the mutation turn is never closed");
+        let register_response = process_with_default_processor(&bootstrap, &harness, &mut register);
+        let wipe_response = process_with_default_processor(&bootstrap, &harness, &mut wipe);
+        tokio::pin!(register_response, wipe_response);
+        for _ in 0..8 {
+            tokio::select! {
+                biased;
+                _ = &mut register_response => panic!("a registration ran while another request held the mutation turn"),
+                _ = &mut wipe_response => panic!("a permission change ran while another request held the mutation turn"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        assert!(
+            route_info_manager
+                .get_all_cluster_info()
+                .broker_addr_table
+                .is_none_or(|table| table.is_empty()),
+            "the queued registration must not have been applied"
+        );
+
+        drop(turn);
+        let register_response = register_response.await;
+        assert_eq!(ResponseCode::from(register_response.code()), ResponseCode::Success);
+        let wipe_response = wipe_response.await;
+        assert_eq!(ResponseCode::from(wipe_response.code()), ResponseCode::Success);
+        let wipe_header = wipe_response
+            .read_custom_header_ref::<WipeWritePermOfBrokerResponseHeader>()
+            .expect("wipe write perm should include a response header");
+        assert_eq!(wipe_header.get_wipe_topic_count(), 1);
+    }
+
+    #[tokio::test]
     async fn register_broker_via_default_processor_populates_route_contract() {
         let bootstrap = build_default_bootstrap();
         let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))

@@ -33,8 +33,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::ConnectorDecision;
 use crate::ConnectorConfig;
+use crate::ConnectorDecision;
 use crate::ConnectorEngine;
 use crate::ConnectorError;
 use crate::ConnectorFailure;

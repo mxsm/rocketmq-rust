@@ -1324,8 +1324,8 @@ async fn run_execution_for_action(signals: &[Signal], autonomous: bool, action: 
         dynamic_safety_calls,
     } = build_execution_for_action(signals, autonomous, action, |agent| agent).await;
     let outcome = match executor.execute(&fixture.request).await.expect("supervised execution") {
-        rocketmq_sre_executor::ExecutorOperationOutcome::Accepted(outcome) => outcome,
-        rocketmq_sre_executor::ExecutorOperationOutcome::Rejected(rejection) => {
+        rocketmq_sre_executor::ExecutorDecision::Accepted(outcome) => outcome,
+        rocketmq_sre_executor::ExecutorDecision::Rejected(rejection) => {
             panic!("supervised execution was unexpectedly rejected: {rejection:?}")
         }
     };

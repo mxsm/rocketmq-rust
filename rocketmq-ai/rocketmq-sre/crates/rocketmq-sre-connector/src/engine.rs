@@ -30,9 +30,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 use crate::CapabilityManifest;
-use crate::ConnectorDecision;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorConfig;
+use crate::ConnectorDecision;
 use crate::ConnectorError;
 use crate::ConnectorFailure;
 use crate::EvidenceOperation;

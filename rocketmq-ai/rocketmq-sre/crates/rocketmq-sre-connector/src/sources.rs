@@ -87,9 +87,9 @@ use self::required_signals::RequiredSignalsSource;
 use self::runtime_diagnostics::RuntimeDiagnosticsSource;
 use self::tempo::TempoSource;
 use self::topology::TopologySource;
-use crate::ConnectorDecision;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorConfig;
+use crate::ConnectorDecision;
 use crate::ConnectorError;
 use crate::ConnectorFailure;
 use crate::EvidenceOperation;
@@ -1115,10 +1115,7 @@ fn pseudonymize_evidence_resource(resource: &mut String, pseudonym_key: &[u8]) {
     };
 }
 
-fn capture(
-    query: EvidenceQuery,
-    output: SourceOutput,
-) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
+fn capture(query: EvidenceQuery, output: SourceOutput) -> Result<ConnectorDecision<EvidenceSnapshot>, ConnectorError> {
     let correlation_id = query.correlation_id;
     let snapshot = EvidenceSnapshot::capture(
         query,

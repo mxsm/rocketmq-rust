@@ -60,12 +60,14 @@ impl UserKey {
     pub fn new(name: impl Into<CheetahString>) -> Result<Self, PropertyError> {
         let name = name.into();
         let key = name.as_str();
-        if invalid_name(key) || Self::reserved(key) {
+        if invalid_name(key) || Self::is_reserved(key) {
             return Err(PropertyError::InvalidName);
         }
         Ok(Self(name))
     }
-    fn reserved(key: &str) -> bool {
+
+    /// Returns whether the exact property name is reserved by RocketMQ.
+    pub fn is_reserved(key: &str) -> bool {
         static RESERVED: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
             STRING_HASH_SET
                 .iter()
@@ -279,7 +281,7 @@ impl Properties {
         if self.may_have_nested_separator
             && self
                 .iter()
-                .any(|(key, value)| value.contains(NAME_VALUE_SEPARATOR) && !UserKey::reserved(key))
+                .any(|(key, value)| value.contains(NAME_VALUE_SEPARATOR) && !UserKey::is_reserved(key))
         {
             Err(PropertyError::InvalidValue)
         } else {

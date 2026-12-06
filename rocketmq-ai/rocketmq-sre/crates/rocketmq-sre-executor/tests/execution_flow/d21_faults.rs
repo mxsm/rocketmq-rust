@@ -17,7 +17,7 @@
 
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_sre_execution_agent::AgentEffectStoreOperations;
-use rocketmq_sre_executor::ExecutorOperationOutcome;
+use rocketmq_sre_executor::ExecutorDecision;
 use tokio::sync::Notify;
 
 use super::*;
@@ -151,7 +151,7 @@ async fn d21_concurrent_original_http_requests_keep_one_accepted_identity_and_on
     let recovery = harness.executor.recover_execution(neighbor).await.unwrap();
     assert_eq!(
         recovery,
-        ExecutorOperationOutcome::rejected(rocketmq_sre_executor::ExecutorRejection::ReconcileBlocked)
+        ExecutorDecision::rejected(rocketmq_sre_executor::ExecutorRejection::ReconcileBlocked)
     );
     assert_eq!(
         cluster_lease_and_fence(&harness).await,

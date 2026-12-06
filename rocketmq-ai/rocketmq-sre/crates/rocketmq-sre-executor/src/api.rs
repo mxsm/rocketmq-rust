@@ -45,8 +45,8 @@ use crate::ExecutionPrechecker;
 use crate::ExecutionVerifier;
 use crate::ExecutorActionRegistry;
 use crate::ExecutorConfig;
+use crate::ExecutorDecision;
 use crate::ExecutorError;
-use crate::ExecutorOperationOutcome;
 use crate::ExecutorRejection;
 use crate::HttpExecutionAgentClient;
 use crate::HttpExecutionSliClient;
@@ -354,8 +354,8 @@ async fn execute(
         state.executor.execute(&request).await
     };
     match result? {
-        ExecutorOperationOutcome::Accepted(outcome) => Ok(Json(outcome)),
-        ExecutorOperationOutcome::Rejected(rejection) => Err(rejection.into()),
+        ExecutorDecision::Accepted(outcome) => Ok(Json(outcome)),
+        ExecutorDecision::Rejected(rejection) => Err(rejection.into()),
     }
 }
 
@@ -366,8 +366,8 @@ async fn read_precondition(
 ) -> Result<Json<AgentReadResult>, ExecutorApiFailure> {
     authorize(&state, &headers)?;
     match state.executor.read_precondition(&request).await? {
-        ExecutorOperationOutcome::Accepted(result) => Ok(Json(result)),
-        ExecutorOperationOutcome::Rejected(rejection) => Err(rejection.into()),
+        ExecutorDecision::Accepted(result) => Ok(Json(result)),
+        ExecutorDecision::Rejected(rejection) => Err(rejection.into()),
     }
 }
 
@@ -395,8 +395,8 @@ async fn recover_execution(
         state.executor.recover_execution(id).await
     };
     match result? {
-        ExecutorOperationOutcome::Accepted(outcome) => Ok(Json(outcome)),
-        ExecutorOperationOutcome::Rejected(rejection) => Err(rejection.into()),
+        ExecutorDecision::Accepted(outcome) => Ok(Json(outcome)),
+        ExecutorDecision::Rejected(rejection) => Err(rejection.into()),
     }
 }
 

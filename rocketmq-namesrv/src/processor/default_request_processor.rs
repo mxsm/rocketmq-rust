@@ -134,11 +134,14 @@ impl DefaultRequestProcessor {
             RequestCode::DeleteKvConfig => self.delete_kv_config(request).await,
             RequestCode::QueryDataVersion => self.query_broker_topic_config(request),
             //handle register broker
-            RequestCode::RegisterBroker => self.process_register_broker(
-                broker_session
-                    .ok_or_else(|| crate::namesrv_error::invariant("namesrv.register_broker.session_missing"))?,
-                request,
-            ),
+            RequestCode::RegisterBroker => {
+                self.process_register_broker(
+                    broker_session
+                        .ok_or_else(|| crate::namesrv_error::invariant("namesrv.register_broker.session_missing"))?,
+                    request,
+                )
+                .await
+            }
             RequestCode::UnregisterBroker => self.process_unregister_broker(request),
             RequestCode::BrokerHeartbeat => self.process_broker_heartbeat(
                 broker_session
@@ -148,11 +151,11 @@ impl DefaultRequestProcessor {
             RequestCode::GetBrokerMemberGroup => self.get_broker_member_group(request),
             //handle get broker cluster info
             RequestCode::GetBrokerClusterInfo => self.get_broker_cluster_info(request),
-            RequestCode::WipeWritePermOfBroker => self.wipe_write_perm_of_broker(request),
-            RequestCode::AddWritePermOfBroker => self.add_write_perm_of_broker(request),
+            RequestCode::WipeWritePermOfBroker => self.wipe_write_perm_of_broker(request).await,
+            RequestCode::AddWritePermOfBroker => self.add_write_perm_of_broker(request).await,
             RequestCode::GetAllTopicListFromNameserver => self.get_all_topic_list_from_nameserver(request),
-            RequestCode::DeleteTopicInNamesrv => self.delete_topic_in_name_srv(request),
-            RequestCode::RegisterTopicInNamesrv => self.register_topic_to_name_srv(request),
+            RequestCode::DeleteTopicInNamesrv => self.delete_topic_in_name_srv(request).await,
+            RequestCode::RegisterTopicInNamesrv => self.register_topic_to_name_srv(request).await,
             RequestCode::GetKvlistByNamespace => self.get_kv_list_by_namespace(request),
             RequestCode::GetTopicsByCluster => self.get_topics_by_cluster(request),
             RequestCode::GetSystemTopicListFromNs => self.get_system_topic_list_from_ns(request),
@@ -291,7 +294,7 @@ impl DefaultRequestProcessor {
     }
 }
 impl DefaultRequestProcessor {
-    fn process_register_broker(
+    async fn process_register_broker(
         &self,
         broker_session: BrokerSession,
         request: &mut RemotingCommand,
@@ -336,24 +339,25 @@ impl DefaultRequestProcessor {
             .map(u64::try_from)
             .transpose()
             .map_err(|_| crate::namesrv_error::invalid_configuration("heartbeatTimeoutMillis"))?;
-        let register_broker_result = self
-            .name_server_runtime_handle
-            .route_info_manager()
-            .register_broker_session(
-                request_header.cluster_name,
-                request_header.broker_addr,
-                request_header.broker_name,
-                request_header.broker_id,
-                request_header.ha_server_addr,
-                request
-                    .ext_fields()
-                    .and_then(|map| map.get(mix_all::ZONE_NAME).cloned()),
-                heartbeat_timeout_millis,
-                request_header.enable_acting_master,
-                topic_config_wrapper,
-                filter_server_list,
-                broker_session,
-            )?;
+        let route_info_manager = self.name_server_runtime_handle.route_info_manager();
+        // Decode above runs concurrently; only the mutation waits for its turn, asynchronously,
+        // so registrations queued behind one another do not each block a worker.
+        let _mutation_turn = route_info_manager.mutation_request_turn().await;
+        let register_broker_result = route_info_manager.register_broker_session(
+            request_header.cluster_name,
+            request_header.broker_addr,
+            request_header.broker_name,
+            request_header.broker_id,
+            request_header.ha_server_addr,
+            request
+                .ext_fields()
+                .and_then(|map| map.get(mix_all::ZONE_NAME).cloned()),
+            heartbeat_timeout_millis,
+            request_header.enable_acting_master,
+            topic_config_wrapper,
+            filter_server_list,
+            broker_session,
+        )?;
         let Some(register_broker_result) = register_broker_result else {
             // Java answers a registration its route manager refuses with a null result this way.
             return Ok(self.command_factory.create_response_command_with_code_remark(
@@ -467,27 +471,32 @@ impl DefaultRequestProcessor {
             .set_body(vec))
     }
 
-    fn wipe_write_perm_of_broker(&self, request: &mut RemotingCommand) -> crate::NameServerResult<RemotingCommand> {
+    async fn wipe_write_perm_of_broker(
+        &self,
+        request: &mut RemotingCommand,
+    ) -> crate::NameServerResult<RemotingCommand> {
         let request_header = request
             .decode_command_custom_header::<WipeWritePermOfBrokerRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
-        let wipe_topic_cnt = self
-            .name_server_runtime_handle
-            .route_info_manager()
-            .wipe_write_perm_of_broker_by_lock(request_header.broker_name.to_string());
+        let route_info_manager = self.name_server_runtime_handle.route_info_manager();
+        let _mutation_turn = route_info_manager.mutation_request_turn().await;
+        let wipe_topic_cnt =
+            route_info_manager.wipe_write_perm_of_broker_by_lock(request_header.broker_name.to_string());
         Ok(self
             .command_factory
             .create_success_response_command_with_header(WipeWritePermOfBrokerResponseHeader::new(wipe_topic_cnt)))
     }
 
-    fn add_write_perm_of_broker(&self, request: &mut RemotingCommand) -> crate::NameServerResult<RemotingCommand> {
+    async fn add_write_perm_of_broker(
+        &self,
+        request: &mut RemotingCommand,
+    ) -> crate::NameServerResult<RemotingCommand> {
         let request_header = request
             .decode_command_custom_header::<AddWritePermOfBrokerRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
-        let add_topic_cnt = self
-            .name_server_runtime_handle
-            .route_info_manager()
-            .add_write_perm_of_broker_by_lock(request_header.broker_name.to_string());
+        let route_info_manager = self.name_server_runtime_handle.route_info_manager();
+        let _mutation_turn = route_info_manager.mutation_request_turn().await;
+        let add_topic_cnt = route_info_manager.add_write_perm_of_broker_by_lock(request_header.broker_name.to_string());
         Ok(self
             .command_factory
             .create_success_response_command_with_header(AddWritePermOfBrokerResponseHeader::new(add_topic_cnt)))
@@ -515,17 +524,23 @@ impl DefaultRequestProcessor {
         ))
     }
 
-    fn delete_topic_in_name_srv(&self, request: &mut RemotingCommand) -> crate::NameServerResult<RemotingCommand> {
+    async fn delete_topic_in_name_srv(
+        &self,
+        request: &mut RemotingCommand,
+    ) -> crate::NameServerResult<RemotingCommand> {
         let request_header = request
             .decode_command_custom_header::<DeleteTopicFromNamesrvRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
-        self.name_server_runtime_handle
-            .route_info_manager()
-            .delete_topic(request_header.topic, request_header.cluster_name);
+        let route_info_manager = self.name_server_runtime_handle.route_info_manager();
+        let _mutation_turn = route_info_manager.mutation_request_turn().await;
+        route_info_manager.delete_topic(request_header.topic, request_header.cluster_name);
         Ok(self.command_factory.create_success_response_command())
     }
 
-    fn register_topic_to_name_srv(&self, request: &mut RemotingCommand) -> crate::NameServerResult<RemotingCommand> {
+    async fn register_topic_to_name_srv(
+        &self,
+        request: &mut RemotingCommand,
+    ) -> crate::NameServerResult<RemotingCommand> {
         let request_header = request
             .decode_command_custom_header::<RegisterTopicRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
@@ -533,9 +548,9 @@ impl DefaultRequestProcessor {
             let topic_route_data = TopicRouteData::decode(body)
                 .map_err(|error| crate::namesrv_error::request_body_source("decode-topic-route", error))?;
             if !topic_route_data.queue_datas.is_empty() {
-                self.name_server_runtime_handle
-                    .route_info_manager()
-                    .register_topic(request_header.topic, topic_route_data.queue_datas)
+                let route_info_manager = self.name_server_runtime_handle.route_info_manager();
+                let _mutation_turn = route_info_manager.mutation_request_turn().await;
+                route_info_manager.register_topic(request_header.topic, topic_route_data.queue_datas)
             }
         }
         Ok(self.command_factory.create_success_response_command())
