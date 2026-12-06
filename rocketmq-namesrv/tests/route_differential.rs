@@ -69,6 +69,7 @@ use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use rocketmq_runtime::RuntimeContext;
 use rocketmq_runtime::ScopeId;
+use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_transport::api::DefaultRequestProcessor;
 use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::ServerConfig;
@@ -85,6 +86,7 @@ const REQUEST_TIMEOUT_MILLIS: u64 = 10_000;
 const CONVERGENCE_TIMEOUT: Duration = Duration::from_secs(15);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTUP_ATTEMPTS: usize = 3;
+const CLIENT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 // Long enough that no corpus broker expires while the corpus runs.
 const HEARTBEAT_TIMEOUT_MILLIS: i64 = 300_000;
 const ORDER_TOPIC_NAMESPACE: &str = "ORDER_TOPIC_CONFIG";
@@ -837,8 +839,8 @@ async fn run_corpus(endpoints: [Endpoint; 2], names: &Names) -> Result<DiffRepor
     let runtime_context = RuntimeContext::from_current("namesrv-route-differential");
     let mut runner = DiffRunner {
         sides: [
-            Side::connect(&runtime_context, &endpoints[0], 0).await?,
-            Side::connect(&runtime_context, &endpoints[1], 1).await?,
+            Side::new(&runtime_context, &endpoints[0], 0)?,
+            Side::new(&runtime_context, &endpoints[1], 1)?,
         ],
         runtime_context,
         next_client: 2,
@@ -860,6 +862,9 @@ async fn run_corpus(endpoints: [Endpoint; 2], names: &Names) -> Result<DiffRepor
 
 impl DiffRunner {
     async fn run(&mut self, steps: &[Step]) -> Result<()> {
+        for side in &self.sides {
+            start_and_wait_until_ready(&side.admin, &side.addr).await?;
+        }
         for (index, step) in steps.iter().enumerate() {
             let context = format!("step {:02} [{}]", index + 1, step.label);
             let mut observations = [Observation::default(), Observation::default()];
@@ -917,7 +922,7 @@ impl DiffRunner {
                     .brokers
                     .remove(broker_addr)
                     .with_context(|| format!("no connection to disconnect for Broker {broker_addr}"))?;
-                client.shutdown();
+                shutdown_client(&client, ShutdownDeadline::after(CLIENT_SHUTDOWN_TIMEOUT)).await?;
                 Ok(None)
             }
             Action::PutOrderTopicConfig { topic, value } => {
@@ -1088,45 +1093,37 @@ impl DiffRunner {
         if let Some(client) = self.sides[side].brokers.get(broker_addr) {
             return Ok(client.clone());
         }
-        let client = new_client(&self.runtime_context, self.next_client, &self.sides[side].addr).await?;
+        let client = new_client(&self.runtime_context, self.next_client)?;
         self.next_client += 1;
         self.sides[side].brokers.insert(broker_addr.clone(), client.clone());
+        start_client(&client, &self.sides[side].addr).await?;
         Ok(client)
     }
 
-    async fn shutdown(&mut self) -> Result<()> {
-        for side in &mut self.sides {
-            side.admin.shutdown();
-            for (_, client) in side.brokers.drain() {
-                client.shutdown();
-            }
-        }
-        self.runtime_context
-            .shutdown_tasks(Duration::from_secs(10))
-            .await
-            .assert_no_task_leak()
-            .map_err(anyhow::Error::msg)
-            .context("route differential clients leaked tasks")
+    async fn shutdown(&self) -> Result<()> {
+        let clients = self
+            .sides
+            .iter()
+            .flat_map(|side| std::iter::once(&side.admin).chain(side.brokers.values()));
+        shutdown_clients(&self.runtime_context, clients, CLIENT_SHUTDOWN_TIMEOUT).await
     }
 }
 
 impl Side {
-    async fn connect(runtime_context: &RuntimeContext, endpoint: &Endpoint, index: usize) -> Result<Self> {
-        let admin = new_client(runtime_context, index, &endpoint.addr).await?;
-        wait_until_ready(&admin, &endpoint.addr).await?;
+    fn new(runtime_context: &RuntimeContext, endpoint: &Endpoint, index: usize) -> Result<Self> {
         Ok(Self {
             label: endpoint.label,
             addr: endpoint.addr.clone(),
-            admin,
+            admin: new_client(runtime_context, index)?,
             brokers: HashMap::new(),
         })
     }
 }
 
-async fn new_client(runtime_context: &RuntimeContext, index: usize, addr: &CheetahString) -> Result<Arc<Client>> {
+fn new_client(runtime_context: &RuntimeContext, index: usize) -> Result<Arc<Client>> {
     let scope = ScopeId::try_new(format!("route-diff-client-{index}"))
         .map_err(|error| anyhow::anyhow!("invalid client scope: {error:?}"))?;
-    let client = Arc::new(
+    Ok(Arc::new(
         TransportClient::builder(
             Arc::new(TransportClientConfig::default()),
             DefaultRequestProcessor,
@@ -1134,10 +1131,41 @@ async fn new_client(runtime_context: &RuntimeContext, index: usize, addr: &Cheet
         )
         .build()
         .context("build route differential client")?,
-    );
+    ))
+}
+
+async fn start_client(client: &Arc<Client>, addr: &CheetahString) -> Result<()> {
     client.update_name_server_address_list(vec![addr.clone()]).await;
     client.start().await.context("start route differential client")?;
-    Ok(client)
+    Ok(())
+}
+
+async fn shutdown_client(client: &Client, deadline: ShutdownDeadline) -> Result<()> {
+    let report = client.shutdown_graceful(deadline).await;
+    if !report.is_healthy() {
+        bail!("unhealthy route differential client shutdown: {report:#?}");
+    }
+    Ok(())
+}
+
+async fn shutdown_clients<'a>(
+    context: &RuntimeContext,
+    clients: impl IntoIterator<Item = &'a Arc<Client>>,
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = ShutdownDeadline::after(timeout);
+    let mut result = Ok(());
+    // Drain every client before the parent records its final report, even if a client fails.
+    for client in clients {
+        result = result.and(shutdown_client(client, deadline).await);
+    }
+    let report = context.shutdown_tasks_until(deadline).await;
+    result.and(
+        report
+            .assert_no_task_leak()
+            .map_err(anyhow::Error::msg)
+            .context("route differential clients leaked tasks"),
+    )
 }
 
 async fn invoke(client: &Client, addr: &CheetahString, request: RemotingCommand) -> Result<RemotingCommand> {
@@ -1153,7 +1181,8 @@ async fn invoke(client: &Client, addr: &CheetahString, request: RemotingCommand)
     }
 }
 
-async fn wait_until_ready(client: &Client, addr: &CheetahString) -> Result<()> {
+async fn start_and_wait_until_ready(client: &Arc<Client>, addr: &CheetahString) -> Result<()> {
+    start_client(client, addr).await?;
     let deadline = tokio::time::Instant::now() + STARTUP_TIMEOUT;
     loop {
         let mut request = RemotingCommand::create_request_command(
@@ -1316,13 +1345,12 @@ impl OwnedNameServer {
         };
         let probe_context = RuntimeContext::from_current(format!("namesrv-route-diff-probe-{port}"));
         let ready = async {
-            let probe = new_client(&probe_context, 0, &server.endpoint).await?;
-            let ready = wait_until_ready(&probe, &server.endpoint).await;
-            probe.shutdown();
+            let probe = new_client(&probe_context, 0)?;
+            let ready = start_and_wait_until_ready(&probe, &server.endpoint).await;
+            shutdown_clients(&probe_context, [&probe], Duration::from_secs(5)).await?;
             ready
         }
         .await;
-        let _ = probe_context.shutdown_tasks(Duration::from_secs(5)).await;
         match ready {
             Ok(()) => Ok(server),
             Err(error) => {
