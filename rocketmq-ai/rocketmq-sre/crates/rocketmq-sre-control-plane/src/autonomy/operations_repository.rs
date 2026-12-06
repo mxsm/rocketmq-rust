@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 mod metrics;
 
-use super::operations::ActionOutcomeBreakdown;
+use super::operations::ActionVersionMetrics;
 use super::operations::AutonomyOperationalReport;
 use super::operations::AutonomyOutcomeListQuery;
 use super::operations::AutonomyOutcomeMetrics;
@@ -294,7 +294,7 @@ impl PostgresRepository {
         tenant_id: TenantId,
         clusters: &[Uuid],
         window: &AutonomyReportWindow,
-    ) -> Result<(Vec<ActionOutcomeBreakdown>, bool), ControlPlaneError> {
+    ) -> Result<(Vec<ActionVersionMetrics>, bool), ControlPlaneError> {
         let rows = sqlx::query(
             "WITH candidate_rows AS (
                 SELECT cluster_id, action_id, action_version, plan_id,
@@ -369,7 +369,7 @@ impl PostgresRepository {
         .fetch_all(&self.pool)
         .await?;
         bounded_map(rows, |row| {
-            Ok(ActionOutcomeBreakdown {
+            Ok(ActionVersionMetrics {
                 cluster_id: ClusterId::from_uuid(row.try_get("cluster_id")?),
                 action_id: row.try_get("action_id")?,
                 action_version: row.try_get("action_version")?,
