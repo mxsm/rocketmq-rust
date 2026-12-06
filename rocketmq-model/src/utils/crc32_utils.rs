@@ -40,7 +40,9 @@ fn masked(checksum: u32) -> u32 {
 ///
 /// # Returns
 ///
-/// CRC32 checksum as u32 (masked with 0x7FFFFFFF to ensure positive value), or 0 if empty
+/// Returns the CRC-32 checksum masked with `0x7FFF_FFFF`, in the range
+/// `0..=0x7FFF_FFFF`. Empty input returns zero. Nonempty input can also
+/// produce zero after masking.
 ///
 /// # Examples
 ///
@@ -53,6 +55,9 @@ fn masked(checksum: u32) -> u32 {
 ///
 /// // Empty array returns 0
 /// assert_eq!(crc32(&[]), 0);
+///
+/// // Nonempty input can also return 0: the raw CRC-32 of these bytes is 0x8000_0000
+/// assert_eq!(crc32(&[0x4e, 0x85, 0xec, 0x36]), 0);
 /// ```
 #[inline]
 pub fn crc32(array: &[u8]) -> u32 {
