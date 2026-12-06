@@ -16,18 +16,16 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mq_version::RocketMqVersion;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::encode_frame;
 use rocketmq_protocol::protocol::body::response::get_consumer_status_body::GetConsumerStatusBody;
 use rocketmq_protocol::protocol::body::response::reset_offset_body::ResetOffsetBody;
 use rocketmq_protocol::protocol::body::response::reset_offset_body::ResetOffsetBodyForC;
 use rocketmq_protocol::protocol::header::check_transaction_state_request_header::CheckTransactionStateRequestHeader;
 use rocketmq_protocol::protocol::header::get_consumer_status_request_header::GetConsumerStatusRequestHeader;
-use rocketmq_protocol::protocol::header::notify_consumer_ids_changed_request_header::NotifyConsumerIdsChangedRequestHeader;
-use rocketmq_protocol::protocol::header::notify_unsubscribe_lite_request_header::NotifyUnsubscribeLiteRequestHeader;
 use rocketmq_protocol::protocol::header::reset_offset_request_header::ResetOffsetRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
@@ -36,7 +34,7 @@ use rocketmq_store::BrokerAdminStore;
 use rocketmq_transport::api::ServerPushCommand;
 use rocketmq_transport::api::ServerPushSender;
 use rocketmq_transport::api::ServerRequestCommand;
-use rocketmq_transport::api::ServerRequestOutcome;
+use rocketmq_transport::api::ServerRequestResult;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -80,19 +78,14 @@ impl Broker2Client {
         group: &CheetahString,
         sender: &ServerPushSender,
         request_header: CheckTransactionStateRequestHeader,
-        message_ext: MessageExt,
+        message_ext: StoredMessage,
     ) {
-        let msg_id = message_ext.msg_id().clone();
-        let body = match MessageDecoder::encode(&message_ext, false) {
-            Ok(body) => body,
-            Err(e) => {
-                error!(
-                    "Check transaction failed because encode message error. group={}, msgId={}, error={:?}",
-                    group, msg_id, e
-                );
-                return;
-            }
-        };
+        let mut frame = bytes::BytesMut::new();
+        if let Err(error) = encode_frame(&message_ext, &mut frame) {
+            error!(%error, %group, msg_id = %message_ext.offset_msg_id(), "Failed to encode transaction state check");
+            return;
+        }
+        let body = frame.freeze();
         // Java uses timeout=10ms for oneway
         if let Err(e) = sender
             .send(
@@ -106,69 +99,9 @@ impl Broker2Client {
         {
             error!(
                 "Check transaction failed because invoke producer exception. group={}, msgId={}, error={:?}",
-                group, msg_id, e
-            );
-        }
-    }
-
-    /// Notify consumer that consumer IDs have changed in the group.
-    /// This triggers consumer rebalance.
-    ///
-    /// # Arguments
-    /// * `sender` - The consumer session's typed push capability
-    /// * `consumer_group` - The consumer group name
-    pub async fn notify_consumer_ids_changed(&self, sender: &ServerPushSender, consumer_group: &CheetahString) {
-        if consumer_group.is_empty() {
-            error!("notifyConsumerIdsChanged consumerGroup is null");
-            return;
-        }
-
-        let request_header = NotifyConsumerIdsChangedRequestHeader {
-            consumer_group: consumer_group.clone(),
-            rpc_request_header: None,
-        };
-        // Java uses timeout=10ms for oneway
-        if let Err(e) = sender
-            .send(
-                ServerPushCommand::NotifyConsumerIdsChanged {
-                    header: request_header,
-                    opaque: None,
-                },
-                Duration::from_millis(10),
-            )
-            .await
-        {
-            warn!(
-                "notifyConsumerIdsChanged exception. group={}, error={:?}",
-                consumer_group, e
-            );
-        }
-    }
-
-    /// Notify Lite clients that a Lite subscription has been removed.
-    ///
-    /// Java sends this as a one-way broker-to-client callback with a short timeout.
-    pub async fn notify_unsubscribe_lite(
-        &self,
-        sender: &ServerPushSender,
-        request_header: NotifyUnsubscribeLiteRequestHeader,
-    ) {
-        let lite_topic = request_header.lite_topic.clone();
-        let consumer_group = request_header.consumer_group.clone();
-        let client_id = request_header.client_id.clone();
-        if let Err(e) = sender
-            .send(
-                ServerPushCommand::NotifyUnsubscribeLite {
-                    header: request_header,
-                    opaque: None,
-                },
-                Duration::from_millis(100),
-            )
-            .await
-        {
-            error!(
-                "notifyUnsubscribeLite failed. liteTopic={}, group={}, clientId={}, error={:?}",
-                lite_topic, consumer_group, client_id, e
+                group,
+                message_ext.offset_msg_id(),
+                e
             );
         }
     }
@@ -461,7 +394,7 @@ impl Broker2Client {
                     )
                     .await
                 {
-                    Ok(ServerRequestOutcome::Responded(response)) => {
+                    Ok(ServerRequestResult::Responded(response)) => {
                         if response.code() == ResponseCode::Success as i32 {
                             if let Some(body_bytes) = response.body() {
                                 if let Some(body) = GetConsumerStatusBody::decode(body_bytes.as_ref()) {
@@ -476,9 +409,9 @@ impl Broker2Client {
                         }
                     }
                     Ok(
-                        ServerRequestOutcome::QueueSaturated
-                        | ServerRequestOutcome::DeadlineExpired
-                        | ServerRequestOutcome::SessionClosed,
+                        ServerRequestResult::QueueSaturated
+                        | ServerRequestResult::DeadlineExpired
+                        | ServerRequestResult::SessionClosed,
                     ) => {}
                     Err(e) => {
                         error!(

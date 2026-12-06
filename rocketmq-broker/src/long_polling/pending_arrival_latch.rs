@@ -58,49 +58,19 @@ where
         })
     }
 
-    /// Avoids copying callback metadata when a signal for this target is
-    /// already retained. An active replay observes `dirty` before completing;
-    /// an inactive replay is compacted to a target refresh immediately.
-    pub(crate) fn coalesce_existing(&self, key: &K) -> bool {
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
-        let mut state = self.state.lock();
-        if state.closed {
-            return false;
-        }
-        let Some(entry) = state.entries.get_mut(key) else {
-            return false;
-        };
-        if entry.active {
-            entry.dirty = true;
-            return true;
-        }
-        let previous = entry.charged_bytes;
-        let value = entry
-            .value
-            .as_mut()
-            .expect("inactive pending arrival retains its value");
-        value.coalesce_refresh();
-        let current = value.retained_bytes().max(1);
-        entry.charged_bytes = current;
-        state.bytes = state.bytes.saturating_sub(previous).saturating_add(current);
-        true
-    }
-
     pub(crate) fn insert(
         self: &Arc<Self>,
         key: K,
         value: V,
-    ) -> Result<PendingArrivalInsertOutcome, PendingArrivalInsertOperationalError> {
+    ) -> Result<PendingArrivalAdmissionStatus, PendingArrivalInsertOperationalError> {
         if self.closed.load(Ordering::Acquire) {
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::Closed,
             ));
         }
         let mut state = self.state.lock();
         if state.closed {
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::Closed,
             ));
         }
@@ -120,11 +90,11 @@ where
                 entry.charged_bytes = retained;
                 state.bytes = state.bytes.saturating_sub(previous).saturating_add(retained);
             }
-            return Ok(PendingArrivalInsertOutcome::Inserted);
+            return Ok(PendingArrivalAdmissionStatus::Accepted);
         }
         if state.entries.len() >= self.limits.max_count {
             state.rejected = state.rejected.saturating_add(1);
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::CountFull,
             ));
         }
@@ -135,7 +105,7 @@ where
         };
         if next_bytes > self.limits.max_bytes {
             state.rejected = state.rejected.saturating_add(1);
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::BytesFull,
             ));
         }
@@ -153,7 +123,7 @@ where
                 dirty: false,
             },
         );
-        Ok(PendingArrivalInsertOutcome::Inserted)
+        Ok(PendingArrivalAdmissionStatus::Accepted)
     }
 
     pub(crate) fn reserve_batch(self: &Arc<Self>, limit: usize) -> Vec<PendingArrivalReservation<K, V>> {
@@ -415,8 +385,8 @@ pub(crate) enum PendingArrivalInsertRejection {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PendingArrivalInsertOutcome {
-    Inserted,
+pub(crate) enum PendingArrivalAdmissionStatus {
+    Accepted,
     Rejected(PendingArrivalInsertRejection),
 }
 
@@ -477,7 +447,7 @@ impl PendingOffsetRange {
     }
 }
 
-pub(crate) trait PendingOffsetTarget {
+pub(crate) trait RetainedByteSize {
     fn retained_bytes(&self) -> usize;
 }
 
@@ -490,7 +460,7 @@ pub(crate) struct PendingOffsetRangeLatch<K> {
 
 impl<K> PendingOffsetRangeLatch<K>
 where
-    K: Clone + Eq + Hash + PendingOffsetTarget,
+    K: Clone + Eq + Hash + RetainedByteSize,
 {
     pub(crate) fn new(max_count: usize, max_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
@@ -505,7 +475,7 @@ where
         &self,
         key: K,
         offset: i64,
-    ) -> Result<PendingArrivalInsertOutcome, PendingArrivalInsertOperationalError> {
+    ) -> Result<PendingArrivalAdmissionStatus, PendingArrivalInsertOperationalError> {
         self.merge_range(key, offset, offset)
     }
 
@@ -514,25 +484,25 @@ where
         key: K,
         first: i64,
         last: i64,
-    ) -> Result<PendingArrivalInsertOutcome, PendingArrivalInsertOperationalError> {
+    ) -> Result<PendingArrivalAdmissionStatus, PendingArrivalInsertOperationalError> {
         if self.closed.load(Ordering::Acquire) {
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::Closed,
             ));
         }
         let mut state = self.state.lock();
         if state.closed {
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::Closed,
             ));
         }
         if let Some(entry) = state.entries.get_mut(&key) {
             entry.range.include_range(first.min(last), first.max(last));
-            return Ok(PendingArrivalInsertOutcome::Inserted);
+            return Ok(PendingArrivalAdmissionStatus::Accepted);
         }
         if state.entries.len() >= self.max_count {
             state.rejected = state.rejected.saturating_add(1);
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::CountFull,
             ));
         }
@@ -546,7 +516,7 @@ where
         };
         if bytes > self.max_bytes {
             state.rejected = state.rejected.saturating_add(1);
-            return Ok(PendingArrivalInsertOutcome::Rejected(
+            return Ok(PendingArrivalAdmissionStatus::Rejected(
                 PendingArrivalInsertRejection::BytesFull,
             ));
         }
@@ -566,7 +536,7 @@ where
                 active: false,
             },
         );
-        Ok(PendingArrivalInsertOutcome::Inserted)
+        Ok(PendingArrivalAdmissionStatus::Accepted)
     }
 
     pub(crate) fn reserve_batch(self: &Arc<Self>, limit: usize) -> Vec<PendingOffsetRangeReservation<K>> {
@@ -661,7 +631,7 @@ struct PendingOffsetRangeEntry {
 #[must_use]
 pub(crate) struct PendingOffsetRangeReservation<K>
 where
-    K: Clone + Eq + Hash + PendingOffsetTarget,
+    K: Clone + Eq + Hash + RetainedByteSize,
 {
     latch: Arc<PendingOffsetRangeLatch<K>>,
     key: Option<K>,
@@ -670,7 +640,7 @@ where
 
 impl<K> PendingOffsetRangeReservation<K>
 where
-    K: Clone + Eq + Hash + PendingOffsetTarget,
+    K: Clone + Eq + Hash + RetainedByteSize,
 {
     pub(crate) fn key(&self) -> &K {
         self.key.as_ref().expect("pending offset reservation retains its key")
@@ -709,7 +679,7 @@ where
 
 impl<K> Drop for PendingOffsetRangeReservation<K>
 where
-    K: Clone + Eq + Hash + PendingOffsetTarget,
+    K: Clone + Eq + Hash + RetainedByteSize,
 {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
@@ -723,19 +693,19 @@ mod tests {
     use super::*;
 
     fn expect_inserted(
-        result: Result<PendingArrivalInsertOutcome, PendingArrivalInsertOperationalError>,
+        result: Result<PendingArrivalAdmissionStatus, PendingArrivalInsertOperationalError>,
         message: &str,
     ) {
         assert_eq!(
             result.unwrap_or_else(|error| panic!("{message}: {error}")),
-            PendingArrivalInsertOutcome::Inserted
+            PendingArrivalAdmissionStatus::Accepted
         );
     }
 
     #[derive(Clone, Debug, Eq, Hash, PartialEq)]
     struct TestTarget(u8);
 
-    impl PendingOffsetTarget for TestTarget {
+    impl RetainedByteSize for TestTarget {
         fn retained_bytes(&self) -> usize {
             1
         }
@@ -782,7 +752,7 @@ mod tests {
         assert!(
             matches!(
                 latch.merge(TestTarget(5), 2),
-                Ok(PendingArrivalInsertOutcome::Rejected(
+                Ok(PendingArrivalAdmissionStatus::Rejected(
                     PendingArrivalInsertRejection::CountFull
                 ))
             ),

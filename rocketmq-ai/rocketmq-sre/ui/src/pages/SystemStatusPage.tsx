@@ -21,8 +21,10 @@ import {
 } from "@/features/models/modelCapabilityPresentation";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+
 export function SystemStatusPage() {
-  const { health, readiness, catalog, api } = useSreData();
+  const { health, readiness, catalog, api, loading } = useSreData();
   const loadCatalog = useCallback(
     (signal: AbortSignal) => catalog(signal),
     [catalog],
@@ -39,13 +41,22 @@ export function SystemStatusPage() {
     modelCapabilities,
     Boolean(modelResource.error),
   );
+  const session = usePageToolSession();
+  const currentCatalog = catalogResource.loading || catalogResource.error ? undefined : capabilities;
+  const currentModels = modelResource.loading || modelResource.error ? undefined : modelCapabilities;
+  usePageSnapshot("get_system_status", "Read loaded service readiness, capability catalog and model gateway status without probing dependencies.",
+    "system", session && !loading && !catalogResource.loading && !modelResource.loading ? {
+      control_plane: health, storage: readiness, read_only_catalog: currentCatalog?.execution_supported === false ? true : null,
+      models: currentModels ? { network_enabled: currentModels.network_calls_enabled, rules_only_available: currentModels.rules_only_available,
+        profile_count: currentModels.profiles.length, healthy_count: currentModels.profiles.filter((p) => p.health === "healthy").length } : null,
+      partial: health === "unavailable" || readiness === "unavailable" || !currentCatalog || !currentModels,
+    } : undefined);
   const providers =
     modelCapabilities?.providers ?? capabilities?.providers ?? [];
 
   return (
     <div className="page">
       <PageHeader
-        eyebrow="SYSTEM STATUS"
         title="系统状态"
         description="查看 Control Plane、持久化、协议边界，以及 Model Gateway 的真实运行配置和健康状态。"
       />

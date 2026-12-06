@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import {
   AlertTriangle,
   CircleCheck,
@@ -58,30 +59,30 @@ export default function ConnectionSettingsSection({
   const currentAvailability = availabilityFor(draft.currentNamesrv, availabilityByAddress, availabilityLoading);
 
   return (
-    <section className="settings-connection-panel" aria-labelledby="settings-connection-title">
-      <h2 id="settings-connection-title" className="sr-only">Connection</h2>
+    <section className="settings-connection-panel" data-surface="panel" aria-labelledby="settings-connection-title">
+      <h2 id="settings-connection-title" className="sr-only">{t('Connection')}</h2>
 
       <section className="settings-current-section" aria-labelledby="current-nameserver-heading">
-        <h3 id="current-nameserver-heading">Active NameServer</h3>
-        <div className="settings-current-nameserver">
+        <h3 id="current-nameserver-heading">{t('Active NameServer')}</h3>
+        <div className="settings-current-nameserver" data-surface="inset">
           <div className="settings-current-identity">
             <span className="settings-endpoint-icon"><Database size={18} aria-hidden="true" /></span>
             <label>
-              <span className="sr-only">Current NameServer</span>
+              <span className="sr-only">{t('Current NameServer')}</span>
               <select
-                aria-label="Current NameServer"
+                aria-label={t('Current NameServer')}
                 value={draft.currentNamesrv ?? ''}
                 onChange={(event) => onDraftChange({ ...draft, currentNamesrv: event.target.value || null })}
               >
-                {draft.namesrvAddrList.length === 0 ? <option value="">No NameServers configured</option> : null}
+                {draft.namesrvAddrList.length === 0 ? <option value="">{t('No NameServers configured')}</option> : null}
                 {draft.namesrvAddrList.map((address) => <option key={address} value={address}>{address}</option>)}
               </select>
             </label>
-            {draft.currentNamesrv ? <Badge tone={dirty ? 'warning' : 'info'}>{dirty ? 'Pending' : 'Current'}</Badge> : null}
+            {draft.currentNamesrv ? <Badge tone={dirty ? 'warning' : 'info'}>{dirty ? t('Pending') : t('Current')}</Badge> : null}
             <p>
               {dirty
-                ? 'This endpoint is selected in your draft. Apply the change to make it active.'
-                : 'Clients and dashboard operations use this endpoint.'}
+                ? t('This endpoint is selected in your draft. Apply the change to make it active.')
+                : t('Clients and dashboard operations use this endpoint.')}
             </p>
           </div>
           <div className="settings-current-status">
@@ -93,22 +94,20 @@ export default function ConnectionSettingsSection({
           <div className="settings-current-draft" role="status" aria-live="polite">
             <AlertTriangle size={18} aria-hidden="true" />
             <div className="settings-current-draft-copy">
-              <strong>Active endpoint change pending</strong>
+              <strong>{t('Active endpoint change pending')}</strong>
               <p>
-                <code>{savedCurrentNamesrv ?? 'None'}</code>
+                <code>{savedCurrentNamesrv ?? t('None')}</code>
                 <span aria-hidden="true"> → </span>
-                <span className="sr-only"> will change to </span>
-                <code>{draft.currentNamesrv ?? 'None'}</code>
+                <span className="sr-only"> {t('will change to')} </span>
+                <code>{draft.currentNamesrv ?? t('None')}</code>
               </p>
-              <small>Apply or discard this selection before editing the endpoint inventory.</small>
+              <small>{t('Apply or discard this selection before editing the endpoint inventory.')}</small>
             </div>
             <div className="settings-current-draft-actions">
               <Button type="button" variant="outline" onClick={onReset} disabled={pending}>
-                <RotateCcw size={15} aria-hidden="true" />Discard change
-              </Button>
+                <RotateCcw size={15} aria-hidden="true" />{t('Discard change')}</Button>
               <Button type="button" onClick={onSave} disabled={pending}>
-                <Save size={15} aria-hidden="true" />Apply active endpoint
-              </Button>
+                <Save size={15} aria-hidden="true" />{t('Apply active endpoint')}</Button>
             </div>
           </div>
         ) : null}
@@ -117,18 +116,18 @@ export default function ConnectionSettingsSection({
       <section className="settings-endpoints-section" aria-labelledby="nameserver-endpoints-heading">
         <div className="settings-endpoints-heading">
           <div>
-            <h3 id="nameserver-endpoints-heading">NameServer endpoints</h3>
-            <p>Configured endpoints and their latest reachability check.</p>
+            <h3 id="nameserver-endpoints-heading">{t('NameServer endpoints')}</h3>
+            <p>{t('Configured endpoints and their latest reachability check.')}</p>
           </div>
           <Button
             type="button"
             variant="outline"
             onClick={onCheckAvailability}
             disabled={availabilityLoading || pending}
-            aria-label="Check all NameServer endpoints"
+            aria-label={t('Check all NameServer endpoints')}
           >
             <RefreshCw className={availabilityLoading ? 'spin' : undefined} size={15} aria-hidden="true" />
-            {availabilityLoading ? 'Checking' : 'Check all'}
+            {availabilityLoading ? t('Checking') : t('Check all')}
           </Button>
         </div>
 
@@ -138,17 +137,17 @@ export default function ConnectionSettingsSection({
         <div
           className="settings-endpoint-table-scroll"
           role="region"
-          aria-label="NameServer endpoint availability"
+          aria-label={t('NameServer endpoint availability')}
           aria-busy={availabilityLoading}
         >
-          <table className="settings-endpoint-table" aria-label="NameServer endpoints">
+          <table className="settings-endpoint-table" aria-label={t('NameServer endpoints')}>
             <thead>
               <tr>
-                <th scope="col">NameServer endpoint</th>
-                <th scope="col">Role</th>
-                <th scope="col">Availability</th>
-                <th scope="col">Last checked</th>
-                <th scope="col"><span className="sr-only">Actions</span></th>
+                <th scope="col">{t('NameServer endpoint')}</th>
+                <th scope="col">{t('Role')}</th>
+                <th scope="col">{t('Availability')}</th>
+                <th scope="col">{t('Last checked')}</th>
+                <th scope="col"><span className="sr-only">{t('Actions')}</span></th>
               </tr>
             </thead>
             <tbody>
@@ -166,21 +165,21 @@ export default function ConnectionSettingsSection({
                     </td>
                     <td>
                       <Badge tone={isCurrent ? 'info' : isPending ? 'warning' : 'neutral'}>
-                        {isCurrent ? 'Current' : isPending ? 'Pending' : 'Standby'}
+                        {isCurrent ? t('Current') : isPending ? t('Pending') : t('Standby')}
                       </Badge>
                     </td>
                     <td><AvailabilityState status={endpointAvailability.status} /></td>
                     <td><span className="settings-last-checked">{lastCheckedLabel(endpointAvailability.endpoint, availabilityLoading)}</span></td>
                     <td className="settings-endpoint-actions">
                       {isCurrent ? (
-                        <span className="settings-current-action" aria-label="Current endpoint cannot be removed">—</span>
+                        <span className="settings-current-action" aria-label={t('Current endpoint cannot be removed')}>—</span>
                       ) : (
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon"
-                          aria-label={`Remove ${address}`}
-                          title={`Remove ${address}`}
+                          aria-label={t('Remove {address}', { address })}
+                          title={t('Remove {address}', { address })}
                           disabled={pending || dirty}
                           onClick={() => onRemove(address)}
                         >
@@ -192,7 +191,7 @@ export default function ConnectionSettingsSection({
                 );
               })}
               {draft.namesrvAddrList.length === 0 ? (
-                <tr><td className="settings-endpoints-empty" colSpan={5}>No NameServer endpoints configured.</td></tr>
+                <tr><td className="settings-endpoints-empty" colSpan={5}>{t('No NameServer endpoints configured.')}</td></tr>
               ) : null}
             </tbody>
           </table>
@@ -201,21 +200,20 @@ export default function ConnectionSettingsSection({
 
       <div className="settings-add-row">
         <div>
-          <Label htmlFor="new-nameserver">Add NameServer</Label>
-          <p>New endpoints are saved immediately after they are added.</p>
+          <Label htmlFor="new-nameserver">{t('Add NameServer')}</Label>
+          <p>{t('New endpoints are saved immediately after they are added.')}</p>
         </div>
         <div className="settings-add-control">
           <Input
             id="new-nameserver"
             value={newNameserver}
-            placeholder="Enter host:port, e.g. 10.0.0.1:9876"
+            placeholder={t('Enter host:port, e.g. 10.0.0.1:9876')}
             disabled={pending || dirty}
             onChange={(event) => onNewNameserverChange(event.target.value)}
             onKeyDown={(event) => event.key === 'Enter' && onAdd()}
           />
           <Button type="button" onClick={onAdd} disabled={pending || dirty}>
-            <Plus size={15} aria-hidden="true" />Add NameServer
-          </Button>
+            <Plus size={15} aria-hidden="true" />{t('Add NameServer')}</Button>
         </div>
       </div>
 
@@ -225,18 +223,18 @@ export default function ConnectionSettingsSection({
 
 function EndpointLegend() {
   return (
-    <div className="settings-endpoint-legend" aria-label="NameServer endpoint legend">
-      <span><Badge tone="info">Current</Badge><small>Active endpoint used by dashboard operations</small></span>
-      <span><AvailabilityState status="available" /><small>Endpoint is reachable</small></span>
-      <span><AvailabilityState status="unavailable" /><small>Endpoint cannot be reached</small></span>
-      <span><AvailabilityState status="checking" /><small>Availability check in progress</small></span>
+    <div className="settings-endpoint-legend" aria-label={t('NameServer endpoint legend')}>
+      <span><Badge tone="info">{t('Current')}</Badge><small>{t('Active endpoint used by dashboard operations')}</small></span>
+      <span><AvailabilityState status="available" /><small>{t('Endpoint is reachable')}</small></span>
+      <span><AvailabilityState status="unavailable" /><small>{t('Endpoint cannot be reached')}</small></span>
+      <span><AvailabilityState status="checking" /><small>{t('Availability check in progress')}</small></span>
     </div>
   );
 }
 
 function AvailabilityState({ status }: { status: DisplayAvailability }) {
   const Icon = status === 'available' ? CircleCheck : status === 'unavailable' ? CircleX : LoaderCircle;
-  const label = status === 'available' ? 'Available' : status === 'unavailable' ? 'Unavailable' : 'Checking';
+  const label = status === 'available' ? t('Available') : status === 'unavailable' ? t('Unavailable') : t('Checking');
   return (
     <span className={`settings-availability-state is-${status}`}>
       <Icon className={status === 'checking' ? 'spin' : undefined} size={16} aria-hidden="true" />
@@ -256,13 +254,13 @@ function availabilityFor(
 }
 
 function lastCheckedLabel(endpoint: NameserverEndpointAvailability | undefined, loading: boolean) {
-  if (loading) return 'Checking now';
-  if (!endpoint) return 'Not checked';
+  if (loading) return t('Checking now');
+  if (!endpoint) return t('Not checked');
   const elapsedMinutes = Math.max(0, Math.floor((Date.now() - endpoint.checkedAt) / 60_000));
-  if (elapsedMinutes < 1) return 'Just now';
-  if (elapsedMinutes === 1) return '1 min ago';
-  if (elapsedMinutes < 60) return `${elapsedMinutes} min ago`;
+  if (elapsedMinutes < 1) return t('Just now');
+  if (elapsedMinutes === 1) return t('1 min ago');
+  if (elapsedMinutes < 60) return t('{elapsedMinutes} min ago', { elapsedMinutes });
   const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours === 1) return '1 hour ago';
-  return `${elapsedHours} hours ago`;
+  if (elapsedHours === 1) return t('1 hour ago');
+  return t('{elapsedHours} hours ago', { elapsedHours });
 }

@@ -1,8 +1,10 @@
+import { t, type Message } from '../i18n';
 import {
   Activity,
   Bell,
   Database,
   Gauge,
+  Globe,
   MailSearch,
   Network,
   RadioTower,
@@ -22,13 +24,13 @@ import { cn } from '../lib/cn';
 
 interface NavItem {
   to: string;
-  label: string;
+  label: Message;
   icon: LucideIcon;
   match?: (pathname: string, hash: string) => boolean;
 }
 
 interface NavGroup {
-  label: string;
+  label: Message;
   items: NavItem[];
 }
 
@@ -38,7 +40,8 @@ const navGroups: NavGroup[] = [
     items: [
       { to: '/config', label: 'OPS', icon: Settings, match: (pathname, hash) => pathname === '/config' && hash !== '#proxy' },
       { to: '/proxy', label: 'Proxy', icon: Split },
-      { to: '/dashboard', label: 'Dashboard', icon: Gauge }
+      { to: '/dashboard', label: 'Dashboard', icon: Gauge },
+      { to: '/topology', label: 'Topology', icon: Network }
     ]
   },
   {
@@ -73,20 +76,20 @@ export default function Sidebar({ className, onNavigate }: SidebarProps) {
   const location = useLocation();
 
   return (
-    <aside className={cn('sidebar', className)}>
+    <aside className={cn('sidebar', className)} data-surface="chrome">
       <div className="brand">
         <div className="brand-mark">
           <Activity size={18} aria-hidden="true" />
         </div>
         <div>
           <strong>RocketMQ</strong>
-          <span>Operations</span>
+          <span>{t('Operations')}</span>
         </div>
       </div>
-      <nav aria-label="Primary navigation">
+      <nav aria-label={t('Primary navigation')}>
         {navGroups.map((group) => (
           <div key={group.label} className="nav-group">
-            <span className="nav-group-label">{group.label}</span>
+            <span className="nav-group-label">{t(group.label)}</span>
             {group.items.map((item) => {
               const Icon = item.icon;
               const isItemActive = item.match
@@ -102,7 +105,7 @@ export default function Sidebar({ className, onNavigate }: SidebarProps) {
                   className={() => (isItemActive ? 'nav-link active' : 'nav-link')}
                 >
                   <Icon size={17} aria-hidden="true" />
-                  <span>{item.label}</span>
+                  <span>{t(item.label)}</span>
                 </NavLink>
               );
             })}
@@ -110,8 +113,8 @@ export default function Sidebar({ className, onNavigate }: SidebarProps) {
         ))}
       </nav>
       <div className="sidebar-footer">
-        <Network size={16} aria-hidden="true" />
-        <span>Web Dashboard</span>
+        <Globe size={16} aria-hidden="true" />
+        <span>{t('Web Dashboard')}</span>
       </div>
     </aside>
   );

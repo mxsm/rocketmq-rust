@@ -37,6 +37,7 @@ use rocketmq_runtime::FullPolicy;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ResourceBudgetTree;
 use rocketmq_runtime::ResourcePermit;
+use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::ScheduledTaskGroup;
 use rocketmq_runtime::ScheduledTaskSnapshot;
@@ -580,7 +581,7 @@ impl BrokerFastFailure {
         let mut config = ScheduledTaskConfig::fixed_delay("broker.fast-failure.scan", scan_interval);
         config.initial_delay = initial_delay;
 
-        if let Err(error) = scheduled_tasks.schedule_fixed_delay(config, move || {
+        if let Err(error) = scheduled_tasks.schedule(config, ScheduledExecutionPolicy::default(), move || {
             let this = this.clone();
             async move {
                 if this.is_enabled() {
@@ -686,6 +687,11 @@ impl BrokerFastFailure {
         retained_bytes: usize,
     ) -> FastFailureEnqueueResult {
         self.try_enqueue_with_timestamp(kind, opaque, retained_bytes, current_millis())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn available_permits(&self, kind: FastFailureQueueKind) -> usize {
+        self.inner.queues.get(kind).semaphore.available_permits()
     }
 
     #[cfg(test)]

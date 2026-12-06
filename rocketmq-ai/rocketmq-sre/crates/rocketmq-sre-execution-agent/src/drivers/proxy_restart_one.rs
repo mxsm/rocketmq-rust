@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::AgentActionHandler;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 use super::ProxyRestartClient;
 use super::ProxyRestartOneWrite;
@@ -127,6 +127,7 @@ where
                     && drain.operation_id.is_none()
             });
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),
@@ -159,7 +160,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -175,7 +176,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "proxy_restarted_after_zero_drain".to_owned(),
                 sanitized_summary: "one expected Proxy pod was drained to zero and restarted".to_owned(),
@@ -245,7 +246,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -271,7 +272,7 @@ where
                     "replacement cannot be automatically reversed; manual takeover is required",
                 ),
             };
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: outcome_code.to_owned(),
                 sanitized_summary: summary.to_owned(),

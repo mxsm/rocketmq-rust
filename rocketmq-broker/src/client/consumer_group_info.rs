@@ -105,15 +105,6 @@ impl ConsumerGroupInfo {
             .map(|(_, subscription)| subscription)
     }
 
-    /// Returns the shared mutable subscription table for legacy integrations.
-    ///
-    /// Use the owned snapshot, query, and controlled command methods instead. This compatibility
-    /// API will be removed in 2.0.0.
-    #[deprecated(note = "use subscription_snapshot/query/command methods; removal in 2.0.0")]
-    pub fn get_subscription_table(&self) -> Arc<DashMap<CheetahString, Arc<SubscriptionData>>> {
-        Arc::clone(&self.subscription_table)
-    }
-
     /// Returns whether the group has no live sessions.
     pub fn channels_is_empty(&self) -> bool {
         self.session_info_table.is_empty()
@@ -195,25 +186,6 @@ impl ConsumerGroupInfo {
         if let Some(mut info) = self.session_info_table.get_mut(&session_id) {
             info.set_last_update_timestamp_for_test(timestamp);
         }
-    }
-
-    pub(crate) fn remove_expired_sessions(&self, now: u64, timeout: u64) -> Vec<ClientSessionInfo> {
-        let expired = self
-            .session_info_table
-            .iter()
-            .filter(|entry| now.saturating_sub(entry.last_update_timestamp()) > timeout)
-            .map(|entry| entry.session_id())
-            .collect::<Vec<_>>();
-        expired
-            .into_iter()
-            .filter_map(|session_id| {
-                self.session_info_table
-                    .remove_if(&session_id, |_, info| {
-                        now.saturating_sub(info.last_update_timestamp()) > timeout
-                    })
-                    .map(|(_, info)| info)
-            })
-            .collect()
     }
 
     pub fn update_subscription(&mut self, sub_list: &HashSet<SubscriptionData>) -> bool {

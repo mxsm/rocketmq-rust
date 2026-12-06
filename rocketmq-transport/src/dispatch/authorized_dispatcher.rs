@@ -25,7 +25,6 @@ use rocketmq_runtime::RuntimeError;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_runtime::ShutdownReport;
 use rocketmq_runtime::TaskGroup;
-use rocketmq_runtime::TaskId;
 use rocketmq_security_api::Action;
 use rocketmq_security_api::AuthorizationDecision;
 use rocketmq_security_api::Resource;
@@ -68,9 +67,9 @@ pub(crate) use core::AuthorizedDispatcherCore;
 
 /// Result of submitting a command to the shared dispatch boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DispatchOutcome {
+pub(crate) enum DispatchSubmissionResult {
     /// The lifecycle-owned processor task was accepted.
-    Accepted(TaskId),
+    Accepted,
     /// Authorization, deadline, or reject-policy admission produced a response.
     Rejected,
     /// Admission policy requires the owning connection to close the session.
@@ -79,9 +78,9 @@ pub(crate) enum DispatchOutcome {
     SessionClosed,
 }
 
-impl DispatchOutcome {
+impl DispatchSubmissionResult {
     pub(crate) const fn keeps_session_open(self) -> bool {
-        matches!(self, Self::Accepted(_) | Self::Rejected)
+        matches!(self, Self::Accepted | Self::Rejected)
     }
 }
 
@@ -276,7 +275,7 @@ where
         retained_bytes: usize,
         partial_frame_permit: Option<PartialFramePermit>,
         session_cleanup: crate::dispatch::DeferredSessionCleanupRegistration,
-    ) -> Result<DispatchOutcome, TransportError> {
+    ) -> Result<DispatchSubmissionResult, TransportError> {
         self.core
             .dispatch_network(
                 authorized_session,
@@ -325,6 +324,10 @@ impl AuthorizedDispatchSession {
         self.executor.operation_context()
     }
 
+    pub(crate) fn request_activity(&self) -> crate::session_executor::SessionRequestActivity {
+        self.executor.request_activity()
+    }
+
     /// Dispatches a request handled by the low-level connection callback.
     ///
     /// This adapter shares the same authorization, admission, deadline, and
@@ -341,7 +344,7 @@ impl AuthorizedDispatchSession {
         ordering: RequestOrdering,
         response_session: crate::server::SessionHandle,
         execute: F,
-    ) -> Result<DispatchOutcome, TransportError>
+    ) -> Result<DispatchSubmissionResult, TransportError>
     where
         F: FnOnce(OperationContext, RemotingCommand) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
@@ -360,7 +363,7 @@ impl AuthorizedDispatchSession {
             send_handler_boundary_response(&response_session, is_one_way, deadline_response(opaque))
                 .await
                 .map_err(|source| TransportError::dispatch(source))?;
-            return Ok(DispatchOutcome::Rejected);
+            return Ok(DispatchSubmissionResult::Rejected);
         }
         if !matches!(
             self.boundary.security.authorize_for_dispatch(
@@ -379,7 +382,7 @@ impl AuthorizedDispatchSession {
             )
             .await
             .map_err(|source| TransportError::dispatch(source))?;
-            return Ok(DispatchOutcome::Rejected);
+            return Ok(DispatchSubmissionResult::Rejected);
         }
 
         let deadline = context.deadline();
@@ -407,7 +410,7 @@ impl AuthorizedDispatchSession {
                         .await;
             },
         ) {
-            Ok(SessionDispatchAttempt::Accepted(task_id)) => Ok(DispatchOutcome::Accepted(task_id)),
+            Ok(SessionDispatchAttempt::Accepted) => Ok(DispatchSubmissionResult::Accepted),
             Ok(SessionDispatchAttempt::AdmissionRejected {
                 rejection,
                 retained_partial,
@@ -416,18 +419,18 @@ impl AuthorizedDispatchSession {
                 send_handler_boundary_response(&response_session, is_one_way, admission_response(opaque, &rejection))
                     .await
                     .map_err(|source| TransportError::dispatch(source))?;
-                Ok(DispatchOutcome::Rejected)
+                Ok(DispatchSubmissionResult::Rejected)
             }
             Ok(SessionDispatchAttempt::AdmissionRejected {
                 rejection: _,
                 retained_partial,
             }) => {
                 drop(retained_partial);
-                Ok(DispatchOutcome::CloseSession)
+                Ok(DispatchSubmissionResult::CloseSession)
             }
             Ok(SessionDispatchAttempt::SessionClosed { retained_partial }) => {
                 drop(retained_partial);
-                Ok(DispatchOutcome::SessionClosed)
+                Ok(DispatchSubmissionResult::SessionClosed)
             }
             Err(error) => Err(TransportError::dispatch(AuthorizedDispatchError::Closing(error))),
         }
@@ -467,6 +470,31 @@ async fn send_handler_boundary_response(
     send_handler_response(session, command).await
 }
 
+/// The authorization resource of a request, named by its request code.
+///
+/// Built for every request, so the code is written without a heap allocation: at most 11 bytes,
+/// which a `CheetahString` keeps inline.
+pub(super) fn request_code_resource(code: i32) -> Resource {
+    let mut digits = [0u8; 11];
+    let mut start = digits.len();
+    let mut value = code.unsigned_abs();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    if code < 0 {
+        start -= 1;
+        digits[start] = b'-';
+    }
+    // Only ASCII digits and a sign were written.
+    let name = std::str::from_utf8(&digits[start..]).unwrap_or_default();
+    Resource::new(ResourceKind::Other, name)
+}
+
 pub(super) fn admission_response(opaque: i32, error: &AdmissionRejection) -> RemotingCommand {
     RemotingCommand::create_response_command_with_code_remark(ResponseCode::SystemBusy, error.to_string())
         .set_opaque(opaque)
@@ -478,4 +506,18 @@ pub(super) fn deadline_response(opaque: i32) -> RemotingCommand {
         "request deadline exceeded".to_owned(),
     )
     .set_opaque(opaque)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_code_resource_names_the_code_like_its_decimal_text() {
+        for code in [0, 7, 10, 310, 1_000_000, -1, -310, i32::MAX, i32::MIN] {
+            let resource = request_code_resource(code);
+            assert_eq!(resource.kind(), ResourceKind::Other);
+            assert_eq!(resource.name(), code.to_string(), "{code}");
+        }
+    }
 }

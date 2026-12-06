@@ -38,8 +38,8 @@ use rocketmq_client_rust::DefaultLitePullConsumer;
 use rocketmq_client_rust::DefaultMQProducer;
 use rocketmq_client_rust::SendStatus;
 use rocketmq_client_rust::SessionCredentials;
+use rocketmq_client_rust::StoredMessage;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_protocol::common::message::message_decoder::decode_message_id;
 use rocketmq_runtime::RuntimeConfig;
@@ -329,26 +329,27 @@ async fn verify(args: VerifyArgs) -> anyhow::Result<()> {
 
     for entry in expected.values() {
         let result = consumer
-            .query_message(&args.connection.topic, &entry.unique_key, 16, 0, u64::MAX)
+            .query_message_with_queues(&args.connection.topic, &entry.unique_key, 16, 0, i64::MAX as u64)
             .await;
         let Ok(result) = result else {
             continue;
         };
-        for message in result.message_list() {
+        for (queue, message) in result.message_list() {
             if !message_has_key(message, &entry.unique_key) {
                 continue;
             }
-            let commit_log_offset = u64::try_from(message.commit_log_offset()).unwrap_or_default();
-            let store_size = u64::try_from(message.store_size()).unwrap_or_default();
-            let body = message.body().unwrap_or_default();
+            let commit_log_offset =
+                u64::try_from(message.meta.commit_log_offset).context("negative CommitLog offset")?;
+            let store_size = u64::try_from(message.store_size()).context("negative store size")?;
+            let body = message.body().context("recovered message body was not read")?;
             append_json_line(
                 &mut output,
                 &RecoveryObservation {
                     audit_id: entry.audit_id.clone(),
                     unique_key: entry.unique_key.clone(),
-                    broker_name: message.broker_name().to_string(),
+                    broker_name: queue.broker_name().to_string(),
                     queue_id: message.queue_id(),
-                    queue_offset: u64::try_from(message.queue_offset()).unwrap_or_default(),
+                    queue_offset: u64::try_from(message.queue_offset()).context("negative queue offset")?,
                     commit_log_offset,
                     store_size,
                     end_offset: commit_log_offset.saturating_add(store_size),
@@ -395,7 +396,7 @@ async fn wait_for_stored_message(
     topic: &str,
     offset_message_id: &str,
     timeout_millis: u64,
-) -> anyhow::Result<MessageExt> {
+) -> anyhow::Result<StoredMessage> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_millis.max(1_000));
     loop {
         match consumer.view_message(topic, offset_message_id).await {
@@ -421,11 +422,10 @@ fn message_identity(run_id: &str, sequence: usize, size: usize) -> (String, Stri
     (audit_id, unique_key, body)
 }
 
-fn message_has_key(message: &MessageExt, expected: &str) -> bool {
+fn message_has_key(message: &StoredMessage, expected: &str) -> bool {
     message
-        .message_inner()
         .keys()
-        .is_some_and(|keys| keys.iter().any(|key| key == expected))
+        .is_some_and(|keys| keys.split_ascii_whitespace().any(|key| key == expected))
 }
 
 fn read_ledger(path: &Path) -> anyhow::Result<HashMap<String, PutOkLedgerEntry>> {

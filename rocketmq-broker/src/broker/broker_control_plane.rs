@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Weak;
+use std::time::Duration;
 
 #[cfg(test)]
 use std::future::Future;
@@ -31,9 +33,12 @@ use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerM
 use rocketmq_runtime::BlockingExecutor;
 use rocketmq_runtime::MetadataIoActor;
 use rocketmq_store::BrokerReplicationStore;
+use rocketmq_store::EpochLog;
+use rocketmq_store::EpochStart;
 #[cfg(test)]
 use rocketmq_store::StoreError;
 use tokio::sync::Mutex as TokioMutex;
+use tracing::warn;
 
 use crate::broker::broker_pre_online_capability::BrokerOnlineRoleState;
 use crate::broker::broker_pre_online_capability::BrokerRegistrationCapability;
@@ -43,6 +48,7 @@ use crate::controller::replicas_manager::BrokerReplicaRole;
 use crate::controller::replicas_manager::ReplicasManager;
 use crate::failover::escape_bridge_capability::EscapeBridgePolicyState;
 use crate::failover::escape_bridge_capability::EscapeBridgeStoreCapability;
+use crate::failover::escape_bridge_capability::MasterLog;
 use crate::out_api::broker_outer_api::BrokerOuterAPI;
 use crate::processor::pop_message_processor::capability::PopPolicyState;
 use crate::processor::pull_message_processor::capability::PullMessagePolicyState;
@@ -51,10 +57,20 @@ use crate::slave::slave_synchronize::SlaveMasterAddress;
 use crate::topic::manager::topic_config_manager::TopicConfigManager;
 
 mod bootstrap;
+pub(crate) mod sync_state_set;
 
 #[cfg(test)]
 pub(crate) type ControllerStoreRoleAction =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<bool, StoreError>> + Send>> + Send + Sync>;
+
+/// How often a replica asks a new master for its log, and how long it waits in between. The
+/// master answers without its new term until its own promotion is done, which waits up to
+/// 30 seconds for what it replicated to be dispatched.
+const MASTER_LOG_ATTEMPTS: u32 = 400;
+const MASTER_LOG_RETRY_DELAY: Duration = Duration::from_millis(100);
+const MASTER_LOG_TIMEOUT_MILLIS: u64 = 3_000;
+/// Failed requests a replica puts up with: a master that does not answer at all is not busy.
+const MASTER_LOG_FAILURES: u32 = 5;
 
 /// Shared controller state with a separate asynchronous operation gate.
 ///
@@ -144,7 +160,7 @@ pub(crate) struct BrokerControllerRuntime<MS: BrokerReplicationStore> {
     pop_policy: PopPolicyState,
     escape_policy: EscapeBridgePolicyState,
     metadata_io: Option<MetadataIoActor>,
-    blocking: Option<BlockingExecutor>,
+    blocking: BlockingExecutor,
     #[cfg(test)]
     store_role_action: Arc<Mutex<Option<ControllerStoreRoleAction>>>,
 }
@@ -172,7 +188,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         pop_policy: PopPolicyState,
         escape_policy: EscapeBridgePolicyState,
         metadata_io: Option<MetadataIoActor>,
-        blocking: Option<BlockingExecutor>,
+        blocking: BlockingExecutor,
     ) -> Self {
         Self {
             controller,
@@ -232,6 +248,52 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         clippy::too_many_arguments,
         reason = "preserves the controller notification protocol"
     )]
+    /// What the master of `master_epoch` reports of its CommitLog, once it took that term up.
+    ///
+    /// A replica that never hears from it goes on without, and replicates from its own end: the
+    /// HA client could not reach that master either.
+    async fn fetch_master_log(&self, master_address: &CheetahString, master_epoch: i32) -> Option<MasterLog> {
+        let mut failures = 0;
+        for _ in 0..MASTER_LOG_ATTEMPTS {
+            if self.shutdown.load(Ordering::Acquire) {
+                return None;
+            }
+            match self
+                .broker_outer_api
+                .get_broker_epoch_cache(master_address, MASTER_LOG_TIMEOUT_MILLIS)
+                .await
+            {
+                Ok(cache) => {
+                    let epochs = EpochLog::new(
+                        cache
+                            .get_epoch_list()
+                            .iter()
+                            .map(|entry| EpochStart {
+                                epoch: entry.get_epoch(),
+                                start_offset: entry.get_start_offset(),
+                            })
+                            .collect(),
+                    );
+                    if epochs.last_epoch().is_some_and(|epoch| epoch >= master_epoch) {
+                        return Some(MasterLog {
+                            epochs,
+                            end_offset: i64::try_from(cache.get_max_offset()).unwrap_or(i64::MAX),
+                        });
+                    }
+                }
+                Err(_) => {
+                    failures += 1;
+                    if failures >= MASTER_LOG_FAILURES {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(MASTER_LOG_RETRY_DELAY).await;
+        }
+        warn!(%master_address, master_epoch, "joining a master without its log; a replica ahead of it stays ahead");
+        None
+    }
+
     pub(crate) async fn apply_controller_role_change(
         &self,
         controller_leader_address: Option<CheetahString>,
@@ -242,17 +304,19 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         sync_state_set: std::collections::HashSet<i64>,
     ) -> crate::broker_error::BrokerResult<bool> {
         let _operation_guard = self.controller.lock_operation().await;
-        let outcome = self
+        let (role_change_report, controller_broker_id) = self
             .controller
             .with_replicas_mut(|replicas_manager| {
-                replicas_manager.change_broker_role(
-                    controller_leader_address,
-                    new_master_broker_id,
-                    new_master_address,
-                    new_master_epoch,
-                    sync_state_set_epoch,
-                    Some(&sync_state_set),
-                )
+                replicas_manager
+                    .change_broker_role(
+                        controller_leader_address,
+                        new_master_broker_id,
+                        new_master_address,
+                        new_master_epoch,
+                        sync_state_set_epoch,
+                        Some(&sync_state_set),
+                    )
+                    .map(|role_change_report| (role_change_report, replicas_manager.broker_controller_id()))
             })
             .ok_or_else(|| {
                 crate::broker_error::invalid_argument(
@@ -262,11 +326,13 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
 
         // Controller metadata can arrive before Store initialization. The legacy
         // root path treated that window as a no-op and still advanced control-plane
-        // state, so keep the extracted boundary compatible.
+        // state, so keep the extracted boundary compatible. Sync state sets hold
+        // Controller-assigned broker ids, so the Store must know this broker by that
+        // id even when promotion reports `MASTER_ID` as its role id.
         let _ = self
             .store
-            .sync_controller_sync_state_set(outcome.local_broker_id as i64, &outcome.sync_state_set);
-        let Some(role) = outcome.role else {
+            .sync_controller_sync_state_set(controller_broker_id as i64, &role_change_report.sync_state_set);
+        let Some(role) = role_change_report.role else {
             return Ok(true);
         };
 
@@ -276,17 +342,26 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         let _ = self.store.fence_controller_writes();
         self.escape_policy.fence_controller_role();
         let previous_store_role = self.config.store_snapshot().broker_role;
-        let target_store_role = outcome.target_broker_role().unwrap_or(previous_store_role);
+        let target_store_role = role_change_report.target_broker_role().unwrap_or(previous_store_role);
         // Demotion publishes the non-master policy before waiting on Store.
         // Promotion keeps the old non-master policy until Store accepts the
         // role, while the write fence prevents premature master writes.
         let generation = if role == BrokerReplicaRole::Slave {
             Some(
-                self.commit_controller_role_generation(outcome.local_broker_id, target_store_role)
+                self.commit_controller_role_generation(role_change_report.local_broker_id, target_store_role)
                     .await?,
             )
         } else {
             None
+        };
+
+        // After the fence: this waits for the new master to finish its own promotion.
+        let master_log = match role_change_report.slave_master_address() {
+            Some(master_address) => {
+                self.fetch_master_log(master_address, role_change_report.master_epoch)
+                    .await
+            }
+            None => None,
         };
 
         #[cfg(test)]
@@ -299,9 +374,10 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
                     .apply_controller_role(
                         previous_store_role,
                         role,
-                        outcome.local_broker_id,
-                        outcome.slave_master_address(),
-                        outcome.master_epoch,
+                        role_change_report.local_broker_id,
+                        role_change_report.slave_master_address(),
+                        role_change_report.master_epoch,
+                        master_log.as_ref(),
                     )
                     .await
             }
@@ -313,9 +389,10 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             .apply_controller_role(
                 previous_store_role,
                 role,
-                outcome.local_broker_id,
-                outcome.slave_master_address(),
-                outcome.master_epoch,
+                role_change_report.local_broker_id,
+                role_change_report.slave_master_address(),
+                role_change_report.master_epoch,
+                master_log.as_ref(),
             )
             .await
             .map_err(|error| crate::broker_error::internal("apply controller role to message store", error))?;
@@ -326,12 +403,12 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         let generation = match generation {
             Some(generation) => generation,
             None => {
-                self.commit_controller_role_generation(outcome.local_broker_id, target_store_role)
+                self.commit_controller_role_generation(role_change_report.local_broker_id, target_store_role)
                     .await?
             }
         };
 
-        self.role_state.set_local_broker_id(outcome.local_broker_id);
+        self.role_state.set_local_broker_id(role_change_report.local_broker_id);
         self.send_policy.update_broker_config(generation.broker());
         self.send_policy.update_message_store_config(generation.store());
         self.pull_policy.update_broker_config(generation.broker());
@@ -347,26 +424,27 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
         match role {
             BrokerReplicaRole::Master => {
                 self.special_services
-                    .change_status(outcome.should_start_special_service)
+                    .change_status(role_change_report.should_start_special_service)
                     .await?;
                 self.slave_master_addr.store(None);
             }
             BrokerReplicaRole::Slave => {
                 self.special_services
-                    .change_status(outcome.should_start_special_service)
+                    .change_status(role_change_report.should_start_special_service)
                     .await?;
-                if let Some(master_address) = outcome.slave_master_address() {
+                if let Some(master_address) = role_change_report.slave_master_address() {
                     self.slave_master_addr.store(Some(master_address));
-                    if outcome.should_sync_master_online() {
+                    if role_change_report.should_sync_master_online() {
                         self.on_master_online(Some(master_address.clone()), None).await;
                     }
                 }
             }
         }
 
-        self.escape_policy.update_controller_role(role, outcome.master_epoch);
+        self.escape_policy
+            .update_controller_role(role, role_change_report.master_epoch);
         self.role_state.set_isolated(false);
-        if outcome.should_register_to_namesrv && self.registration.register().await.is_err() {
+        if role_change_report.should_register_to_namesrv && self.registration.register().await.is_err() {
             tracing::warn!("failed to register broker after controller role transition");
         }
         Ok(true)

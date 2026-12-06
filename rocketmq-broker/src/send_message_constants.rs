@@ -40,15 +40,19 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::lite::to_lmq_name;
+use rocketmq_model::message::Properties;
+use rocketmq_model::message::PropertyError;
 
 /// Returns whether a compaction message has the Java-compatible raw `KEYS` identity.
 ///
 /// Accepted keys are preserved byte-for-byte by the Store. This validation only rejects a
 /// missing, empty, or whitespace-only value; it deliberately does not trim or split the key.
 pub fn has_valid_compaction_key(properties: &HashMap<CheetahString, CheetahString>) -> bool {
-    properties
-        .get(MessageConst::PROPERTY_KEYS)
-        .is_some_and(|value| !value.is_empty() && !value.chars().all(char::is_whitespace))
+    valid_compaction_key(properties.get(MessageConst::PROPERTY_KEYS).map(CheetahString::as_str))
+}
+
+pub(crate) fn valid_compaction_key(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.trim().is_empty())
 }
 
 /// Applies Java-compatible priority queue selection and Lite multi-dispatch projection.
@@ -62,46 +66,72 @@ pub fn apply_topic_delivery_properties(
     properties: &mut HashMap<CheetahString, CheetahString>,
     queue_id: &mut i32,
 ) {
-    let transaction = properties
-        .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-    let delayed = [
-        MessageConst::PROPERTY_DELAY_TIME_LEVEL,
-        MessageConst::PROPERTY_TIMER_DELIVER_MS,
-        MessageConst::PROPERTY_TIMER_DELAY_SEC,
-        MessageConst::PROPERTY_TIMER_DELAY_MS,
-    ]
-    .iter()
-    .any(|key| properties.contains_key(*key));
-    let fifo = properties.contains_key(MessageConst::PROPERTY_SHARDING_KEY);
-    if !transaction && !delayed && !fifo && properties.contains_key(MessageConst::PROPERTY_PRIORITY) {
-        if let Some(priority) = properties
-            .get(MessageConst::PROPERTY_PRIORITY)
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|priority| *priority >= 0)
-        {
-            if topic_config.write_queue_nums > 0 {
-                *queue_id = priority.min(i64::from(topic_config.write_queue_nums - 1)) as i32;
-            }
-        } else {
-            properties.remove(MessageConst::PROPERTY_PRIORITY);
-        }
-    } else {
+    let (remove_priority, lite_queue) = topic_delivery(topic_config, parent_topic, queue_id, |key| {
+        properties.get(key).map(CheetahString::as_str)
+    });
+    if remove_priority {
         properties.remove(MessageConst::PROPERTY_PRIORITY);
     }
-
-    if let Some(lite_topic) = properties
-        .get(MessageConst::PROPERTY_LITE_TOPIC)
-        .map(CheetahString::as_str)
-        .filter(|value| !value.trim().is_empty())
-    {
-        if let Some(lmq_name) = to_lmq_name(parent_topic, lite_topic) {
-            properties.insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-                CheetahString::from_string(lmq_name),
-            );
-        }
+    if let Some(lite_queue) = lite_queue {
+        properties.insert(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), lite_queue);
     }
+}
+
+/// Applies [`apply_topic_delivery_properties`] to wire properties.
+///
+/// # Errors
+///
+/// Returns `TooLong` when the properties cannot take the Lite dispatch queue.
+pub(crate) fn apply_indexed_topic_delivery_properties(
+    topic_config: &TopicConfig,
+    parent_topic: &CheetahString,
+    properties: &mut Properties,
+    queue_id: &mut i32,
+) -> Result<(), PropertyError> {
+    let (remove_priority, lite_queue) = topic_delivery(topic_config, parent_topic, queue_id, |key| properties.get(key));
+    if remove_priority {
+        properties.remove(MessageConst::PROPERTY_PRIORITY);
+    }
+    if let Some(lite_queue) = lite_queue {
+        properties.set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, &lite_queue)?;
+    }
+    Ok(())
+}
+
+fn topic_delivery<'a>(
+    topic_config: &TopicConfig,
+    parent_topic: &str,
+    queue_id: &mut i32,
+    get: impl Fn(&str) -> Option<&'a str>,
+) -> (bool, Option<CheetahString>) {
+    let remove_priority = get(MessageConst::PROPERTY_PRIORITY).is_some_and(|raw| {
+        let transaction =
+            get(MessageConst::PROPERTY_TRANSACTION_PREPARED).is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        let delayed_or_fifo = [
+            MessageConst::PROPERTY_DELAY_TIME_LEVEL,
+            MessageConst::PROPERTY_TIMER_DELIVER_MS,
+            MessageConst::PROPERTY_TIMER_DELAY_SEC,
+            MessageConst::PROPERTY_TIMER_DELAY_MS,
+            MessageConst::PROPERTY_SHARDING_KEY,
+        ]
+        .iter()
+        .any(|key| get(key).is_some());
+        if transaction || delayed_or_fifo {
+            return true;
+        }
+        let Some(priority) = raw.parse::<i64>().ok().filter(|value| *value >= 0) else {
+            return true;
+        };
+        if topic_config.write_queue_nums > 0 {
+            *queue_id = priority.min(i64::from(topic_config.write_queue_nums - 1)) as i32;
+        }
+        false
+    });
+    let lite_queue = get(MessageConst::PROPERTY_LITE_TOPIC)
+        .filter(|name| !name.trim().is_empty())
+        .and_then(|name| to_lmq_name(parent_topic, name))
+        .map(CheetahString::from_string);
+    (remove_priority, lite_queue)
 }
 
 /// Message-related limit constants

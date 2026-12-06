@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 
 use crate::base::query_result::QueryResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 
 fn unsupported_mq_admin_operation(operation: &'static str) -> crate::ClientError {
     crate::ClientError::illegal_argument(format!(
@@ -85,29 +85,26 @@ pub trait MQConsumer {
     }
 
     /// Views a message by message id.
-    async fn view_message(&mut self, _topic: &str, _msg_id: &str) -> crate::ClientResult<MessageExt> {
+    async fn view_message(&mut self, _topic: &str, _msg_id: &str) -> crate::ClientResult<StoredMessage> {
         Err(unsupported_mq_admin_operation("viewMessage"))
     }
 
     async fn send_message_back(
         &mut self,
-        msg: MessageExt,
+        msg: StoredMessage,
         delay_level: i32,
         broker_name: &str,
     ) -> crate::ClientResult<()>;
 
-    /// Sends a message back using the broker name carried by the message.
+    /// Sends a message back to its stored host when no queue route is available.
     ///
-    /// This is the Rust equivalent of Java's two-argument
-    /// `sendMessageBack(MessageExt, int)` overload. Implementations may treat an
-    /// empty broker name as Java `null` and fall back to the message store host.
+    /// An empty broker name asks the client to use the persisted store address.
     async fn send_message_back_to_origin_broker(
         &mut self,
-        msg: MessageExt,
+        msg: StoredMessage,
         delay_level: i32,
     ) -> crate::ClientResult<()> {
-        let broker_name = msg.broker_name().to_string();
-        self.send_message_back(msg, delay_level, &broker_name).await
+        self.send_message_back(msg, delay_level, "").await
     }
 
     async fn fetch_subscribe_message_queues(&mut self, topic: &str) -> crate::ClientResult<Vec<MessageQueue>>;
@@ -123,7 +120,7 @@ mod tests {
     impl MQConsumer for CustomConsumer {
         async fn send_message_back(
             &mut self,
-            _msg: MessageExt,
+            _msg: StoredMessage,
             _delay_level: i32,
             _broker_name: &str,
         ) -> crate::ClientResult<()> {

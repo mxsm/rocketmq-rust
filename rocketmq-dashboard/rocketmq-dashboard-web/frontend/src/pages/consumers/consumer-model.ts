@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type {
   ConsumerConfigTarget,
   ConsumerGroupListItem,
@@ -187,7 +188,7 @@ export function clampConsumerPage(page: number, pageSize: number, total: number)
 }
 
 export function summarizeConsumerTargets(item: ConsumerGroupListItem): string {
-  if (item.brokerNames.length === 0) return 'Unknown';
+  if (item.brokerNames.length === 0) return t('Unknown');
   if (item.brokerNames.length === 1) return item.brokerNames[0];
   return `${item.brokerNames[0]} +${item.brokerNames.length - 1}`;
 }

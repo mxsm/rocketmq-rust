@@ -12,16 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::PropertyError;
+use rocketmq_store::append::AppendMessage;
 
 pub struct TransactionalMessageUtil;
 
@@ -44,50 +40,30 @@ impl TransactionalMessageUtil {
         mix_all::CID_SYS_RMQ_TRANS
     }
 
-    pub fn build_transactional_message_from_half_message(msg_ext: &MessageExt) -> MessageExtBrokerInner {
-        let mut msg_inner = MessageExtBrokerInner::default();
-        msg_inner.set_wait_store_msg_ok(false);
-        msg_inner.message_ext_inner.set_msg_id(msg_ext.msg_id().clone());
-        msg_inner.set_topic(
-            msg_ext
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-                .unwrap_or_default(),
-        );
-        if let Some(body) = msg_ext.get_body() {
-            msg_inner.set_body(body.clone());
-        }
-        if let Some(real_queue_id_str) = msg_ext.property(&CheetahString::from_static_str("REAL_QUEUE_ID")) {
-            if let Ok(value) = real_queue_id_str.parse::<i32>() {
-                msg_inner.message_ext_inner.set_queue_id(value);
-            }
-        }
-        msg_inner.set_flag(msg_ext.get_flag());
-        msg_inner.tags_code =
-            MessageExtBrokerInner::tags_string_to_tags_code(msg_inner.tags().unwrap_or_default().as_str());
-        msg_inner.message_ext_inner.set_born_timestamp(msg_ext.born_timestamp);
-        msg_inner.message_ext_inner.set_born_host(msg_ext.born_host);
-
-        if let Some(transaction_id) = msg_ext.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        )) {
-            msg_inner.set_transaction_id(transaction_id);
-        }
-
-        MessageAccessor::set_properties(&mut msg_inner, msg_ext.get_properties().clone());
-        MessageAccessor::put_property(
-            &mut msg_inner,
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED),
-            CheetahString::from_static_str("true"),
-        );
-        MessageAccessor::clear_property(&mut msg_inner, MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET);
-        MessageAccessor::clear_property(&mut msg_inner, MessageConst::PROPERTY_REAL_QUEUE_ID);
-        msg_inner.properties_string = MessageDecoder::message_properties_to_string(msg_inner.get_properties());
-
-        let mut sys_flag = msg_ext.sys_flag();
-        sys_flag |= MessageSysFlag::TRANSACTION_PREPARED_TYPE;
-        msg_inner.message_ext_inner.set_sys_flag(sys_flag);
-
-        msg_inner
+    /// Restores a half message's producer route for transfer to another Broker.
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the properties cannot take the prepared-transaction marker.
+    pub fn restore_half_append(mut append: AppendMessage) -> Result<AppendMessage, PropertyError> {
+        let flags = append.sys_flag().bits() | MessageSysFlag::TRANSACTION_PREPARED_TYPE;
+        let message = append.message_mut();
+        let topic = message
+            .property(MessageConst::PROPERTY_REAL_TOPIC)
+            .map(cheetah_string::CheetahString::from_slice)
+            .unwrap_or_default();
+        let queue_id = message
+            .property(MessageConst::PROPERTY_REAL_QUEUE_ID)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default();
+        message.set_topic(topic);
+        let properties = message.properties_mut();
+        properties.set(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")?;
+        properties.remove(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET);
+        properties.remove(MessageConst::PROPERTY_REAL_QUEUE_ID);
+        append.metadata_mut().queue_id = queue_id;
+        append.metadata_mut().sys_flag = rocketmq_model::message::SysFlag::from_bits(flags);
+        Ok(append)
     }
 
     pub fn get_immunity_time(check_immunity_time_str: &str, transaction_timeout: u64) -> u64 {
@@ -133,25 +109,40 @@ mod tests {
     }
 
     #[test]
-    fn build_transactional_message_from_half_message_with_valid_message() {
-        let msg_ext = MessageExt::default();
-        let msg_inner = TransactionalMessageUtil::build_transactional_message_from_half_message(&msg_ext);
-        assert_eq!(msg_inner.message_ext_inner.msg_id(), msg_ext.msg_id());
+    fn restored_half_append_preserves_the_original_body_wait_and_transaction_id() {
+        let mut message = rocketmq_model::common::message::message_single::Message::default();
+        message.set_topic(TransactionalMessageUtil::build_half_topic().into());
+        message.set_body(Some(bytes::Bytes::from_static(b"order")));
+        for (key, value) in [
+            (MessageConst::PROPERTY_TAGS, "TagA"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "orders"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "3"),
+            (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "unique-order"),
+            (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
+            (MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET, "7"),
+        ] {
+            message.properties_mut().set(key, value).unwrap();
+        }
+        let restored = TransactionalMessageUtil::restore_half_append(
+            AppendMessage::from_request(message, Default::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restored.topic(), "orders");
+        assert_eq!(restored.queue_id(), 3);
+        assert_eq!(restored.message().transaction_id(), Some("unique-order"));
+        assert_eq!(restored.message().body_slice(), b"order");
+        let stored = restored.message().properties();
+        assert_eq!(stored.get(MessageConst::PROPERTY_TRANSACTION_PREPARED), Some("true"));
+        assert_eq!(stored.get(MessageConst::PROPERTY_TAGS), Some("TagA"));
+        assert_eq!(stored.get(MessageConst::PROPERTY_WAIT_STORE_MSG_OK), Some("false"));
+        assert_eq!(stored.get(MessageConst::PROPERTY_REAL_QUEUE_ID), None);
         assert_eq!(
-            msg_inner.get_topic(),
-            &msg_ext
-                .property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC))
-                .unwrap_or_default()
+            stored.get(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET),
+            None
         );
-        assert_eq!(msg_inner.get_body(), msg_ext.get_body());
-        assert_eq!(msg_inner.get_flag(), msg_ext.get_flag());
         assert_eq!(
-            msg_inner.get_transaction_id(),
-            msg_ext
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX
-                ))
-                .as_ref()
+            MessageSysFlag::get_transaction_value(restored.sys_flag().bits()),
+            MessageSysFlag::TRANSACTION_PREPARED_TYPE
         );
     }
 

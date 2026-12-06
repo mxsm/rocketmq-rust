@@ -12,21 +12,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
-
+use super::SendMessagePolicy;
+use super::{RemotingCommand, SendMessageRequestHeader};
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::timer_request::normalize_timer_request;
+use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::common::message::timer_request::normalize_timer_request_fields;
 use rocketmq_model::common::message::timer_request::TimerPolicySnapshot;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
-use rocketmq_protocol::common::message::message_decoder::string_to_message_properties;
-use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
+use rocketmq_model::message::Properties;
+use rocketmq_model::message::PropertyError;
+use rocketmq_model::message::SysFlag;
 use rocketmq_runtime::common::time_utils;
+use rocketmq_store::append::{AppendError, AppendMessage, AppendMetadata};
 use rocketmq_store::TIMER_TOPIC;
+use std::net::SocketAddr;
+
+pub(in crate::processor) fn append_from_send_request(
+    policy: &SendMessagePolicy,
+    inbound_peer: SocketAddr,
+    request: &RemotingCommand,
+    header: &SendMessageRequestHeader,
+    properties: Properties,
+    queue_id: i32,
+) -> Result<AppendMessage, AppendError> {
+    let mut message = Message::default();
+    message.set_topic(header.topic.clone());
+    message.set_flag(header.flag);
+    message.set_body(request.body().cloned());
+    *message.properties_mut() = properties;
+    AppendMessage::from_request(
+        message,
+        AppendMetadata {
+            queue_id,
+            sys_flag: SysFlag::from_bits(header.sys_flag),
+            born_timestamp: header.born_timestamp,
+            born_host: inbound_peer.into(),
+            store_host: policy.store_host.into(),
+            reconsume_times: header.reconsume_times.unwrap_or_default(),
+            prepared_transaction_offset: 0,
+        },
+    )
+}
 
 pub(super) fn recall_handle_topic_and_timestamp(
-    message: &MessageExtBrokerInner,
+    message: &Message,
     timer_max_delay_sec: u64,
     timer_precision_ms: u64,
 ) -> Option<(CheetahString, i64)> {
@@ -40,77 +69,63 @@ pub(super) fn recall_handle_topic_and_timestamp(
                     .and_then(|value| value.parse::<i64>().ok())
                     .and_then(|timer_out_ms| i64::try_from(timer_precision_ms).ok()?.checked_add(timer_out_ms))
             })?;
-        return Some((real_topic, timestamp));
+        return Some((CheetahString::from_slice(real_topic), timestamp));
     }
 
-    if message.message_ext_inner.message.delay_time_level() > 0 || message.topic().as_str() == TIMER_TOPIC {
+    if message.delay_time_level() > 0 || message.topic().as_str() == TIMER_TOPIC {
         return None;
     }
 
     let max_delay_ms = timer_max_delay_sec.checked_mul(1000)?;
     let policy = TimerPolicySnapshot::try_new(timer_precision_ms, max_delay_ms).ok()?;
     let now = time_utils::current_millis();
-    let normalized =
-        normalize_timer_request(message.message_ext_inner.message.properties().as_map(), now, policy).ok()?;
+    let properties = message.properties();
+    let normalized = normalize_timer_request_fields(
+        properties.get(MessageConst::PROPERTY_TIMER_DELAY_SEC),
+        properties.get(MessageConst::PROPERTY_TIMER_DELAY_MS),
+        properties.get(MessageConst::PROPERTY_TIMER_DELIVER_MS),
+        now,
+        policy,
+    )
+    .ok()?;
     let timestamp = i64::try_from(normalized.original_deliver_ms).ok()?;
     Some((message.topic().clone(), timestamp))
 }
 
-pub(super) fn should_create_uniq_key(properties: &HashMap<CheetahString, CheetahString>) -> bool {
+pub(super) fn should_create_uniq_key(properties: &Properties) -> bool {
     properties
         .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
-        .map(|uniq_key| uniq_key.is_empty())
-        .unwrap_or(true)
+        .is_none_or(str::is_empty)
 }
 
-pub(super) fn enrich_send_message_request_properties(
-    request_header: &mut SendMessageRequestHeader,
-    region_id: &str,
+/// Adds the Broker's region and trace switch to the message that will be persisted.
+pub(crate) fn enrich_send_message_properties(
+    properties: &mut Properties,
+    region_id: CheetahString,
     trace_on: bool,
-) -> HashMap<CheetahString, CheetahString> {
-    let properties = string_to_message_properties(request_header.properties.as_ref());
-    enrich_parsed_send_message_request_properties(request_header, properties, region_id, trace_on)
+) -> Result<(), PropertyError> {
+    properties.set(MessageConst::PROPERTY_MSG_REGION, &region_id)?;
+    properties.set(
+        MessageConst::PROPERTY_TRACE_SWITCH,
+        if trace_on { "true" } else { "false" },
+    )
 }
 
-pub(super) fn enrich_parsed_send_message_request_properties(
-    request_header: &mut SendMessageRequestHeader,
-    mut properties: HashMap<CheetahString, CheetahString>,
-    region_id: &str,
-    trace_on: bool,
-) -> HashMap<CheetahString, CheetahString> {
-    properties.insert(
-        CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-        CheetahString::from_slice(region_id),
-    );
-    properties.insert(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
-        CheetahString::from_static_str(if trace_on { "true" } else { "false" }),
-    );
-    request_header.properties = Some(message_properties_to_string(&properties));
-    properties
-}
-
-pub(super) fn clear_reserved_properties(
-    request_header: &mut SendMessageRequestHeader,
-    request_properties: &mut HashMap<CheetahString, CheetahString>,
-) {
-    let mut changed = request_properties.remove(MessageConst::PROPERTY_POP_CK).is_some();
-    for property in [
-        MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
-        MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-        MessageConst::PROPERTY_TIMER_ID,
-        MessageConst::PROPERTY_TIMER_OWNER_EPOCH,
-        MessageConst::PROPERTY_TIMER_LANE,
-        MessageConst::PROPERTY_TIMER_GENERATION,
-        MessageConst::TIMER_ENGINE_TYPE,
-        MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
-        MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT,
-    ] {
-        changed |= request_properties.remove(property).is_some();
-    }
-    if changed {
-        request_header.properties = Some(message_properties_to_string(request_properties));
-    }
+/// Whether a client-supplied property is one only the Broker may set.
+pub(super) fn is_broker_reserved_property(name: &str) -> bool {
+    matches!(
+        name,
+        MessageConst::PROPERTY_POP_CK
+            | MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS
+            | MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN
+            | MessageConst::PROPERTY_TIMER_ID
+            | MessageConst::PROPERTY_TIMER_OWNER_EPOCH
+            | MessageConst::PROPERTY_TIMER_LANE
+            | MessageConst::PROPERTY_TIMER_GENERATION
+            | MessageConst::TIMER_ENGINE_TYPE
+            | MessageConst::PROPERTY_TIMER_FORMAT_VERSION
+            | MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT
+    )
 }
 
 #[cfg(test)]
@@ -118,33 +133,28 @@ mod tests {
     use super::*;
     use rocketmq_store::MessageStoreConfig;
 
-    fn recall_handle_topic_and_timestamp_with_defaults(
-        message: &MessageExtBrokerInner,
-    ) -> Option<(CheetahString, i64)> {
+    fn recall_handle_topic_and_timestamp_with_defaults(message: &Message) -> Option<(CheetahString, i64)> {
         let config = MessageStoreConfig::default();
         recall_handle_topic_and_timestamp(message, config.timer_max_delay_sec, config.timer_precision_ms)
     }
 
-    fn message_with_topic(topic: &str) -> MessageExtBrokerInner {
-        let mut message = MessageExtBrokerInner::default();
-        message
-            .message_ext_inner
-            .message
-            .set_topic(CheetahString::from_slice(topic));
+    fn message_with_topic(topic: &str) -> Message {
+        let mut message = Message::default();
+        message.set_topic(CheetahString::from_slice(topic));
         message
     }
 
     #[test]
     fn recall_handle_timestamp_uses_transformed_timer_properties() {
         let mut message = message_with_topic(TIMER_TOPIC);
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_OUT_MS),
-            CheetahString::from_static_str("123000"),
-        );
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            CheetahString::from_static_str("RecallTopic"),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_OUT_MS, "123000")
+            .unwrap();
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_REAL_TOPIC, "RecallTopic")
+            .unwrap();
 
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
 
@@ -157,10 +167,10 @@ mod tests {
         let now = time_utils::current_millis();
         let deliver_ms = ((now + 60_000) / 1000) * 1000;
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_string(deliver_ms.to_string()),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELIVER_MS, &deliver_ms.to_string())
+            .unwrap();
 
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
 
@@ -171,10 +181,10 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_ms_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_static_str("60000"),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELAY_MS, "60000")
+            .unwrap();
 
         let now = time_utils::current_millis();
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
@@ -191,10 +201,10 @@ mod tests {
     #[test]
     fn recall_handle_timestamp_uses_timer_delay_sec_before_store_transform() {
         let mut message = message_with_topic("RecallTopic");
-        message.message_ext_inner.message.properties_mut().as_map_mut().insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-            CheetahString::from_static_str("60"),
-        );
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_TIMER_DELAY_SEC, "60")
+            .unwrap();
 
         let now = time_utils::current_millis();
         let (topic, timestamp) = recall_handle_topic_and_timestamp_with_defaults(&message).expect("recall data");
@@ -209,69 +219,14 @@ mod tests {
     }
 
     #[test]
-    fn should_create_uniq_key_only_when_missing_or_empty() {
-        let mut properties = HashMap::new();
-        assert!(should_create_uniq_key(&properties));
+    fn filters_only_broker_owned_input_and_preserves_the_received_header() {
+        use crate::processor::send_message_processor::ParsedSendRequest;
+        use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
 
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::new(),
-        );
-        assert!(should_create_uniq_key(&properties));
-
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("java-uniq-id"),
-        );
-        assert!(!should_create_uniq_key(&properties));
-    }
-
-    #[test]
-    fn enrich_send_message_request_properties_returns_map_and_updates_header() {
-        let mut initial_properties = HashMap::new();
-        initial_properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_KEYS),
-            CheetahString::from_static_str("order-1"),
-        );
-        initial_properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("uniq-1"),
-        );
-        let mut request_header = SendMessageRequestHeader {
-            properties: Some(message_properties_to_string(&initial_properties)),
-            ..SendMessageRequestHeader::default()
-        };
-
-        let properties = enrich_send_message_request_properties(&mut request_header, "region-a", true);
-
-        assert_eq!(
-            properties.get(MessageConst::PROPERTY_KEYS),
-            Some(&CheetahString::from_static_str("order-1"))
-        );
-        assert_eq!(
-            properties.get(MessageConst::PROPERTY_MSG_REGION),
-            Some(&CheetahString::from_static_str("region-a"))
-        );
-        assert_eq!(
-            properties.get(MessageConst::PROPERTY_TRACE_SWITCH),
-            Some(&CheetahString::from_static_str("true"))
-        );
-        let header_properties = string_to_message_properties(request_header.properties.as_ref());
-        assert_eq!(header_properties, properties);
-    }
-
-    #[test]
-    fn clear_reserved_properties_removes_pop_ck_from_header_and_reused_map() {
-        let mut request_properties = HashMap::new();
-        request_properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_KEYS),
-            CheetahString::from_static_str("order-1"),
-        );
-        request_properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK),
-            CheetahString::from_static_str("broker-only"),
-        );
-        for property in [
+        let mut raw = String::from("KEYS\u{1}order-1\u{2}MSG_REGION\u{1}client-region\u{2}");
+        let restricted = [
+            MessageConst::PROPERTY_POP_CK,
+            MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
             MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
             MessageConst::PROPERTY_TIMER_ID,
             MessageConst::PROPERTY_TIMER_OWNER_EPOCH,
@@ -280,37 +235,33 @@ mod tests {
             MessageConst::TIMER_ENGINE_TYPE,
             MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
             MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT,
-        ] {
-            request_properties.insert(
-                CheetahString::from_static_str(property),
-                CheetahString::from_static_str("spoofed"),
-            );
+        ];
+        for key in restricted {
+            raw.push_str(key);
+            raw.push_str("\u{1}client-value\u{2}");
         }
-        let mut request_header = SendMessageRequestHeader {
-            properties: Some(message_properties_to_string(&request_properties)),
-            ..SendMessageRequestHeader::default()
+        let header = SendMessageRequestHeader {
+            properties: Some(raw.clone().into()),
+            ..Default::default()
         };
-
-        clear_reserved_properties(&mut request_header, &mut request_properties);
-
-        assert!(!request_properties.contains_key(MessageConst::PROPERTY_POP_CK));
-        for property in [
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            MessageConst::PROPERTY_TIMER_ID,
-            MessageConst::PROPERTY_TIMER_OWNER_EPOCH,
-            MessageConst::PROPERTY_TIMER_LANE,
-            MessageConst::PROPERTY_TIMER_GENERATION,
-            MessageConst::TIMER_ENGINE_TYPE,
-            MessageConst::PROPERTY_TIMER_FORMAT_VERSION,
-            MessageConst::PROPERTY_TIMER_POLICY_FINGERPRINT,
-        ] {
-            assert!(!request_properties.contains_key(property));
-        }
-        let header_properties = string_to_message_properties(request_header.properties.as_ref());
-        assert_eq!(header_properties, request_properties);
+        let mut request = ParsedSendRequest::from_header(header).unwrap();
+        enrich_send_message_properties(&mut request.properties, "region-a".into(), true).unwrap();
+        assert_eq!(request.header.properties.as_deref(), Some(raw.as_str()));
+        assert_eq!(request.properties.get(MessageConst::PROPERTY_KEYS), Some("order-1"));
         assert_eq!(
-            header_properties.get(MessageConst::PROPERTY_KEYS),
-            Some(&CheetahString::from_static_str("order-1"))
+            request.properties.get(MessageConst::PROPERTY_MSG_REGION),
+            Some("region-a")
         );
+        assert_eq!(
+            request.properties.get(MessageConst::PROPERTY_TRACE_SWITCH),
+            Some("true")
+        );
+        assert!(restricted.iter().all(|key| request.properties.get(key).is_none()));
+        assert!(should_create_uniq_key(&request.properties));
+        request
+            .properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "java-uniq-id")
+            .unwrap();
+        assert!(!should_create_uniq_key(&request.properties));
     }
 }

@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 /// Trait defining the listener for transactional message checks.
-#[trait_variant::make(TransactionalMessageCheckListener: Send)]
-pub trait TransactionalMessageCheckListenerInner: std::any::Any {
+#[trait_variant::make(Send)]
+pub trait TransactionalMessageCheckListener: 'static {
     /// Sends a check message to verify the state of a transactional message.
     ///
     /// # Arguments
@@ -33,7 +33,7 @@ pub trait TransactionalMessageCheckListenerInner: std::any::Any {
     /// Returns an error if:
     /// - The message cannot be sent
     /// - The broker encounters an issue during processing
-    async fn send_check_message(&self, msg_ext: MessageExt) -> crate::broker_error::BrokerResult<()>;
+    async fn send_check_message(&self, msg_ext: StoredMessage) -> crate::broker_error::BrokerResult<()>;
 
     /// Resolves a half message, typically used for transactional messages
     /// that are in an intermediate state and require further processing.
@@ -52,9 +52,5 @@ pub trait TransactionalMessageCheckListenerInner: std::any::Any {
     /// Returns an error if:
     /// - The message cannot be resolved
     /// - The broker encounters an issue during processing
-    async fn resolve_half_msg(&self, msg_ext: MessageExt) -> crate::broker_error::BrokerResult<()>;
-
-    fn as_any(&self) -> &dyn std::any::Any;
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    async fn resolve_half_msg(&self, msg_ext: StoredMessage) -> crate::broker_error::BrokerResult<()>;
 }

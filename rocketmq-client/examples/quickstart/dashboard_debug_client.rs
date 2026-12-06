@@ -14,7 +14,7 @@
 
 #![recursion_limit = "512"]
 
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 use std::sync::atomic::AtomicBool;
@@ -30,15 +30,15 @@ use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::StoredMessage;
 
 struct RejectFirstDelivery(AtomicBool);
 
 impl MessageListenerConcurrently for RejectFirstDelivery {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         // One message per callback: the first rejection creates a DLQ fixture;

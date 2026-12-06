@@ -125,7 +125,7 @@ data:
     snapshotLogsSinceLast = {{ $.Values.services.controller.snapshotLogsSinceLast }}
     snapshotMaxLogEntriesToKeep = {{ $.Values.services.controller.snapshotMaxLogEntriesToKeep }}
     storagePath = "/var/lib/rocketmq/controller/node-{{ add $ordinal 1 }}"
-    storageBackend = {{ $.Values.services.controller.storageBackend | quote }}
+    storageEngineType = {{ $.Values.services.controller.storageEngineType | quote }}
     enableElectUncleanMasterLocal = false
 {{- if $.Values.maintenance.enabled }}
     authenticationEnabled = true
@@ -258,7 +258,6 @@ data:
     queue_capacity = 1024
     max_record_bytes = 16384
     queue_max_bytes = 1048576
-    history_limit = 100
 
     [cache]
     enabled = true

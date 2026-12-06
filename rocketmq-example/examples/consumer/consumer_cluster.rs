@@ -30,8 +30,7 @@ use rocketmq_client_rust::ConsumeConcurrentlyStatus;
 use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_runtime::wait_for_signal;
 use tracing::info;
@@ -58,7 +57,7 @@ const USE_CLOSURE: bool = false;
 /// 1. Start multiple instances of this consumer (with the same consumer group)
 /// 2. Send messages to the topic using a producer
 /// 3. Observe that messages are distributed among the consumer instances
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 pub fn main() -> ClientResult<()> {
@@ -87,16 +86,16 @@ async fn run(client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>
     // Register message listener
     if USE_CLOSURE {
         // Method 1: Using closure (simple and direct)
-        let listener = |msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+        let listener = |msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
             for msg in msgs {
                 info!(
                     "[Closure] Received message [MsgId: {}, Topic: {}, Tags: {}]",
-                    msg.msg_id(),
+                    msg.client_msg_id(),
                     msg.topic(),
                     msg.tags().unwrap_or_default()
                 );
 
-                if let Some(body) = msg.get_body() {
+                if let Some(body) = msg.body() {
                     match String::from_utf8(body.to_vec()) {
                         Ok(content) => {
                             info!("[Closure] Message content: {}", content);
@@ -148,19 +147,19 @@ pub struct ClusterMessageListener;
 impl MessageListenerConcurrently for ClusterMessageListener {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         for msg in msgs {
             info!(
                 "[Struct] Received message [MsgId: {}, Topic: {}, Tags: {}]",
-                msg.msg_id(),
+                msg.client_msg_id(),
                 msg.topic(),
                 msg.tags().unwrap_or_default()
             );
 
             // Parse message body
-            if let Some(body) = msg.get_body() {
+            if let Some(body) = msg.body() {
                 match String::from_utf8(body.to_vec()) {
                     Ok(content) => {
                         info!("[Struct] Message content: {}", content);

@@ -1,9 +1,28 @@
+import { t, type Message } from '../i18n';
 import type { ApiResponse } from '../types/api';
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? '';
-const auditWarningMessage = 'The operation completed, but its audit record could not be stored.';
+export const auditWarningMessage = 'The operation completed, but its audit record could not be stored.';
+
+export class AuditWriteWarning extends CustomEvent<string> {
+  constructor() {
+    super('rocketmq-audit-warning', { detail: auditWarningMessage });
+  }
+}
 
 export class ApiClientError extends Error {
+  private messageKey?: Message;
+
+  static localized(code: string, message: Message, options?: { status?: number; details?: Record<string, unknown> }) {
+    const error = new ApiClientError(code, message, options);
+    error.messageKey = message;
+    return error;
+  }
+
+  get displayMessage() {
+    return this.messageKey ? t(this.messageKey) : this.message;
+  }
+
   readonly code: string;
   readonly status: number | null;
   readonly details: Readonly<Record<string, unknown>>;
@@ -22,7 +41,7 @@ export class ApiClientError extends Error {
 }
 
 export function userErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiClientError ? error.message : fallback;
+  return error instanceof ApiClientError ? error.displayMessage : fallback;
 }
 
 function notifyAuthenticationExpired() {
@@ -44,7 +63,8 @@ function decodeResponse<T>(value: unknown): ApiResponse<T> | null {
   return value as unknown as ApiResponse<T>;
 }
 
-function safeServerErrorMessage(code: string, status: number): string {
+/** The user-facing text for a public error code from the backend. */
+export function safeServerErrorMessage(code: string, status: number): Message {
   switch (code) {
     case 'AUTH_ERROR':
     case 'AUTH_TOKEN_AMBIGUOUS':
@@ -102,17 +122,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       }
     });
   } catch {
-    throw new ApiClientError('NETWORK_ERROR', 'Unable to reach the dashboard backend.');
+    throw ApiClientError.localized('NETWORK_ERROR', 'Unable to reach the dashboard backend.');
   }
 
   if (response.status === 401) notifyAuthenticationExpired();
   if (response.headers.get('x-dashboard-audit') === 'failed') {
-    window.dispatchEvent(new CustomEvent('rocketmq-audit-warning', { detail: auditWarningMessage }));
+    window.dispatchEvent(new AuditWriteWarning());
   }
 
   const responseText = await response.text();
   if (responseText.trim() === '') {
-    throw new ApiClientError(
+    throw ApiClientError.localized(
       'EMPTY_RESPONSE',
       response.ok ? 'The dashboard backend returned no data.' : 'The dashboard request failed.',
       { status: response.status }
@@ -123,13 +143,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     decoded = JSON.parse(responseText);
   } catch {
-    throw new ApiClientError('INVALID_RESPONSE', 'The dashboard backend returned an invalid response.', {
+    throw ApiClientError.localized('INVALID_RESPONSE', 'The dashboard backend returned an invalid response.', {
       status: response.status
     });
   }
   const payload = decodeResponse<T>(decoded);
   if (!payload) {
-    throw new ApiClientError('INVALID_RESPONSE', 'The dashboard backend returned an invalid response.', {
+    throw ApiClientError.localized('INVALID_RESPONSE', 'The dashboard backend returned an invalid response.', {
       status: response.status
     });
   }
@@ -138,13 +158,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     if (response.status === 401 || payload.code === 'AUTH_ERROR' || payload.code === 'AUTH_TOKEN_AMBIGUOUS') {
       notifyAuthenticationExpired();
     }
-    throw new ApiClientError(payload.code, safeServerErrorMessage(payload.code, response.status), {
+    throw ApiClientError.localized(payload.code, safeServerErrorMessage(payload.code, response.status), {
       status: response.status,
       details: payload.details
     });
   }
   if (payload.data === undefined || payload.data === null) {
-    throw new ApiClientError('EMPTY_RESPONSE', 'The server returned no data.', { status: response.status });
+    throw ApiClientError.localized('EMPTY_RESPONSE', 'The server returned no data.', { status: response.status });
   }
   return payload.data;
 }

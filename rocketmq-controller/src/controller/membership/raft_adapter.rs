@@ -34,7 +34,7 @@ impl ConsensusMembershipPort for RaftNodeManager {
         let metrics = self.raft().metrics().borrow_watched().clone();
         let stored = metrics.membership_config;
         let voters = stored.voter_ids().collect::<BTreeSet<_>>();
-        let learners = stored.membership().learner_ids().collect::<BTreeSet<_>>();
+        let learners = stored.membership().non_write_voter_ids().collect::<BTreeSet<_>>();
         let nodes = stored
             .nodes()
             .map(|(node_id, node)| {
@@ -53,7 +53,7 @@ impl ConsensusMembershipPort for RaftNodeManager {
         }
         if let Some(replication) = metrics.replication {
             for (node_id, matched) in replication {
-                let reached_commit = match (metrics.committed, matched) {
+                let reached_commit = match (metrics.local_committed, matched) {
                     (Some(committed), Some(matched)) => matched >= committed,
                     (None, Some(_)) => true,
                     _ => false,

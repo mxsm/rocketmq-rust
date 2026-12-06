@@ -11,14 +11,16 @@ RocketMQ Rust 将应用创建的消息与路由、存储、投递阶段补充的
 | 对象 | 职责 | 不能由此得出的结论 |
 | --- | --- | --- |
 | `Message` | 生产者提供的主题、消息体、标志和属性 | Broker 已接纳、已分配队列或已持久化 |
-| `MessageBody` 与 `MessageProperties` | 消息使用的消息体表示和属性操作 | 业务结构有效或调用方拥有权限 |
-| `MessageExt` | 消息及投递、存储元数据，包括队列和物理偏移量、时间戳、主机及重消费次数 | 业务处理成功 |
-| `MessageEnvelope` | 将消息、路由和存储信息分离后组合的表示 | 使用了另一种线协议，或所有现有 API 都已被它替代 |
+| `Properties` | 消息属性的编码形式；设置时即拒绝非法名称、非法值或超长属性 | 业务结构有效或调用方拥有权限 |
+| `StoredMessage` | 消息及投递、存储元数据，包括队列和物理偏移量、时间戳、主机及重消费次数 | 业务处理成功 |
+| `Outgoing` | 区分生产者提交的单条消息与批消息 | 发送回执 |
+| `AppendMessage` 和 `AppendBatch` | 向 Store 提交单条或批量写入 | 写入完成 |
+| `FrameView` | 借用已验证的 CommitLog 帧，读取消息头、属性和正文 | 消费确认 |
 | `MessageQueue` | 主题、Broker 名称、队列 ID 三元组 | 套接字地址、消费者分配结果或偏移量 |
 
 队列标识的规范类型位于 `rocketmq_model::message::MessageQueue`。`common::message::message_queue` 下的兼容路径重新导出同一个类型。相等比较和哈希包含全部三个字段：Broker A 的队列 0 与 Broker B 的队列 0 是不同队列。Broker 地址可以改变，而逻辑 Broker 名称仍是队列标识的一部分。
 
-公开消息 API 提供构造器和访问方法；应用文档不应自行拼出类似 `struct Message { topic: String, body: Vec<u8> }` 的近似定义。当前实现使用专用消息体、属性类型和紧凑字符串。成功构造模型值也不能替代生产者、Broker 或存储层的校验。
+公开消息 API 提供构造器和访问方法；应用文档不应自行拼出类似 `struct Message { topic: String, body: Vec<u8> }` 的近似定义。当前实现以共享字节保存消息体，以单个编码后的 `Properties` 保存属性，并使用紧凑字符串。成功构造模型值也不能替代生产者、Broker 或存储层的校验。
 
 ## 消息体与属性
 
@@ -28,7 +30,7 @@ Tag、Key、重试元数据、事务标记和定时元数据都可能通过消�
 
 SQL 过滤针对消息属性求值；消息体中的 JSON 字段不会自动变成 SQL 属性，详见[消息过滤](../consumer/message-filtering.md)。Key 用于查询和关联；两次发送使用相同 Key，并不会让 Broker 自动去重。
 
-共享字节缓冲区和 `Arc<MessageExt>` 可以减少复制，但引用存活期间也会保留内存。零拷贝轮询 API 改变的是所有权和分配行为，不会免除消费者完成处理、记录进度的责任。
+共享字节缓冲区和 `Arc<StoredMessage>` 可以减少复制，但引用存活期间也会保留内存。零拷贝轮询 API 改变的是所有权和分配行为，不会免除消费者完成处理、记录进度的责任。
 
 ## 必须区分的四类位置
 

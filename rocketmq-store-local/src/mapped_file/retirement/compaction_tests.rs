@@ -20,8 +20,8 @@ use crate::mapped_file::retirement::codec::decode_acknowledgement_slot;
 use crate::mapped_file::retirement::codec::decode_commit_seal;
 use crate::mapped_file::retirement::codec::decode_next_frame;
 use crate::mapped_file::retirement::codec::AcknowledgementSlotState;
-use crate::mapped_file::retirement::codec::DecodeOutcome;
 use crate::mapped_file::retirement::codec::GenerationAbortReason;
+use crate::mapped_file::retirement::codec::LedgerFrameDecodeResult;
 use crate::mapped_file::retirement::codec::LedgerRecord;
 use crate::mapped_file::retirement::codec::QuarantineEntityKind;
 use crate::mapped_file::retirement::codec::QuarantineReason;
@@ -66,27 +66,27 @@ assert_not_clone!(ReconciliationReceipt);
 assert_not_clone!(FencedCompactionEvidence);
 
 #[test]
-fn scheduling_thresholds_are_advisory_only() {
+fn compaction_pressure_thresholds_are_advisory_only() {
     assert_eq!(
-        compaction_schedule(CompactionMetrics {
+        evaluate_compaction_pressure(CompactionMetrics {
             active_log_bytes: COMPACTION_LOG_BYTES_THRESHOLD - 1,
             completed_record_count: COMPLETED_RECORD_THRESHOLD - 1,
         }),
-        CompactionSchedule::NotScheduled
+        CompactionPressure::BelowThresholds
     );
     assert_eq!(
-        compaction_schedule(CompactionMetrics {
+        evaluate_compaction_pressure(CompactionMetrics {
             active_log_bytes: COMPACTION_LOG_BYTES_THRESHOLD,
             completed_record_count: 0,
         }),
-        CompactionSchedule::Candidate(CompactionTrigger::LogSize)
+        CompactionPressure::ThresholdReached(CompactionTrigger::LogSize)
     );
     assert_eq!(
-        compaction_schedule(CompactionMetrics {
+        evaluate_compaction_pressure(CompactionMetrics {
             active_log_bytes: 0,
             completed_record_count: COMPLETED_RECORD_THRESHOLD,
         }),
-        CompactionSchedule::Candidate(CompactionTrigger::CompletedRecords)
+        CompactionPressure::ThresholdReached(CompactionTrigger::CompletedRecords)
     );
 }
 
@@ -687,7 +687,7 @@ fn ample_space() -> CompactionSpace {
 }
 
 fn decode_unit_record(unit: &PlannedDurableUnit, generation: u64) -> LedgerRecord {
-    let DecodeOutcome::Frame(frame) =
+    let LedgerFrameDecodeResult::Frame(frame) =
         decode_next_frame(unit.frame(), unit.sequence(), generation).expect("planned frame decodes")
     else {
         panic!("planned unit contains one complete frame")

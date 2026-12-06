@@ -2,7 +2,7 @@
 schema_version: "rocketmq-sre.capability-catalog.v1"
 source:
   path: "rocketmq-tools/rocketmq-admin/rocketmq-admin-tui/src/commands/catalog.rs"
-  revision: "sha256:6a840e6a46e285168480a18a0d5cad27fc1f860e12e08d9e906b3d84f5c0825a"
+  revision: "sha256:7139d3620579ddc4c3bb719f6c54221e3f3f83d72693668322bd6609138175ac"
   domains: 17
   actions: 100
   component_surfaces: 14
@@ -63,7 +63,7 @@ component_source_surfaces:
     exposure: "mcp_system_resource_only"
     backlog: "production-verify exporter state for every server component"
   - component: "MCP"
-    source_path: "rocketmq-ai/rocketmq-mcp/src/resources/capability.rs"
+    source_path: "rocketmq-ai/rocketmq-mcp-query/src/resources/capability.rs"
     source_symbol: "CapabilityManifest"
     exposure: "queryable"
     backlog: "production-verify audit and exporter recovery alerts"

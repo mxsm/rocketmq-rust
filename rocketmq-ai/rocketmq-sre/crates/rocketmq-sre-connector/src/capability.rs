@@ -137,7 +137,7 @@ impl ConnectorCapabilityRejection {
 /// Capability verification result with deterministic rejection separated from
 /// operational [`ConnectorError`] failures.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ConnectorCapabilityOutcome<T> {
+pub enum CapabilityManifestVerification<T> {
     Verified(T),
     Rejected(ConnectorCapabilityRejection),
 }
@@ -156,36 +156,36 @@ pub fn verify_manifest(
     live_tools: &[Tool],
     live_resource_uris: &BTreeSet<String>,
     pinned_surface_digest: Option<&str>,
-) -> Result<ConnectorCapabilityOutcome<VerifiedCapability>, ConnectorError> {
+) -> Result<CapabilityManifestVerification<VerifiedCapability>, ConnectorError> {
     if manifest.mcp_protocol_version != MCP_PROTOCOL_VERSION {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::ProtocolMismatch,
         ));
     }
     if manifest.business_schema_version != MCP_BUSINESS_SCHEMA {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::UnsupportedBusinessSchema,
         ));
     }
     if manifest.cluster != expected_cluster {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::ClusterMismatch,
         ));
     }
     if manifest.mutation_supported {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::MutationSupported,
         ));
     }
     if !is_sha256_digest(&manifest.tool_surface_digest) {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::MalformedSurfaceDigest,
         ));
     }
     if let Some(expected) = pinned_surface_digest
         && manifest.tool_surface_digest != expected
     {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::PinnedSurfaceDigestMismatch,
         ));
     }
@@ -197,13 +197,13 @@ pub fn verify_manifest(
         .map(|tool| tool.name.as_str())
         .collect::<BTreeSet<_>>();
     if manifest_names.len() != manifest.tools.len() {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::DuplicateTool,
         ));
     }
     for required in REQUIRED_READ_TOOLS {
         if !manifest_names.contains(required) {
-            return Ok(ConnectorCapabilityOutcome::Rejected(
+            return Ok(CapabilityManifestVerification::Rejected(
                 ConnectorCapabilityRejection::MissingRequiredTool,
             ));
         }
@@ -216,7 +216,7 @@ pub fn verify_manifest(
             || !matches!(tool.risk_level.as_str(), "ReadOnly" | "Diagnose" | "Plan")
             || !is_sha256_digest(&tool.schema_digest)
     }) {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::UnsafeTool,
         ));
     }
@@ -227,23 +227,23 @@ pub fn verify_manifest(
         .collect::<BTreeMap<_, _>>();
     let live_names = live_by_name.keys().copied().collect::<BTreeSet<_>>();
     if live_names.len() != live_tools.len() || live_names != manifest_names {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::ToolSurfaceMismatch,
         ));
     }
     for manifest_tool in &manifest.tools {
         let Some(live_tool) = live_by_name.get(manifest_tool.name.as_str()) else {
-            return Ok(ConnectorCapabilityOutcome::Rejected(
+            return Ok(CapabilityManifestVerification::Rejected(
                 ConnectorCapabilityRejection::ToolSurfaceMismatch,
             ));
         };
         let Some(annotations) = live_tool.annotations.as_ref() else {
-            return Ok(ConnectorCapabilityOutcome::Rejected(
+            return Ok(CapabilityManifestVerification::Rejected(
                 ConnectorCapabilityRejection::MissingToolAnnotations,
             ));
         };
         if annotations.read_only_hint != Some(true) || annotations.destructive_hint == Some(true) {
-            return Ok(ConnectorCapabilityOutcome::Rejected(
+            return Ok(CapabilityManifestVerification::Rejected(
                 ConnectorCapabilityRejection::UnsafeToolAnnotations,
             ));
         }
@@ -262,7 +262,7 @@ pub fn verify_manifest(
             ),
         ])));
         if schema_digest != manifest_tool.schema_digest {
-            return Ok(ConnectorCapabilityOutcome::Rejected(
+            return Ok(CapabilityManifestVerification::Rejected(
                 ConnectorCapabilityRejection::ToolSchemaDigestMismatch,
             ));
         }
@@ -272,14 +272,14 @@ pub fn verify_manifest(
             .map_err(|source| ConnectorError::from_source(ConnectorFailure::SchemaDigestMismatch, false, source))?,
     ) != manifest.tool_surface_digest
     {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::ToolSurfaceDigestMismatch,
         ));
     }
 
     let manifest_resources = manifest.resources.iter().cloned().collect::<BTreeSet<_>>();
     if manifest_resources.len() != manifest.resources.len() {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::DuplicateResource,
         ));
     }
@@ -288,7 +288,7 @@ pub fn verify_manifest(
         .iter()
         .any(|uri| !uri.starts_with(&cluster_prefix) && !ALLOWED_SYSTEM_RESOURCES.contains(&uri.as_str()))
     {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::ResourceClusterMismatch,
         ));
     }
@@ -298,11 +298,11 @@ pub fn verify_manifest(
         .cloned()
         .collect::<BTreeSet<_>>();
     if live_relevant_resources != manifest_resources {
-        return Ok(ConnectorCapabilityOutcome::Rejected(
+        return Ok(CapabilityManifestVerification::Rejected(
             ConnectorCapabilityRejection::ResourceSurfaceMismatch,
         ));
     }
-    Ok(ConnectorCapabilityOutcome::Verified(VerifiedCapability {
+    Ok(CapabilityManifestVerification::Verified(VerifiedCapability {
         manifest,
         observed_at: Utc::now(),
     }))
@@ -425,13 +425,13 @@ mod tests {
         expected: ConnectorCapabilityRejection,
     ) {
         let outcome = verify_manifest(manifest, "local", tools, resources, pin).expect("verification must complete");
-        assert!(matches!(outcome, ConnectorCapabilityOutcome::Rejected(actual) if actual == expected));
+        assert!(matches!(outcome, CapabilityManifestVerification::Rejected(actual) if actual == expected));
     }
 
     #[test]
     fn accepts_matching_read_only_surface() {
         let (manifest, tools, resources) = fixture();
-        let ConnectorCapabilityOutcome::Verified(verified) =
+        let CapabilityManifestVerification::Verified(verified) =
             verify_manifest(manifest, "local", &tools, &resources, None).expect("surface should verify")
         else {
             panic!("matching surface must verify");
@@ -445,7 +445,7 @@ mod tests {
         mutation.mutation_supported = true;
         assert!(matches!(
             verify_manifest(mutation, "local", &tools, &resources, None).expect("verification must complete"),
-            ConnectorCapabilityOutcome::Rejected(ConnectorCapabilityRejection::MutationSupported)
+            CapabilityManifestVerification::Rejected(ConnectorCapabilityRejection::MutationSupported)
         ));
 
         let (mut tasks, tools, resources) = fixture();
@@ -453,7 +453,7 @@ mod tests {
         tasks.tool_surface_digest = digest_value(serde_json::to_value(&tasks.tools).expect("tools serialize"));
         assert!(matches!(
             verify_manifest(tasks, "local", &tools, &resources, None).expect("verification must complete"),
-            ConnectorCapabilityOutcome::Rejected(ConnectorCapabilityRejection::UnsafeTool)
+            CapabilityManifestVerification::Rejected(ConnectorCapabilityRejection::UnsafeTool)
         ));
 
         let (mut drift, tools, resources) = fixture();
@@ -461,7 +461,7 @@ mod tests {
         drift.tool_surface_digest = digest_value(serde_json::to_value(&drift.tools).expect("tools serialize"));
         assert!(matches!(
             verify_manifest(drift, "local", &tools, &resources, None).expect("verification must complete"),
-            ConnectorCapabilityOutcome::Rejected(ConnectorCapabilityRejection::ToolSchemaDigestMismatch)
+            CapabilityManifestVerification::Rejected(ConnectorCapabilityRejection::ToolSchemaDigestMismatch)
         ));
     }
 

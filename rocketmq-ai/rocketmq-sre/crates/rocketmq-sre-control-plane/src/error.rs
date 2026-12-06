@@ -128,13 +128,11 @@ impl ControlPlaneRejection {
         }
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn kind(self) -> ControlPlaneRejectionKind {
         self.kind
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(crate) fn code(self) -> &'static str {
         self.code
@@ -177,6 +175,13 @@ impl ControlPlaneRequestFailure {
 
     pub(crate) fn not_found() -> Self {
         Self::Rejected(ControlPlaneRejection::not_found())
+    }
+
+    pub(crate) fn not_found_code(code: &'static str) -> Self {
+        Self::Rejected(ControlPlaneRejection {
+            kind: ControlPlaneRejectionKind::NotFound,
+            code,
+        })
     }
 
     pub(crate) fn conflict_code(code: &'static str, _detail: impl Into<String>) -> Self {

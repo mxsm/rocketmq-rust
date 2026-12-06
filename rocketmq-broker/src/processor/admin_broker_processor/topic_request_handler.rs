@@ -54,13 +54,13 @@ use tracing::info;
 
 use crate::broker::broker_admin_runtime::BrokerAdminRuntime;
 use crate::broker::metadata_reconciliation::MetadataWriteConclusion;
-use crate::topic::manager::topic_config_coordinator::outcome_result;
+use crate::topic::manager::topic_config_coordinator::topic_config_command_result;
 
 use super::AdminRequestMetadata;
 use crate::failover::escape_bridge::MessageStoreUnavailable;
 use crate::processor::admin_broker_processor::broker_config_request_handler::BrokerConfigRequestHandler;
 use crate::topic::manager::topic_config_manager::TopicConfigCasError;
-use crate::topic::manager::topic_config_manager::TopicConfigCasOutcome;
+use crate::topic::manager::topic_config_manager::TopicConfigCompareAndSetStatus;
 
 fn decode_topic_queue_mapping_detail(body: &[u8]) -> Result<TopicQueueMappingDetail, String> {
     match serde_json::from_slice::<TopicQueueMappingDetail>(body) {
@@ -69,61 +69,11 @@ fn decode_topic_queue_mapping_detail(body: &[u8]) -> Result<TopicQueueMappingDet
             let text = std::str::from_utf8(body).map_err(|utf8_error| {
                 format!("decode TopicQueueMappingDetail failed: {error}; body is not utf8: {utf8_error}")
             })?;
-            let normalized = quote_unquoted_numeric_json_keys(text);
-            serde_json::from_str::<TopicQueueMappingDetail>(&normalized).map_err(|normalized_error| {
+            TopicQueueMappingDetail::from_fastjson(text).map_err(|normalized_error| {
                 format!("{error}; normalized Java numeric map keys failed: {normalized_error}")
             })
         }
     }
-}
-
-fn quote_unquoted_numeric_json_keys(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut output = String::with_capacity(input.len());
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let byte = bytes[index];
-        output.push(byte as char);
-        index += 1;
-
-        if byte != b'{' && byte != b',' {
-            continue;
-        }
-
-        let whitespace_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-
-        let key_start = index;
-        if index < bytes.len() && bytes[index] == b'-' {
-            index += 1;
-        }
-        let digit_start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        let key_end = index;
-
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-
-        if key_end > digit_start && index < bytes.len() && bytes[index] == b':' {
-            output.push_str(&input[whitespace_start..key_start]);
-            output.push('"');
-            output.push_str(&input[key_start..key_end]);
-            output.push('"');
-            output.push_str(&input[key_end..index]);
-            output.push(':');
-            index += 1;
-        } else {
-            output.push_str(&input[whitespace_start..index]);
-        }
-    }
-
-    output
 }
 
 #[derive(Clone, Copy, Default)]
@@ -225,7 +175,7 @@ impl TopicRequestHandler {
         broker_config_request_handler
             .persist_and_register_topic_updates(vec![update.topic_config], update.data_version)
             .await
-            .and_then(outcome_result)?;
+            .and_then(topic_config_command_result)?;
 
         Ok(Some(RemotingCommand::create_success_response_command()))
     }
@@ -321,15 +271,15 @@ impl TopicRequestHandler {
                 request_header.order,
                 broker_runtime_inner.topic_config_state_machine_version(),
             ) {
-            Ok(TopicConfigCasOutcome::Applied(update)) => update,
-            Ok(TopicConfigCasOutcome::TopicNotFound) => {
+            Ok(TopicConfigCompareAndSetStatus::Applied(update)) => update,
+            Ok(TopicConfigCompareAndSetStatus::TopicNotFound) => {
                 return Ok(Some(
                     response
                         .set_code(ResponseCode::TopicNotExist)
                         .set_remark("Topic configuration does not exist on this Broker"),
                 ));
             }
-            Ok(TopicConfigCasOutcome::VersionConflict {
+            Ok(TopicConfigCompareAndSetStatus::VersionConflict {
                 expected_version,
                 actual_version,
             }) => {
@@ -345,7 +295,7 @@ impl TopicRequestHandler {
                         )),
                 ));
             }
-            Ok(TopicConfigCasOutcome::NoChange) => {
+            Ok(TopicConfigCompareAndSetStatus::NoChange) => {
                 return Ok(Some(
                     response
                         .set_code(ResponseCode::InvalidParameter)
@@ -366,7 +316,8 @@ impl TopicRequestHandler {
                         .set_remark("Topic configuration version is exhausted"),
                 ));
             }
-            Ok(TopicConfigCasOutcome::StateConflict { .. }) | Err(TopicConfigCasError::PersistenceDirty { .. }) => {
+            Ok(TopicConfigCompareAndSetStatus::StateConflict { .. })
+            | Err(TopicConfigCasError::PersistenceDirty { .. }) => {
                 return Ok(Some(
                     response
                         .set_code(ResponseCode::SystemError)
@@ -390,7 +341,7 @@ impl TopicRequestHandler {
         broker_config_request_handler
             .persist_and_register_topic_updates(vec![update.topic_config], update.data_version)
             .await
-            .and_then(outcome_result)?;
+            .and_then(topic_config_command_result)?;
 
         Ok(Some(
             RemotingCommand::create_success_response_command_with_header(UpdateTopicConfigCasResponseHeader {
@@ -486,8 +437,8 @@ impl TopicRequestHandler {
             replacement,
             runtime.topic_config_state_machine_version(),
         ) {
-            Ok(TopicConfigCasOutcome::Applied(update)) => update,
-            Ok(TopicConfigCasOutcome::StateConflict { actual_version }) => {
+            Ok(TopicConfigCompareAndSetStatus::Applied(update)) => update,
+            Ok(TopicConfigCompareAndSetStatus::StateConflict { actual_version }) => {
                 let state = actual_version.map_or(ExpectedState::Absent, |version| ExpectedState::Present { version });
                 return Ok(Some(
                     response.set_code(ResponseCode::InvalidParameter).set_body(
@@ -516,14 +467,16 @@ impl TopicRequestHandler {
                     ),
                 ));
             }
-            Ok(TopicConfigCasOutcome::NoChange) => {
+            Ok(TopicConfigCompareAndSetStatus::NoChange) => {
                 return Ok(Some(
                     response
                         .set_code(ResponseCode::InvalidParameter)
                         .set_remark("Topic state replacement has no effect"),
                 ));
             }
-            Ok(TopicConfigCasOutcome::TopicNotFound | TopicConfigCasOutcome::VersionConflict { .. })
+            Ok(
+                TopicConfigCompareAndSetStatus::TopicNotFound | TopicConfigCompareAndSetStatus::VersionConflict { .. },
+            )
             | Err(TopicConfigCasError::VersionUnavailable | TopicConfigCasError::VersionExhausted) => {
                 return Ok(Some(
                     response
@@ -553,9 +506,9 @@ impl TopicRequestHandler {
             .persist_and_register_topic_updates(vec![update.topic_config], update.data_version)
             .await;
         let (conclusion, succeeded) = match outcome {
-            Ok(outcome) => {
-                let succeeded = outcome.is_ok();
-                (outcome.conclusion, succeeded)
+            Ok(topic_config_command_report) => {
+                let succeeded = topic_config_command_report.is_ok();
+                (topic_config_command_report.conclusion, succeeded)
             }
             // A command that was never admitted, or that failed before the
             // target was replaced, is a definite pre-commit failure.
@@ -690,7 +643,7 @@ impl TopicRequestHandler {
         broker_config_request_handler
             .persist_and_register_topic_updates(vec![update.topic_config], update.data_version)
             .await
-            .and_then(outcome_result)?;
+            .and_then(topic_config_command_result)?;
 
         Ok(Some(RemotingCommand::create_success_response_command()))
     }
@@ -1314,6 +1267,19 @@ mod tests {
                 .map(|item| item.queue_id),
             Some(1)
         );
+    }
+
+    #[test]
+    fn java_mapping_keys_preserve_quoted_broker_names() {
+        for name in ["节点", r#"zone", 12:west"#] {
+            let quoted = serde_json::to_string(name).unwrap();
+            let body = format!(
+                r#"{{"topic":"static-topic","totalQueues":1,"bname":{quoted},"epoch":1,"dirty":false,"currIdMap":{{0:9}}}}"#
+            );
+            let detail = decode_topic_queue_mapping_detail(body.as_bytes()).unwrap();
+            assert_eq!(detail.topic_queue_mapping_info.bname.as_deref(), Some(name));
+            assert_eq!(detail.topic_queue_mapping_info.curr_id_map.unwrap().get(&0), Some(&9));
+        }
     }
 
     #[tokio::test]

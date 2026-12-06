@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,6 +76,11 @@ pub struct SendMessageEntry {
     pub client_message_id: String,
     pub message: ProxyMessage,
     pub queue_id: Option<i32>,
+    /// Broker that owns `queue_id`, as chosen by the client.
+    ///
+    /// Queue ids repeat across Brokers, so backends that serve several Brokers must match both
+    /// fields. `None` keeps the queue-id-only lookup; it is ignored when `queue_id` is `None`.
+    pub broker_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +92,33 @@ pub struct SendMessagePlan {
 pub struct SendMessageResultEntry {
     pub status: ProxyPayloadStatus,
     pub send_result: Option<SendResult>,
+}
+
+impl SendMessageResultEntry {
+    /// Pairs the producer IDs with the Broker's physical record IDs and logical queue offsets.
+    pub fn from_batch(mut result: SendResult, entries: &[SendMessageEntry]) -> Vec<Self> {
+        let physical = result.offset_msg_id.take().unwrap_or_default();
+        // A BatchCQ inner batch has one enclosing physical record for all of its logical children.
+        let shared = (!physical.is_empty() && !physical.contains(',')).then_some(physical.as_str());
+        let mut offsets = physical.split(',');
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let mut item = result.clone();
+                item.queue_offset = result.queue_offset.saturating_add(index as u64);
+                item.msg_id = Some(entry.client_message_id.as_str().into());
+                item.offset_msg_id = shared
+                    .or_else(|| offsets.next())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                Self {
+                    status: crate::status::ProxyStatusMapper::from_send_result_payload(&item),
+                    send_result: Some(item),
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -302,108 +333,85 @@ pub struct EndTransactionPlan {
     pub status: ProxyPayloadStatus,
 }
 
-pub trait MessagingProcessor: Send + Sync {
+#[trait_variant::make(Send)]
+pub trait MessagingProcessor: Sync {
     /// Returns the opaque producer group selected by the active transaction
     /// adapter, if transactional sends are supported.
     fn transaction_producer_group(&self, _context: &ProxyContext) -> Option<String> {
         None
     }
 
-    fn sync_lite_subscription(
+    async fn sync_lite_subscription(
         &self,
         _context: &ProxyContext,
         _client_id: &str,
         _request: LiteSubscriptionSyncRequest,
-    ) -> impl Future<Output = ProxyResult<()>> + Send {
+    ) -> ProxyResult<()> {
         async { Ok(()) }
     }
 
-    fn subscription_group_metadata(
+    async fn subscription_group_metadata(
         &self,
         _context: &ProxyContext,
         _topic: &ResourceIdentity,
         _group: &ResourceIdentity,
-    ) -> impl Future<Output = ProxyResult<Option<SubscriptionGroupMetadata>>> + Send {
+    ) -> ProxyResult<Option<SubscriptionGroupMetadata>> {
         async { Ok(None) }
     }
 
-    fn query_route(
-        &self,
-        context: &ProxyContext,
-        request: QueryRouteRequest,
-    ) -> impl Future<Output = ProxyResult<QueryRoutePlan>> + Send;
+    async fn query_route(&self, context: &ProxyContext, request: QueryRouteRequest) -> ProxyResult<QueryRoutePlan>;
 
-    fn query_assignment(
+    async fn query_assignment(
         &self,
         context: &ProxyContext,
         request: QueryAssignmentRequest,
-    ) -> impl Future<Output = ProxyResult<QueryAssignmentPlan>> + Send;
+    ) -> ProxyResult<QueryAssignmentPlan>;
 
-    fn send_message(
-        &self,
-        context: &ProxyContext,
-        request: SendMessageRequest,
-    ) -> impl Future<Output = ProxyResult<SendMessagePlan>> + Send;
+    async fn send_message(&self, context: &ProxyContext, request: SendMessageRequest) -> ProxyResult<SendMessagePlan>;
 
-    fn recall_message(
+    async fn recall_message(
         &self,
         context: &ProxyContext,
         request: RecallMessageRequest,
-    ) -> impl Future<Output = ProxyResult<RecallMessagePlan>> + Send;
+    ) -> ProxyResult<RecallMessagePlan>;
 
-    fn receive_message(
+    async fn receive_message(
         &self,
         context: &ProxyContext,
         request: ReceiveMessageRequest,
-    ) -> impl Future<Output = ProxyResult<ReceiveMessagePlan>> + Send;
+    ) -> ProxyResult<ReceiveMessagePlan>;
 
-    fn pull_message(
-        &self,
-        context: &ProxyContext,
-        request: PullMessageRequest,
-    ) -> impl Future<Output = ProxyResult<PullMessagePlan>> + Send;
+    async fn pull_message(&self, context: &ProxyContext, request: PullMessageRequest) -> ProxyResult<PullMessagePlan>;
 
-    fn ack_message(
-        &self,
-        context: &ProxyContext,
-        request: AckMessageRequest,
-    ) -> impl Future<Output = ProxyResult<AckMessagePlan>> + Send;
+    async fn ack_message(&self, context: &ProxyContext, request: AckMessageRequest) -> ProxyResult<AckMessagePlan>;
 
-    fn forward_message_to_dead_letter_queue(
+    async fn forward_message_to_dead_letter_queue(
         &self,
         context: &ProxyContext,
         request: ForwardMessageToDeadLetterQueueRequest,
-    ) -> impl Future<Output = ProxyResult<ForwardMessageToDeadLetterQueuePlan>> + Send;
+    ) -> ProxyResult<ForwardMessageToDeadLetterQueuePlan>;
 
-    fn change_invisible_duration(
+    async fn change_invisible_duration(
         &self,
         context: &ProxyContext,
         request: ChangeInvisibleDurationRequest,
-    ) -> impl Future<Output = ProxyResult<ChangeInvisibleDurationPlan>> + Send;
+    ) -> ProxyResult<ChangeInvisibleDurationPlan>;
 
-    fn update_offset(
+    async fn update_offset(
         &self,
         context: &ProxyContext,
         request: UpdateOffsetRequest,
-    ) -> impl Future<Output = ProxyResult<UpdateOffsetPlan>> + Send;
+    ) -> ProxyResult<UpdateOffsetPlan>;
 
-    fn get_offset(
-        &self,
-        context: &ProxyContext,
-        request: GetOffsetRequest,
-    ) -> impl Future<Output = ProxyResult<GetOffsetPlan>> + Send;
+    async fn get_offset(&self, context: &ProxyContext, request: GetOffsetRequest) -> ProxyResult<GetOffsetPlan>;
 
-    fn query_offset(
-        &self,
-        context: &ProxyContext,
-        request: QueryOffsetRequest,
-    ) -> impl Future<Output = ProxyResult<QueryOffsetPlan>> + Send;
+    async fn query_offset(&self, context: &ProxyContext, request: QueryOffsetRequest) -> ProxyResult<QueryOffsetPlan>;
 
-    fn end_transaction(
+    async fn end_transaction(
         &self,
         context: &ProxyContext,
         request: EndTransactionRequest,
-    ) -> impl Future<Output = ProxyResult<EndTransactionPlan>> + Send;
+    ) -> ProxyResult<EndTransactionPlan>;
 }
 
 /// Object-safe boundary for dynamically selected Proxy processor plugins.
@@ -817,7 +825,7 @@ fn should_validate_message_type(entry: &SendMessageEntry) -> bool {
 }
 
 fn proxy_message_type(message: &ProxyMessage) -> ProxyTopicMessageType {
-    match TopicMessageType::parse_from_message_property(message.properties()) {
+    match TopicMessageType::from_properties(message.properties()) {
         TopicMessageType::Unspecified => ProxyTopicMessageType::Unspecified,
         TopicMessageType::Normal => ProxyTopicMessageType::Normal,
         TopicMessageType::Fifo => ProxyTopicMessageType::Fifo,
@@ -898,16 +906,19 @@ mod tests {
         ] {
             let mut message = ProxyMessage::new(topic, b"body".as_slice());
             if transfer {
-                message.put_property(
-                    rocketmq_model::common::message::MessageConst::PROPERTY_TRANSFER_FLAG,
-                    "true",
-                );
+                message
+                    .put_property(
+                        rocketmq_model::common::message::MessageConst::PROPERTY_TRANSFER_FLAG,
+                        "true",
+                    )
+                    .unwrap();
             }
             let entry = SendMessageEntry {
                 topic: ResourceIdentity::new("", topic),
                 client_message_id: "message-id".to_owned(),
                 message,
                 queue_id: None,
+                broker_name: None,
             };
             assert_eq!(should_validate_message_type(&entry), expected, "{topic}");
         }

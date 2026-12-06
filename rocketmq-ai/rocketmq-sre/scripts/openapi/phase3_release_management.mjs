@@ -1,6 +1,9 @@
 // Copyright 2026 The RocketMQ Rust Authors
 // Licensed under the Apache License, Version 2.0.
 
+import { extendGithubActions } from "./github_actions.mjs";
+import { extendNotificationAttempts } from "./notification_attempts.mjs";
+
 const nullableRef = (name) => ({
   oneOf: [{ $ref: `#/components/schemas/${name}` }, { type: "null" }],
 });
@@ -576,6 +579,8 @@ export function extendPhase3ReleaseManagement({
   addReleaseSchemas({ schemas, uuid, digest });
   addIntegrationPaths({ document, operation, pathParameter, uuid });
   addReleasePaths({ document, operation, pathParameter, uuid });
+  extendNotificationAttempts(document);
+  extendGithubActions(document);
 
   document["x-rocketmq-release-management-schema"] =
     "rocketmq-sre.release-management.v1";

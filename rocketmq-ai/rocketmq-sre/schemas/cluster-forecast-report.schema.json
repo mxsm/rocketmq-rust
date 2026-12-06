@@ -205,6 +205,12 @@
         "id": {
           "$ref": "#/$defs/ForecastId"
         },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/ForecastInput"
+          },
+          "type": "array"
+        },
         "observed_at": {
           "format": "date-time",
           "type": "string"
@@ -238,6 +244,16 @@
         },
         "trend": {
           "$ref": "#/$defs/ForecastTrend"
+        },
+        "warning_gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForecastWarningGate"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "window": {
           "$ref": "#/$defs/ForecastWindow"
@@ -311,6 +327,12 @@
         "id": {
           "$ref": "#/$defs/ForecastId"
         },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/ForecastInput"
+          },
+          "type": "array"
+        },
         "metric": {
           "type": "string"
         },
@@ -366,6 +388,16 @@
           "type": [
             "number",
             "null"
+          ]
+        },
+        "warning_gate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForecastWarningGate"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "window": {
@@ -556,6 +588,95 @@
       "format": "uuid",
       "type": "string"
     },
+    "ForecastInput": {
+      "description": "Coverage of one contiguous series and source generation used in this forecast.",
+      "properties": {
+        "coverage_ratio": {
+          "format": "double",
+          "type": "number"
+        },
+        "evidence_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "generation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metric": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/ForecastInputOrigin"
+        },
+        "role": {
+          "type": "string"
+        },
+        "sample_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sample_end": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sample_start": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "value": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "workload": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "unit",
+        "origin",
+        "sample_count",
+        "coverage_ratio"
+      ],
+      "type": "object"
+    },
+    "ForecastInputOrigin": {
+      "description": "Origin of a value displayed alongside a saved forecast.",
+      "enum": [
+        "measured",
+        "derived",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "ForecastPoint": {
       "description": "One observed or projected point in a forecast series.",
       "properties": {
@@ -587,6 +708,126 @@
       ],
       "type": "string"
     },
+    "ForecastRegime": {
+      "description": "A historical operating regime declared by the metric source.",
+      "enum": [
+        "off_peak",
+        "peak",
+        "post_scale",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "ForecastRegimeScore": {
+      "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+      "properties": {
+        "abstained": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "abstention_rate": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "actionable_events": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "actionable_share": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "attempted": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "current_rate_mae": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "evaluated": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "false_alarm_ratio": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "false_alarms": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interval_coverage": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "mean_lead_seconds": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model_mae": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "previous_week_mae": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "realized_events": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "regime": {
+          "$ref": "#/$defs/ForecastRegime"
+        },
+        "warnings": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "regime",
+        "attempted",
+        "evaluated",
+        "abstained",
+        "warnings",
+        "false_alarms",
+        "realized_events",
+        "actionable_events"
+      ],
+      "type": "object"
+    },
     "ForecastStatus": {
       "description": "Forecast availability and degradation state.",
       "enum": [
@@ -608,6 +849,61 @@
         "unknown"
       ],
       "type": "string"
+    },
+    "ForecastWarningGate": {
+      "properties": {
+        "eligible": {
+          "type": "boolean"
+        },
+        "horizon_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minimum_lead_seconds": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warning": {
+          "type": "boolean"
+        },
+        "window_end": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "window_start": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "workloads": {
+          "items": {
+            "$ref": "#/$defs/WorkloadForecastGate"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "eligible",
+        "warning",
+        "window_start",
+        "window_end",
+        "reasons",
+        "minimum_lead_seconds",
+        "horizon_seconds",
+        "workloads",
+        "truncated"
+      ],
+      "type": "object"
     },
     "ForecastWindow": {
       "description": "Historical window used to build a forecast.",
@@ -674,6 +970,49 @@
       "description": "Stable tenant boundary identifier.",
       "format": "uuid",
       "type": "string"
+    },
+    "WorkloadForecastGate": {
+      "properties": {
+        "current_regime": {
+          "$ref": "#/$defs/ForecastRegime"
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "generation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "regimes": {
+          "items": {
+            "$ref": "#/$defs/ForecastRegimeScore"
+          },
+          "type": "array"
+        },
+        "warning": {
+          "type": "boolean"
+        },
+        "workload": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workload",
+        "current_regime",
+        "eligible",
+        "warning",
+        "reasons",
+        "regimes"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

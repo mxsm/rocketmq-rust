@@ -32,6 +32,8 @@ use rocketmq_model::common::mix_all::NAMESRV_ADDR_PROPERTY;
 use rocketmq_model::common::pop_retry_policy::PopRetryMigrationState;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_transport::api::ServerConfig;
+use rocketmq_transport::api::TlsConfig;
+use rocketmq_transport::api::TransportClientConfig;
 
 pub static NAMESRV_ADDR: std::sync::LazyLock<Option<String>> =
     std::sync::LazyLock::new(|| std::env::var(NAMESRV_ADDR_PROPERTY).map_or(Some("127.0.0.1:9876".to_string()), Some));
@@ -204,6 +206,10 @@ mod defaults {
         0
     }
 
+    pub const fn metadata_io_max_pending_bytes() -> u64 {
+        64 * 1024 * 1024
+    }
+
     pub fn lite_event_full_dispatch_delay_time() -> u64 {
         10_000
     }
@@ -274,6 +280,10 @@ mod defaults {
 
     pub fn bit_map_length_consume_queue_ext() -> i32 {
         64
+    }
+
+    pub fn max_stats_idle_time_in_minutes() -> i32 {
+        -1
     }
 
     pub fn forward_timeout() -> u64 {
@@ -695,6 +705,10 @@ mod defaults {
         10 * 1000
     }
 
+    pub const fn check_sync_state_set_period() -> u64 {
+        5 * 1000
+    }
+
     pub const fn broker_election_priority() -> i32 {
         i32::MAX
     }
@@ -723,6 +737,11 @@ pub struct BrokerConfig {
     /// Network server settings for the Broker's remoting listener.
     #[serde(default = "defaults::broker_server_config")]
     pub broker_server_config: ServerConfig,
+
+    /// Startup-only outbound TLS for NameServer and Broker RPCs. This private
+    /// configuration is intentionally absent from remote properties and patches.
+    #[serde(default, deserialize_with = "super::client_tls::deserialize")]
+    pub broker_client_tls_config: TlsConfig,
 
     /// Primary advertised IP address of this Broker, used in the broker address
     /// registered with the nameserver.
@@ -763,6 +782,11 @@ pub struct BrokerConfig {
     /// Interval, in milliseconds, between syncs of controller metadata.
     #[serde(default = "defaults::sync_controller_metadata_period")]
     pub sync_controller_metadata_period: u64,
+
+    /// Interval, in milliseconds, at which a controller-mode master drops replicas that stopped
+    /// catching up from its sync state set and reports the change to the controller.
+    #[serde(default = "defaults::check_sync_state_set_period")]
+    pub check_sync_state_set_period: u64,
 
     /// Region identifier stamped into messages for region routing / tracing.
     #[serde(default = "defaults::region_id")]
@@ -980,6 +1004,17 @@ pub struct BrokerConfig {
     #[serde(default = "defaults::process_memory_limit_bytes")]
     pub process_memory_limit_bytes: u64,
 
+    /// Snapshot bytes the Broker metadata actor may retain before it refuses
+    /// new metadata writes.
+    ///
+    /// Queued and in-flight snapshots of every metadata resource, such as
+    /// topics, subscription groups, and consumer offsets, count together and
+    /// are also charged to the runtime process budget. A resource can hold one
+    /// in-flight and one queued snapshot, so allow at least twice the largest
+    /// snapshot. Must be positive.
+    #[serde(default = "defaults::metadata_io_max_pending_bytes")]
+    pub metadata_io_max_pending_bytes: u64,
+
     #[serde(default = "defaults::lite_event_full_dispatch_delay_time")]
     pub lite_event_full_dispatch_delay_time: u64,
 
@@ -1070,6 +1105,9 @@ pub struct BrokerConfig {
     #[serde(default)]
     pub auto_delete_unused_stats: bool,
 
+    #[serde(default = "defaults::max_stats_idle_time_in_minutes")]
+    pub max_stats_idle_time_in_minutes: i32,
+
     #[serde(default = "defaults::forward_timeout")]
     pub forward_timeout: u64,
 
@@ -1156,6 +1194,12 @@ pub struct BrokerConfig {
     #[serde(default = "defaults::pop_ck_stay_buffer_time")]
     pub pop_ck_stay_buffer_time: u64,
 
+    /// Retained for configuration compatibility only.
+    ///
+    /// The Broker never reads this value. The replica role is
+    /// [`MessageStoreConfig::broker_role`](rocketmq_store::MessageStoreConfig::broker_role),
+    /// configured as `[store].brokerRole`, as in Java, whose `BrokerConfig` has no role.
+    /// The field stays so that configurations that also set `[broker].brokerRole` still load.
     #[serde(default = "defaults::broker_role")]
     pub broker_role: BrokerRole,
 
@@ -1362,6 +1406,7 @@ impl fmt::Debug for BrokerConfig {
             .field("broker_ip1", &self.broker_ip1)
             .field("broker_ip2", &self.broker_ip2)
             .field("listen_port", &self.listen_port)
+            .field("outbound_tls_enabled", &self.broker_client_tls_config.enable)
             .field("authentication_enabled", &self.authentication_enabled)
             .field("authorization_enabled", &self.authorization_enabled)
             .field("maintenance_enabled", &self.maintenance_enabled)
@@ -1403,6 +1448,7 @@ impl Default for BrokerConfig {
             topic_queue_config: TopicQueueConfig::default(),
             timer_wheel_config: TimerWheelConfig::default(),
             broker_server_config: Default::default(),
+            broker_client_tls_config: TlsConfig::default(),
             broker_ip1,
             broker_ip2,
             listen_port,
@@ -1412,6 +1458,7 @@ impl Default for BrokerConfig {
             controller_addr: CheetahString::new(),
             sync_broker_metadata_period: 5_000,
             sync_controller_metadata_period: 10_000,
+            check_sync_state_set_period: 5_000,
             region_id: CheetahString::from_static_str(mix_all::DEFAULT_TRACE_REGION_ID),
             trace_on: true,
             broker_permission: PermName::PERM_WRITE | PermName::PERM_READ,
@@ -1469,6 +1516,7 @@ impl Default for BrokerConfig {
             enable_lite_pop_log: defaults::enable_lite_pop_log(),
             max_client_event_count: defaults::max_client_event_count(),
             process_memory_limit_bytes: defaults::process_memory_limit_bytes(),
+            metadata_io_max_pending_bytes: defaults::metadata_io_max_pending_bytes(),
             lite_event_full_dispatch_delay_time: defaults::lite_event_full_dispatch_delay_time(),
             lite_event_full_dispatch_delay_time_for_wildcard_group:
                 defaults::lite_event_full_dispatch_delay_time_for_wildcard_group(),
@@ -1501,6 +1549,7 @@ impl Default for BrokerConfig {
             validate_system_topic_when_update_topic: true,
             enable_mixed_message_type: false,
             auto_delete_unused_stats: false,
+            max_stats_idle_time_in_minutes: -1,
             store_reply_message_enable: true,
             lock_in_strict_mode: false,
             transaction_timeout: 6_000,
@@ -1597,6 +1646,13 @@ impl Default for BrokerConfig {
 }
 
 impl BrokerConfig {
+    pub(crate) fn outbound_transport_config(&self) -> TransportClientConfig {
+        TransportClientConfig {
+            tls: self.broker_client_tls_config.clone(),
+            ..TransportClientConfig::default()
+        }
+    }
+
     /// Builds the narrow, immutable configuration snapshot consumed by Store.
     #[must_use]
     pub fn store_runtime_config(&self) -> rocketmq_store::StoreRuntimeConfig {
@@ -1607,6 +1663,7 @@ impl BrokerConfig {
             duplication_enable: self.duplication_enable,
             enable_slave_acting_master: self.enable_slave_acting_master,
             auto_delete_unused_stats: self.auto_delete_unused_stats,
+            max_stats_idle_time_in_minutes: self.max_stats_idle_time_in_minutes,
             recover_concurrently: self.recover_concurrently,
             long_polling_enable: self.long_polling_enable,
             enable_detail_stat: self.enable_detail_stat,
@@ -1719,6 +1776,10 @@ impl BrokerConfig {
         properties.insert(
             "syncControllerMetadataPeriod".into(),
             self.sync_controller_metadata_period.to_string().into(),
+        );
+        properties.insert(
+            "checkSyncStateSetPeriod".into(),
+            self.check_sync_state_set_period.to_string().into(),
         );
         properties.insert("regionId".into(), self.region_id.clone());
         properties.insert("brokerName".into(), self.broker_identity.broker_name.clone());
@@ -1907,6 +1968,10 @@ impl BrokerConfig {
             self.process_memory_limit_bytes.to_string().into(),
         );
         properties.insert(
+            "metadataIoMaxPendingBytes".into(),
+            self.metadata_io_max_pending_bytes.to_string().into(),
+        );
+        properties.insert(
             "liteEventFullDispatchDelayTime".into(),
             self.lite_event_full_dispatch_delay_time.to_string().into(),
         );
@@ -2054,6 +2119,10 @@ impl BrokerConfig {
         properties.insert(
             "autoDeleteUnusedStats".into(),
             self.auto_delete_unused_stats.to_string().into(),
+        );
+        properties.insert(
+            "maxStatsIdleTimeInMinutes".into(),
+            self.max_stats_idle_time_in_minutes.to_string().into(),
         );
         properties.insert("forwardTimeout".into(), self.forward_timeout.to_string().into());
         properties.insert("authConfigPath".into(), self.auth_config_path.clone());
@@ -2386,6 +2455,10 @@ mod tests {
         assert_eq!(
             properties.get("maxClientEventCount").map(|value| value.as_str()),
             Some("100")
+        );
+        assert_eq!(
+            properties.get("metadataIoMaxPendingBytes").map(|value| value.as_str()),
+            Some("67108864")
         );
         assert_eq!(
             properties

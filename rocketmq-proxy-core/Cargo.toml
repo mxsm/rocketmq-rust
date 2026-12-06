@@ -22,7 +22,7 @@ repository.workspace = true
 license.workspace = true
 keywords = ["rocketmq", "proxy", "grpc", "protocol"]
 categories = ["network-programming", "asynchronous"]
-description = "Runtime-neutral RocketMQ Proxy contracts and ingress state"
+description = "Shared RocketMQ Proxy service contracts and ingress state"
 rust-version.workspace = true
 
 [features]
@@ -35,11 +35,13 @@ rocketmq-model = { workspace = true }
 rocketmq-protocol = { workspace = true }
 rocketmq-runtime = { workspace = true }
 
+cheetah-string.workspace = true
 dashmap.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+trait-variant.workspace = true
 uuid.workspace = true
 bytes.workspace = true
 

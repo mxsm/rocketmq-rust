@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { useEffect, useId, useState } from 'react';
 import EmptyState from '../../components/EmptyState';
 import ErrorState from '../../components/ErrorState';
@@ -42,7 +43,7 @@ export default function TopicConsumerActionDialog({
 }: TopicConsumerActionDialogProps) {
   const [consumerGroup, setConsumerGroup] = useState('');
   const consumerId = useId();
-  const actionLabel = kind === 'reset' ? 'reset consumer offset' : 'skip accumulated messages';
+  const actionLabel = kind === 'reset' ? t('reset consumer offset') : t('skip accumulated messages');
 
   useEffect(() => {
     setConsumerGroup('');
@@ -52,29 +53,27 @@ export default function TopicConsumerActionDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Choose consumer group for {actionLabel}</DialogTitle>
-          <DialogDescription>
-            Select a consumer group currently subscribed to {topicName}. No group is selected automatically.
-          </DialogDescription>
+          <DialogTitle>{t('Choose consumer group for {action}', { action: actionLabel })}</DialogTitle>
+          <DialogDescription>{t('Select a consumer group currently subscribed to {topic}. No group is selected automatically.', { topic: topicName })}</DialogDescription>
         </DialogHeader>
 
         <form onSubmit={(event) => { event.preventDefault(); if (consumerGroup) onSelect(consumerGroup); }}>
-          {loading ? <LoadingState label="Loading topic consumers" /> : null}
+          {loading ? <LoadingState label={t('Loading topic consumers')} /> : null}
           {!loading && error ? (
-            <ErrorState message={error} onRetry={onRetry} retryLabel="Retry consumers" />
+            <ErrorState message={error} onRetry={onRetry} retryLabel={t('Retry consumers')} />
           ) : null}
           {!loading && !error && consumers.length === 0 ? (
             <div>
-              <EmptyState title="No consumers" detail="No consumers subscribe to this topic." />
-              <Button type="button" variant="outline" onClick={onRetry}>Reload consumers</Button>
+              <EmptyState title={t('No consumers')} detail={t('No consumers subscribe to this topic.')} />
+              <Button type="button" variant="outline" onClick={onRetry}>{t('Reload consumers')}</Button>
             </div>
           ) : null}
           {!loading && !error && consumers.length > 0 ? (
             <div className="field">
-              <Label htmlFor={consumerId}>Consumer group</Label>
+              <Label htmlFor={consumerId}>{t('Consumer group')}</Label>
               <Select value={consumerGroup} onValueChange={setConsumerGroup}>
-                <SelectTrigger id={consumerId} aria-label="Consumer group">
-                  <SelectValue placeholder="Choose a consumer group" />
+                <SelectTrigger id={consumerId} aria-label={t('Consumer group')}>
+                  <SelectValue placeholder={t('Choose a consumer group')} />
                 </SelectTrigger>
                 <SelectContent>
                   {consumers.map((consumer) => (
@@ -88,8 +87,8 @@ export default function TopicConsumerActionDialog({
           ) : null}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={!consumerGroup}>Continue to {kind}</Button>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>{t('Cancel')}</Button>
+            <Button type="submit" disabled={!consumerGroup}>{kind === 'reset' ? t('Continue to reset') : t('Continue to skip')}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

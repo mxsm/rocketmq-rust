@@ -24,7 +24,7 @@ use rocketmq_controller::ControllerConfig;
 use rocketmq_controller::ControllerManager;
 use rocketmq_controller::Node;
 use rocketmq_controller::RaftPeer;
-use rocketmq_controller::StorageBackendType;
+use rocketmq_controller::StorageEngineType;
 use rocketmq_controller::MAX_BROKER_HEARTBEAT_TIMEOUT_MILLIS;
 use rocketmq_model::common::mix_all::FIRST_BROKER_CONTROLLER_ID;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -52,9 +52,10 @@ use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_transport::api::DefaultRequestProcessor;
-use rocketmq_transport::api::OutboundRequestOutcome;
+use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::RemotingClient;
 use rocketmq_transport::api::TransportClientConfig;
+use tokio::net::TcpListener;
 use tokio::time::sleep;
 
 const CLUSTER_NAME: &str = "contract-cluster";
@@ -78,11 +79,18 @@ struct ReplicaSeed {
 
 impl ProcessorHarness {
     async fn new() -> Self {
-        let (remoting_addr, raft_addr) = reserve_controller_addresses();
+        Self::with_config_black_list(ControllerConfig::default().config_black_list).await
+    }
+
+    async fn with_config_black_list(config_black_list: String) -> Self {
+        let (remoting, raft) = reserve_controller_listeners().await;
+        let remoting_addr = remoting.local_addr().expect("remoting address");
+        let raft_addr = raft.local_addr().expect("raft address");
         let config = ControllerConfig::default()
+            .with_config_black_list(config_black_list)
             .with_node_info(1, remoting_addr)
             .with_raft_peers(vec![RaftPeer { id: 1, addr: raft_addr }])
-            .with_storage_backend(StorageBackendType::Memory)
+            .with_storage_engine_type(StorageEngineType::Memory)
             .with_heartbeat_interval_ms(100)
             .with_election_timeout_ms(300);
         let runtime = rocketmq_runtime::RuntimeContext::from_current("controller-processor-contract-test");
@@ -96,7 +104,9 @@ impl ProcessorHarness {
             .expect("create controller manager"),
         );
         manager.initialize().await.expect("initialize controller manager");
-        manager.start().await.expect("start controller manager");
+        rocketmq_controller::bench_support::start_controller_with_bound_listeners(&manager, remoting, raft)
+            .await
+            .expect("start controller manager with reserved listeners");
 
         let mut nodes = BTreeMap::new();
         nodes.insert(
@@ -152,11 +162,11 @@ impl ProcessorHarness {
             .invoke_request(Some(&endpoint), request, 5_000)
             .await
         {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 panic!("Controller processor request was rejected: {rejection:?}")
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 panic!("Controller processor request contract failed: {contract:?}")
             }
             Err(error) => panic!("Controller processor request failed: {error:?}"),
@@ -315,15 +325,11 @@ impl ProcessorHarness {
     }
 }
 
-fn reserve_controller_addresses() -> (SocketAddr, SocketAddr) {
-    let remoting = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve remoting address");
-    let raft = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve raft address");
-    let addresses = (
-        remoting.local_addr().expect("remoting address"),
-        raft.local_addr().expect("raft address"),
-    );
-    drop((remoting, raft));
-    addresses
+async fn reserve_controller_listeners() -> (TcpListener, TcpListener) {
+    // Startup consumes these sockets, so parallel fixtures cannot claim their ports.
+    let remoting = TcpListener::bind("127.0.0.1:0").await.expect("bind remoting listener");
+    let raft = TcpListener::bind("127.0.0.1:0").await.expect("bind Raft listener");
+    (remoting, raft)
 }
 
 async fn wait_for_leader(manager: &Arc<ControllerManager>) {
@@ -847,6 +853,52 @@ async fn controller_request_contract_update_controller_config() {
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::NoPermission, "{key}");
     }
 
+    // Update using canonical storageEngineType
+    let response = harness
+        .send(
+            RemotingCommand::create_remoting_command(RequestCode::UpdateControllerConfig)
+                .set_body(b"storageEngineType=File".to_vec()),
+        )
+        .await;
+    assert_eq!(response.code(), ResponseCode::Success as i32);
+    assert_eq!(
+        harness.manager.controller_config().storage_engine_type,
+        StorageEngineType::File
+    );
+
+    for body in [
+        "storageBackend=Memory",
+        "storageEngineType=Memory\nstorageBackend=Memory\nnotifyBrokerRoleChanged=true",
+    ] {
+        let previous = harness.manager.controller_config();
+        let response = harness
+            .send(
+                RemotingCommand::create_remoting_command(RequestCode::UpdateControllerConfig)
+                    .set_body(body.as_bytes().to_vec()),
+            )
+            .await;
+        assert_eq!(
+            ResponseCode::from(response.code()),
+            ResponseCode::ControllerJraftInternalError
+        );
+        let current = harness.manager.controller_config();
+        assert!(Arc::ptr_eq(&previous, &current));
+        assert_eq!(current.storage_engine_type, StorageEngineType::File);
+        assert!(!current.notify_broker_role_changed);
+    }
+
+    harness.shutdown().await;
+
+    let mut harness = ProcessorHarness::with_config_black_list("storageEngineType".to_string()).await;
+    let previous = harness.manager.controller_config();
+    let response = harness
+        .send(
+            RemotingCommand::create_remoting_command(RequestCode::UpdateControllerConfig)
+                .set_body(b"storageEngineType=File".to_vec()),
+        )
+        .await;
+    assert_eq!(ResponseCode::from(response.code()), ResponseCode::NoPermission);
+    assert!(Arc::ptr_eq(&previous, &harness.manager.controller_config()));
     harness.shutdown().await;
 }
 
@@ -862,7 +914,8 @@ async fn controller_request_contract_get_controller_config() {
     assert_eq!(response.code(), ResponseCode::Success as i32);
     let body = String::from_utf8(response.body().expect("get controller config response body").to_vec())
         .expect("decode controller config body as utf8");
-    assert!(body.contains("storageBackend=memory"));
+    assert!(body.contains("storageEngineType=memory"));
+    assert!(!body.contains("storageBackend="));
     assert!(body.contains("notifyBrokerRoleChanged=true"));
     assert!(body.contains("scanNotActiveBrokerInterval=5000"));
 

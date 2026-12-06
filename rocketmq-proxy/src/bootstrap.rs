@@ -14,6 +14,7 @@
 
 use futures::FutureExt;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
+use rocketmq_runtime::heap_future;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::ServiceLifecycle;
 use rocketmq_runtime::ShutdownDeadline;
@@ -30,11 +31,11 @@ use std::time::Duration;
 use crate::auth::build_cluster_acl_signer;
 use crate::auth::ProxyAuthRuntime;
 #[cfg(feature = "cluster-mode")]
+use crate::cluster::ClusterBrokerRemotingAdapter;
+#[cfg(feature = "cluster-mode")]
 use crate::cluster::ClusterClient;
 #[cfg(feature = "cluster-mode")]
-use crate::cluster::ClusterRemotingBackend;
-#[cfg(feature = "cluster-mode")]
-use crate::cluster::RocketmqClusterClient;
+use crate::cluster::ClusterCommandGateway;
 use crate::config::ProxyConfig;
 use crate::config::ProxyMode;
 use crate::dependency_health::{DependencyHealth, DependencyHealthMonitor};
@@ -46,30 +47,39 @@ use crate::grpc::ProxyGrpcService;
 #[cfg(feature = "local-mode")]
 use crate::local::local_components_from_config_with_service_context;
 #[cfg(feature = "local-mode")]
-use crate::local::LocalRemotingBackend;
+use crate::local::LocalBrokerRemotingAdapter;
 use crate::observability::ProxyHookChain;
 use crate::observability::ProxyMetrics;
 use crate::processor::DefaultMessagingProcessor;
 use crate::processor::MessagingProcessor;
 use crate::remoting;
-use crate::remoting::ProxyRemotingBackend;
+use crate::remoting::ProxyRemotingRequestHandler;
 #[cfg(feature = "cluster-mode")]
 use crate::service::ClusterServiceManager;
 use crate::service::MetadataService;
 use crate::service::ServiceManager;
 use crate::session::ClientSessionRegistry;
 
+/// Aggregates listener startup reports before requesting lifecycle readiness.
+///
+/// Clones share one countdown. Each enabled listener must report once through
+/// [`Self::listener_bound`]; the counter tracks reports, not listener identities.
+/// Reports do not wait for other listeners. Dependency health and maintenance
+/// readiness are managed separately by the lifecycle.
 #[derive(Clone)]
-struct LifecycleReadiness {
+struct ListenerReadinessGate {
     lifecycle: ServiceLifecycle,
-    remaining_listeners: Arc<AtomicUsize>,
+    remaining_listener_count: Arc<AtomicUsize>,
 }
 
-struct DefaultBackend {
+/// Dependencies used to assemble a Proxy runtime.
+///
+/// Includes a service manager, optional broker remoting handler, and optional child context.
+struct ProxyRuntimeDependencies {
     service_manager: Arc<dyn ServiceManager>,
-    remoting_backend:
-        Option<Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>>,
-    context: Option<ChildServiceContext>,
+    broker_remoting_handler:
+        Option<Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>>,
+    dependency_service_context: Option<ChildServiceContext>,
 }
 
 #[derive(Debug)]
@@ -89,24 +99,38 @@ impl std::error::Error for ProxyShutdownFailures {
     }
 }
 
-impl LifecycleReadiness {
-    fn new(lifecycle: ServiceLifecycle, listener_count: usize) -> Self {
+impl ListenerReadinessGate {
+    /// Creates a gate expecting `required_listener_count` listener reports.
+    ///
+    /// The Proxy runtime supplies one report for gRPC alone or two for gRPC plus
+    /// Remoting. Cloned gates share the remaining report count.
+    fn new(lifecycle: ServiceLifecycle, required_listener_count: usize) -> Self {
         Self {
             lifecycle,
-            remaining_listeners: Arc::new(AtomicUsize::new(listener_count)),
+            remaining_listener_count: Arc::new(AtomicUsize::new(required_listener_count)),
         }
     }
 
+    /// Records one bound listener without waiting for the remaining listeners.
+    ///
+    /// The final expected report calls [`ServiceLifecycle::mark_ready`].
+    /// Intermediate reports only decrement the countdown and do not check the
+    /// lifecycle state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the countdown is exhausted or if the final report's
+    /// readiness transition is rejected, such as after shutdown or failure begins.
     fn listener_bound(&self) -> ProxyResult<()> {
-        let previous = self
-            .remaining_listeners
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
-                remaining.checked_sub(1)
+        let previous_remaining_count = self
+            .remaining_listener_count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining_count| {
+                remaining_count.checked_sub(1)
             })
             .map_err(|_| ProxyError::Transport {
                 message: "Proxy listener readiness was published more than once".to_string(),
             })?;
-        if previous == 1 {
+        if previous_remaining_count == 1 {
             self.lifecycle
                 .mark_ready()
                 .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
@@ -115,9 +139,16 @@ impl LifecycleReadiness {
     }
 }
 
-fn publish_listener_ready(readiness: Option<LifecycleReadiness>) -> ProxyResult<()> {
-    match readiness {
-        Some(readiness) => readiness.listener_bound(),
+/// Publishes a listener startup report when a readiness gate is present.
+///
+/// An absent gate is a successful no-op that leaves the lifecycle unchanged.
+///
+/// # Errors
+///
+/// Propagates errors from [`ListenerReadinessGate::listener_bound`].
+fn publish_listener_ready(readiness_gate: Option<ListenerReadinessGate>) -> ProxyResult<()> {
+    match readiness_gate {
+        Some(readiness_gate) => readiness_gate.listener_bound(),
         None => Ok(()),
     }
 }
@@ -152,8 +183,8 @@ pub struct ProxyRuntimeBuilder {
     hooks: Option<ProxyHookChain>,
     metrics: Option<ProxyMetrics>,
     telemetry: rocketmq_observability::TelemetryHandle,
-    remoting_backend:
-        Option<Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>>,
+    broker_remoting_handler:
+        Option<Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>>,
     service_context: ChildServiceContext,
     diagnostics_sources: rocketmq_observability::RuntimeDiagnosticsSources,
 }
@@ -182,7 +213,7 @@ impl ProxyRuntimeBuilder {
             hooks: None,
             metrics: None,
             telemetry,
-            remoting_backend: None,
+            broker_remoting_handler: None,
             service_context,
             diagnostics_sources: rocketmq_observability::RuntimeDiagnosticsSources::default(),
         }
@@ -222,12 +253,32 @@ impl ProxyRuntimeBuilder {
         self
     }
 
-    pub fn with_remoting_backend(
+    /// Sets the broker handler for decoded Remoting commands delegated to an embedded or remote Broker.
+    ///
+    /// The handler returns [`rocketmq_transport::api::EmbeddedDispatchResult`] and is used alongside
+    /// a custom [`ServiceManager`] supplied through [`Self::with_service_manager`]. Without an
+    /// injected service manager, automatic dependency construction selects the mode-specific
+    /// adapter and ignores this override. An injected service manager without a handler leaves
+    /// broker-routed Remoting requests unsupported.
+    pub fn with_broker_remoting_handler(
         mut self,
-        remoting_backend: Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Arc<
+            dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>,
+        >,
     ) -> Self {
-        self.remoting_backend = Some(remoting_backend);
+        self.broker_remoting_handler = Some(broker_remoting_handler);
         self
+    }
+
+    /// Compatibility wrapper for [`Self::with_broker_remoting_handler`].
+    #[deprecated(note = "Use with_broker_remoting_handler instead")]
+    pub fn with_remoting_backend(
+        self,
+        broker_remoting_handler: Arc<
+            dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>,
+        >,
+    ) -> Self {
+        self.with_broker_remoting_handler(broker_remoting_handler)
     }
 
     pub fn build(self) -> ProxyResult<ProxyRuntime<DefaultMessagingProcessor>> {
@@ -236,6 +287,10 @@ impl ProxyRuntimeBuilder {
 
     fn build_inner(self) -> ProxyResult<ProxyRuntime<DefaultMessagingProcessor>> {
         self.config.dependency_health.validate()?;
+        #[cfg(feature = "cluster-mode")]
+        if self.config.mode == ProxyMode::Cluster {
+            self.config.cluster.validate_tls()?;
+        }
         if self.config.remoting.enabled {
             self.config.remoting.validate()?;
         }
@@ -250,15 +305,15 @@ impl ProxyRuntimeBuilder {
         let transport_telemetry = rocketmq_transport::api::TransportTelemetry::from_handle(&telemetry);
         #[cfg(not(any(feature = "observability", feature = "otel-traces")))]
         let transport_telemetry = rocketmq_transport::api::TransportTelemetry::noop();
-        let backend = match self.service_manager {
-            Some(service_manager) => DefaultBackend {
+        let dependencies = match self.service_manager {
+            Some(service_manager) => ProxyRuntimeDependencies {
                 service_manager,
-                remoting_backend: self.remoting_backend,
-                context: None,
+                broker_remoting_handler: self.broker_remoting_handler,
+                dependency_service_context: None,
             },
-            None => default_service_manager_and_backend(&self.config, &service_context, telemetry.clone())?,
+            None => build_proxy_runtime_dependencies(&self.config, &service_context, telemetry.clone())?,
         };
-        let auth_metadata_service = Some(backend.service_manager.metadata_service());
+        let auth_metadata_service = Some(dependencies.service_manager.metadata_service());
         let session_registry = self.session_registry.unwrap_or_default();
         let resource_metrics = rocketmq_observability::metrics::resource::ResourceStabilityMetrics::from_handle(
             &telemetry,
@@ -287,7 +342,7 @@ impl ProxyRuntimeBuilder {
                 expired_before_renewal: snapshot.expired_before_renewal,
             }
         });
-        let processor = Arc::new(DefaultMessagingProcessor::new(backend.service_manager));
+        let processor = Arc::new(DefaultMessagingProcessor::new(dependencies.service_manager));
         let mut runtime = ProxyRuntime::from_processor_with_local_mode_support_and_guards(
             self.config,
             processor,
@@ -299,8 +354,8 @@ impl ProxyRuntimeBuilder {
             metrics,
             transport_telemetry,
             grpc_guards,
-            backend.remoting_backend,
-            backend.context,
+            dependencies.broker_remoting_handler,
+            dependencies.dependency_service_context,
             service_context,
         );
         runtime.grpc_service = runtime
@@ -321,9 +376,9 @@ pub struct ProxyRuntime<P = DefaultMessagingProcessor> {
     auth_runtime: Option<ProxyAuthRuntime>,
     auth_metadata_service: Option<Arc<dyn MetadataService>>,
     transport_telemetry: rocketmq_transport::api::TransportTelemetry,
-    remoting_backend:
-        Option<Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>>,
-    backend_context: Option<ChildServiceContext>,
+    broker_remoting_handler:
+        Option<Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>>,
+    dependency_service_context: Option<ChildServiceContext>,
     service_context: ChildServiceContext,
 }
 
@@ -387,10 +442,10 @@ where
         hooks: ProxyHookChain,
         metrics: ProxyMetrics,
         transport_telemetry: rocketmq_transport::api::TransportTelemetry,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
-        backend_context: Option<ChildServiceContext>,
+        dependency_service_context: Option<ChildServiceContext>,
         service_context: ChildServiceContext,
     ) -> ProxyResult<Self> {
         config.dependency_health.validate()?;
@@ -406,8 +461,8 @@ where
             metrics,
             transport_telemetry,
             grpc_guards,
-            remoting_backend,
-            backend_context,
+            broker_remoting_handler,
+            dependency_service_context,
             service_context,
         ))
     }
@@ -427,10 +482,10 @@ where
         metrics: ProxyMetrics,
         transport_telemetry: rocketmq_transport::api::TransportTelemetry,
         grpc_guards: crate::grpc::service::GrpcExecutionResources,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
-        backend_context: Option<ChildServiceContext>,
+        dependency_service_context: Option<ChildServiceContext>,
         service_context: ChildServiceContext,
     ) -> Self {
         let config = Arc::new(config);
@@ -454,8 +509,8 @@ where
             auth_runtime,
             auth_metadata_service,
             transport_telemetry,
-            remoting_backend,
-            backend_context,
+            broker_remoting_handler,
+            dependency_service_context,
             service_context,
         }
     }
@@ -536,15 +591,18 @@ where
             auth_runtime,
             auth_metadata_service,
             transport_telemetry,
-            remoting_backend,
-            backend_context,
+            broker_remoting_handler,
+            dependency_service_context,
             service_context,
         } = self;
+        let broker_remoting_handler_for_shutdown = broker_remoting_handler.clone();
         let auth_context = service_context.component("auth");
         let mut auth_runtime_for_shutdown = auth_runtime.clone();
         let lifecycle_for_shutdown = lifecycle.clone();
         let shared_shutdown = shutdown.boxed().shared();
-        let listener_result = async {
+        // The process entrypoint polls this on its main thread. Each large startup and listener
+        // future below is built on the heap, so no frame of this chain keeps a copy of one.
+        let listener_result = heap_future(|| async {
             if matches!(config.mode, ProxyMode::Local) && !local_mode_supported {
                 return Err(crate::error::ProxyError::not_implemented(
                     "Local mode requires a broker-backed service manager and is not available in the default proxy \
@@ -560,11 +618,14 @@ where
             let effective_auth_runtime = match auth_runtime.clone() {
                 Some(auth_runtime) => Some(auth_runtime),
                 None => {
-                    ProxyAuthRuntime::from_proxy_config_with_metadata_service(
-                        &config.auth,
-                        auth_metadata_service.clone(),
-                        &auth_context,
-                    )
+                    let auth_config = config.effective_auth_config();
+                    heap_future(|| {
+                        ProxyAuthRuntime::from_proxy_config_with_metadata_service(
+                            &auth_config,
+                            auth_metadata_service.clone(),
+                            &auth_context,
+                        )
+                    })
                     .await?
                 }
             };
@@ -572,22 +633,22 @@ where
             let health_source = auth_metadata_service.ok_or_else(|| ProxyError::Transport {
                 message: "Proxy readiness requires an explicit backend metadata service".into(),
             })?;
-            dependency_health
-                .start(health_source, &service_context, lifecycle.clone())
-                .await?;
+            heap_future(|| dependency_health.start(health_source, &service_context, lifecycle.clone())).await?;
             let grpc_service = grpc_service.with_auth_runtime(effective_auth_runtime.clone());
-            let readiness = lifecycle
-                .map(|lifecycle| LifecycleReadiness::new(lifecycle, if config.remoting.enabled { 2 } else { 1 }));
+            let readiness_gate = lifecycle
+                .map(|lifecycle| ListenerReadinessGate::new(lifecycle, if config.remoting.enabled { 2 } else { 1 }));
             let serve_result = if !config.remoting.enabled {
-                let grpc_ready = readiness;
+                let grpc_readiness_gate = readiness_gate;
                 let grpc_context = service_context.component("grpc-ingress");
-                server::serve_with_report_with_service_context_and_ready(
-                    config,
-                    grpc_service,
-                    shared_shutdown.clone(),
-                    grpc_context,
-                    move || publish_listener_ready(grpc_ready),
-                )
+                heap_future(|| {
+                    server::serve_with_report_with_service_context_and_ready(
+                        config,
+                        grpc_service,
+                        shared_shutdown.clone(),
+                        grpc_context,
+                        move || publish_listener_ready(grpc_readiness_gate),
+                    )
+                })
                 .await
                 .and_then(require_healthy_grpc_shutdown)
             } else {
@@ -603,20 +664,19 @@ where
                 let grpc_config = config.clone();
                 let remoting_config = config;
                 let remoting_auth_runtime = effective_auth_runtime;
-                let grpc_ready = readiness.clone();
-                let remoting_ready = readiness;
-                let grpc_future = async move {
+                let grpc_readiness_gate = readiness_gate.clone();
+                let remoting_readiness_gate = readiness_gate;
+                let grpc_future = heap_future(|| {
                     server::serve_with_report_with_service_context_and_ready(
                         grpc_config,
                         grpc_service,
                         grpc_shutdown,
                         grpc_service_context,
-                        move || publish_listener_ready(grpc_ready),
+                        move || publish_listener_ready(grpc_readiness_gate),
                     )
-                    .await
-                    .and_then(require_healthy_grpc_shutdown)
-                };
-                let remoting_future = async move {
+                })
+                .map(|result| result.and_then(require_healthy_grpc_shutdown));
+                let remoting_future = heap_future(|| {
                     remoting::serve_with_service_context_and_ready_and_drain_and_remoting_command_factory(
                         remoting_service_context,
                         transport_telemetry,
@@ -624,30 +684,32 @@ where
                         processor,
                         sessions,
                         remoting_auth_runtime,
-                        remoting_backend,
+                        broker_remoting_handler,
                         drain,
                         application_remoting_command_factory(),
                         remoting_shutdown,
-                        move || publish_listener_ready(remoting_ready),
+                        move || publish_listener_ready(remoting_readiness_gate),
                     )
-                    .await
-                    .and_then(require_healthy_remoting_shutdown)
-                };
+                })
+                .map(|result| result.and_then(require_healthy_remoting_shutdown));
                 tokio::try_join!(grpc_future, remoting_future).map(|_| ())
             };
             serve_result
-        }
+        })
         .await;
         let deadline = resolve_shutdown_deadline(&shared_shutdown, lifecycle_for_shutdown.as_ref());
-        finalize_proxy_run(
-            listener_result,
-            Some(&mut dependency_health),
-            backend_context.as_ref(),
-            auth_runtime_for_shutdown.as_ref(),
-            &auth_context,
-            &service_context,
-            deadline,
-        )
+        heap_future(|| {
+            finalize_proxy_run(
+                listener_result,
+                Some(&mut dependency_health),
+                broker_remoting_handler_for_shutdown.as_ref(),
+                dependency_service_context.as_ref(),
+                auth_runtime_for_shutdown.as_ref(),
+                &auth_context,
+                &service_context,
+                deadline,
+            )
+        })
         .await
     }
 }
@@ -667,7 +729,10 @@ fn resolve_shutdown_deadline(
 async fn finalize_proxy_run(
     primary_result: ProxyResult<()>,
     dependency_health: Option<&mut DependencyHealthMonitor>,
-    backend_context: Option<&ChildServiceContext>,
+    broker_remoting_handler: Option<
+        &Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
+    >,
+    dependency_service_context: Option<&ChildServiceContext>,
     auth_runtime: Option<&ProxyAuthRuntime>,
     auth_context: &ChildServiceContext,
     service_context: &ChildServiceContext,
@@ -675,7 +740,8 @@ async fn finalize_proxy_run(
 ) -> ProxyResult<()> {
     let cleanup_result = shutdown_proxy_components(
         dependency_health,
-        backend_context,
+        broker_remoting_handler,
+        dependency_service_context,
         auth_runtime,
         auth_context,
         service_context,
@@ -703,7 +769,10 @@ async fn finalize_proxy_run(
 
 async fn shutdown_proxy_components(
     dependency_health: Option<&mut DependencyHealthMonitor>,
-    backend_context: Option<&ChildServiceContext>,
+    broker_remoting_handler: Option<
+        &Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
+    >,
+    dependency_service_context: Option<&ChildServiceContext>,
     auth_runtime: Option<&ProxyAuthRuntime>,
     auth_context: &ChildServiceContext,
     service_context: &ChildServiceContext,
@@ -719,8 +788,14 @@ async fn shutdown_proxy_components(
         }
     }
 
-    if let Some(backend_context) = backend_context {
-        let report = backend_context.task_group().shutdown_until(deadline).await;
+    if let Some(broker_remoting_handler) = broker_remoting_handler {
+        if let Err(error) = broker_remoting_handler.shutdown_until(deadline).await {
+            failures.push(error);
+        }
+    }
+
+    if let Some(dependency_service_context) = dependency_service_context {
+        let report = dependency_service_context.task_group().shutdown_until(deadline).await;
         if let Err(error) = require_healthy_component_shutdown("Proxy backend", report) {
             failures.push(error);
         }
@@ -755,31 +830,35 @@ async fn shutdown_proxy_components(
     }
 }
 
-fn default_service_manager_and_backend(
+#[cfg(feature = "cluster-mode")]
+fn cluster_backend_config(config: &ProxyConfig) -> crate::config::ClusterConfig {
+    let mut cluster_config = config.cluster.clone();
+    cluster_config.broker_cluster_name = config.effective_cluster_name().to_owned();
+    cluster_config
+}
+
+fn build_proxy_runtime_dependencies(
     config: &ProxyConfig,
     service_context: &ChildServiceContext,
     telemetry_handle: rocketmq_observability::TelemetryHandle,
-) -> ProxyResult<DefaultBackend> {
+) -> ProxyResult<ProxyRuntimeDependencies> {
     match config.mode {
         #[cfg(feature = "cluster-mode")]
         ProxyMode::Cluster => {
-            let mut cluster_config = config.cluster.clone();
-            if !config.auth.cluster_name.trim().is_empty() {
-                cluster_config.broker_cluster_name = config.auth.cluster_name.clone();
-            }
+            let cluster_config = cluster_backend_config(config);
             let signer = build_cluster_acl_signer(config)?.map(|signer| signer.into_outbound_signer());
-            let cluster_context = service_context.component("cluster-backend");
-            let client = Arc::new(RocketmqClusterClient::new(
+            let dependency_service_context = service_context.component("cluster-backend");
+            let client = Arc::new(ClusterCommandGateway::new(
                 cluster_config,
                 signer,
-                &cluster_context,
+                &dependency_service_context,
                 telemetry_handle,
             )?);
             let service_client: Arc<dyn ClusterClient> = client.clone();
-            Ok(DefaultBackend {
+            Ok(ProxyRuntimeDependencies {
                 service_manager: Arc::new(ClusterServiceManager::from_cluster_client(service_client)),
-                remoting_backend: Some(Arc::new(ClusterRemotingBackend::new(client))),
-                context: Some(cluster_context),
+                broker_remoting_handler: Some(Arc::new(ClusterBrokerRemotingAdapter::new(client))),
+                dependency_service_context: Some(dependency_service_context),
             })
         }
         #[cfg(not(feature = "cluster-mode"))]
@@ -788,17 +867,17 @@ fn default_service_manager_and_backend(
         )),
         #[cfg(feature = "local-mode")]
         ProxyMode::Local => {
-            let local_context = service_context.component("local-backend");
+            let dependency_service_context = service_context.component("local-backend");
             let (manager, client) = local_components_from_config_with_service_context(
                 config.local.clone(),
                 config.local.query_assignment_strategy_name.clone(),
-                &local_context,
+                &dependency_service_context,
                 telemetry_handle,
             )?;
-            Ok(DefaultBackend {
+            Ok(ProxyRuntimeDependencies {
                 service_manager: Arc::new(manager),
-                remoting_backend: Some(Arc::new(LocalRemotingBackend::new(client))),
-                context: Some(local_context),
+                broker_remoting_handler: Some(Arc::new(LocalBrokerRemotingAdapter::new(client))),
+                dependency_service_context: Some(dependency_service_context),
             })
         }
         #[cfg(not(feature = "local-mode"))]
@@ -810,6 +889,8 @@ fn default_service_manager_and_backend(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -819,12 +900,44 @@ mod tests {
     use rocketmq_runtime::ServiceLifecycleState;
 
     use super::finalize_proxy_run;
-    use super::LifecycleReadiness;
+    use super::ListenerReadinessGate;
     use super::ProxyRuntime;
     use super::ProxyRuntimeBuilder;
     use crate::config::ProxyConfig;
     use crate::config::ProxyMode;
+    use crate::remoting::ProxyRemotingRequestHandler;
     use crate::service::DefaultMetadataService;
+
+    struct ShutdownOrderRemotingHandler {
+        dependency_service_context: rocketmq_runtime::ChildServiceContext,
+        called: Arc<AtomicBool>,
+    }
+
+    impl ProxyRemotingRequestHandler for ShutdownOrderRemotingHandler {
+        type Response = rocketmq_transport::api::EmbeddedDispatchResult;
+
+        fn process(
+            &self,
+            _request: rocketmq_protocol::protocol::remoting_command::RemotingCommand,
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<'_, Self::Response> {
+            Box::pin(async { Err(crate::error::ProxyError::not_implemented("test backend request")) })
+        }
+
+        fn shutdown_until(
+            &self,
+            _deadline: rocketmq_runtime::ShutdownDeadline,
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<'_, ()> {
+            Box::pin(async move {
+                assert!(!self
+                    .dependency_service_context
+                    .task_group()
+                    .cancellation_token()
+                    .is_cancelled());
+                self.called.store(true, Ordering::Release);
+                Ok(())
+            })
+        }
+    }
 
     fn lifecycle() -> ServiceLifecycle {
         ServiceLifecycle::new(ServiceLifecycleConfig {
@@ -832,28 +945,29 @@ mod tests {
             probe_bind_addr: None,
             shutdown_timeout: Duration::from_secs(45),
             liveness_stale_after: Duration::from_secs(30),
+            drain_request_methods: rocketmq_runtime::DrainRequestMethods::PostOnly,
         })
     }
 
     #[test]
-    fn lifecycle_readiness_waits_for_every_required_listener() {
+    fn listener_readiness_gate_waits_for_every_required_listener() {
         let lifecycle = lifecycle();
-        let readiness = LifecycleReadiness::new(lifecycle.clone(), 2);
+        let readiness_gate = ListenerReadinessGate::new(lifecycle.clone(), 2);
 
-        readiness.listener_bound().expect("first listener binds");
+        readiness_gate.listener_bound().expect("first listener binds");
         assert_eq!(lifecycle.state(), ServiceLifecycleState::Starting);
-        readiness.listener_bound().expect("second listener binds");
+        readiness_gate.listener_bound().expect("second listener binds");
         assert_eq!(lifecycle.state(), ServiceLifecycleState::Ready);
-        assert!(readiness.listener_bound().is_err());
+        assert!(readiness_gate.listener_bound().is_err());
     }
 
     #[test]
-    fn lifecycle_readiness_fails_after_shutdown_has_started() {
+    fn listener_readiness_gate_fails_after_shutdown_has_started() {
         let lifecycle = lifecycle();
-        let readiness = LifecycleReadiness::new(lifecycle.clone(), 1);
+        let readiness_gate = ListenerReadinessGate::new(lifecycle.clone(), 1);
         lifecycle.request_shutdown(rocketmq_runtime::ShutdownReason::Internal);
 
-        assert!(readiness.listener_bound().is_err());
+        assert!(readiness_gate.listener_bound().is_err());
         assert_eq!(lifecycle.state(), ServiceLifecycleState::Draining);
     }
 
@@ -888,11 +1002,11 @@ mod tests {
     async fn early_startup_error_cleans_started_backend_task_group() {
         let runtime_context = RuntimeContext::from_current("proxy-startup-rollback-test");
         let service_context = runtime_context.service_context("proxy-startup-rollback");
-        let backend_context = service_context.component("backend");
+        let dependency_service_context = service_context.component("backend");
         let auth_context = service_context.component("auth");
-        let cancellation = backend_context.task_group().cancellation_token();
+        let cancellation = dependency_service_context.task_group().cancellation_token();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        backend_context
+        dependency_service_context
             .spawn_service("proxy.test.backend-worker", async move {
                 let _ = started_tx.send(());
                 cancellation.cancelled().await;
@@ -905,13 +1019,21 @@ mod tests {
             .start(Arc::new(DefaultMetadataService), &service_context, None)
             .await
             .unwrap();
+        let handler_shutdown_called = Arc::new(AtomicBool::new(false));
+        let broker_remoting_handler: Arc<
+            dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>,
+        > = Arc::new(ShutdownOrderRemotingHandler {
+            dependency_service_context: dependency_service_context.clone(),
+            called: Arc::clone(&handler_shutdown_called),
+        });
 
         let result = finalize_proxy_run(
             Err(crate::error::ProxyError::not_implemented(
                 "test startup failure after backend creation",
             )),
             Some(&mut health),
-            Some(&backend_context),
+            Some(&broker_remoting_handler),
+            Some(&dependency_service_context),
             None,
             &auth_context,
             &service_context,
@@ -921,6 +1043,7 @@ mod tests {
 
         assert_eq!(health_handle.snapshot().state, crate::DependencyHealthState::Stopped);
         assert_eq!(health_handle.snapshot().mode, ProxyMode::Local);
+        assert!(handler_shutdown_called.load(Ordering::Acquire));
 
         assert!(
             matches!(
@@ -932,7 +1055,7 @@ mod tests {
             "successful rollback must preserve the primary startup error"
         );
         assert_eq!(
-            backend_context.task_group().task_count(),
+            dependency_service_context.task_group().task_count(),
             0,
             "transactional rollback must leave no backend task behind"
         );
@@ -974,5 +1097,57 @@ mod tests {
         drop(runtime);
         let report = runtime_context.shutdown_tasks(Duration::from_secs(1)).await;
         assert!(report.is_healthy(), "{}", report.to_json());
+    }
+
+    #[cfg(feature = "cluster-mode")]
+    fn proxy_config_from_toml(source: &str) -> ProxyConfig {
+        ::config::Config::builder()
+            .add_source(::config::File::from_str(source, ::config::FileFormat::Toml))
+            .build()
+            .expect("proxy TOML should build")
+            .try_deserialize()
+            .expect("proxy TOML should deserialize")
+    }
+
+    #[cfg(feature = "cluster-mode")]
+    #[test]
+    fn cluster_backend_uses_configured_broker_cluster_name() {
+        let config = proxy_config_from_toml(
+            r#"
+mode = "cluster"
+
+[cluster]
+namesrvAddr = "127.0.0.1:9876"
+brokerClusterName = "AbCluster"
+"#,
+        );
+
+        assert_eq!(super::cluster_backend_config(&config).broker_cluster_name, "AbCluster");
+        assert_eq!(config.effective_auth_config().cluster_name, "AbCluster");
+    }
+
+    #[cfg(feature = "cluster-mode")]
+    #[test]
+    fn cluster_backend_keeps_explicit_auth_cluster_name() {
+        let auth_only = proxy_config_from_toml(
+            r#"
+mode = "cluster"
+
+[auth]
+clusterName = "AuthCluster"
+"#,
+        );
+        assert_eq!(
+            super::cluster_backend_config(&auth_only).broker_cluster_name,
+            "AuthCluster"
+        );
+        assert_eq!(auth_only.effective_auth_config().cluster_name, "AuthCluster");
+
+        let defaults = proxy_config_from_toml("mode = \"cluster\"\n");
+        assert_eq!(
+            super::cluster_backend_config(&defaults).broker_cluster_name,
+            "DefaultCluster"
+        );
+        assert_eq!(defaults.effective_auth_config().cluster_name, "DefaultCluster");
     }
 }

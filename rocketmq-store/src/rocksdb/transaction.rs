@@ -54,7 +54,6 @@ impl RocksDbTransactionDispatch for DispatchRequest {
             .as_ref()?
             .get(MessageConst::PROPERTY_REAL_TOPIC)
             .filter(|topic| !topic.is_empty())
-            .map(|topic| topic.as_str())
     }
 
     fn transaction_id(&self) -> Option<&str> {
@@ -62,14 +61,12 @@ impl RocksDbTransactionDispatch for DispatchRequest {
             .as_ref()?
             .get(MessageConst::PROPERTY_TRANSACTION_ID)
             .filter(|id| !id.is_empty())
-            .map(|id| id.as_str())
     }
 
     fn transaction_offset(&self) -> Option<i64> {
         self.properties_map
             .as_ref()?
             .get(PROPERTY_TRANS_OFFSET)?
-            .as_str()
             .parse::<i64>()
             .ok()
     }

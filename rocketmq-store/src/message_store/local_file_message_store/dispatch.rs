@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::log_file::commit_log::reput_record_is_complete;
 
 pub(super) type MessageArrivingListenerHandle = Arc<Box<dyn MessageArrivingListener + Sync + Send + 'static>>;
 
@@ -40,9 +41,22 @@ pub(super) struct ReputRuntimeContext {
     store_stats_service: Arc<StoreStatsService>,
     message_arrival: MessageArrivalCapability,
     long_polling_enable: bool,
+    timer_source_wake: Arc<TimerSourceWake>,
 }
 
 impl ReputRuntimeContext {
+    /// Wakes the timer source stages when the batch held a Timer topic record. Reput calls this
+    /// after every dispatcher has finished the batch, so the records are already in the Timer
+    /// consume queue.
+    fn wake_timer_sources(&self, dispatch_batch: &[DispatchRequest]) {
+        if dispatch_batch
+            .iter()
+            .any(|request| request.success && request.topic.as_str() == TIMER_TOPIC)
+        {
+            self.timer_source_wake.wake();
+        }
+    }
+
     pub(super) fn notify_message_arrive_for_multi_queue(&self, dispatch_request: &mut DispatchRequest) {
         let Some(message_arriving_listener) = self.message_arrival.snapshot() else {
             return;
@@ -131,9 +145,9 @@ impl LocalFileMessageStore {
                 let batch_consume_queue_dir =
                     PathBuf::from(get_store_path_batch_consume_queue(root_dir)).join(topic.as_str());
 
-                util_all::delete_empty_directory(consume_queue_dir);
-                util_all::delete_empty_directory(consume_queue_ext_dir);
-                util_all::delete_empty_directory(batch_consume_queue_dir);
+                store_util::delete_empty_directory(consume_queue_dir);
+                store_util::delete_empty_directory(consume_queue_ext_dir);
+                store_util::delete_empty_directory(batch_consume_queue_dir);
                 true
             });
             if !removed {
@@ -147,26 +161,36 @@ impl LocalFileMessageStore {
         delete_count
     }
 
-    pub(super) fn prepare_lmq_dispatch(&self, msg: &mut MessageExtBrokerInner) -> Vec<String> {
+    /// Collects the LMQ queues of a multi-dispatch message and records their next offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns the property error when the message cannot take the offsets property.
+    pub(super) fn prepare_lmq_dispatch(&self, msg: &mut AppendMessage) -> Result<Vec<String>, PropertyError> {
         if !self.message_store_config.enable_multi_dispatch {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Some(multi_dispatch_queue) = msg.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
-            return Vec::new();
+        let Some(multi_dispatch_queue) = msg
+            .message()
+            .properties()
+            .get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+        else {
+            return Ok(Vec::new());
         };
         if multi_dispatch_queue.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let (queue_keys, is_all_lmq_dispatch) =
-            self.collect_lmq_dispatch_queue_keys_from_value(multi_dispatch_queue.as_str());
+        let (queue_keys, is_all_lmq_dispatch) = self.collect_lmq_dispatch_queue_keys_from_value(multi_dispatch_queue);
         if msg
-            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+            .message()
+            .properties()
+            .get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
             .is_some_and(|queue_offset| !queue_offset.is_empty())
         {
-            return queue_keys;
+            return Ok(queue_keys);
         }
         if !is_all_lmq_dispatch {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut queue_offsets = String::new();
@@ -180,11 +204,9 @@ impl LocalFileMessageStore {
                 self.consume_queue_store.get_lmq_queue_offset(queue_key.as_str())
             );
         }
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
-            CheetahString::from_string(queue_offsets),
-        );
-        queue_keys
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, queue_offsets)?;
+        Ok(queue_keys)
     }
 
     pub(super) fn collect_lmq_dispatch_queue_keys_from_value(&self, multi_dispatch_queue: &str) -> (Vec<String>, bool) {
@@ -243,8 +265,10 @@ impl LocalFileMessageStore {
             .map(Some)
     }
 
-    pub(super) fn get_lmq_dispatch_message_num(&self, msg: &MessageExtBrokerInner) -> i16 {
-        msg.property(MessageConst::PROPERTY_INNER_NUM)
+    pub(super) fn get_lmq_dispatch_message_num(&self, msg: &AppendMessage) -> i16 {
+        msg.message()
+            .properties()
+            .get(MessageConst::PROPERTY_INNER_NUM)
             .and_then(|message_num| message_num.parse::<i16>().ok())
             .unwrap_or(1)
     }
@@ -293,7 +317,35 @@ impl LocalFileMessageStore {
             store_stats_service: self.store_stats_service.clone(),
             message_arrival: self.message_arrival.clone(),
             long_polling_enable: self.broker_config.long_polling_enable,
+            timer_source_wake: Arc::clone(&self.timer_source_wake),
         }
+    }
+
+    /// Reads the native timer's deliveries back from the CommitLog, from `start` to the confirm
+    /// offset, into `feed`, which lost them with the last run. A slave then follows the timers
+    /// they name, a master does not write those messages again, and a shadow still matches the
+    /// active engine's deliveries.
+    pub(super) fn replay_native_deliveries(&self, feed: &NativeDeliveryFeed, start: i64) {
+        let commit_log = self.commit_log.read_handle();
+        let end = commit_log.get_confirm_offset();
+        let mut offset = start.max(commit_log.get_min_offset());
+        if end.saturating_sub(offset) > NATIVE_REPLAY_MAX_BYTES {
+            offset = commit_log.roll_next_file(end - NATIVE_REPLAY_MAX_BYTES);
+            warn!(
+                start,
+                offset, "the native timer deliveries start too far back; reading only the latest ones"
+            );
+        }
+        let read_bytes = reput_read_max_bytes(self.message_store_config.as_ref());
+        let mut replayed = 0usize;
+        let stopped = commit_log.walk_records(offset, end, read_bytes, |request| {
+            feed.replay(request);
+            replayed += 1;
+        });
+        info!(
+            start,
+            stopped, end, replayed, "read the native timer deliveries back from the CommitLog"
+        );
     }
 
     pub(super) fn do_recheck_reput_offset_from_dispatchers(&self) {
@@ -313,6 +365,8 @@ impl LocalFileMessageStore {
                 "rechecked reputFromOffset from {} to {} using dispatch recovery offset {}",
                 previous_reput_from_offset, target_reput_from_offset, dispatch_recovery_offset
             );
+            // The reader may already have spent its start-up wake-up at the old offset.
+            self.reput_message_service.notify_handle().notify_dispatchable();
         }
     }
 
@@ -368,6 +422,12 @@ impl CommitLogDispatcherDefault {
             published,
             published_frontier: Arc::new(AtomicI64::new(-1)),
         }
+    }
+
+    /// The end of what every dispatcher has seen, -1 before the first dispatch.
+    #[inline]
+    pub(crate) fn published_frontier_handle(&self) -> Arc<AtomicI64> {
+        Arc::clone(&self.published_frontier)
     }
 
     #[inline]
@@ -544,16 +604,86 @@ impl CommitLogDispatcher for CommitLogDispatcherDefault {
     }
 }
 
+/// How often the reader rechecks CommitLog data it has but may not dispatch yet.
+///
+/// The reader also wakes as soon as a put returns, a replica append lands or a confirm offset is
+/// published, since each of those notifies it. A SYNC_FLUSH put returns only after its flush, so
+/// concurrently flushed messages are dispatched without waiting for this timer, whose effective
+/// resolution is about 15.6 ms on Windows. The timer remains for confirm-offset changes that send
+/// no notification, such as a shrinking sync-state set.
+const UNCONFIRMED_RECHECK_INTERVAL: Duration = Duration::from_millis(1);
+
 #[derive(Clone)]
 pub(super) struct ReputNotifyHandle {
     new_message_notify: Arc<Notify>,
     pending_messages: Arc<AtomicI64>,
+    dispatch_progress_notify: Arc<Notify>,
+    inflight_dispatch_batches: Arc<AtomicU64>,
+    started: Arc<parking_lot::Mutex<Option<ReputMessageServiceInner>>>,
+    position: Arc<parking_lot::Mutex<Option<Arc<AtomicI64>>>>,
+}
+
+fn notify_new_message(pending_messages: &AtomicI64, new_message_notify: &Notify) {
+    pending_messages.fetch_add(1, Ordering::Relaxed);
+    new_message_notify.notify_one();
 }
 
 impl ReputNotifyHandle {
     pub(super) fn notify_new_message(&self) {
-        self.pending_messages.fetch_add(1, Ordering::Relaxed);
+        notify_new_message(&self.pending_messages, &self.new_message_notify);
+    }
+
+    /// Wakes the reader without counting a local message: replication or a confirm offset made
+    /// more CommitLog data dispatchable. The reader otherwise sleeps until the next local put,
+    /// whereas Java's reput service polls every millisecond.
+    pub(super) fn notify_dispatchable(&self) {
         self.new_message_notify.notify_one();
+    }
+
+    /// Sends the reader back to `offset`, for a CommitLog that is losing what follows it. The
+    /// reader must be at rest and the confirm offset no higher than `offset`, so that it stays
+    /// there until new data comes.
+    pub(super) fn rewind_to(&self, offset: i64) {
+        if let Some(position) = self.position.lock().as_ref() {
+            position.fetch_min(offset, Ordering::AcqRel);
+        }
+    }
+
+    /// Waits until every dispatcher saw all that is dispatchable, or `timeout` passes, and says
+    /// which came first. A service that is not running has nothing to wait for.
+    pub(super) async fn wait_until_dispatched(&self, timeout: Duration) -> bool {
+        let Some(inner) = self.started.lock().clone() else {
+            return true;
+        };
+        wait_until_drained(
+            &inner,
+            &self.inflight_dispatch_batches,
+            &self.dispatch_progress_notify,
+            tokio::time::Instant::now() + timeout,
+        )
+        .await
+    }
+}
+
+/// Waits until the reader has nothing left to read and no batch is on its way to the dispatchers,
+/// or `deadline` passes, and says whether that happened.
+async fn wait_until_drained(
+    inner: &ReputMessageServiceInner,
+    inflight_batches: &AtomicU64,
+    progress: &Notify,
+    deadline: tokio::time::Instant,
+) -> bool {
+    let drained = || !inner.is_commit_log_available() && inflight_batches.load(Ordering::Acquire) == 0;
+    loop {
+        let notified = progress.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if drained() {
+            return true;
+        }
+        if tokio::time::timeout_at(deadline, notified).await.is_err() {
+            return drained();
+        }
     }
 }
 
@@ -566,6 +696,10 @@ pub(super) struct ReputMessageService {
     pub(super) reput_from_offset: Option<Arc<AtomicI64>>,
     pub(super) dispatch_tx: Option<tokio::sync::mpsc::Sender<ReputDispatchEvent>>,
     pub(super) inner: Option<ReputMessageServiceInner>,
+    /// `inner` while the service runs, for the handles given out before it started.
+    pub(super) started: Arc<parking_lot::Mutex<Option<ReputMessageServiceInner>>>,
+    /// `reput_from_offset`, for the handles given out before it was set.
+    pub(super) position: Arc<parking_lot::Mutex<Option<Arc<AtomicI64>>>>,
     pub(super) task_group: Option<rocketmq_runtime::TaskGroup>,
 }
 
@@ -577,11 +711,27 @@ pub(super) enum ReputDispatchEvent {
     },
 }
 
+/// Largest batch the reader dispatches itself when the dispatcher has nothing queued or running.
+/// Handing a small batch over costs a cross-task wake-up, which dominates put-to-consumable
+/// latency on a lightly loaded Broker. Larger batches still go through the channel, so reading the
+/// next chunk overlaps dispatching this one.
+const INLINE_DISPATCH_MAX_MESSAGES: usize = 16;
+
+impl ReputDispatchEvent {
+    fn dispatches_inline(&self) -> bool {
+        matches!(self, Self::Batch(batch) if batch.len() <= INLINE_DISPATCH_MAX_MESSAGES)
+    }
+}
+
 impl ReputMessageService {
     pub(super) fn notify_handle(&self) -> ReputNotifyHandle {
         ReputNotifyHandle {
             new_message_notify: Arc::clone(&self.new_message_notify),
             pending_messages: Arc::clone(&self.pending_messages),
+            dispatch_progress_notify: Arc::clone(&self.dispatch_progress_notify),
+            inflight_dispatch_batches: Arc::clone(&self.inflight_dispatch_batches),
+            started: Arc::clone(&self.started),
+            position: Arc::clone(&self.position),
         }
     }
 
@@ -595,11 +745,16 @@ impl ReputMessageService {
 
     pub fn set_reput_from_offset(&mut self, reput_from_offset: i64) {
         self.reput_from_offset = Some(Arc::new(AtomicI64::new(reput_from_offset)));
+        self.publish_position();
+    }
+
+    fn publish_position(&self) {
+        self.position.lock().clone_from(&self.reput_from_offset);
     }
 
     /// Notify that new messages have arrived and need to be reput
     pub fn notify_new_message(&self) {
-        self.notify_handle().notify_new_message();
+        notify_new_message(&self.pending_messages, &self.new_message_notify);
     }
 
     pub fn start(
@@ -621,6 +776,9 @@ impl ReputMessageService {
         let (dispatch_tx, mut dispatch_rx) = tokio::sync::mpsc::channel::<ReputDispatchEvent>(128);
         self.dispatch_tx = Some(dispatch_tx.clone());
         self.shutdown_token = CancellationToken::new();
+        self.reput_from_offset
+            .get_or_insert_with(|| Arc::new(AtomicI64::new(0)));
+        self.publish_position();
         let reput_from_offset = self
             .reput_from_offset
             .get_or_insert_with(|| Arc::new(AtomicI64::new(0)))
@@ -641,6 +799,7 @@ impl ReputMessageService {
             runtime_context: runtime_context.clone(),
         };
         self.inner = Some(inner.clone());
+        *self.started.lock() = Some(inner.clone());
 
         let shutdown = self.shutdown_token.clone();
         let new_message_notify = self.new_message_notify.clone();
@@ -662,19 +821,38 @@ impl ReputMessageService {
                                     dispatch_progress_notify.notify_waiters();
                                     tokio::select! {
                                         _ = shutdown_reader.cancelled() => return,
-                                        _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+                                        _ = new_message_notify.notified() => {}
+                                        _ = tokio::time::sleep(UNCONFIRMED_RECHECK_INTERVAL) => {}
                                     }
                                     continue;
                                 }
                                 break;
                             }
 
-                            // Read and parse messages, send to dispatch channel
+                            // Read and parse messages, send to dispatch channel. Counted across
+                            // the read: the offset moves before the batches exist.
+                            inflight_dispatch_batches.fetch_add(1, Ordering::AcqRel);
                             let events = inner.read_and_parse_events().await;
                             if !events.is_empty() {
                                 let mut channel_closed = false;
                                 for event in events {
-                                    inflight_dispatch_batches.fetch_add(1, Ordering::AcqRel);
+                                    // Only this reader adds work, and the dispatcher counts an event
+                                    // until it is done. So when the read slot is all that was in
+                                    // flight, nothing is queued or being dispatched, and dispatching
+                                    // here keeps the order.
+                                    let earlier_in_flight = inflight_dispatch_batches.fetch_add(1, Ordering::AcqRel);
+                                    if earlier_in_flight == 1 && event.dispatches_inline() {
+                                        dispatch_reput_event(
+                                            &inner.dispatch_pipeline,
+                                            &inner.runtime_context,
+                                            inner.notify_message_arrive_in_batch,
+                                            event,
+                                        )
+                                        .await;
+                                        inflight_dispatch_batches.fetch_sub(1, Ordering::AcqRel);
+                                        dispatch_progress_notify.notify_waiters();
+                                        continue;
+                                    }
                                     if dispatch_tx.send(event).await.is_err() {
                                         inflight_dispatch_batches.fetch_sub(1, Ordering::AcqRel);
                                         error!("Failed to send Reput dispatch event to channel, channel closed");
@@ -682,6 +860,7 @@ impl ReputMessageService {
                                         break;
                                     }
                                 }
+                                inflight_dispatch_batches.fetch_sub(1, Ordering::AcqRel);
                                 if channel_closed {
                                     break;
                                 }
@@ -695,12 +874,14 @@ impl ReputMessageService {
                                         .ok();
                                     dispatch_progress_notify.notify_waiters();
                             } else {
+                                    inflight_dispatch_batches.fetch_sub(1, Ordering::AcqRel);
                                     // No more messages available at this offset
                                     dispatch_progress_notify.notify_waiters();
                                     if inner.has_unconfirmed_commit_log() {
                                         tokio::select! {
                                             _ = shutdown_reader.cancelled() => return,
-                                            _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+                                            _ = new_message_notify.notified() => {}
+                                            _ = tokio::time::sleep(UNCONFIRMED_RECHECK_INTERVAL) => {}
                                         }
                                         continue;
                                     }
@@ -724,6 +905,7 @@ impl ReputMessageService {
             self.shutdown_token.cancel();
             self.dispatch_tx.take();
             self.inner.take();
+            self.started.lock().take();
             error!("failed to spawn ReputMessageService reader: {error}");
             return;
         }
@@ -795,18 +977,13 @@ impl ReputMessageService {
         let Some(inner) = self.inner.as_ref() else {
             return self.inflight_dispatch_batches.load(Ordering::Acquire) == 0;
         };
-        let deadline = tokio::time::Instant::from_std(deadline.instant());
-        loop {
-            let progress = self.dispatch_progress_notify.notified();
-            tokio::pin!(progress);
-            progress.as_mut().enable();
-            if !inner.is_commit_log_available() && self.inflight_dispatch_batches.load(Ordering::Acquire) == 0 {
-                return true;
-            }
-            if tokio::time::timeout_at(deadline, progress).await.is_err() {
-                return !inner.is_commit_log_available() && self.inflight_dispatch_batches.load(Ordering::Acquire) == 0;
-            }
-        }
+        wait_until_drained(
+            inner,
+            &self.inflight_dispatch_batches,
+            &self.dispatch_progress_notify,
+            tokio::time::Instant::from_std(deadline.instant()),
+        )
+        .await
     }
 
     pub async fn run_once(
@@ -828,6 +1005,7 @@ impl ReputMessageService {
         }
         if self.reput_from_offset.is_none() {
             self.reput_from_offset = Some(Arc::new(AtomicI64::new(0)));
+            self.publish_position();
         }
         if self.inner.is_none() {
             let reput_from_offset = self
@@ -887,6 +1065,7 @@ impl ReputMessageService {
             }
         }
         self.inner.take();
+        self.started.lock().take();
 
         info!("ReputMessageService shutdown complete");
     }
@@ -916,6 +1095,10 @@ pub(super) struct ReputMessageServiceInner {
     pub(super) runtime_context: ReputRuntimeContext,
 }
 
+/// What a start reads back of the CommitLog at most for the native timer. A slave further behind
+/// its master's deliveries than this writes the rest again if it is promoted.
+const NATIVE_REPLAY_MAX_BYTES: i64 = 1 << 30;
+
 const MIN_REPUT_READ_BYTES: usize = 1024 * 1024;
 const COMMIT_LOG_RECORD_OVERHEAD_BUDGET: i32 = 64 * 1024;
 
@@ -931,30 +1114,6 @@ pub(super) fn reput_read_max_bytes(config: &MessageStoreConfig) -> usize {
         .max(MIN_REPUT_READ_BYTES)
 }
 
-fn reput_record_is_complete(bytes: &Bytes) -> bool {
-    let Some(total_size) = bytes
-        .get(..4)
-        .and_then(|value| <[u8; 4]>::try_from(value).ok())
-        .map(i32::from_be_bytes)
-    else {
-        return false;
-    };
-    if total_size < 8 {
-        return true;
-    }
-    let Some(magic_code) = bytes
-        .get(4..8)
-        .and_then(|value| <[u8; 4]>::try_from(value).ok())
-        .map(i32::from_be_bytes)
-    else {
-        return false;
-    };
-    if magic_code == commit_log::BLANK_MAGIC_CODE {
-        return true;
-    }
-    usize::try_from(total_size).map_or(true, |total_size| total_size <= bytes.len())
-}
-
 async fn dispatch_reput_batch(
     dispatch_pipeline: &super::reput_pipeline::ReputDispatchPipeline,
     runtime_context: &ReputRuntimeContext,
@@ -967,6 +1126,7 @@ async fn dispatch_reput_batch(
     runtime_context
         .store_stats_service
         .record_reput_dispatch_batch(batch_size, started.elapsed());
+    runtime_context.wake_timer_sources(dispatch_batch);
 
     if !notify_message_arrive_in_batch {
         for req in dispatch_batch.iter_mut() {
@@ -1040,8 +1200,14 @@ impl ReputMessageServiceInner {
                 if !reput_record_is_complete(bytes) {
                     break;
                 }
-                let dispatch_request = commit_log::check_message_and_return_size(
-                    bytes,
+                let offset = self.reput_from_offset.load(Ordering::Acquire);
+                let segment_remaining =
+                    usize::try_from(self.commit_log.roll_next_file(offset).saturating_sub(offset)).unwrap_or(0);
+                let dispatch_request = commit_log::check_message_and_return_size_in_segment(
+                    commit_log::CommitLogRecordWindow {
+                        bytes,
+                        segment_remaining,
+                    },
                     false,
                     false,
                     false,
@@ -1236,8 +1402,14 @@ impl ReputMessageServiceInner {
             if !reput_record_is_complete(bytes) {
                 break;
             }
-            let dispatch_request = commit_log::check_message_and_return_size(
-                bytes,
+            let offset = self.reput_from_offset.load(Ordering::Acquire);
+            let segment_remaining =
+                usize::try_from(self.commit_log.roll_next_file(offset).saturating_sub(offset)).unwrap_or(0);
+            let dispatch_request = commit_log::check_message_and_return_size_in_segment(
+                commit_log::CommitLogRecordWindow {
+                    bytes,
+                    segment_remaining,
+                },
                 false,
                 false,
                 false,
@@ -1357,6 +1529,25 @@ mod bounded_reput_read_tests {
         frame.extend_from_slice(&(16 * 1024 * 1024i32).to_be_bytes());
         frame.extend_from_slice(&commit_log::BLANK_MAGIC_CODE.to_be_bytes());
 
-        assert!(reput_record_is_complete(&Bytes::from(frame)));
+        assert!(reput_record_is_complete(&Bytes::from(frame.clone())));
+
+        for (segment_remaining, valid) in [(16 * 1024 * 1024, true), (8, false)] {
+            let mut marker = Bytes::from(frame.clone());
+            let request = commit_log::check_message_and_return_size_in_segment(
+                commit_log::CommitLogRecordWindow {
+                    bytes: &mut marker,
+                    segment_remaining,
+                },
+                false,
+                false,
+                false,
+                &Arc::new(MessageStoreConfig::default()),
+                0,
+                &BTreeMap::new(),
+            );
+            assert_eq!(request.success, valid);
+            assert_eq!(request.msg_size, if valid { 0 } else { -1 });
+            assert_eq!(marker.len(), if valid { 0 } else { 8 });
+        }
     }
 }

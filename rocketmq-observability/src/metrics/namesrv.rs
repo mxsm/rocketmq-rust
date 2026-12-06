@@ -55,14 +55,19 @@ pub use crate::semantic::metrics::NAMESRV_WORKLOAD_ADMISSION_EVENTS_TOTAL;
 pub use crate::semantic::metrics::NAMESRV_WORKLOAD_ADMISSION_INFLIGHT;
 pub use crate::semantic::metrics::NAMESRV_WORKLOAD_ADMISSION_WAITING;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(feature = "otel-metrics")]
 use std::sync::atomic::AtomicU64;
 #[cfg(feature = "otel-metrics")]
 use std::sync::atomic::Ordering;
+
 #[cfg(feature = "otel-metrics")]
-use std::sync::Arc;
+pub(crate) use self::unregistration::UnregistrationAge;
+pub use self::unregistration::UnregistrationAgeSource;
+
+mod unregistration;
 
 /// Fixed low-cardinality labels for failed route requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +85,7 @@ pub enum NameServerRouteStage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NameServerRouteCacheOutcome {
+pub enum NameServerRouteCacheEvent {
     Hit,
     Miss,
     Bypass,
@@ -95,7 +100,7 @@ pub enum NameServerWorkloadClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NameServerAdmissionOutcome {
+pub enum NameServerAdmissionEvent {
     Acquired,
     Queued,
     Released,
@@ -105,7 +110,7 @@ pub enum NameServerAdmissionOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NameServerRequestOutcome {
+pub enum NameServerRequestStatus {
     Success,
     Rejected,
     Error,
@@ -154,7 +159,7 @@ impl NameServerRouteStage {
 }
 
 #[cfg(feature = "otel-metrics")]
-impl NameServerRouteCacheOutcome {
+impl NameServerRouteCacheEvent {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Hit => "hit",
@@ -177,7 +182,7 @@ impl NameServerWorkloadClass {
 }
 
 #[cfg(feature = "otel-metrics")]
-impl NameServerAdmissionOutcome {
+impl NameServerAdmissionEvent {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Acquired => "acquired",
@@ -191,7 +196,7 @@ impl NameServerAdmissionOutcome {
 }
 
 #[cfg(feature = "otel-metrics")]
-impl NameServerRequestOutcome {
+impl NameServerRequestStatus {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Success => "success",
@@ -332,13 +337,13 @@ impl NameServerMetrics {
     pub fn record_route_response_bytes(&self, _bytes: usize) {}
 
     #[inline]
-    pub fn record_route_cache(&self, _outcome: NameServerRouteCacheOutcome, _current_bytes: u64) {}
+    pub fn record_route_cache(&self, _event: NameServerRouteCacheEvent, _current_bytes: u64) {}
 
     #[inline]
     pub fn record_workload_admission(
         &self,
         _class: NameServerWorkloadClass,
-        _outcome: NameServerAdmissionOutcome,
+        _event: NameServerAdmissionEvent,
         _inflight: usize,
         _waiting: usize,
     ) {
@@ -354,6 +359,18 @@ impl NameServerMetrics {
     pub fn record_unregistration_queue(&self, _outcome: &'static str, _depth: usize) {}
 
     #[inline]
+    pub fn record_unregistration_queue_state(&self, _depth: usize, _oldest_age: Duration) {}
+
+    #[inline]
+    pub fn record_unregistration_queue_depth(&self, _depth: usize) {}
+
+    #[inline]
+    pub fn register_unregistration_age_source<S: UnregistrationAgeSource + 'static>(&self, _source: &Arc<S>) {}
+
+    #[inline]
+    pub fn record_unregistration_fallback(&self, _reason: &'static str, _depth: usize) {}
+
+    #[inline]
     pub fn record_unregistration_batch(&self, _size: usize) {}
 
     #[inline]
@@ -363,7 +380,7 @@ impl NameServerMetrics {
     pub fn record_request(
         &self,
         _class: NameServerWorkloadClass,
-        _outcome: NameServerRequestOutcome,
+        _status: NameServerRequestStatus,
         _elapsed: Duration,
         _response_bytes: usize,
     ) {
@@ -454,7 +471,7 @@ struct NameServerMetricInstruments {
     mutation_latency: opentelemetry::metrics::Histogram<u64>,
     snapshot_rebuilds_total: opentelemetry::metrics::Counter<u64>,
     expiry_events_total: opentelemetry::metrics::Counter<u64>,
-    unregistration_oldest_age: opentelemetry::metrics::Gauge<u64>,
+    unregistration_oldest_age: Arc<UnregistrationAge>,
     kv_generation: opentelemetry::metrics::Gauge<u64>,
     kv_queue_depth: opentelemetry::metrics::Gauge<u64>,
     kv_queue_bytes: opentelemetry::metrics::Gauge<u64>,
@@ -476,9 +493,12 @@ impl NameServerMetrics {
         let Some(meter) = telemetry.meter(crate::NAMESRV_METER_SCOPE) else {
             return Self::noop();
         };
+        let Some(age) = telemetry.namesrv_unregistration_age() else {
+            return Self::noop();
+        };
         Self {
             telemetry: Some(telemetry.clone()),
-            instruments: Some(NameServerMetricInstruments::new(&meter)),
+            instruments: Some(NameServerMetricInstruments::new(&meter, age)),
             route_freshness_sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -487,7 +507,7 @@ impl NameServerMetrics {
     pub(crate) fn new(meter: &opentelemetry::metrics::Meter) -> Self {
         Self {
             telemetry: None,
-            instruments: Some(NameServerMetricInstruments::new(meter)),
+            instruments: Some(NameServerMetricInstruments::new(meter, UnregistrationAge::new(meter))),
             route_freshness_sequence: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -515,53 +535,55 @@ impl NameServerMetrics {
     }
 
     #[inline]
-    pub fn record_route_request_total(&self, count: u64, attributes: &[opentelemetry::KeyValue]) {
+    pub fn record_route_request_total(&self, count: u64, attributes: &crate::MetricAttributes) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
-                instruments.route_request_total.add(count, attributes);
+                instruments.route_request_total.add(count, attributes.as_key_values());
             }
         }
     }
 
     #[inline]
-    pub fn record_route_request_latency(&self, latency_ms: u64, attributes: &[opentelemetry::KeyValue]) {
+    pub fn record_route_request_latency(&self, latency_ms: u64, attributes: &crate::MetricAttributes) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
-                instruments.route_request_latency.record(latency_ms, attributes);
+                instruments
+                    .route_request_latency
+                    .record(latency_ms, attributes.as_key_values());
             }
         }
     }
 
     #[inline]
-    pub fn record_broker_registrations(&self, count: u64, attributes: &[opentelemetry::KeyValue]) {
+    pub fn record_broker_registrations(&self, count: u64, attributes: &crate::MetricAttributes) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
-                instruments.broker_registrations.add(count, attributes);
+                instruments.broker_registrations.add(count, attributes.as_key_values());
             }
         }
     }
 
     #[inline]
-    pub fn record_active_brokers(&self, count: u64, attributes: &[opentelemetry::KeyValue]) {
+    pub fn record_active_brokers(&self, count: u64, attributes: &crate::MetricAttributes) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
-                instruments.active_brokers.record(count, attributes);
+                instruments.active_brokers.record(count, attributes.as_key_values());
             }
         }
     }
 
     pub fn record_route_request(&self, elapsed: Duration) {
-        self.record_route_request_total(1, &[]);
-        self.record_route_request_latency(duration_millis_u64(elapsed), &[]);
+        self.record_route_request_total(1, &crate::MetricAttributes::new());
+        self.record_route_request_latency(duration_millis_u64(elapsed), &crate::MetricAttributes::new());
     }
 
     pub fn record_broker_registration(&self, active_brokers: usize) {
-        self.record_broker_registrations(1, &[]);
-        self.record_active_brokers(active_brokers as u64, &[]);
+        self.record_broker_registrations(1, &crate::MetricAttributes::new());
+        self.record_active_brokers(active_brokers as u64, &crate::MetricAttributes::new());
     }
 
     pub fn record_active_broker_count(&self, active_brokers: usize) {
-        self.record_active_brokers(active_brokers as u64, &[]);
+        self.record_active_brokers(active_brokers as u64, &crate::MetricAttributes::new());
     }
 
     pub fn record_route_error(&self, failure: NameServerRouteFailureLabel) {
@@ -569,10 +591,10 @@ impl NameServerMetrics {
             if let Some(instruments) = &self.instruments {
                 instruments.record_route_errors_total(
                     1,
-                    &[opentelemetry::KeyValue::new(
+                    &crate::MetricAttributes::from_array([opentelemetry::KeyValue::new(
                         crate::semantic::labels::RESULT,
                         failure.as_str(),
-                    )],
+                    )]),
                 );
             }
         }
@@ -581,7 +603,7 @@ impl NameServerMetrics {
     pub fn record_route_freshness(&self, freshness_ms: u64) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
-                instruments.record_route_freshness(freshness_ms, &[]);
+                instruments.record_route_freshness(freshness_ms, &crate::MetricAttributes::new());
             }
         }
     }
@@ -616,14 +638,14 @@ impl NameServerMetrics {
         }
     }
 
-    pub fn record_route_cache(&self, outcome: NameServerRouteCacheOutcome, current_bytes: u64) {
+    pub fn record_route_cache(&self, event: NameServerRouteCacheEvent, current_bytes: u64) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
                 instruments.route_cache_events_total.add(
                     1,
                     &[opentelemetry::KeyValue::new(
                         crate::semantic::labels::RESULT,
-                        outcome.as_str(),
+                        event.as_str(),
                     )],
                 );
                 instruments.route_cache_bytes.record(current_bytes, &[]);
@@ -634,7 +656,7 @@ impl NameServerMetrics {
     pub fn record_workload_admission(
         &self,
         class: NameServerWorkloadClass,
-        outcome: NameServerAdmissionOutcome,
+        event: NameServerAdmissionEvent,
         inflight: usize,
         waiting: usize,
     ) {
@@ -646,7 +668,7 @@ impl NameServerMetrics {
                     1,
                     &[
                         class_attribute.clone(),
-                        opentelemetry::KeyValue::new(crate::semantic::labels::RESULT, outcome.as_str()),
+                        opentelemetry::KeyValue::new(crate::semantic::labels::RESULT, event.as_str()),
                     ],
                 );
                 instruments
@@ -701,6 +723,50 @@ impl NameServerMetrics {
         }
     }
 
+    /// Records depth and an age sample for callers without a live age source.
+    pub fn record_unregistration_queue_state(&self, depth: usize, oldest_age: Duration) {
+        if self.is_active() {
+            if let Some(instruments) = &self.instruments {
+                instruments.unregistration_queue_depth.record(depth as u64, &[]);
+                instruments.unregistration_oldest_age.record(oldest_age);
+            }
+        }
+    }
+
+    /// Records depth while the collection callback samples the live pending age.
+    pub fn record_unregistration_queue_depth(&self, depth: usize) {
+        if self.is_active() {
+            if let Some(instruments) = &self.instruments {
+                instruments.unregistration_queue_depth.record(depth as u64, &[]);
+            }
+        }
+    }
+
+    /// Binds live queue state without retaining its lifecycle owner.
+    pub fn register_unregistration_age_source<S: UnregistrationAgeSource + 'static>(&self, source: &Arc<S>) {
+        if self.is_active() {
+            if let Some(instruments) = &self.instruments {
+                instruments.unregistration_oldest_age.register(source);
+            }
+        }
+    }
+
+    /// Retains the fallback outcome while distinguishing full and closed queues.
+    pub fn record_unregistration_fallback(&self, reason: &'static str, depth: usize) {
+        if self.is_active() {
+            if let Some(instruments) = &self.instruments {
+                instruments.unregistration_events_total.add(
+                    1,
+                    &[
+                        opentelemetry::KeyValue::new(crate::semantic::labels::RESULT, "synchronous-fallback"),
+                        opentelemetry::KeyValue::new(crate::semantic::labels::REASON, reason),
+                    ],
+                );
+                instruments.unregistration_queue_depth.record(depth as u64, &[]);
+            }
+        }
+    }
+
     pub fn record_unregistration_batch(&self, size: usize) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
@@ -737,14 +803,14 @@ impl NameServerMetrics {
     pub fn record_request(
         &self,
         class: NameServerWorkloadClass,
-        outcome: NameServerRequestOutcome,
+        status: NameServerRequestStatus,
         elapsed: Duration,
         response_bytes: usize,
     ) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
                 let class = opentelemetry::KeyValue::new(crate::semantic::labels::REQUEST_TYPE, class.as_str());
-                let result = opentelemetry::KeyValue::new(crate::semantic::labels::RESULT, outcome.as_str());
+                let result = opentelemetry::KeyValue::new(crate::semantic::labels::RESULT, status.as_str());
                 instruments.requests_total.add(1, &[class.clone(), result.clone()]);
                 instruments
                     .request_handler_latency
@@ -831,9 +897,7 @@ impl NameServerMetrics {
     pub fn record_unregistration_oldest_age(&self, age: Duration) {
         if self.is_active() {
             if let Some(instruments) = &self.instruments {
-                instruments
-                    .unregistration_oldest_age
-                    .record(duration_millis_u64(age), &[]);
+                instruments.unregistration_oldest_age.record(age);
             }
         }
     }
@@ -913,7 +977,7 @@ impl NameServerMetrics {
 
 #[cfg(feature = "otel-metrics")]
 impl NameServerMetricInstruments {
-    fn new(meter: &opentelemetry::metrics::Meter) -> Self {
+    fn new(meter: &opentelemetry::metrics::Meter, unregistration_oldest_age: Arc<UnregistrationAge>) -> Self {
         let route_request_total = meter
             .u64_counter(NAMESRV_ROUTE_REQUEST_TOTAL)
             .with_description("Total number of NameServer route requests")
@@ -1077,11 +1141,6 @@ impl NameServerMetricInstruments {
             .with_description("NameServer expiry index mismatch and safety reconciliation events")
             .with_unit("{event}")
             .build();
-        let unregistration_oldest_age = meter
-            .u64_gauge(NAMESRV_UNREGISTRATION_OLDEST_AGE)
-            .with_description("Age of the oldest NameServer pending broker unregistration")
-            .with_unit("ms")
-            .build();
         let kv_generation = meter
             .u64_gauge(NAMESRV_KV_GENERATION)
             .with_description("NameServer KV desired, durable, and applied generation")
@@ -1175,29 +1234,118 @@ impl NameServerMetricInstruments {
     }
 
     #[inline]
-    pub fn record_route_errors_total(&self, count: u64, attributes: &[opentelemetry::KeyValue]) {
-        self.route_errors_total.add(count, attributes);
+    pub fn record_route_errors_total(&self, count: u64, attributes: &crate::MetricAttributes) {
+        self.route_errors_total.add(count, attributes.as_key_values());
     }
 
     #[inline]
-    pub fn record_route_freshness(&self, freshness_ms: u64, attributes: &[opentelemetry::KeyValue]) {
-        self.route_freshness.record(freshness_ms, attributes);
+    pub fn record_route_freshness(&self, freshness_ms: u64, attributes: &crate::MetricAttributes) {
+        self.route_freshness.record(freshness_ms, attributes.as_key_values());
     }
 }
 
 #[cfg(all(test, feature = "otel-metrics"))]
 mod tests {
+    use std::sync::Arc;
+
+    use opentelemetry::metrics::Counter;
+    use opentelemetry::metrics::Gauge;
+    use opentelemetry::metrics::InstrumentBuilder;
+    use opentelemetry::metrics::InstrumentProvider;
+    use opentelemetry::metrics::Meter;
     use opentelemetry::metrics::MeterProvider;
+    use opentelemetry::metrics::SyncInstrument;
     use opentelemetry_sdk::metrics::SdkMeterProvider;
 
     use super::*;
+
+    #[derive(Default)]
+    struct CapturedMeasurements(parking_lot::Mutex<Vec<(String, u64, Vec<opentelemetry::KeyValue>)>>);
+
+    struct RecordingInstrument {
+        name: String,
+        measurements: Arc<CapturedMeasurements>,
+    }
+
+    struct RecordingProvider(Arc<CapturedMeasurements>);
+
+    impl SyncInstrument<u64> for RecordingInstrument {
+        fn measure(&self, value: u64, attributes: &[opentelemetry::KeyValue]) {
+            self.measurements
+                .0
+                .lock()
+                .push((self.name.clone(), value, attributes.to_vec()));
+        }
+    }
+
+    impl InstrumentProvider for RecordingProvider {
+        fn u64_counter(&self, builder: InstrumentBuilder<'_, Counter<u64>>) -> Counter<u64> {
+            Counter::new(Arc::new(RecordingInstrument {
+                name: builder.name.into_owned(),
+                measurements: Arc::clone(&self.0),
+            }))
+        }
+
+        fn u64_gauge(&self, builder: InstrumentBuilder<'_, Gauge<u64>>) -> Gauge<u64> {
+            Gauge::new(Arc::new(RecordingInstrument {
+                name: builder.name.into_owned(),
+                measurements: Arc::clone(&self.0),
+            }))
+        }
+    }
+
+    #[test]
+    fn unregistration_state_updates_do_not_count_events_and_fallback_reasons_remain_distinct() {
+        use crate::semantic::metrics::NAMESRV_UNREGISTRATION_EVENTS_TOTAL;
+        use crate::semantic::metrics::NAMESRV_UNREGISTRATION_OLDEST_AGE;
+        use crate::semantic::metrics::NAMESRV_UNREGISTRATION_QUEUE_DEPTH;
+
+        let captured = Arc::new(CapturedMeasurements::default());
+        let metrics = NameServerMetrics::new(&Meter::new(Arc::new(RecordingProvider(Arc::clone(&captured)))));
+        metrics.record_unregistration_queue("queued", 2);
+        metrics.record_unregistration_queue_state(1, Duration::from_millis(10));
+        metrics.record_unregistration_queue_state(0, Duration::ZERO);
+        metrics.record_unregistration_fallback("full", 0);
+        metrics.record_unregistration_fallback("closed", 0);
+
+        let measurements = captured.0.lock();
+        let events = measurements
+            .iter()
+            .filter(|(name, _, _)| name == NAMESRV_UNREGISTRATION_EVENTS_TOTAL)
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 3);
+        for (event, reason) in events[1..].iter().zip(["full", "closed"]) {
+            assert_eq!(event.1, 1);
+            assert!(event.2.contains(&opentelemetry::KeyValue::new(
+                crate::semantic::labels::RESULT,
+                "synchronous-fallback"
+            )));
+            assert!(event
+                .2
+                .contains(&opentelemetry::KeyValue::new(crate::semantic::labels::REASON, reason)));
+        }
+        let depths = measurements
+            .iter()
+            .filter(|(name, _, _)| name == NAMESRV_UNREGISTRATION_QUEUE_DEPTH)
+            .map(|(_, value, _)| *value)
+            .collect::<Vec<_>>();
+        assert_eq!(depths, [2, 1, 0, 0, 0]);
+        let ages = measurements
+            .iter()
+            .filter(|(name, _, _)| name == NAMESRV_UNREGISTRATION_OLDEST_AGE)
+            .map(|(_, value, _)| *value)
+            .collect::<Vec<_>>();
+        // Age is sampled by the observable instrument, not recorded into a
+        // synchronous gauge; real-reader coverage lives in unregistration.
+        assert!(ages.is_empty());
+    }
 
     #[test]
     fn namesrv_metrics_constructs_and_records() {
         let provider = SdkMeterProvider::builder().build();
         let meter = provider.meter("namesrv-metrics-test");
         let metrics = NameServerMetrics::new(&meter);
-        let attrs = [opentelemetry::KeyValue::new("namesrv_id", "namesrv-a")];
+        let attrs = crate::MetricAttributes::new().with("namesrv_id", "namesrv-a");
 
         metrics.record_route_request_total(1, &attrs);
         metrics.record_route_request_latency(3, &attrs);
@@ -1211,7 +1359,7 @@ mod tests {
         metrics.record_expiry_scan("shadow", 10, 1, Duration::from_micros(75));
         metrics.record_request(
             NameServerWorkloadClass::Admin,
-            NameServerRequestOutcome::Success,
+            NameServerRequestStatus::Success,
             Duration::from_micros(10),
             128,
         );
@@ -1242,7 +1390,7 @@ mod tests {
         metrics.record_expiry_scan("off", 10, 0, Duration::from_micros(25));
         metrics.record_request(
             NameServerWorkloadClass::Admin,
-            NameServerRequestOutcome::Success,
+            NameServerRequestStatus::Success,
             Duration::ZERO,
             0,
         );

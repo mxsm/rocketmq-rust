@@ -23,14 +23,14 @@ This list does not imply complete Java broker feature parity.
 
 ## Architecture
 
-![Broker configuration, lifecycle, request dispatch, and storage architecture](../resources/broker-runtime-architecture.png)
+![Broker configuration, lifecycle, request dispatch, and storage architecture](../resources/rocketmq-broker-architecture.svg)
 
 The binary resolves configuration into `ValidatedBrokerConfig` and passes runtime and telemetry handles to `Builder`.
 `BrokerBootstrap` advances through `Configured`, `Initialized`, and `Running` states. Startup failures trigger rollback
 of completed startup work. The binary uses `boot_with_lifecycle` to publish readiness and shut down services under the
 shared process deadline.
 
-Normal and fast remoting listeners use the same dispatcher as the embedded `ProxyBrokerFacade`. The dispatcher applies
+Normal and fast remoting listeners use the same dispatcher as `EmbeddedBroker`. The dispatcher applies
 configured security checks and routes requests to processors backed by storage and metadata services. NameServer
 registration and optional controller coordination are separate from client request dispatch.
 
@@ -40,7 +40,7 @@ registration and optional controller coordination are separate from client reque
 | `BrokerBootstrap::initialize` / `start` | Consume the preceding state and return the next state or `BrokerStartupError`. |
 | `BrokerBootstrap<Running>` | Exposes `readiness()` and an asynchronous, consuming `shutdown()`. |
 | `BrokerBootstrap::boot_with_lifecycle` | Runs under `ServiceLifecycle` and returns lifecycle/startup errors to the caller. |
-| `ProxyBrokerFacade` | Provides embedded proxy access to broker request processing. |
+| `EmbeddedBroker` | Owns the embedded Broker lifecycle and dispatches in-process requests. |
 | `config` | Exposes raw loading, Java-properties conversion, typed sections, and validated configuration APIs. |
 
 The convenience `boot()` method logs startup failures and returns `()`; callers that need to handle errors should use
@@ -227,6 +227,30 @@ environment settings `ROCKETMQ_SECURITY_TRUST_ANCHOR`, `ROCKETMQ_SECURITY_TLS_CE
 its own configuration under `broker.brokerServerConfig.tlsConfig`; bootstrap environment variables do not enable it.
 With no profile or other bootstrap material, this additional bootstrap check is disabled.
 
+Outbound NameServer/Broker RPC TLS is configured separately from the listener.
+Build with `--features tls` and use the startup-only canonical field:
+
+```toml
+[broker.brokerClientTlsConfig]
+enable = true
+configFile = ""
+testModeEnable = false
+
+[broker.brokerClientTlsConfig.client]
+authServer = true
+trustCertPath = "/run/secrets/backend-ca.pem"
+# Optional mutual TLS: supply both certPath and keyPath.
+```
+
+The peer's actual DNS/IP must match the certificate SAN. If `trustCertPath` is
+absent, the existing native trust store is used. Private inner-client credentials
+still supply RPC authentication. This new field defaults to TLS off; enabling it
+requires direct typed settings with no implicit properties file, no test mode and
+verified server certificates. It is absent from remote GetBrokerConfig properties
+and cannot be changed through runtime or CAS patches. Debug output and validation
+errors do not echo its material paths; existing listener TLS and legacy properties
+contracts remain separate.
+
 Privileged maintenance requests use a dedicated authorization path. Their routes require maintenance configuration,
 an initialized auth runtime, and a validated maintenance policy reference; they are not enabled by the auth flags alone.
 
@@ -258,14 +282,43 @@ exporter configuration.
 Set `ROCKETMQ_HEALTH_BIND_ADDR` to an address such as `127.0.0.1:5558` to enable the shared lifecycle HTTP listener.
 `/readyz` reports readiness and `/livez` reports liveness using HTTP `200` or `503`. No probe listener is started when
 the variable is absent. This listener also exposes the shutdown-triggering `/drainz` route; restrict access accordingly.
+`/drainz` accepts only `POST` by default and answers `GET` with `405`. Set
+`ROCKETMQ_HEALTH_DRAIN_METHODS=GET,POST` when a Kubernetes `preStop.httpGet` hook calls it; the repository charts
+and manifests already set it.
 
 Broker readiness checks the normal and fast listeners, storage readiness, installed processors, resolved security
 state, and registration readiness. The storage readiness field is not a guarantee that the current role/controller
 lease permits producer writes.
 
+RocksDB configuration managers sharing a store close it once; independently opened stores close separately.
+The internal `store_instance_id` helper and `closed_store_ids` set deduplicate shared cores during shutdown.
+These pointer-derived IDs are valid for in-process comparison while the cores are alive; they may be reused after
+release and are not stable across reopens or process restarts.
+
 Signal handling and lifecycle shutdown share a deadline configured by `ROCKETMQ_SHUTDOWN_TIMEOUT_SECONDS`
 (default `45`, accepted range `1..=300`). Startup rollback and shutdown reports account for owned services;
 an unhealthy shutdown result propagates to a nonzero binary exit status.
+
+### Transaction Maintenance
+
+Transaction checks and operation batching use an injected parent task group.
+Cancellation stops new operation admission even if the batch task is aborted
+before its first poll. Cooperative shutdown closes the existing queues, waits
+for active batches, and writes remaining partial batches while the Store is
+still available. Queue retirement is permanent for that service instance.
+Compatibility constructors remain available; production composition supplies
+the owner. See the [transaction service](src/transaction/queue/default_transactional_message_service.rs).
+
+A failed append retains its body and resource reservations. The Broker shutdown
+report remains unhealthy, and the service is retained for inspection or retry.
+The shared Broker deadline bounds the drain; aborting at that deadline cannot
+establish durability. The [lifecycle coordinator](src/broker_runtime/lifecycle.rs)
+enforces this order before releasing the Store.
+
+Transaction-metrics persistence uses the bounded serial scheduler with explicit
+`MissedTickPolicy::Skip`: a delayed flush neither replays missed ticks nor
+overlaps another flush. Shutdown also performs a final dirty-metrics persist.
+This consumer policy does not change the runtime's legacy scheduler defaults.
 
 ## Feature Flags
 
@@ -286,6 +339,28 @@ an unhealthy shutdown result propagates to a nonzero binary exit status.
 Selecting `RocksDB` without its compiled backend fails instead of falling back to local files. Tiered storage is not
 activated merely by compiling `tieredstore`; when configured with an enabled storage level, it requires
 `store.storeType = "LocalFile"`. See [rocketmq-store](../rocketmq-store/README.md) for storage configuration.
+
+## Runtime default Lite event limit
+
+`maxClientEventCount` can change through the existing generation-bound Broker
+configuration transaction. Runtime writes accept canonical integers from 1 to
+10000. Existing startup validation still accepts its previous positive range;
+SRE automation requires the observed before value to be within 1..10000 too,
+so its recorded rollback remains representable by the same runtime contract.
+
+The arrival listener, POP Lite owner and Lite manager share the published
+configuration source. Positive group overrides keep precedence. Lowering the
+default changes subsequent policy selection; it preserves queued/reserved
+payloads and their permits, and does not raise the shared count/byte budgets.
+
+The extensible `GetBrokerConfig` response includes
+`maxClientEventCountRuntimeVersion:1` only after all three consumers are wired.
+Its value and config-generation header refer to the same captured configuration
+snapshot. The marker is a read-only capability, absent from startup properties
+and runtime patch keys. Old or unrecognized markers do not establish runtime
+support merely because the value is visible. The strict `GetBrokerMutationConfig`
+body remains unchanged. This capability does not attest software version, target
+membership, recovery or execution qualification.
 
 ## Validation and Benchmarks
 
@@ -309,6 +384,19 @@ cargo bench -p rocketmq-broker --bench broker_runtime_lifecycle_bench
 
 Keep toolchain, features, backend, and workload consistent when comparing measurements. See
 [`Cargo.toml`](Cargo.toml) for all declared benchmark targets.
+
+### Hashing topic and consumer-group keys
+
+The Broker keeps randomized hashing for its topic, queue, offset and statistics tables. A frame-pointer
+profile of commit `784170426` on an i7-11700K measured about 1,800 user cycles per message in
+SipHash during single-connection asynchronous sends with 1 KiB bodies and 256 requests in flight.
+The request task used 143,600 cycles, or 63% of the sampled Broker total. This puts the attributed
+SipHash cost at about 0.8% of Broker user cycles in that run. The sample covers all default-hashed
+tables together, and individual tables receive only a share of that cost.
+
+Topic and group names can come from clients. A change to a particular table's hasher needs a
+representative profile isolating that table, a measured end-to-end benefit and a review of collision
+resistance for its input keys.
 
 ## License
 

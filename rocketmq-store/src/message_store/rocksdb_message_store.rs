@@ -21,6 +21,8 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::config::timer_store_config::ValidatedTimerStoreConfig;
 use bytes::Bytes;
@@ -30,11 +32,7 @@ use dashmap::DashMap;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
-use rocketmq_runtime::common::system_clock::SystemClock;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_store_api::GetStatus as ApiGetStatus;
 use rocketmq_store_api::WalPort;
@@ -48,17 +46,17 @@ use rocketmq_store_rocksdb::message_store::RocksDbTimeBoundary;
 use tracing::warn;
 
 use crate::base::allocate_mapped_file_service::AllocateMappedFileService;
-use crate::base::backend_ops::BackendOps;
-use crate::base::backend_ops::MessageStoreShutdownReport;
-use crate::base::backend_ops::PutMessagePreflight;
-use crate::base::backend_ops::StateMachineVersionView;
-use crate::base::backend_read_ops::BackendReadOps;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
 use crate::base::get_message_result::GetMessageResult;
 use crate::base::message_result::AppendMessageResult;
 use crate::base::message_result::PutMessageResult;
 use crate::base::message_status_enum::GetMessageStatus;
+use crate::base::message_store_engine::MessageStoreEngine;
+use crate::base::message_store_engine::MessageStoreShutdownReport;
+use crate::base::message_store_engine::PutMessagePreflight;
+use crate::base::message_store_engine::StateMachineVersionView;
+use crate::base::message_store_reader::MessageStoreReader;
 use crate::base::query_message_request::QueryMessageRequest;
 use crate::base::query_message_result::QueryMessageResult;
 use crate::base::select_result::SelectMappedBufferResult;
@@ -70,13 +68,12 @@ use crate::config::message_store_config::MessageStoreConfig;
 use crate::filter::ArcMessageFilter;
 use crate::filter::MessageFilter;
 use crate::ha::general_ha_service::GeneralHAService;
-use crate::hook::put_message_hook::BoxedPutMessageHook;
-use crate::hook::put_message_hook::PutMessageHook;
-use crate::hook::send_message_back_hook::SendMessageBackHook;
+use crate::hook::put_message_hook::ArcPutMessageHook;
 use crate::log_file::commit_log::CommitLog;
 use crate::log_file::mapped_file::MappedFile;
 use crate::log_file::MAX_PULL_MSG_SIZE;
 use crate::message_store::local_file_message_store::LocalFileMessageStore;
+use crate::queue::topic_queue_key;
 use crate::queue::ArcConsumeQueue;
 use crate::rocksdb::config::RocksDbConfig;
 use crate::rocksdb::consume_queue::CommitLogDispatcherBuildRocksDbConsumeQueue;
@@ -586,7 +583,7 @@ impl RocksDBMessageStore {
             .derived()
             .topic_queue_offsets()?
             .into_iter()
-            .map(|((topic, queue_id), offset)| (CheetahString::from_string(format!("{topic}-{queue_id}")), offset))
+            .map(|((topic, queue_id), offset)| (topic_queue_key(&topic, queue_id), offset))
             .collect();
         self.local_file_store.replace_topic_queue_table(topic_queue_table);
         Ok(())
@@ -610,7 +607,7 @@ fn legacy_get_status(status: ApiGetStatus) -> GetMessageStatus {
 
 mod read;
 
-impl BackendOps for RocksDBMessageStore {
+impl MessageStoreEngine for RocksDBMessageStore {
     async fn load(&mut self) -> bool {
         if !self.local_file_store.load().await {
             return false;
@@ -659,11 +656,11 @@ impl BackendOps for RocksDBMessageStore {
         self.close_rocksdb();
     }
 
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult {
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
         self.local_file_store.put_message(msg).await
     }
 
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
         self.local_file_store.put_messages(message_ext_batch).await
     }
 
@@ -817,6 +814,13 @@ impl BackendOps for RocksDBMessageStore {
         self.local_file_store.health_snapshot()
     }
 
+    fn scoped_health_snapshot(
+        &self,
+        scope: rocketmq_store_api::StoreHealthScope,
+    ) -> rocketmq_store_api::StoreHealthSnapshot {
+        self.local_file_store.scoped_health_snapshot(scope)
+    }
+
     fn lock_time_millis(&self) -> i64 {
         self.local_file_store.lock_time_millis()
     }
@@ -851,7 +855,7 @@ impl BackendOps for RocksDBMessageStore {
 
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     ) {
@@ -901,10 +905,6 @@ impl BackendOps for RocksDBMessageStore {
 
     fn get_store_checkpoint_arc(&self) -> Arc<StoreCheckpoint> {
         self.local_file_store.get_store_checkpoint_arc()
-    }
-
-    fn get_system_clock(&self) -> Arc<SystemClock> {
-        self.local_file_store.get_system_clock()
     }
 
     fn get_commit_log(&self) -> &CommitLog {
@@ -965,19 +965,22 @@ impl BackendOps for RocksDBMessageStore {
         self.local_file_store.is_sync_master()
     }
 
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError> {
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
         self.local_file_store.assign_offset(msg)
     }
 
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
         self.local_file_store.increase_offset(msg, message_num);
     }
 
-    fn get_master_store_in_process<M: BackendOps + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
+    fn get_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
         self.local_file_store.get_master_store_in_process::<M>()
     }
 
-    fn set_master_store_in_process<M: BackendOps + Send + Sync + 'static>(&self, master_store_in_process: Arc<M>) {
+    fn set_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(
+        &self,
+        master_store_in_process: Arc<M>,
+    ) {
         self.local_file_store
             .set_master_store_in_process(master_store_in_process);
     }
@@ -1043,16 +1046,8 @@ impl BackendOps for RocksDBMessageStore {
         self.local_file_store.is_offset_aligned(offset)
     }
 
-    fn get_put_message_hook_list(&self) -> Vec<Arc<dyn PutMessageHook>> {
+    fn get_put_message_hook_list(&self) -> Vec<ArcPutMessageHook> {
         self.local_file_store.get_put_message_hook_list()
-    }
-
-    fn set_send_message_back_hook(&self, send_message_back_hook: Arc<dyn SendMessageBackHook>) {
-        self.local_file_store.set_send_message_back_hook(send_message_back_hook);
-    }
-
-    fn get_send_message_back_hook(&self) -> Option<Arc<dyn SendMessageBackHook>> {
-        self.local_file_store.get_send_message_back_hook()
     }
 
     fn get_last_file_from_offset(&self) -> i64 {
@@ -1127,7 +1122,7 @@ impl BackendOps for RocksDBMessageStore {
             .notify_message_arrive_if_necessary(dispatch_request);
     }
 
-    fn set_put_message_hook(&mut self, put_message_hook: BoxedPutMessageHook) {
+    fn set_put_message_hook(&mut self, put_message_hook: ArcPutMessageHook) {
         self.local_file_store.set_put_message_hook(put_message_hook);
     }
 

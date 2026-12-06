@@ -27,8 +27,14 @@ readme                 = "README.md"
 description            = "RocketMQ Proxy Module - gRPC proxy runtime for the Rust implementation"
 rust-version.workspace = true
 
+[[bin]]
+name = "rocketmq-proxy-rust"
+path = "src/bin/rocketmq_proxy_rust.rs"
+
 [features]
 default = ["cluster-mode", "local-mode"]
+# Use mimalloc as the binary's global allocator (production images enable it).
+allocator-mimalloc = ["dep:mimalloc"]
 cluster-mode = ["dep:rocketmq-proxy-cluster"]
 local-mode = ["dep:rocketmq-proxy-local"]
 observability = [
@@ -37,15 +43,16 @@ observability = [
   "rocketmq-proxy-local?/observability",
   "rocketmq-transport/observability",
 ]
-otel-traces = ["rocketmq-observability/otel-traces"]
+otel-traces = ["rocketmq-observability/otel-traces", "rocketmq-transport/observability-traces"]
 otel-logs = ["rocketmq-observability/otel-logs"]
 otlp-metrics = ["observability", "rocketmq-observability/otlp-metrics"]
 otlp-traces = ["otel-traces", "rocketmq-observability/otlp-traces"]
 otlp-logs = ["otel-logs", "rocketmq-observability/otlp-logs"]
 tieredstore = ["local-mode", "rocketmq-proxy-local/tieredstore"]
-tls = ["dep:arc-swap", "dep:parking_lot", "dep:tokio-rustls", "rocketmq-transport/tls", "tonic/tls-aws-lc"]
+tls = ["dep:arc-swap", "dep:parking_lot", "dep:tokio-rustls", "rocketmq-transport/tls", "rocketmq-proxy-cluster?/tls", "tonic/tls-aws-lc"]
 
 [dependencies]
+mimalloc = { workspace = true, optional = true }
 rocketmq-error       = { workspace = true }
 rocketmq-model       = { workspace = true }
 rocketmq-protocol    = { workspace = true }
@@ -92,6 +99,7 @@ tokio = { workspace = true, features = ["test-util"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 rcgen = "0.14"
 serde_json = { workspace = true }
+sha2 = "0.11"
 tempfile = "3"
 trybuild = "1.0.116"
 

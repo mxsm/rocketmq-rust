@@ -39,12 +39,12 @@ export default function AnnouncementBanner(): React.JSX.Element {
                 }}>
           {translate({
               id: 'homepage.announcement.title',
-              message: 'Explore RocketMQ-Rust release history',
+              message: 'RocketMQ-Rust 1.2.0 is in development',
           })}
         </span>
                 <span style={{fontSize: '24px'}}>🚀</span>
                 <Link
-                    to="/releases"
+                    to="/docs/release-notes"
                     style={{
                         marginLeft: '8px',
                         padding: '6px 16px',
@@ -68,7 +68,7 @@ export default function AnnouncementBanner(): React.JSX.Element {
                 >
                     {translate({
                         id: 'homepage.announcement.link',
-                        message: 'Read release notes →',
+                        message: 'Read the 1.1.0 release notes →',
                     })}
                 </Link>
             </div>

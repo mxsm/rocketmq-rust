@@ -58,6 +58,8 @@ import {
 } from "@/features/models/modelLifecycle";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+
 const SAFE_REASON_CODE = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 export function ModelsPage() {
@@ -123,6 +125,16 @@ export function ModelsPage() {
     resource.data?.capabilities.profiles?.find(
       (profile) => profile.id === selected?.profile_id,
     );
+  const session = usePageToolSession();
+  usePageSnapshot("get_model_health_summary", "Summarize the visible model lifecycle records and the selected profile's reported capabilities and health.",
+    JSON.stringify([selected?.profile_id, selected?.revision]), session && resource.data && !resource.loading && !resource.error ? {
+      observed_at: resource.data.lifecycle.observed_at, profile_count: profiles.length,
+      promoted: summary.promoted, healthy: summary.healthy, quarantined: summary.quarantined,
+      selected: selected ? { id: selected.profile_id, state: selected.state, revision: selected.revision,
+        health: selectedCapabilities?.health ?? null, observed_at: selectedCapabilities?.last_health_observed_at ?? null,
+        capabilities: selectedCapabilities?.capabilities.supported ?? null } : null,
+      partial: !!selected && !selectedCapabilities,
+    } : undefined);
   const reasonValid = SAFE_REASON_CODE.test(reasonCode);
   const smokeRequired =
     effectiveTarget !== undefined &&
@@ -245,7 +257,6 @@ export function ModelsPage() {
   return (
     <div className="page model-governance-page">
       <PageHeader
-        eyebrow="MODEL GOVERNANCE"
         title="模型生命周期与 Provider Health"
         description="认证、提升、隔离、回滚和持续 smoke；不显示 credential、token 或完整 endpoint。"
       />

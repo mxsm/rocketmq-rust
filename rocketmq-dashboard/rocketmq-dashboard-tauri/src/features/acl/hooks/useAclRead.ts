@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useLocalizedSnapshot } from '../../../i18n/feedback';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { ConnectionStore } from '../../../services/connection.store';
 import { createReadResource } from '../../../hooks/readResource';
 import { aclContextMatches, type AclContext } from '../aclActions';
@@ -8,7 +9,7 @@ export function useAclRead<T>(load: () => Promise<T>, context: AclContext, fallb
     const loader = useRef(load);
     loader.current = load;
     const resource = useMemo(() => createReadResource(() => loader.current(), fallback), [context.environmentId, context.revision, fallback]);
-    const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot);
+    const state = useLocalizedSnapshot(resource);
     const refresh = useCallback(() => aclContextMatches(context, ConnectionStore.getSnapshot()) ? resource.read() : Promise.resolve(false), [resource, context.environmentId, context.revision]);
     const refreshAfterWrite = useCallback(() => { resource.invalidate(); return refresh(); }, [resource, refresh]);
     useEffect(() => {

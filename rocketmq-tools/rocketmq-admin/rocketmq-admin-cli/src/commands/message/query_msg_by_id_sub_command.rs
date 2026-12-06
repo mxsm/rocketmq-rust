@@ -13,19 +13,17 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use chrono::Local;
-use chrono::TimeZone;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder::validate_message_id;
-use rocketmq_runtime::common::util_all::YYYY_MM_DD_HH_MM_SS_SSS;
 
+use super::format_message_timestamp;
 use crate::commands::CommandExecute;
 use crate::commands::CommonArgs;
+use rocketmq_admin_core::client_adapter::services::message::MessageIdLookupStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessageService;
-use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdOutcome;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdRequest;
 
 const DEFAULT_TIMEOUT_MS: u64 = 3000;
@@ -51,7 +49,10 @@ pub struct QueryMsgByIdSubCommand {
     #[arg(
         short = 'p',
         long = "printBody",
-        default_value = "true",
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        default_value_t = true,
         help = "Whether to print message body"
     )]
     print_body: bool,
@@ -84,17 +85,6 @@ struct MessageOutputConfig<'a> {
 }
 
 impl QueryMsgByIdSubCommand {
-    fn format_timestamp(timestamp: i64) -> String {
-        if timestamp <= 0 {
-            return "N/A".to_string();
-        }
-        let dt = Local.timestamp_millis_opt(timestamp);
-        match dt {
-            chrono::LocalResult::Single(dt) => dt.format(YYYY_MM_DD_HH_MM_SS_SSS).to_string(),
-            _ => "N/A".to_string(),
-        }
-    }
-
     fn is_system_property(key: &str) -> bool {
         key.starts_with("MIN_OFFSET")
             || key.starts_with("MAX_OFFSET")
@@ -107,51 +97,56 @@ impl QueryMsgByIdSubCommand {
             || key.starts_with("DELAY")
     }
 
-    fn print_basic_info(msg: &MessageExt, broker_addr: &str) {
+    fn print_basic_info(msg: &StoredMessage, broker_addr: &str) {
         println!("Basic Information:");
         println!("  Topic: {}", msg.topic());
-        println!("  Broker Name: {}", msg.broker_name);
         println!("  Broker Address: {}", broker_addr);
         println!("  Queue ID: {}", msg.queue_id());
         println!("  Queue Offset: {}", msg.queue_offset());
-        println!("  Physical Offset: {}", msg.commit_log_offset());
+        println!("  Physical Offset: {}", msg.meta.commit_log_offset);
         println!("  Message Size: {} bytes", msg.store_size());
         if let Some(body) = msg.body() {
             println!("  Body Size: {} bytes", body.len());
         }
     }
 
-    fn print_timestamps(msg: &MessageExt) {
+    fn print_timestamps(msg: &StoredMessage) {
         println!("Timestamps:");
-        println!("  Born Time: {}", Self::format_timestamp(msg.born_timestamp()));
-        println!("  Store Time: {}", Self::format_timestamp(msg.store_timestamp()));
+        println!("  Born Time: {}", format_message_timestamp(msg.born_timestamp()));
+        println!("  Store Time: {}", format_message_timestamp(msg.store_timestamp()));
         let time_diff = msg.store_timestamp() - msg.born_timestamp();
         println!("  Time Difference: {} ms", time_diff);
     }
 
-    fn print_hosts(msg: &MessageExt) {
+    fn print_hosts(msg: &StoredMessage) {
         println!("Hosts:");
-        println!("  Born Host: {} (Producer)", msg.born_host());
-        println!("  Store Host: {} (Broker)", msg.store_host());
+        println!(
+            "  Born Host: {} (Producer)",
+            std::net::SocketAddr::from(msg.meta.born_host)
+        );
+        println!(
+            "  Store Host: {} (Broker)",
+            std::net::SocketAddr::from(msg.meta.store_host)
+        );
     }
 
-    fn print_metadata(msg: &MessageExt) {
+    fn print_metadata(msg: &StoredMessage) {
         println!("Message Metadata:");
         let uniq_key_key = CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX);
-        if let Some(uniq_key) = msg.get_property(&uniq_key_key) {
+        if let Some(uniq_key) = msg.property(&uniq_key_key) {
             println!("  Unique Key: {}", uniq_key);
         }
-        if let Some(tags) = msg.get_tags() {
+        if let Some(tags) = msg.tags() {
             println!("  Tags: {}", tags);
         }
-        if let Some(keys) = msg.message_inner().keys() {
-            println!("  Keys: {}", keys.join(", "));
+        if let Some(keys) = msg.keys() {
+            println!("  Keys: {}", keys.split_whitespace().collect::<Vec<_>>().join(", "));
         }
-        println!("  System Flag: {}", msg.sys_flag());
-        println!("  Body CRC: {}", msg.body_crc());
+        println!("  System Flag: {}", msg.meta.sys_flag.bits());
+        println!("  Body CRC: {}", msg.meta.body_crc);
         println!("  Reconsume Times: {}", msg.reconsume_times());
 
-        let prepared_tx_offset = msg.prepared_transaction_offset();
+        let prepared_tx_offset = msg.meta.prepared_transaction_offset;
         if prepared_tx_offset > 0 {
             println!("  Prepared Transaction: true (offset: {})", prepared_tx_offset);
         } else {
@@ -159,25 +154,24 @@ impl QueryMsgByIdSubCommand {
         }
 
         let delay_level_key = CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL);
-        if let Some(delay_level) = msg.get_property(&delay_level_key) {
+        if let Some(delay_level) = msg.property(&delay_level_key) {
             println!("  Delay Level: {}", delay_level);
         }
 
         let tx_state_key = CheetahString::from_static_str("TRANSACTION_STATE");
-        if let Some(tx_state) = msg.get_property(&tx_state_key) {
+        if let Some(tx_state) = msg.property(&tx_state_key) {
             println!("  Transaction State: {}", tx_state);
         }
     }
 
-    fn print_properties(msg: &MessageExt) {
+    fn print_properties(msg: &StoredMessage) {
         let properties = msg.properties();
-        if properties.is_empty() {
+        if properties.iter().next().is_none() {
             return;
         }
 
-        let (user_props, system_props): (Vec<_>, Vec<_>) = properties
-            .iter()
-            .partition(|(key, _)| !Self::is_system_property(key.as_str()));
+        let (user_props, system_props): (Vec<_>, Vec<_>) =
+            properties.iter().partition(|(key, _)| !Self::is_system_property(key));
 
         if !user_props.is_empty() {
             println!("Properties (User):");
@@ -243,7 +237,7 @@ impl QueryMsgByIdSubCommand {
         })
     }
 
-    fn print_body(msg: &MessageExt, charset: &str, print_body: bool) {
+    fn print_body(msg: &StoredMessage, charset: &str, print_body: bool) {
         if !print_body {
             println!("Message Body: <Not printed>");
             return;
@@ -253,7 +247,7 @@ impl QueryMsgByIdSubCommand {
             println!("Message Body ({}):", charset);
             println!("{}", "-".repeat(50));
 
-            match Self::decode_body_with_charset(&body, charset) {
+            match Self::decode_body_with_charset(body, charset) {
                 Ok(body_str) => {
                     if body_str.is_empty() {
                         println!("<Empty body>");
@@ -261,7 +255,7 @@ impl QueryMsgByIdSubCommand {
                         println!("{}", body_str);
                     }
                 }
-                Err(_) => Self::print_hex_dump(&body),
+                Err(_) => Self::print_hex_dump(body),
             }
             println!("{}", "-".repeat(50));
         } else {
@@ -306,11 +300,11 @@ impl QueryMsgByIdSubCommand {
         println!("  - Broker is unreachable");
     }
 
-    fn print_message_info(msg: &MessageExt, config: &MessageOutputConfig<'_>) {
+    fn print_message_info(msg: &StoredMessage, config: &MessageOutputConfig<'_>) {
         println!("Message Query Result");
         println!("====================");
         println!();
-        println!("Message ID: {}", msg.msg_id());
+        println!("Message ID: {}", msg.offset_msg_id());
         println!();
         Self::print_basic_info(msg, config.broker_addr);
         println!();
@@ -375,7 +369,7 @@ impl CommandExecute for QueryMsgByIdSubCommand {
             }
 
             match &entry.outcome {
-                QueryMessageByIdOutcome::Found {
+                MessageIdLookupStatus::Found {
                     message,
                     broker_addr,
                     query_time_ms,
@@ -388,11 +382,11 @@ impl CommandExecute for QueryMsgByIdSubCommand {
                     };
                     Self::print_message_info(message.as_ref(), &config);
                 }
-                QueryMessageByIdOutcome::NotFound { reason, query_time_ms } => {
+                MessageIdLookupStatus::NotFound { reason, query_time_ms } => {
                     Self::print_message_not_found(entry.message_id.as_str(), *query_time_ms, reason)
                 }
-                QueryMessageByIdOutcome::Failed { .. } => {}
-                QueryMessageByIdOutcome::TimedOut => {
+                MessageIdLookupStatus::Failed { .. } => {}
+                MessageIdLookupStatus::TimedOut => {
                     eprintln!("Query timed out for message ID: {}", entry.message_id);
                 }
             }
@@ -413,39 +407,18 @@ impl CommandExecute for QueryMsgByIdSubCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocketmq_model::common::message::message_single::Message;
 
-    #[allow(dead_code)]
-    fn create_test_command() -> QueryMsgByIdSubCommand {
-        QueryMsgByIdSubCommand {
-            message_ids: vec!["AC11000100002A9F0000000000000001".to_string()],
-            topic: Some("test_topic".to_string()),
-            print_body: true,
-            charset: "UTF-8".to_string(),
-            timeout: DEFAULT_TIMEOUT_MS,
-            common_args: CommonArgs {
-                namesrv_addr: Some("127.0.0.1:9876".to_string()),
-                skip_confirm: false,
-            },
-        }
-    }
-
-    #[allow(dead_code)]
-    fn create_test_command_multiple_ids() -> QueryMsgByIdSubCommand {
-        QueryMsgByIdSubCommand {
-            message_ids: vec![
-                "AC11000100002A9F0000000000000001".to_string(),
-                "AC11000100002A9F0000000000000002".to_string(),
-            ],
-            topic: Some("test_topic".to_string()),
-            print_body: true,
-            charset: "UTF-8".to_string(),
-            timeout: DEFAULT_TIMEOUT_MS,
-            common_args: CommonArgs {
-                namesrv_addr: Some("127.0.0.1:9876".to_string()),
-                skip_confirm: false,
-            },
-        }
+    #[test]
+    fn parses_print_body_override_and_preserves_default() {
+        let args = ["queryMsgById", "-i", "AC11000100002A9F0000000000000001"];
+        let parse = |options: &[&str]| {
+            QueryMsgByIdSubCommand::try_parse_from(args.iter().chain(options))
+                .unwrap()
+                .print_body
+        };
+        assert!(parse(&[]));
+        assert!(parse(&["-p"]));
+        assert!(!parse(&["--printBody", "false"]));
     }
 
     #[test]
@@ -495,20 +468,20 @@ mod tests {
 
     #[test]
     fn test_format_timestamp_valid() {
-        let result = QueryMsgByIdSubCommand::format_timestamp(1708337445123);
+        let result = format_message_timestamp(1708337445123);
         assert!(!result.is_empty());
         assert!(!result.contains("N/A"));
     }
 
     #[test]
     fn test_format_timestamp_zero() {
-        let result = QueryMsgByIdSubCommand::format_timestamp(0);
+        let result = format_message_timestamp(0);
         assert_eq!(result, "N/A");
     }
 
     #[test]
     fn test_format_timestamp_negative() {
-        let result = QueryMsgByIdSubCommand::format_timestamp(-1);
+        let result = format_message_timestamp(-1);
         assert_eq!(result, "N/A");
     }
 
@@ -527,33 +500,28 @@ mod tests {
         assert!(!QueryMsgByIdSubCommand::is_system_property("orderType"));
     }
 
-    fn create_test_message_ext() -> MessageExt {
-        let mut message = Message::default();
-        message.set_topic(CheetahString::from_static_str("test_topic"));
-        message.set_body(Some(bytes::Bytes::from("test message body")));
-
-        MessageExt {
-            message,
-            broker_name: CheetahString::from_static_str("test_broker"),
-            queue_id: 0,
-            store_size: 128,
-            queue_offset: 12345,
-            sys_flag: 0,
-            born_timestamp: 1708337445123,
-            born_host: "192.168.1.100:54321".parse().unwrap(),
-            store_timestamp: 1708337445125,
-            store_host: "192.168.1.10:10911".parse().unwrap(),
-            msg_id: CheetahString::from_static_str("AC11000100002A9F0000000000000001"),
-            commit_log_offset: 123456789,
-            body_crc: 12345,
-            reconsume_times: 0,
-            prepared_transaction_offset: 0,
+    fn sample_message(body: Option<bytes::Bytes>) -> StoredMessage {
+        StoredMessage {
+            topic: "test_topic".into(),
+            body,
+            meta: rocketmq_model::message::StoreMeta {
+                store_size: 128,
+                queue_offset: 12345,
+                born_timestamp: 1708337445123,
+                born_host: rocketmq_model::message::HostAddr::V4([192, 168, 1, 100], 54321),
+                store_timestamp: 1708337445125,
+                store_host: rocketmq_model::message::HostAddr::V4([192, 168, 1, 10], 10911),
+                commit_log_offset: 123456789,
+                body_crc: 12345,
+                ..Default::default()
+            },
+            ..Default::default()
         }
     }
 
     #[test]
     fn test_print_message_info() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         let broker_addr = "192.168.1.10:10911";
         let config = MessageOutputConfig {
             charset: "UTF-8",
@@ -566,7 +534,7 @@ mod tests {
 
     #[test]
     fn test_print_message_info_without_body() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         let broker_addr = "192.168.1.10:10911";
         let config = MessageOutputConfig {
             charset: "UTF-8",
@@ -579,63 +547,43 @@ mod tests {
 
     #[test]
     fn test_print_basic_info() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         QueryMsgByIdSubCommand::print_basic_info(&msg, "192.168.1.10:10911");
     }
 
     #[test]
     fn test_print_timestamps() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         QueryMsgByIdSubCommand::print_timestamps(&msg);
     }
 
     #[test]
     fn test_print_hosts() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         QueryMsgByIdSubCommand::print_hosts(&msg);
     }
 
     #[test]
     fn test_print_metadata() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         QueryMsgByIdSubCommand::print_metadata(&msg);
     }
 
     #[test]
     fn test_print_body_with_valid_utf8() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         QueryMsgByIdSubCommand::print_body(&msg, "UTF-8", true);
     }
 
     #[test]
     fn test_print_body_binary() {
-        let mut message = Message::default();
-        message.set_topic(CheetahString::from_static_str("test_topic"));
-        message.set_body(Some(bytes::Bytes::from(vec![0x00, 0xFF, 0xAB, 0xCD])));
-
-        let msg = MessageExt {
-            message,
-            broker_name: CheetahString::from_static_str("test_broker"),
-            queue_id: 0,
-            store_size: 128,
-            queue_offset: 12345,
-            sys_flag: 0,
-            born_timestamp: 1708337445123,
-            born_host: "192.168.1.100:54321".parse().unwrap(),
-            store_timestamp: 1708337445125,
-            store_host: "192.168.1.10:10911".parse().unwrap(),
-            msg_id: CheetahString::from_static_str("AC11000100002A9F0000000000000001"),
-            commit_log_offset: 123456789,
-            body_crc: 12345,
-            reconsume_times: 0,
-            prepared_transaction_offset: 0,
-        };
+        let msg = sample_message(Some(bytes::Bytes::from(vec![0x00, 0xFF, 0xAB, 0xCD])));
         QueryMsgByIdSubCommand::print_body(&msg, "UTF-8", true);
     }
 
     #[test]
     fn test_print_body_disabled() {
-        let msg = create_test_message_ext();
+        let msg = sample_message(Some(bytes::Bytes::from_static(b"test message body")));
         QueryMsgByIdSubCommand::print_body(&msg, "UTF-8", false);
     }
 
@@ -719,54 +667,14 @@ mod tests {
 
     #[test]
     fn test_print_body_with_iso_8859_1_charset() {
-        let mut message = Message::default();
-        message.set_topic(CheetahString::from_static_str("test_topic"));
         let iso_bytes = vec![0x48, 0x65, 0x6C, 0x6C, 0x6F]; // "Hello" in ISO-8859-1
-        message.set_body(Some(bytes::Bytes::from(iso_bytes)));
-
-        let msg = MessageExt {
-            message,
-            broker_name: CheetahString::from_static_str("test_broker"),
-            queue_id: 0,
-            store_size: 128,
-            queue_offset: 12345,
-            sys_flag: 0,
-            born_timestamp: 1708337445123,
-            born_host: "192.168.1.100:54321".parse().unwrap(),
-            store_timestamp: 1708337445125,
-            store_host: "192.168.1.10:10911".parse().unwrap(),
-            msg_id: CheetahString::from_static_str("AC11000100002A9F0000000000000001"),
-            commit_log_offset: 123456789,
-            body_crc: 12345,
-            reconsume_times: 0,
-            prepared_transaction_offset: 0,
-        };
+        let msg = sample_message(Some(bytes::Bytes::from(iso_bytes)));
         QueryMsgByIdSubCommand::print_body(&msg, "ISO-8859-1", true);
     }
 
     #[test]
     fn test_print_body_with_empty_body() {
-        let mut message = Message::default();
-        message.set_topic(CheetahString::from_static_str("test_topic"));
-        message.set_body(None);
-
-        let msg = MessageExt {
-            message,
-            broker_name: CheetahString::from_static_str("test_broker"),
-            queue_id: 0,
-            store_size: 128,
-            queue_offset: 12345,
-            sys_flag: 0,
-            born_timestamp: 1708337445123,
-            born_host: "192.168.1.100:54321".parse().unwrap(),
-            store_timestamp: 1708337445125,
-            store_host: "192.168.1.10:10911".parse().unwrap(),
-            msg_id: CheetahString::from_static_str("AC11000100002A9F0000000000000001"),
-            commit_log_offset: 123456789,
-            body_crc: 12345,
-            reconsume_times: 0,
-            prepared_transaction_offset: 0,
-        };
+        let msg = sample_message(None);
         QueryMsgByIdSubCommand::print_body(&msg, "UTF-8", true);
     }
 }

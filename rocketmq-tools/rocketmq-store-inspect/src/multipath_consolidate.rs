@@ -27,7 +27,7 @@ use bytes::Bytes;
 use rocketmq_store::inspect_commit_log_record;
 use rocketmq_store::CommitLogRecordBodyMode;
 use rocketmq_store::CommitLogRecordChecksum;
-use rocketmq_store::CommitLogRecordOutcome;
+use rocketmq_store::CommitLogRecordDecodeResult;
 use serde::Serialize;
 
 /// Immutable request for one offline consolidation attempt.
@@ -90,7 +90,7 @@ struct Segment {
 /// target layout fails the documented validation checks, capacity is
 /// insufficient, or copying, synchronizing, and publishing the target fails.
 pub fn consolidate_multipath(request: &ConsolidationRequest) -> io::Result<ConsolidationReport> {
-    consolidate_multipath_with_environment(request, |path| fs2::available_space(path), |_| Ok(()))
+    consolidate_multipath_with_environment(request, |path| fs4::available_space(path), |_| Ok(()))
 }
 
 /// Consolidates with a deterministic post-copy hook used by interruption tests.
@@ -99,7 +99,7 @@ pub fn consolidate_multipath_with_hook(
     request: &ConsolidationRequest,
     after_copy: impl FnMut(usize) -> io::Result<()>,
 ) -> io::Result<ConsolidationReport> {
-    consolidate_multipath_with_environment(request, |path| fs2::available_space(path), after_copy)
+    consolidate_multipath_with_environment(request, |path| fs4::available_space(path), after_copy)
 }
 
 /// Consolidates with deterministic environment hooks used by capacity and interruption tests.
@@ -123,7 +123,8 @@ pub fn consolidate_multipath_with_environment(
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CommitLog byte count overflow"))
     })?;
     let target_parent = request.target.parent().unwrap_or_else(|| Path::new("."));
-    if available_space(target_parent)? < copied_bytes {
+    let capacity_path = std::path::absolute(target_parent)?;
+    if available_space(&capacity_path)? < copied_bytes {
         return Err(io::Error::new(
             io::ErrorKind::StorageFull,
             "target filesystem has insufficient free space",
@@ -218,7 +219,7 @@ fn validate_segment_frames(path: &Path, segment_offset: u64) -> io::Result<usize
             CommitLogRecordBodyMode::Skip,
             &IgnoredChecksum,
         ) {
-            CommitLogRecordOutcome::Message(record) => {
+            CommitLogRecordDecodeResult::Message(record) => {
                 let expected_offset = segment_offset
                     .checked_add(position as u64)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "CommitLog physical offset overflow"))?;
@@ -234,7 +235,7 @@ fn validate_segment_frames(path: &Path, segment_offset: u64) -> io::Result<usize
                 }
                 records += 1;
             }
-            CommitLogRecordOutcome::Blank { .. } => {
+            CommitLogRecordDecodeResult::Blank { .. } => {
                 if bytes[end..].iter().any(|byte| *byte != 0) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -409,7 +410,7 @@ impl OfflineLock {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        fs2::FileExt::try_lock_exclusive(&file).map_err(|error| {
+        fs4::FileExt::try_lock(&file).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 format!(
@@ -424,7 +425,7 @@ impl OfflineLock {
 
 impl Drop for OfflineLock {
     fn drop(&mut self) {
-        let _ = fs2::FileExt::unlock(&self.file);
+        let _ = fs4::FileExt::unlock(&self.file);
     }
 }
 

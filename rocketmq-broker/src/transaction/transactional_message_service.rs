@@ -12,20 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::PutMessageResult;
 
 use crate::transaction::operation_result::OperationResult;
 use crate::transaction::transaction_metrics::TransactionMetrics;
 use crate::transaction::transactional_message_check_listener::TransactionalMessageCheckListener;
 
-/// Trait defining the local transactional message service.
+/// Trait defining the transactional message service.
 /// This trait provides methods for preparing, committing, rolling back, and checking transactional
 /// messages, as well as managing the state of the transactional message service.
-#[trait_variant::make(TransactionalMessageService: Send)]
-pub(crate) trait TransactionalMessageServiceLocal: Sync + 'static {
+#[trait_variant::make(Send)]
+pub(crate) trait TransactionalMessageService: Sync + 'static {
     /// Prepares a transactional message.
     ///
     /// # Arguments
@@ -35,18 +35,7 @@ pub(crate) trait TransactionalMessageServiceLocal: Sync + 'static {
     /// # Returns
     ///
     /// A `PutMessageResult` indicating the result of the message preparation.
-    async fn prepare_message(&self, message_inner: MessageExtBrokerInner) -> PutMessageResult;
-
-    /// Asynchronously prepares a transactional message.
-    ///
-    /// # Arguments
-    ///
-    /// * `message_inner` - The inner message to be prepared.
-    ///
-    /// # Returns
-    ///
-    /// A `PutMessageResult` indicating the result of the message preparation.
-    async fn async_prepare_message(&self, message_inner: MessageExtBrokerInner) -> PutMessageResult;
+    async fn prepare_message(&self, message_inner: AppendMessage) -> PutMessageResult;
 
     /// Deletes a prepared transactional message.
     ///
@@ -57,7 +46,7 @@ pub(crate) trait TransactionalMessageServiceLocal: Sync + 'static {
     /// # Returns
     ///
     /// A boolean indicating whether the message was successfully deleted.
-    async fn delete_prepare_message(&self, message_ext: &MessageExt) -> bool;
+    async fn delete_prepare_message(&self, message_ext: &StoredMessage) -> bool;
 
     /// Commits a transactional message.
     ///
@@ -94,27 +83,10 @@ pub(crate) trait TransactionalMessageServiceLocal: Sync + 'static {
         listener: Listener,
     );
 
-    /// Opens the transactional message service.
-    ///
-    /// # Returns
-    ///
-    /// A boolean indicating whether the service was successfully opened.
-    fn open(&self) -> bool;
-
-    /// Closes the transactional message service.
-    async fn close(&self);
-
     /// Gets the transaction metrics.
     ///
     /// # Returns
     ///
     /// A reference to the `TransactionMetrics`.
     fn get_transaction_metrics(&self) -> &TransactionMetrics;
-
-    /// Sets the transaction metrics.
-    ///
-    /// # Arguments
-    ///
-    /// * `transaction_metrics` - The transaction metrics to be set.
-    fn set_transaction_metrics(&mut self, transaction_metrics: TransactionMetrics);
 }

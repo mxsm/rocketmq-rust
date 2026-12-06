@@ -27,6 +27,11 @@ wire responses into canonical Evidence.
   real read source are omitted and the snapshot is marked partial; unsupported
   resources remain explicitly `not_production_verified`.
 
+During discovery, [`probe_observability_source`](src/mcp.rs) uses bounded Prometheus query and
+Loki/Tempo readiness checks to report source availability. Its successful `freshness_ms: Some(0)`
+does not describe collected Evidence freshness or guarantee that all queries or instrumentation
+are available; Evidence is collected separately.
+
 ## Read-only boundary
 
 - Both MCP and Admin reads cross the private [ReadGateway](src/read_gateway.rs),
@@ -105,6 +110,13 @@ Optional evidence sources are enabled with:
   Pod/Event/Node/PVC/PDB metadata. The identity must have only `get`/`list`
   access to those resources. Every query includes the mandatory
   `rocketmqrust.com/cluster=<cluster>` selector.
+
+For an enabled Admin source, `ROCKETMQ_SRE_ADMIN_RPC_TIMEOUT_MS` sets the
+per-RPC timeout in milliseconds. The default is the smaller of 5000 ms and
+half of `ROCKETMQ_SRE_REQUEST_TIMEOUT_SECONDS`. An override must be positive
+and strictly shorter than the overall request timeout. This reserves time
+to return partial observations from healthy instances when another instance
+times out; it does not extend the original query deadline.
 
 The Kubernetes token path must be an absolute path inside its dedicated
 read-only projected-volume mount. The Connector retains that configured path

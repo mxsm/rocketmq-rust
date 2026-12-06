@@ -1,6 +1,6 @@
-export const DETAIL_CATEGORIES = ['All', 'Broker', 'Runtime', 'Storage', 'Messaging', 'Security', 'Other'];
+export const DETAIL_CATEGORIES = ['All', 'Broker', 'Runtime', 'Storage', 'Messaging', 'Security', 'Other'] as const;
 
-export const categorizeDetailKey = (key: string) => {
+export const categorizeDetailKey = (key: string): typeof DETAIL_CATEGORIES[number] => {
   const normalized = key.toLowerCase();
 
   if (normalized.includes('acl') || normalized.includes('auth') || normalized.includes('permission')) {

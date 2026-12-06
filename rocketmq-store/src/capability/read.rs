@@ -15,7 +15,7 @@
 //! Logical reads and queue metadata projections. Backend objects stay inside Store.
 
 use super::*;
-use crate::base::backend_read_ops::BackendReadOps;
+use crate::base::message_store_reader::MessageStoreReader;
 
 /// Backend queue inventory used by Broker administration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -25,7 +25,8 @@ pub struct ConsumeQueueStatistics {
 }
 
 /// Broker message-read and logical-offset capability set.
-pub trait BrokerReadStore: BackendAccess {
+#[trait_variant::make(Send)]
+pub trait BrokerReadStore: MessageStoreAccess {
     fn is_message_in_cold_area(
         &self,
         group: &CheetahString,
@@ -33,15 +34,15 @@ pub trait BrokerReadStore: BackendAccess {
         queue_id: i32,
         queue_offset: i64,
     ) -> bool {
-        BackendReadOps::is_message_in_cold_area(self.backend(), group, topic, queue_id, queue_offset)
+        MessageStoreReader::is_message_in_cold_area(self.message_store(), group, topic, queue_id, queue_offset)
     }
 
     fn pickup_store_timestamp(&self, offset: i64, size: i32) -> i64 {
-        BackendReadOps::pickup_store_timestamp(self.backend(), offset, size)
+        MessageStoreReader::pickup_store_timestamp(self.message_store(), offset, size)
     }
 
     fn get_lmq_max_offset(&self, topic: &CheetahString) -> i64 {
-        let offset = BackendReadOps::lmq_queue_offset(self.backend(), topic);
+        let offset = MessageStoreReader::lmq_queue_offset(self.message_store(), topic);
         if offset > 0 {
             offset
         } else {
@@ -50,14 +51,14 @@ pub trait BrokerReadStore: BackendAccess {
     }
 
     fn is_lmq_exist(&self, topic: &CheetahString) -> bool {
-        BackendReadOps::contains_lmq(self.backend(), topic) || self.get_max_offset_in_queue(topic, 0) > 0
+        MessageStoreReader::contains_lmq(self.message_store(), topic) || self.get_max_offset_in_queue(topic, 0) > 0
     }
 
     fn get_lmq_topic_names(&self) -> Vec<CheetahString> {
-        BackendReadOps::get_lmq_topic_names(self.backend())
+        MessageStoreReader::get_lmq_topic_names(self.message_store())
     }
 
-    fn get_message(
+    async fn get_message(
         &self,
         group: &CheetahString,
         topic: &CheetahString,
@@ -65,9 +66,9 @@ pub trait BrokerReadStore: BackendAccess {
         offset: i64,
         max_msg_nums: i32,
         message_filter: Option<ArcMessageFilter>,
-    ) -> impl Future<Output = Option<GetMessageResult>> + Send {
-        BackendReadOps::get_message(
-            self.backend(),
+    ) -> Option<GetMessageResult> {
+        MessageStoreReader::get_message(
+            self.message_store(),
             group,
             topic,
             queue_id,
@@ -78,7 +79,7 @@ pub trait BrokerReadStore: BackendAccess {
     }
 
     #[allow(clippy::too_many_arguments, reason = "preserves the Store read contract")]
-    fn get_message_with_size_limit(
+    async fn get_message_with_size_limit(
         &self,
         group: &CheetahString,
         topic: &CheetahString,
@@ -87,9 +88,9 @@ pub trait BrokerReadStore: BackendAccess {
         max_msg_nums: i32,
         max_total_msg_size: i32,
         message_filter: Option<ArcMessageFilter>,
-    ) -> impl Future<Output = Option<GetMessageResult>> + Send {
-        BackendReadOps::get_message_with_size_limit(
-            self.backend(),
+    ) -> Option<GetMessageResult> {
+        MessageStoreReader::get_message_with_size_limit(
+            self.message_store(),
             group,
             topic,
             queue_id,
@@ -100,51 +101,48 @@ pub trait BrokerReadStore: BackendAccess {
         )
     }
 
-    fn query_message(
+    async fn query_message(
         &self,
         topic: &CheetahString,
         key: &CheetahString,
         max_num: i32,
         begin: i64,
         end: i64,
-    ) -> impl Future<Output = Option<QueryMessageResult>> + Send {
-        BackendReadOps::query_message(self.backend(), topic, key, max_num, begin, end)
+    ) -> Option<QueryMessageResult> {
+        MessageStoreReader::query_message(self.message_store(), topic, key, max_num, begin, end)
     }
 
-    fn query_message_with_options(
-        &self,
-        request: &QueryMessageRequest,
-    ) -> impl Future<Output = Option<QueryMessageResult>> + Send {
-        BackendReadOps::query_message_with_options(self.backend(), request)
+    async fn query_message_with_options(&self, request: &QueryMessageRequest) -> Option<QueryMessageResult> {
+        MessageStoreReader::query_message_with_options(self.message_store(), request)
     }
 
     fn get_max_offset_in_queue(&self, topic: &CheetahString, queue_id: i32) -> i64 {
-        BackendReadOps::get_max_offset_in_queue(self.backend(), topic, queue_id)
+        MessageStoreReader::get_max_offset_in_queue(self.message_store(), topic, queue_id)
     }
 
     fn get_max_offset_in_queue_committed(&self, topic: &CheetahString, queue_id: i32, committed: bool) -> i64 {
-        BackendReadOps::get_max_offset_in_queue_committed(self.backend(), topic, queue_id, committed)
+        MessageStoreReader::get_max_offset_in_queue_committed(self.message_store(), topic, queue_id, committed)
     }
 
     fn get_min_offset_in_queue(&self, topic: &CheetahString, queue_id: i32) -> i64 {
-        BackendReadOps::get_min_offset_in_queue(self.backend(), topic, queue_id)
+        MessageStoreReader::get_min_offset_in_queue(self.message_store(), topic, queue_id)
     }
 
     fn get_commit_log_offset_in_queue(&self, topic: &CheetahString, queue_id: i32, consume_queue_offset: i64) -> i64 {
-        BackendReadOps::get_commit_log_offset_in_queue(self.backend(), topic, queue_id, consume_queue_offset)
+        MessageStoreReader::get_commit_log_offset_in_queue(self.message_store(), topic, queue_id, consume_queue_offset)
     }
 
-    fn get_offset_in_queue_by_time_async(
+    async fn get_offset_in_queue_by_time_async(
         &self,
         topic: &CheetahString,
         queue_id: i32,
         timestamp: i64,
-    ) -> impl Future<Output = Result<i64, crate::store_error::StoreError>> + Send {
-        BackendReadOps::get_offset_in_queue_by_time_async(self.backend(), topic, queue_id, timestamp)
+    ) -> Result<i64, crate::store_error::StoreError> {
+        MessageStoreReader::get_offset_in_queue_by_time_async(self.message_store(), topic, queue_id, timestamp)
     }
 
     fn get_offset_in_queue_by_time(&self, topic: &CheetahString, queue_id: i32, timestamp: i64) -> i64 {
-        BackendReadOps::get_offset_in_queue_by_time(self.backend(), topic, queue_id, timestamp)
+        MessageStoreReader::get_offset_in_queue_by_time(self.message_store(), topic, queue_id, timestamp)
     }
 
     fn get_offset_in_queue_by_time_with_boundary(
@@ -154,8 +152,8 @@ pub trait BrokerReadStore: BackendAccess {
         timestamp: i64,
         boundary_type: BoundaryType,
     ) -> i64 {
-        BackendReadOps::get_offset_in_queue_by_time_with_boundary(
-            self.backend(),
+        MessageStoreReader::get_offset_in_queue_by_time_with_boundary(
+            self.message_store(),
             topic,
             queue_id,
             timestamp,
@@ -163,15 +161,15 @@ pub trait BrokerReadStore: BackendAccess {
         )
     }
 
-    fn get_offset_in_queue_by_time_with_boundary_async(
+    async fn get_offset_in_queue_by_time_with_boundary_async(
         &self,
         topic: &CheetahString,
         queue_id: i32,
         timestamp: i64,
         boundary_type: BoundaryType,
-    ) -> impl Future<Output = Result<i64, crate::store_error::StoreError>> + Send {
-        BackendReadOps::get_offset_in_queue_by_time_with_boundary_async(
-            self.backend(),
+    ) -> Result<i64, crate::store_error::StoreError> {
+        MessageStoreReader::get_offset_in_queue_by_time_with_boundary_async(
+            self.message_store(),
             topic,
             queue_id,
             timestamp,
@@ -179,16 +177,20 @@ pub trait BrokerReadStore: BackendAccess {
         )
     }
 
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        BackendReadOps::look_message_by_offset(self.backend(), commit_log_offset)
+    fn look_stored_message_by_offset(&self, commit_log_offset: i64) -> Option<rocketmq_model::message::StoredMessage> {
+        MessageStoreReader::look_stored_message_by_offset(self.message_store(), commit_log_offset)
     }
 
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        BackendReadOps::look_message_by_offset_with_size(self.backend(), commit_log_offset, size)
+    fn look_stored_message_by_offset_with_size(
+        &self,
+        commit_log_offset: i64,
+        size: i32,
+    ) -> Option<rocketmq_model::message::StoredMessage> {
+        MessageStoreReader::look_stored_message_by_offset_with_size(self.message_store(), commit_log_offset, size)
     }
 
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
-        BackendReadOps::select_one_message_by_offset(self.backend(), commit_log_offset)
+        MessageStoreReader::select_one_message_by_offset(self.message_store(), commit_log_offset)
     }
 
     fn select_one_message_by_offset_with_size(
@@ -196,48 +198,53 @@ pub trait BrokerReadStore: BackendAccess {
         commit_log_offset: i64,
         msg_size: i32,
     ) -> Option<SelectMappedBufferResult> {
-        BackendReadOps::select_one_message_by_offset_with_size(self.backend(), commit_log_offset, msg_size)
+        MessageStoreReader::select_one_message_by_offset_with_size(self.message_store(), commit_log_offset, msg_size)
     }
 
     fn get_timing_message_count(&self, topic: &CheetahString) -> i64 {
-        BackendReadOps::get_timing_message_count(self.backend(), topic)
+        MessageStoreReader::get_timing_message_count(self.message_store(), topic)
     }
 
     fn get_max_phy_offset(&self) -> i64 {
-        BackendOps::get_max_phy_offset(self.backend())
+        MessageStoreEngine::get_max_phy_offset(self.message_store())
     }
 
     fn get_min_phy_offset(&self) -> i64 {
-        BackendOps::get_min_phy_offset(self.backend())
+        MessageStoreEngine::get_min_phy_offset(self.message_store())
     }
 
     fn get_earliest_message_time(&self, topic: &CheetahString, queue_id: i32) -> i64 {
-        BackendReadOps::get_earliest_message_time(self.backend(), topic, queue_id)
+        MessageStoreReader::get_earliest_message_time(self.message_store(), topic, queue_id)
     }
 
     fn get_earliest_message_time_store(&self) -> i64 {
-        BackendReadOps::get_earliest_message_time_store(self.backend())
+        MessageStoreReader::get_earliest_message_time_store(self.message_store())
     }
 
     fn get_message_store_timestamp(&self, topic: &CheetahString, queue_id: i32, consume_queue_offset: i64) -> i64 {
-        BackendReadOps::get_message_store_timestamp(self.backend(), topic, queue_id, consume_queue_offset)
+        MessageStoreReader::get_message_store_timestamp(self.message_store(), topic, queue_id, consume_queue_offset)
     }
 
-    fn get_message_store_timestamp_async(
+    async fn get_message_store_timestamp_async(
         &self,
         topic: &CheetahString,
         queue_id: i32,
         consume_queue_offset: i64,
-    ) -> impl Future<Output = Result<i64, crate::store_error::StoreError>> + Send {
-        BackendReadOps::get_message_store_timestamp_async(self.backend(), topic, queue_id, consume_queue_offset)
+    ) -> Result<i64, crate::store_error::StoreError> {
+        MessageStoreReader::get_message_store_timestamp_async(
+            self.message_store(),
+            topic,
+            queue_id,
+            consume_queue_offset,
+        )
     }
 
     fn get_message_total_in_queue(&self, topic: &CheetahString, queue_id: i32) -> i64 {
-        BackendReadOps::get_message_total_in_queue(self.backend(), topic, queue_id)
+        MessageStoreReader::get_message_total_in_queue(self.message_store(), topic, queue_id)
     }
 
     fn now(&self) -> u64 {
-        BackendOps::now(self.backend())
+        MessageStoreEngine::now(self.message_store())
     }
 
     fn check_in_mem_by_consume_offset(
@@ -247,119 +254,130 @@ pub trait BrokerReadStore: BackendAccess {
         consume_offset: i64,
         batch_size: i32,
     ) -> bool {
-        BackendReadOps::check_in_mem_by_consume_offset(self.backend(), topic, queue_id, consume_offset, batch_size)
+        MessageStoreReader::check_in_mem_by_consume_offset(
+            self.message_store(),
+            topic,
+            queue_id,
+            consume_offset,
+            batch_size,
+        )
     }
 
     fn check_in_store_by_consume_offset(&self, topic: &CheetahString, queue_id: i32, consume_offset: i64) -> bool {
-        BackendReadOps::check_in_store_by_consume_offset(self.backend(), topic, queue_id, consume_offset)
+        MessageStoreReader::check_in_store_by_consume_offset(self.message_store(), topic, queue_id, consume_offset)
     }
 
     fn dispatch_behind_bytes(&self) -> i64 {
-        BackendOps::dispatch_behind_bytes(self.backend())
+        MessageStoreEngine::dispatch_behind_bytes(self.message_store())
     }
 
     fn get_flushed_where(&self) -> i64 {
-        BackendOps::get_flushed_where(self.backend())
+        MessageStoreEngine::get_flushed_where(self.message_store())
     }
 
     fn get_confirm_offset(&self) -> i64 {
-        BackendOps::get_confirm_offset(self.backend())
+        MessageStoreEngine::get_confirm_offset(self.message_store())
     }
 
     fn is_os_page_cache_busy(&self) -> bool {
-        BackendOps::is_os_page_cache_busy(self.backend())
+        MessageStoreEngine::is_os_page_cache_busy(self.message_store())
     }
 
     fn put_message_preflight(&self) -> PutMessagePreflight {
-        BackendOps::put_message_preflight(self.backend())
+        MessageStoreEngine::put_message_preflight(self.message_store())
     }
 
     fn health_snapshot(&self) -> StoreHealthSnapshot {
-        BackendOps::health_snapshot(self.backend())
+        MessageStoreEngine::health_snapshot(self.message_store())
+    }
+
+    /// Health snapshot with only the parts in `scope`, for per-request callers.
+    fn scoped_health_snapshot(&self, scope: rocketmq_store_api::StoreHealthScope) -> StoreHealthSnapshot {
+        MessageStoreEngine::scoped_health_snapshot(self.message_store(), scope)
     }
 
     fn lock_time_millis(&self) -> i64 {
-        BackendOps::lock_time_millis(self.backend())
+        MessageStoreEngine::lock_time_millis(self.message_store())
     }
 
     fn is_transient_store_pool_deficient(&self) -> bool {
-        BackendOps::is_transient_store_pool_deficient(self.backend())
+        MessageStoreEngine::is_transient_store_pool_deficient(self.message_store())
     }
 
     fn get_consume_queue(&self, topic: &CheetahString, queue_id: i32) -> Option<ArcConsumeQueue> {
-        BackendOps::get_consume_queue(self.backend(), topic, queue_id)
+        MessageStoreEngine::get_consume_queue(self.message_store(), topic, queue_id)
     }
 
     fn find_consume_queue(&self, topic: &CheetahString, queue_id: i32) -> Option<ArcConsumeQueue> {
-        BackendOps::find_consume_queue(self.backend(), topic, queue_id)
+        MessageStoreEngine::find_consume_queue(self.message_store(), topic, queue_id)
     }
 
     fn get_broker_stats_manager(&self) -> Option<&Arc<BrokerStatsManager>> {
-        BackendOps::get_broker_stats_manager(self.backend())
+        MessageStoreEngine::get_broker_stats_manager(self.message_store())
     }
 
     fn current_broker_role(&self) -> BrokerRole {
-        BackendOps::current_broker_role(self.backend())
+        MessageStoreEngine::current_broker_role(self.message_store())
     }
 
     fn data_read_ahead_enabled(&self) -> bool {
-        BackendOps::data_read_ahead_enabled(self.backend())
+        MessageStoreEngine::data_read_ahead_enabled(self.message_store())
     }
 
     fn get_store_checkpoint(&self) -> &StoreCheckpoint {
-        BackendOps::get_store_checkpoint(self.backend())
+        MessageStoreEngine::get_store_checkpoint(self.message_store())
     }
 
     fn get_running_flags(&self) -> &RunningFlags {
-        BackendOps::get_running_flags(self.backend())
+        MessageStoreEngine::get_running_flags(self.message_store())
     }
 
     fn is_sync_disk_flush(&self) -> bool {
-        BackendOps::is_sync_disk_flush(self.backend())
+        MessageStoreEngine::is_sync_disk_flush(self.message_store())
     }
 
     fn is_sync_master(&self) -> bool {
-        BackendOps::is_sync_master(self.backend())
+        MessageStoreEngine::is_sync_master(self.message_store())
     }
 
     fn get_data(&self, offset: i64, size: i32, byte_buffer: &mut BytesMut) -> bool {
-        BackendOps::get_data(self.backend(), offset, size, byte_buffer)
+        MessageStoreEngine::get_data(self.message_store(), offset, size, byte_buffer)
     }
 
     fn get_master_flushed_offset(&self) -> i64 {
-        BackendOps::get_master_flushed_offset(self.backend())
+        MessageStoreEngine::get_master_flushed_offset(self.message_store())
     }
 
     fn get_broker_init_max_offset(&self) -> i64 {
-        BackendOps::get_broker_init_max_offset(self.backend())
+        MessageStoreEngine::get_broker_init_max_offset(self.message_store())
     }
 
     fn get_state_machine_version(&self) -> i64 {
-        BackendOps::get_state_machine_version(self.backend())
+        MessageStoreEngine::get_state_machine_version(self.message_store())
     }
 
     fn state_machine_version_view(&self) -> StateMachineVersionView {
-        BackendOps::state_machine_version_view(self.backend())
+        MessageStoreEngine::state_machine_version_view(self.message_store())
     }
 
     fn remain_transient_store_buffer_numbs(&self) -> i32 {
-        BackendOps::remain_transient_store_buffer_numbs(self.backend())
+        MessageStoreEngine::remain_transient_store_buffer_numbs(self.message_store())
     }
 
     fn remain_how_many_data_to_commit(&self) -> i64 {
-        BackendOps::remain_how_many_data_to_commit(self.backend())
+        MessageStoreEngine::remain_how_many_data_to_commit(self.message_store())
     }
 
     fn remain_how_many_data_to_flush(&self) -> i64 {
-        BackendOps::remain_how_many_data_to_flush(self.backend())
+        MessageStoreEngine::remain_how_many_data_to_flush(self.message_store())
     }
 
     fn is_shutdown(&self) -> bool {
-        BackendOps::is_shutdown(self.backend())
+        MessageStoreEngine::is_shutdown(self.message_store())
     }
 
     fn get_timer_message_store(&self) -> Option<&Arc<TimerMessageStore>> {
-        BackendOps::get_timer_message_store(self.backend())
+        MessageStoreEngine::get_timer_message_store(self.message_store())
     }
 }
 
@@ -402,17 +420,17 @@ mod tests {
         store.wire_owned_root_dependencies().unwrap();
         let topic = CheetahString::from_static_str("%LMQ%parent%child");
         assert_eq!(read_lmq(&store, &topic), (0, false, Vec::new()));
-        let queue_store = BackendOps::get_queue_store(&store)
+        let queue_store = MessageStoreEngine::get_queue_store(&store)
             .downcast_ref::<crate::queue::local_file_consume_queue_store::ConsumeQueueStore>()
             .unwrap();
         queue_store.increase_lmq_offset(&format!("{topic}-0"), 7);
         assert_eq!(read_lmq(&store, &topic), (7, true, vec![topic.clone()]));
-        let counts = BackendReadOps::consume_queue_statistics(&store);
+        let counts = MessageStoreReader::consume_queue_statistics(&store);
         assert_eq!(counts.lite_queues, 1);
         assert_eq!(counts.consume_queues, 1);
         let queue = BrokerReadStore::find_consume_queue(&store, &CheetahString::from("ordinary"), 2).unwrap();
         assert_eq!(queue.read().get_queue_id(), 2);
-        assert_eq!(BackendReadOps::consume_queue_statistics(&store).consume_queues, 2);
+        assert_eq!(MessageStoreReader::consume_queue_statistics(&store).consume_queues, 2);
         assert_eq!(BrokerReadStore::pickup_store_timestamp(&store, 0, 0), -1);
     }
 }

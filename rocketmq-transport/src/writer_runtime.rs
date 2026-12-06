@@ -33,14 +33,15 @@ use crate::deadline::RequestDeadline;
 use crate::error_helpers::argument_invalid;
 use crate::error_helpers::client_shutting_down;
 use crate::error_helpers::connection_failed;
+use crate::error_helpers::connection_failed_without_source;
 use crate::error_helpers::TransportStage;
+use crate::session_executor::SessionRequestActivity;
 use crate::telemetry::TransportTelemetry;
 use crate::write_result::WriterFailure;
 use crate::write_strategy::OutboundPayload;
 use crate::write_strategy::QueuedWrite;
 use crate::write_strategy::QueuedWriteCancellation;
 use crate::write_strategy::ResponseQueueWaitObservation;
-use crate::write_strategy::WriterOperation;
 
 /// Hard bounds for one writer micro-batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,17 +137,17 @@ struct LaneSender {
     queued_bytes: Arc<AtomicUsize>,
 }
 
-pub(crate) enum WriterEnqueueOutcome {
+pub(crate) enum WriterEnqueueResult {
     Enqueued,
     Full(QueuedWrite),
     Closed(QueuedWrite),
 }
 
 impl LaneSender {
-    fn try_send(&self, write: QueuedWrite) -> WriterEnqueueOutcome {
+    fn try_send(&self, write: QueuedWrite) -> WriterEnqueueResult {
         let bytes = write.encoded_len();
         if !try_reserve_bytes(&self.queued_bytes, self.max_bytes, bytes) {
-            return WriterEnqueueOutcome::Full(write);
+            return WriterEnqueueResult::Full(write);
         }
         self.queued_items.fetch_add(1, Ordering::AcqRel);
         let envelope = LaneEnvelope {
@@ -156,9 +157,9 @@ impl LaneSender {
             queued_bytes: Arc::clone(&self.queued_bytes),
         };
         match self.sender.try_send(envelope) {
-            Ok(()) => WriterEnqueueOutcome::Enqueued,
-            Err(mpsc::error::TrySendError::Full(envelope)) => WriterEnqueueOutcome::Full(envelope.into_write()),
-            Err(mpsc::error::TrySendError::Closed(envelope)) => WriterEnqueueOutcome::Closed(envelope.into_write()),
+            Ok(()) => WriterEnqueueResult::Enqueued,
+            Err(mpsc::error::TrySendError::Full(envelope)) => WriterEnqueueResult::Full(envelope.into_write()),
+            Err(mpsc::error::TrySendError::Closed(envelope)) => WriterEnqueueResult::Closed(envelope.into_write()),
         }
     }
 }
@@ -201,7 +202,7 @@ impl WriterLanes {
         snapshot.data_queued_bytes = self.data.queued_bytes.load(Ordering::Acquire);
     }
 
-    pub(crate) fn try_send(&self, class: AdmissionClass, write: QueuedWrite) -> WriterEnqueueOutcome {
+    pub(crate) fn try_send(&self, class: AdmissionClass, write: QueuedWrite) -> WriterEnqueueResult {
         match class {
             AdmissionClass::Control => self.control.try_send(write),
             AdmissionClass::Data => self.data.try_send(write),
@@ -216,6 +217,24 @@ impl WriterLanes {
             .send(CloseRequest { completion })
             .await
             .map_err(|_| mpsc::error::SendError(()))
+    }
+
+    pub(crate) async fn wait_for_close(
+        &self,
+        mut result: oneshot::Receiver<Result<(), rocketmq_error::SharedError>>,
+    ) -> Result<(), rocketmq_error::SharedError> {
+        // A send can reserve capacity before the writer is dropped and publish
+        // afterwards. Its queued receipt then lives as long as these senders,
+        // so waiting only for the oneshot would stall session retirement.
+        tokio::select! {
+            biased;
+            result = &mut result => result
+                .unwrap_or_else(|source| Err(connection_failed(TransportStage::Closed, source))),
+            // The writer can publish between polling the two branches. Recheck
+            // synchronously so its receipt, including its original error, wins.
+            () = self.close.closed() => result.try_recv()
+                .unwrap_or_else(|_| Err(connection_failed_without_source(TransportStage::Closed))),
+        }
     }
 }
 
@@ -390,18 +409,29 @@ impl WriterReceivers {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn complete_next_write_for_test(&mut self, result: crate::write_result::WriterResult) {
+        match self.recv().await {
+            WriterEvent::Write(envelope) => envelope.into_write().completion.complete(result),
+            WriterEvent::Close(_) | WriterEvent::Closed => panic!("expected queued writer envelope"),
+        }
+    }
+
     fn collect_ready(&mut self, batch: &mut Vec<LaneEnvelope>) {
+        // Keep a running total: summing the whole batch per candidate made a full batch quadratic.
+        let mut batch_bytes = batch
+            .iter()
+            .fold(0usize, |total, item| total.saturating_add(item.encoded_len()));
         while batch.len() < self.config.batch.max_items.get() {
             let Some(next) = self.take_ready() else {
                 break;
             };
-            let batch_bytes = batch
-                .iter()
-                .fold(0usize, |total, item| total.saturating_add(item.encoded_len()));
-            if batch_bytes.saturating_add(next.encoded_len()) > self.config.batch.max_bytes.get() {
+            let next_bytes = next.encoded_len();
+            if batch_bytes.saturating_add(next_bytes) > self.config.batch.max_bytes.get() {
                 self.deferred = Some(next);
                 break;
             }
+            batch_bytes = batch_bytes.saturating_add(next_bytes);
             batch.push(next);
         }
     }
@@ -476,10 +506,46 @@ impl WriterReceivers {
 fn fail_envelope(envelope: LaneEnvelope, diagnostics: &SessionWriterDiagnostics, failure: &WriterFailure) {
     let write = envelope.into_write();
     diagnostics.finish_not_started(write.enqueued_at, write.encoded_len(), false);
-    let _ = write.completion.send(Err(failure.for_queued_follower()));
+    write.completion.complete(Err(failure.for_queued_follower()));
+}
+
+/// Largest batch that waits one scheduler turn for responses of requests still running.
+const COALESCE_MAX_ITEMS: usize = 2;
+
+/// Whether a batch of `queued` responses should wait one turn before it is written.
+///
+/// It waits only while more of the session's requests are running than the batch holds, so a
+/// response that has no running sibling (a synchronous caller) goes out at once. Larger batches
+/// never wait: a busy session that waited behind its own requests lost throughput.
+fn waits_for_running_requests(queued: usize, running: usize) -> bool {
+    queued <= COALESCE_MAX_ITEMS && running > queued
+}
+
+/// Lets requests that are still running queue their responses into this batch.
+///
+/// On a session task that also reads, each response from a request task on another worker wakes
+/// the writer, and with few requests in flight per session nearly every response went out in its
+/// own `writev`. One yield lets the session's own request tasks, which usually wait in the same
+/// worker's queue, finish first; whatever they queued is written with this batch.
+async fn coalesce_running_responses(
+    receivers: &mut WriterReceivers,
+    activity: Option<&SessionRequestActivity>,
+    batch: &mut Vec<LaneEnvelope>,
+) {
+    let Some(activity) = activity else {
+        return;
+    };
+    if !waits_for_running_requests(batch.len(), activity.running()) {
+        return;
+    }
+    tokio::task::yield_now().await;
+    receivers.collect_ready(batch);
 }
 
 /// Runs the sole socket writer owner until graceful close, cancellation, or a poisoned write.
+///
+/// `request_activity` is set for a writer that shares the session task with its reader; such a
+/// writer waits one turn before a small batch while the session's requests are still running.
 pub(crate) async fn run_session_writer(
     mut frame_writer: ConnectionFrameWriter,
     mut receivers: WriterReceivers,
@@ -487,8 +553,10 @@ pub(crate) async fn run_session_writer(
     state: tokio::sync::watch::Sender<ConnectionState>,
     reader_shutdown: tokio_util::sync::CancellationToken,
     telemetry: TransportTelemetry,
+    request_activity: Option<SessionRequestActivity>,
 ) {
     let mut closing: Option<CloseRequest> = None;
+    let mut scratch = BatchScratch::with_capacity(receivers.config.batch.max_items.get());
     loop {
         if closing.is_some() && receivers.is_drained() {
             let result = frame_writer
@@ -507,16 +575,18 @@ pub(crate) async fn run_session_writer(
         };
         match event {
             WriterEvent::Write(first) => {
-                let mut batch = Vec::with_capacity(receivers.config.batch.max_items.get());
-                batch.push(first);
-                let mut close_during_batch = receivers.collect_batch(&mut batch).await;
+                scratch.envelopes.push(first);
+                let mut close_during_batch = receivers.collect_batch(&mut scratch.envelopes).await;
+                if close_during_batch.is_none() && closing.is_none() {
+                    coalesce_running_responses(&mut receivers, request_activity.as_ref(), &mut scratch.envelopes).await;
+                }
                 match write_batch(
                     &mut frame_writer,
                     &diagnostics,
                     &telemetry,
                     &reader_shutdown,
                     receivers.config,
-                    batch,
+                    &mut scratch,
                 )
                 .await
                 {
@@ -569,16 +639,38 @@ enum BatchWriteDisposition {
     Poisoned(WriterFailure),
 }
 
+/// Vectors one writer reuses for every batch, so a batch allocates none of them. Each is empty
+/// between batches.
+struct BatchScratch {
+    envelopes: Vec<LaneEnvelope>,
+    ready: Vec<QueuedWrite>,
+    started_at: Vec<Option<Instant>>,
+}
+
+impl BatchScratch {
+    fn with_capacity(max_items: usize) -> Self {
+        Self {
+            envelopes: Vec::with_capacity(max_items),
+            ready: Vec::with_capacity(max_items),
+            started_at: Vec::with_capacity(max_items),
+        }
+    }
+}
+
 async fn write_batch(
     frame_writer: &mut ConnectionFrameWriter,
     diagnostics: &SessionWriterDiagnostics,
     telemetry: &TransportTelemetry,
     reader_shutdown: &tokio_util::sync::CancellationToken,
     config: WriterQueueConfig,
-    batch: Vec<LaneEnvelope>,
+    scratch: &mut BatchScratch,
 ) -> BatchWriteDisposition {
-    let mut ready = Vec::with_capacity(batch.len());
-    for envelope in batch {
+    let BatchScratch {
+        envelopes,
+        ready,
+        started_at,
+    } = scratch;
+    for envelope in envelopes.drain(..) {
         let write = envelope.into_write();
         if !write.progress.claim_for_writer() {
             let cancellation = write
@@ -595,12 +687,12 @@ async fn write_batch(
                 QueuedWriteCancellation::Request => WriterFailure::cancelled(),
                 QueuedWriteCancellation::SessionClosed => WriterFailure::session_closed(),
             };
-            let _ = write.completion.send(Err(failure));
+            write.completion.complete(Err(failure));
             continue;
         }
         if write.deadline.is_some_and(|deadline| deadline.is_expired()) {
             diagnostics.finish_not_started(write.enqueued_at, write.encoded_len(), true);
-            let _ = write.completion.send(Err(WriterFailure::deadline_expired()));
+            write.completion.complete(Err(WriterFailure::deadline_expired()));
             continue;
         }
         ready.push(write);
@@ -608,7 +700,7 @@ async fn write_batch(
     if ready.is_empty() {
         return BatchWriteDisposition::Continue;
     }
-    let mut active_batch = ActiveBatchDropGuard::new(reader_shutdown, &ready);
+    let mut active_batch = ActiveBatchDropGuard::new(reader_shutdown, ready);
     let stall_deadline = RequestDeadline::after(config.max_write_stall);
     let write_deadline = ready
         .iter()
@@ -620,22 +712,18 @@ async fn write_batch(
                 earliest
             }
         });
-    let payloads = ready
-        .iter()
-        .map(|write| match &write.operation {
-            WriterOperation::Send(payload) => payload,
-        })
-        .collect::<Vec<&OutboundPayload>>();
-    let start_data = ready
-        .iter()
-        .map(|write| ActiveWriteStart {
-            progress: &write.progress,
-            enqueued_at: write.enqueued_at,
-            encoded_len: write.encoded_len(),
-            response_queue_wait_observation: write.response_queue_wait_observation,
-        })
-        .collect::<Vec<_>>();
-    let mut started_at = vec![None; ready.len()];
+    // A single write, the common case at low concurrency, needs no payload list allocation.
+    let single_payload: [&OutboundPayload; 1];
+    let batch_payloads: Vec<&OutboundPayload>;
+    let payloads: &[&OutboundPayload] = if let [write] = ready.as_slice() {
+        single_payload = [write.payload()];
+        &single_payload
+    } else {
+        batch_payloads = ready.iter().map(QueuedWrite::payload).collect();
+        &batch_payloads
+    };
+    started_at.clear();
+    started_at.resize(ready.len(), None);
     let mut write_started = false;
     let result = {
         let mut mark_started = || {
@@ -643,19 +731,19 @@ async fn write_batch(
                 return;
             }
             write_started = true;
-            for (start, started_at) in start_data.iter().zip(started_at.iter_mut()) {
-                start.progress.start_write();
+            for (write, started_at) in ready.iter().zip(started_at.iter_mut()) {
+                write.progress.start_write();
                 if let (ResponseQueueWaitObservation::Response, Some(enqueued_at)) =
-                    (start.response_queue_wait_observation, start.enqueued_at)
+                    (write.response_queue_wait_observation, write.enqueued_at)
                 {
                     telemetry.record_response_queue_wait(Instant::now().saturating_duration_since(enqueued_at));
                 }
-                *started_at = Some(diagnostics.start_write(start.enqueued_at, start.encoded_len));
+                *started_at = Some(diagnostics.start_write(write.enqueued_at, write.encoded_len()));
             }
         };
         match write_deadline
             .timeout(frame_writer.write_transport_payloads_with_start(
-                &payloads,
+                payloads,
                 config.batch.max_iov.get(),
                 &mut mark_started,
             ))
@@ -680,7 +768,6 @@ async fn write_batch(
     };
     active_batch.disarm();
     drop(active_batch);
-    drop(start_data);
     let succeeded = result.is_ok();
     if succeeded {
         let written_bytes = ready
@@ -688,7 +775,7 @@ async fn write_batch(
             .fold(0usize, |total, write| total.saturating_add(write.encoded_len()));
         telemetry.record_outbound_written_plaintext_bytes(written_bytes);
     }
-    for (write, started_at) in ready.into_iter().zip(started_at) {
+    for (write, started_at) in ready.drain(..).zip(started_at.drain(..)) {
         let encoded_len = write.encoded_len();
         if let Some(started_at) = started_at {
             diagnostics.finish_write(started_at, succeeded, !succeeded && write_deadline.is_expired());
@@ -707,7 +794,7 @@ async fn write_batch(
             }
             Err(failure) => Err(failure.clone()),
         };
-        let _ = write.completion.send(completion);
+        write.completion.complete(completion);
     }
     match result {
         Err(failure)
@@ -751,13 +838,6 @@ impl Drop for ActiveBatchDropGuard<'_> {
     }
 }
 
-struct ActiveWriteStart<'a> {
-    progress: &'a crate::write_strategy::QueuedWriteProgress,
-    enqueued_at: Option<Instant>,
-    encoded_len: usize,
-    response_queue_wait_observation: ResponseQueueWaitObservation,
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/writer_runtime/queue_failure_semantics.rs"]
 mod queue_failure_semantics_tests;
@@ -774,11 +854,14 @@ mod queue_regression_tests {
     use bytes::Bytes;
     use tokio::sync::oneshot;
 
+    use super::coalesce_running_responses;
     use super::try_reserve_bytes;
+    use super::waits_for_running_requests;
     use super::writer_lanes;
+    use super::CloseRequest;
     use super::LaneEnvelope;
     use super::MicroBatchConfig;
-    use super::WriterEnqueueOutcome;
+    use super::WriterEnqueueResult;
     use super::WriterEvent;
     use super::WriterQueueConfig;
     use crate::admission::AdmissionClass;
@@ -786,6 +869,9 @@ mod queue_regression_tests {
     use crate::admission::AdmissionLimits;
     use crate::admission::AdmissionResource;
     use crate::admission::AdmissionScope;
+    use crate::error_helpers::connection_failed;
+    use crate::error_helpers::TransportStage;
+    use crate::session_executor::SessionRequestActivity;
     use crate::write_strategy::OutboundPayload;
     use crate::write_strategy::QueuedWrite;
     use crate::write_strategy::QueuedWriteProgress;
@@ -799,32 +885,44 @@ mod queue_regression_tests {
             .try_acquire(AdmissionResource::Queued, bytes, AdmissionClass::Data)
             .expect("queue admission");
         let (completion, _result) = oneshot::channel();
+        let mut payload = vec![0; bytes];
+        payload[..target.len()].copy_from_slice(target.as_bytes());
         QueuedWrite::data(
-            OutboundPayload::Contiguous(Bytes::from(vec![0x5a; bytes])),
-            completion,
+            OutboundPayload::Contiguous(Bytes::from(payload)),
+            crate::write_strategy::WriteCompletion::Caller(completion),
             permit,
             None,
-            target.to_string(),
             Arc::new(QueuedWriteProgress::waiting()),
             Instant::now(),
         )
     }
 
-    fn expect_enqueued(outcome: WriterEnqueueOutcome) {
+    /// The label `queued_write` stored at the start of the payload.
+    fn label(write: &QueuedWrite) -> String {
+        match write.payload() {
+            OutboundPayload::Contiguous(bytes) => {
+                let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+                String::from_utf8(bytes[..end].to_vec()).expect("ASCII label")
+            }
+            _ => panic!("test writes use contiguous payloads"),
+        }
+    }
+
+    fn expect_enqueued(outcome: WriterEnqueueResult) {
         match outcome {
-            WriterEnqueueOutcome::Enqueued => {}
-            WriterEnqueueOutcome::Full(write) | WriterEnqueueOutcome::Closed(write) => {
+            WriterEnqueueResult::Enqueued => {}
+            WriterEnqueueResult::Full(write) | WriterEnqueueResult::Closed(write) => {
                 drop(write);
                 panic!("writer queue accepts the test item")
             }
         }
     }
 
-    fn expect_full(outcome: WriterEnqueueOutcome) {
+    fn expect_full(outcome: WriterEnqueueResult) {
         match outcome {
-            WriterEnqueueOutcome::Full(write) => drop(write),
-            WriterEnqueueOutcome::Enqueued => panic!("full writer queue accepted the test item"),
-            WriterEnqueueOutcome::Closed(write) => {
+            WriterEnqueueResult::Full(write) => drop(write),
+            WriterEnqueueResult::Enqueued => panic!("full writer queue accepted the test item"),
+            WriterEnqueueResult::Closed(write) => {
                 drop(write);
                 panic!("writer queue closed instead of reporting capacity")
             }
@@ -873,6 +971,72 @@ mod queue_regression_tests {
         assert!(matches!(receivers.recv().await, WriterEvent::Close(_)));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn close_receipt_does_not_wait_for_a_writer_dropped_after_reservation() {
+        let (lanes, receivers) = writer_lanes(queue_config());
+        let (completion, result) = oneshot::channel();
+        // Sender::send reserves before publishing. Force cancellation into
+        // that gap while keeping the session's sender alive, as retirement does.
+        let reserved = lanes.close.reserve().await.expect("reserve close capacity");
+        drop(receivers);
+        reserved.send(CloseRequest { completion });
+
+        let result = tokio::time::timeout(Duration::from_secs(1), lanes.wait_for_close(result))
+            .await
+            .expect("a dropped writer cannot acknowledge the queued close");
+        assert!(
+            result.is_err(),
+            "writer disappearance must not report a successful close"
+        );
+    }
+
+    #[tokio::test]
+    async fn published_close_receipt_wins_over_writer_disappearance() {
+        let (lanes, receivers) = writer_lanes(queue_config());
+        let (completion, result) = oneshot::channel();
+        completion.send(Ok(())).expect("publish successful close");
+        drop(receivers);
+        lanes
+            .wait_for_close(result)
+            .await
+            .expect("preserve successful close receipt");
+    }
+
+    #[tokio::test]
+    async fn published_close_receipt_survives_exhausted_cooperative_budget() {
+        let (lanes, receivers) = writer_lanes(queue_config());
+        let (completion, result) = oneshot::channel();
+        completion.send(Ok(())).expect("publish successful close");
+        drop(receivers);
+
+        tokio::spawn(async move {
+            while tokio::task::coop::has_budget_remaining() {
+                tokio::task::consume_budget().await;
+            }
+            lanes.wait_for_close(result).await
+        })
+        .await
+        .expect("close waiter task")
+        .expect("a scheduler yield must not hide a published close receipt");
+    }
+
+    #[tokio::test]
+    async fn published_close_failure_keeps_its_source_after_writer_disappearance() {
+        let (lanes, receivers) = writer_lanes(queue_config());
+        let (completion, result) = oneshot::channel();
+        let source = connection_failed(
+            TransportStage::Closed,
+            std::io::Error::from(std::io::ErrorKind::BrokenPipe),
+        );
+        completion.send(Err(Arc::clone(&source))).expect("publish failed close");
+        drop(receivers);
+        let observed = lanes
+            .wait_for_close(result)
+            .await
+            .expect_err("preserve failed close receipt");
+        assert!(Arc::ptr_eq(&source, &observed));
+    }
+
     #[test]
     fn weighted_fairness_advances_data_after_the_control_burst() {
         let (lanes, mut receivers) = writer_lanes(queue_config());
@@ -882,7 +1046,7 @@ mod queue_regression_tests {
         expect_enqueued(lanes.try_send(AdmissionClass::Data, queued_write("data", 16)));
 
         let targets = (0..3)
-            .map(|_| receivers.take_ready().expect("ready item").into_write().target)
+            .map(|_| label(&receivers.take_ready().expect("ready item").into_write()))
             .collect::<Vec<_>>();
         assert_eq!(targets, ["control-1", "control-2", "data"]);
     }
@@ -896,7 +1060,7 @@ mod queue_regression_tests {
         let WriterEvent::Write(envelope) = receivers.recv().await else {
             panic!("queued work must drain after all send handles are dropped");
         };
-        assert_eq!(envelope.into_write().target, "queued-data");
+        assert_eq!(label(&envelope.into_write()), "queued-data");
     }
 
     #[tokio::test]
@@ -929,12 +1093,74 @@ mod queue_regression_tests {
         assert!(item_receivers.collect_batch(&mut item_batch).await.is_none());
         assert_eq!(item_batch.len(), 2);
         assert_eq!(
-            item_receivers
-                .take_ready()
-                .expect("third item remains queued")
-                .into_write()
-                .target,
+            label(
+                &item_receivers
+                    .take_ready()
+                    .expect("third item remains queued")
+                    .into_write()
+            ),
             "item-third"
+        );
+    }
+
+    #[test]
+    fn only_small_batches_with_running_siblings_wait() {
+        assert!(!waits_for_running_requests(1, 0));
+        assert!(
+            !waits_for_running_requests(1, 1),
+            "a lone synchronous response is not held"
+        );
+        assert!(waits_for_running_requests(1, 2));
+        assert!(waits_for_running_requests(2, 3));
+        assert!(!waits_for_running_requests(2, 2));
+        assert!(!waits_for_running_requests(3, 64), "larger batches go out at once");
+    }
+
+    #[tokio::test]
+    async fn a_small_batch_takes_responses_queued_by_running_requests() {
+        let (lanes, mut receivers) = writer_lanes(queue_config());
+        expect_enqueued(lanes.try_send(AdmissionClass::Data, queued_write("first", 16)));
+        let mut batch = vec![receivers.take_ready().expect("first response")];
+        // On the current-thread test runtime the sibling runs only when the writer yields.
+        let sibling_lanes = lanes.clone();
+        let sibling = tokio::spawn(async move {
+            expect_enqueued(sibling_lanes.try_send(AdmissionClass::Data, queued_write("second", 16)));
+        });
+
+        let activity = SessionRequestActivity::with_running(2);
+        coalesce_running_responses(&mut receivers, Some(&activity), &mut batch).await;
+
+        let labels: Vec<_> = batch
+            .into_iter()
+            .map(|envelope| label(&envelope.into_write()))
+            .collect();
+        assert_eq!(labels, ["first", "second"]);
+        sibling.await.expect("sibling request task");
+    }
+
+    #[tokio::test]
+    async fn a_response_without_running_siblings_is_not_held() {
+        let (lanes, mut receivers) = writer_lanes(queue_config());
+        expect_enqueued(lanes.try_send(AdmissionClass::Data, queued_write("only", 16)));
+        let mut batch = vec![receivers.take_ready().expect("only response")];
+        let later_lanes = lanes.clone();
+        let later = tokio::spawn(async move {
+            expect_enqueued(later_lanes.try_send(AdmissionClass::Data, queued_write("later", 16)));
+        });
+
+        for activity in [None, Some(SessionRequestActivity::with_running(1))] {
+            coalesce_running_responses(&mut receivers, activity.as_ref(), &mut batch).await;
+            assert_eq!(batch.len(), 1, "the writer did not wait for other tasks");
+        }
+        later.await.expect("later task");
+        assert_eq!(
+            label(
+                &receivers
+                    .take_ready()
+                    .expect("later response stays queued")
+                    .into_write()
+            ),
+            "later"
         );
     }
 }

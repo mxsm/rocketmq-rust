@@ -12,350 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::any::Any;
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
-use std::fmt::Debug;
-use std::fmt::Display;
-use std::string::ToString;
 use std::sync::LazyLock;
 
 use bytes::Buf;
 use bytes::Bytes;
-use cheetah_string::CheetahString;
-use rocketmq_error::Result;
 
 pub mod message_accessor;
-pub mod message_batch;
-pub mod message_batch_v2;
-pub mod message_body;
-pub mod message_builder;
-pub mod message_client_ext;
+pub mod message_batch {
+    pub use crate::message::MessageBatch;
+}
+pub mod message_builder {
+    pub use crate::message::MessageBuilder;
+}
 pub mod message_client_id_setter;
 pub mod message_enum;
-pub mod message_ext;
-pub mod message_ext_broker_inner;
-pub mod message_flag;
+pub mod message_flag {
+    pub use crate::message::MessageFlag;
+}
 pub mod message_id;
-pub mod message_property;
 pub mod message_queue;
 pub mod message_queue_assignment;
 pub mod message_queue_for_c;
-pub mod message_single;
-pub mod timer_request;
-
-// New refactored message types
-pub mod broker_message;
-pub mod message_envelope;
-pub mod routing_context;
-pub mod storage_metadata;
-
-/// Defines the interface for RocketMQ message operations.
-///
-/// Provides methods for managing message properties, keys, tags, body, and metadata.
-pub trait MessageTrait: Any + Display + Debug {
-    /// Sets the keys for the message.
-    #[inline]
-    fn set_keys(&mut self, keys: CheetahString) {
-        self.put_property(CheetahString::from_static_str(MessageConst::PROPERTY_KEYS), keys);
-    }
-
-    /// Adds a property to the message.
-    fn put_property(&mut self, key: CheetahString, value: CheetahString);
-
-    /// Removes the specified property from the message.
-    fn clear_property(&mut self, name: &str);
-
-    /// Adds a user-defined property to the message.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the property name is reserved by the system or if the name or value is
-    /// empty.
-    fn put_user_property(&mut self, name: CheetahString, value: CheetahString) -> Result<()> {
-        if name.is_empty() || value.is_empty() {
-            return Err(crate::error::invalid_property(
-                "The name or value of property can not be null or blank string!",
-            ));
-        }
-        if STRING_HASH_SET.contains(name.as_str()) {
-            return Err(crate::error::invalid_property(format!(
-                "The Property<{name}> is used by system, input another please"
-            )));
-        }
-        self.put_property(name, value);
-        Ok(())
-    }
-
-    /// Retrieves a user-defined property value.
-    fn user_property(&self, name: &CheetahString) -> Option<CheetahString> {
-        self.property(name)
-    }
-
-    /// Retrieves a reference to a user-defined property value.
-    fn user_property_ref(&self, name: &CheetahString) -> Option<&CheetahString> {
-        self.property_ref(name)
-    }
-
-    /// Retrieves a property value.
-    fn property(&self, name: &CheetahString) -> Option<CheetahString>;
-
-    /// Retrieves a reference to a property value.
-    fn property_ref(&self, name: &CheetahString) -> Option<&CheetahString>;
-
-    /// Returns the topic of the message.
-    fn topic(&self) -> &CheetahString;
-
-    /// Sets the topic for the message.
-    fn set_topic(&mut self, topic: CheetahString);
-
-    /// Returns the tags associated with the message.
-    fn tags(&self) -> Option<CheetahString> {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TAGS))
-    }
-
-    /// Returns a reference to the tags associated with the message.
-    fn tags_ref(&self) -> Option<&CheetahString> {
-        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_TAGS))
-    }
-
-    /// Sets the tags for the message.
-    fn set_tags(&mut self, tags: CheetahString) {
-        self.put_property(CheetahString::from_static_str(MessageConst::PROPERTY_TAGS), tags);
-    }
-
-    /// Returns the keys associated with the message.
-    fn get_keys(&self) -> Option<CheetahString> {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_KEYS))
-    }
-    /// Returns a reference to the keys associated with the message.
-    fn get_keys_ref(&self) -> Option<&CheetahString> {
-        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_KEYS))
-    }
-    /// Sets the message keys from a collection, joining them with spaces.
-    fn set_keys_from_collection(&mut self, key_collection: Vec<String>) {
-        let keys = key_collection.join(MessageConst::KEY_SEPARATOR);
-        self.set_keys(CheetahString::from_string(keys));
-    }
-
-    /// Returns the delay time level of the message, or 0 if not set.
-    fn delay_time_level(&self) -> i32 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// Sets the delay time level for the message.
-    fn set_delay_time_level(&mut self, level: i32) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL),
-            CheetahString::from_string(level.to_string()),
-        );
-    }
-
-    /// Returns whether the message should wait for store acknowledgment.
-    ///
-    /// Defaults to `true` if not set.
-    fn is_wait_store_msg_ok(&self) -> bool {
-        self.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_WAIT_STORE_MSG_OK,
-        ))
-        .map(|v| v.as_str().eq_ignore_ascii_case("true"))
-        .unwrap_or(true)
-    }
-
-    /// Sets whether the message should wait for store acknowledgment.
-    fn set_wait_store_msg_ok(&mut self, wait_store_msg_ok: bool) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_WAIT_STORE_MSG_OK),
-            CheetahString::from_static_str(if wait_store_msg_ok { "true" } else { "false" }),
-        );
-    }
-
-    /// Sets the instance ID for the message.
-    fn set_instance_id(&mut self, instance_id: CheetahString) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_INSTANCE_ID),
-            instance_id,
-        );
-    }
-
-    /// Returns the flag associated with the message.
-    fn get_flag(&self) -> i32;
-
-    /// Sets the flag for the message.
-    fn set_flag(&mut self, flag: i32);
-
-    /// Returns the body of the message.
-    fn get_body(&self) -> Option<&Bytes>;
-
-    /// Sets the body of the message.
-    fn set_body(&mut self, body: Bytes);
-
-    /// Returns all properties associated with the message.
-    fn get_properties(&self) -> &HashMap<CheetahString, CheetahString>;
-
-    /// Sets multiple properties for the message.
-    fn set_properties(&mut self, properties: HashMap<CheetahString, CheetahString>);
-
-    /// Returns the message priority, or `-1` if not set or not parseable.
-    fn priority(&self) -> i32 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(-1)
-    }
-
-    /// Sets the message priority, matching Java's non-negative validation.
-    fn try_set_priority(&mut self, priority: i32) -> Result<()> {
-        if priority < 0 {
-            return Err(crate::error::invalid_argument(
-                "The priority must be greater than or equal to 0",
-            ));
-        }
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_PRIORITY),
-            CheetahString::from_string(priority.to_string()),
-        );
-        Ok(())
-    }
-
-    /// Returns the buyer ID associated with the message.
-    fn buyer_id(&self) -> Option<CheetahString> {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_BUYER_ID))
-    }
-
-    /// Returns a reference to the buyer ID associated with the message.
-    fn buyer_id_ref(&self) -> Option<&CheetahString> {
-        self.property_ref(&CheetahString::from_static_str(MessageConst::PROPERTY_BUYER_ID))
-    }
-
-    /// Sets the buyer ID for the message.
-    fn set_buyer_id(&mut self, buyer_id: CheetahString) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_BUYER_ID),
-            buyer_id,
-        );
-    }
-
-    /// Retrieves the transaction ID associated with the message.
-    ///
-    /// # Returns
-    ///
-    /// A reference to the transaction ID as a `&str`.
-    fn transaction_id(&self) -> Option<&CheetahString>;
-
-    /// Sets the transaction ID for the message.
-    fn set_transaction_id(&mut self, transaction_id: CheetahString);
-
-    /// Sets the delay time for the message in seconds.
-    fn set_delay_time_sec(&mut self, sec: u64) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC),
-            CheetahString::from_string(sec.to_string()),
-        );
-    }
-
-    /// Returns the delay time for the message in seconds, or 0 if not set.
-    fn get_delay_time_sec(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_SEC))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// Sets the delay time for the message in milliseconds.
-    fn set_delay_time_ms(&mut self, time_ms: u64) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS),
-            CheetahString::from_string(time_ms.to_string()),
-        );
-    }
-
-    /// Returns the delay time for the message in milliseconds, or 0 if not set.
-    fn get_delay_time_ms(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELAY_MS))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// Sets the delivery time for the message in milliseconds.
-    fn set_deliver_time_ms(&mut self, time_ms: u64) {
-        self.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_string(time_ms.to_string()),
-        );
-    }
-
-    /// Returns the delivery time for the message in milliseconds, or 0 if not set.
-    fn get_deliver_time_ms(&self) -> u64 {
-        self.property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// Returns a mutable reference to the compressed body of the message.
-    fn get_compressed_body_mut(&mut self) -> Option<&mut Bytes>;
-
-    /// Returns a reference to the compressed body of the message.
-    fn get_compressed_body(&self) -> Option<&Bytes>;
-
-    /// Sets the compressed body of the message.
-    fn set_compressed_body_mut(&mut self, compressed_body: Bytes);
-
-    /// Takes ownership of the message body, leaving it empty.
-    fn take_body(&mut self) -> Option<Bytes>;
-
-    /// Converts this value into the concrete producer message representation.
-    ///
-    /// Implementations that already own a [`message_single::Message`] should override this method
-    /// so the body and property map can be moved without cloning. The default keeps custom message
-    /// implementations source-compatible and normalizes their public fields into a producer
-    /// message.
-    fn into_message(self) -> message_single::Message
-    where
-        Self: Sized,
-    {
-        let mut message = message_single::Message::default();
-        message.set_topic(self.topic().clone());
-        if let Some(body) = self.get_body() {
-            message.set_body(Some(body.clone()));
-        }
-        message.set_flag(self.get_flag());
-        if let Some(transaction_id) = self.transaction_id() {
-            message.set_transaction_id(transaction_id.clone());
-        }
-        message.set_properties(self.get_properties().clone());
-        message
-    }
-
-    /// Returns a reference to the message as a trait object.
-    fn as_any(&self) -> &dyn Any;
-
-    /// Returns a mutable reference to the message as a trait object.
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+pub mod message_single {
+    pub use crate::message::content::{parse_topic_filter_type, tags_string2tags_code, Message};
 }
+pub mod timer_request;
 
 #[cfg(test)]
 mod tests {
     use super::MessageConst;
-    use super::MessageTrait;
     use super::STRING_HASH_SET;
-    use crate::common::message::message_builder::MessageBuilder;
-    use crate::common::message::message_single::Message;
-    use cheetah_string::CheetahString;
-
-    #[test]
-    fn trait_object_get_transaction_id_uses_default_compat_accessor() {
-        let mut message: Message = MessageBuilder::new()
-            .topic("TopicTest")
-            .body_slice(b"payload")
-            .build_unchecked();
-        MessageTrait::set_transaction_id(&mut message, CheetahString::from("tx-123"));
-
-        let message_trait: &dyn MessageTrait = &message;
-
-        assert_eq!(message_trait.transaction_id(), Some(&CheetahString::from("tx-123")));
-    }
 
     #[test]
     fn timer_engine_type_uses_java_protocol_key() {

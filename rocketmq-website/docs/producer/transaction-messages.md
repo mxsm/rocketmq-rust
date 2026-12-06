@@ -44,8 +44,8 @@ In the current client, `SendOk` triggers the local listener. `FlushDiskTimeout`,
 
 | Callback | Responsibility |
 | --- | --- |
-| `execute_local_transaction(&dyn MessageTrait, Option<&(dyn Any + Send + Sync)>)` | Execute idempotent local business work and return `LocalTransactionState` |
-| `check_local_transaction(&MessageExt)` | Read the authoritative persisted outcome and return the same state domain |
+| `execute_local_transaction(&Message, Option<&(dyn Any + Send + Sync)>)` | Execute idempotent local business work and return `LocalTransactionState` |
+| `check_local_transaction(&StoredMessage)` | Read the authoritative persisted outcome and return the same state domain |
 
 Both return `CommitMessage`, `RollbackMessage`, or `Unknown`. Keep the callback bounded. The client runs local execution through its managed blocking boundary; a caller timeout or panic mapping does not roll back an already committed external transaction.
 

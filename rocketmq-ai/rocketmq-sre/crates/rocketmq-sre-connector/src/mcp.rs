@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -45,9 +44,9 @@ use tokio::sync::Mutex;
 use tokio::sync::Semaphore;
 
 use crate::CapabilityManifest;
+use crate::CapabilityManifestVerification;
 use crate::ConnectorAdmissionOutcome;
 use crate::ConnectorAdmissionRejection;
-use crate::ConnectorCapabilityOutcome;
 use crate::ConnectorCapabilityRejection;
 use crate::ConnectorConfig;
 use crate::ConnectorError;
@@ -106,27 +105,22 @@ struct ControlPlaneHandshakeState {
     state: String,
 }
 
-pub(crate) trait McpGateway: Send + Sync + 'static {
-    fn handshake(&self) -> impl Future<Output = Result<BTreeMap<String, VerifiedCapability>, ConnectorError>> + Send;
+#[trait_variant::make(Send)]
+pub(crate) trait McpGateway: Sync + 'static {
+    async fn handshake(&self) -> Result<BTreeMap<String, VerifiedCapability>, ConnectorError>;
 
-    fn query(
-        &self,
-        cluster: &str,
-        operation: &EvidenceOperation,
-    ) -> impl Future<Output = Result<WireEvidenceEnvelope, ConnectorError>> + Send;
+    async fn query(&self, cluster: &str, operation: &EvidenceOperation)
+    -> Result<WireEvidenceEnvelope, ConnectorError>;
 
-    fn read_system_resource(&self, _uri: &str) -> impl Future<Output = Result<Value, ConnectorError>> + Send {
+    async fn read_system_resource(&self, _uri: &str) -> Result<Value, ConnectorError> {
         async { Err(ConnectorError::source("MCP System Resource is unavailable")) }
     }
 
-    fn ensure_cluster_active(
-        &self,
-        _cluster: &str,
-    ) -> impl Future<Output = Result<ConnectorAdmissionOutcome<()>, ConnectorError>> + Send {
+    async fn ensure_cluster_active(&self, _cluster: &str) -> Result<ConnectorAdmissionOutcome<()>, ConnectorError> {
         async { Ok(ConnectorAdmissionOutcome::Accepted(())) }
     }
 
-    fn close(&self) -> impl Future<Output = ()> + Send;
+    async fn close(&self);
 }
 
 struct RmcpSession {
@@ -367,8 +361,8 @@ impl RmcpGateway {
                 &resources,
                 self.config.expected_tool_surface_digest.as_deref(),
             )? {
-                ConnectorCapabilityOutcome::Verified(verified) => verified,
-                ConnectorCapabilityOutcome::Rejected(rejection) => {
+                CapabilityManifestVerification::Verified(verified) => verified,
+                CapabilityManifestVerification::Rejected(rejection) => {
                     let incompatible = VerifiedCapability {
                         manifest,
                         observed_at: chrono::Utc::now(),
@@ -456,7 +450,7 @@ impl RmcpGateway {
             .await,
         );
         sources.push(
-            self.backend_source(
+            self.probe_observability_source(
                 "prometheus",
                 self.config.prometheus_url.as_ref(),
                 "/api/v1/query?query=up",
@@ -465,11 +459,11 @@ impl RmcpGateway {
             .await,
         );
         sources.push(
-            self.backend_source("loki", self.config.loki_url.as_ref(), "/ready", false)
+            self.probe_observability_source("loki", self.config.loki_url.as_ref(), "/ready", false)
                 .await,
         );
         sources.push(
-            self.backend_source("tempo", self.config.tempo_url.as_ref(), "/ready", false)
+            self.probe_observability_source("tempo", self.config.tempo_url.as_ref(), "/ready", false)
                 .await,
         );
         sources.extend([
@@ -528,7 +522,7 @@ impl RmcpGateway {
         }
     }
 
-    async fn backend_source(
+    async fn probe_observability_source(
         &self,
         id: &'static str,
         base_url: Option<&url::Url>,

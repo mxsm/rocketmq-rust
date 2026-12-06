@@ -20,12 +20,11 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fs2::FileExt;
 use rocketmq_store_local::mapped_file::bootstrap_managed_lifecycle_under_exclusive_lock;
 use rocketmq_store_local::mapped_file::inspect_managed_lifecycle_read_only_for_store;
 use rocketmq_store_local::mapped_file::inspect_managed_lifecycle_under_exclusive_lock_for_store;
 use rocketmq_store_local::mapped_file::LockedManagedLifecycleInspection;
-use rocketmq_store_local::mapped_file::ManagedLifecycleReadOutcome;
+use rocketmq_store_local::mapped_file::ManagedLifecycleEvidenceStatus;
 use rocketmq_store_local::mapped_file::ManagedLifecycleRecoveryReason;
 
 use crate::store_error::StoreComponent;
@@ -51,12 +50,12 @@ pub(super) enum StoreRootMode {
 
 impl StoreRootMode {
     pub(super) fn from_read_outcome(
-        outcome: ManagedLifecycleReadOutcome,
+        outcome: ManagedLifecycleEvidenceStatus,
     ) -> Result<Self, ManagedLifecycleRecoveryReason> {
         match outcome {
-            ManagedLifecycleReadOutcome::LegacyAbsent => Ok(Self::Legacy),
-            ManagedLifecycleReadOutcome::ManagedNeedsReconciliation => Ok(Self::Managed),
-            ManagedLifecycleReadOutcome::RecoveryWriteRequired(reason) => Err(reason),
+            ManagedLifecycleEvidenceStatus::LegacyAbsent => Ok(Self::Legacy),
+            ManagedLifecycleEvidenceStatus::ManagedNeedsReconciliation => Ok(Self::Managed),
+            ManagedLifecycleEvidenceStatus::RecoveryWriteRequired(reason) => Err(reason),
         }
     }
 }
@@ -105,7 +104,7 @@ impl StoreRootLease {
     pub(super) fn lifecycle_outcome(
         &self,
         operation: StoreOperation,
-    ) -> Result<ManagedLifecycleReadOutcome, StoreError> {
+    ) -> Result<ManagedLifecycleEvidenceStatus, StoreError> {
         self.validate_root_binding(operation)?;
         inspect_managed_lifecycle_read_only_for_store(&self.root)
     }
@@ -172,13 +171,13 @@ impl StoreRootLease {
                 error,
             )
         })?;
-        lock.try_lock_exclusive().map_err(|error| {
-            StoreError::new(&rocketmq_error::STORAGE_BACKEND_UNAVAILABLE, operation)
+        fs4::FileExt::try_lock(&lock).map_err(|error| {
+            StoreError::new(&rocketmq_error::STORAGE_UNAVAILABLE, operation)
                 .with_detail(format!(
                     "message store lock file is held by another instance: {}",
                     configured_root.join(LOCK_FILE_NAME).display()
                 ))
-                .with_source(error)
+                .with_source(io::Error::from(error))
         })?;
 
         // The target has already been opened without following links, verified as an ordinary
@@ -297,12 +296,12 @@ impl StoreRootLease {
         self.validate_root_binding(operation)?;
 
         match inspect_managed_lifecycle_read_only_for_store(&self.root) {
-            Ok(ManagedLifecycleReadOutcome::LegacyAbsent) => Ok(()),
-            Ok(ManagedLifecycleReadOutcome::ManagedNeedsReconciliation) => Err(managed_lifecycle_fence(
+            Ok(ManagedLifecycleEvidenceStatus::LegacyAbsent) => Ok(()),
+            Ok(ManagedLifecycleEvidenceStatus::ManagedNeedsReconciliation) => Err(managed_lifecycle_fence(
                 operation,
                 "reconciliation before segment publication",
             )),
-            Ok(ManagedLifecycleReadOutcome::RecoveryWriteRequired(reason)) => {
+            Ok(ManagedLifecycleEvidenceStatus::RecoveryWriteRequired(reason)) => {
                 Err(managed_lifecycle_fence(operation, recovery_requirement(reason)))
             }
             Err(error) => Err(error),
@@ -397,7 +396,7 @@ impl StoreRootLease {
 impl Drop for StoreRootLeaseInner {
     fn drop(&mut self) {
         let _ = self.lock.sync_all();
-        let _ = FileExt::unlock(&self.lock);
+        let _ = fs4::FileExt::unlock(&self.lock);
     }
 }
 

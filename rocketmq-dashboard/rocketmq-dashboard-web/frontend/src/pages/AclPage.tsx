@@ -1,3 +1,4 @@
+import { t, useFeedback, useLocale } from '../i18n';
 import { Eye, EyeOff, FileKey2, Plus, RefreshCw, Search, UserCheck, UserPlus, Users } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { aclApi } from '../api/acl_api';
@@ -14,7 +15,7 @@ import AclPolicyDialog from './acl/AclPolicyDialog';
 import AclScopePicker from './acl/AclScopePicker';
 import AclUserDialog from './acl/AclUserDialog';
 import AclUsersTable from './acl/AclUsersTable';
-import { createAclScopeQuery, filterAclPolicyRows, filterAclUsers, flattenAclPolicies, type AclPolicyRow, type AclScope } from './acl/acl-model';
+import { createAclScopeQuery, filterAclPolicyRows, filterAclUsers, flattenAclPolicies, normalizeUserStatus, type AclPolicyRow, type AclScope } from './acl/acl-model';
 
 type AclTab = 'users' | 'policies';
 type Notice = { tone: 'success' | 'warning'; message: string };
@@ -36,13 +37,13 @@ export default function AclPage() {
   const [showPasswords, setShowPasswords] = useState(false);
   const [usersPage, setUsersPage] = useState(1);
   const [policiesPage, setPoliciesPage] = useState(1);
-  const [scopeError, setScopeError] = useState<string | null>(null);
-  const [recordsError, setRecordsError] = useState<string | null>(null);
-  const [userSaveError, setUserSaveError] = useState<string | null>(null);
-  const [policySaveError, setPolicySaveError] = useState<string | null>(null);
-  const [userDeleteError, setUserDeleteError] = useState<string | null>(null);
-  const [policyDeleteError, setPolicyDeleteError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [scopeError, setScopeError] = useFeedback<string | null>(null);
+  const [recordsError, setRecordsError] = useFeedback<string | null>(null);
+  const [userSaveError, setUserSaveError] = useFeedback<string | null>(null);
+  const [policySaveError, setPolicySaveError] = useFeedback<string | null>(null);
+  const [userDeleteError, setUserDeleteError] = useFeedback<string | null>(null);
+  const [policyDeleteError, setPolicyDeleteError] = useFeedback<string | null>(null);
+  const [notice, setNotice] = useFeedback<Notice | null>(null);
   const [userDialog, setUserDialog] = useState<AclUserView | null | undefined>(undefined);
   const [policyDialog, setPolicyDialog] = useState<AclPolicyRow | null | undefined>(undefined);
   const requestGeneration = useRef(0);
@@ -61,9 +62,9 @@ export default function AclPage() {
         setBrokers(response.items);
         const firstBroker = response.items[0];
         if (firstBroker) setDraftScope({ clusterName: firstBroker.clusterName, brokerName: firstBroker.brokerName });
-        else setNotice({ tone: 'warning', message: 'No broker is available for ACL management.' });
+        else setNotice(() => ({ tone: 'warning', message: t('No broker is available for ACL management.') }));
       })
-      .catch(() => { if (mounted.current) setScopeError('Unable to load available ACL broker scopes.'); })
+      .catch(() => { if (mounted.current) setScopeError(() => t('Unable to load available ACL broker scopes.')); })
       .finally(() => { if (mounted.current) setLoadingScope(false); });
   }, []);
 
@@ -85,7 +86,7 @@ export default function AclPage() {
       if (mounted.current && request === requestGeneration.current) {
         setUsers([]);
         setPolicies([]);
-        setRecordsError('Unable to load ACL users and policies for the confirmed scope.');
+        setRecordsError(() => t('Unable to load ACL users and policies for the confirmed scope.'));
       }
     } finally {
       if (mounted.current && request === requestGeneration.current) setLoadingRecords(false);
@@ -189,11 +190,11 @@ export default function AclPage() {
       setUserDeleteError(null);
       setPolicyDeleteError(null);
       setUserDialog(undefined);
-      setNotice({ tone: 'success', message: username ? 'ACL user updated.' : 'ACL user created.' });
+      setNotice(() => ({ tone: 'success', message: username ? t('ACL user updated.') : t('ACL user created.') }));
       void loadAclRecords(scope);
     } catch (error) {
       if (mounted.current && interaction === interactionGeneration.current) {
-        setUserSaveError('Unable to save the ACL user. Verify the request and try again.');
+        setUserSaveError(() => t('Unable to save the ACL user. Verify the request and try again.'));
       }
     } finally {
       mutationInFlight.current = false;
@@ -214,10 +215,10 @@ export default function AclPage() {
       if (!mounted.current || interaction !== interactionGeneration.current || !scope) return;
       setUserDeleteError(null);
       setPolicyDeleteError(null);
-      setNotice({ tone: 'success', message: 'ACL user deleted.' });
+      setNotice(() => ({ tone: 'success', message: t('ACL user deleted.') }));
       void loadAclRecords(scope);
     } catch (error) {
-      if (mounted.current && interaction === interactionGeneration.current) setUserDeleteError('Unable to delete the ACL user.');
+      if (mounted.current && interaction === interactionGeneration.current) setUserDeleteError(() => t('Unable to delete the ACL user.'));
     } finally {
       mutationInFlight.current = false;
       if (mounted.current) setMutating(false);
@@ -238,11 +239,11 @@ export default function AclPage() {
       setUserDeleteError(null);
       setPolicyDeleteError(null);
       setPolicyDialog(undefined);
-      setNotice({ tone: 'success', message: subject ? 'ACL policy updated.' : 'ACL policy created.' });
+      setNotice(() => ({ tone: 'success', message: subject ? t('ACL policy updated.') : t('ACL policy created.') }));
       void loadAclRecords(scope);
     } catch (error) {
       if (mounted.current && interaction === interactionGeneration.current) {
-        setPolicySaveError('Unable to save the ACL policy. Verify the request and try again.');
+        setPolicySaveError(() => t('Unable to save the ACL policy. Verify the request and try again.'));
       }
     } finally {
       mutationInFlight.current = false;
@@ -263,24 +264,23 @@ export default function AclPage() {
       if (!mounted.current || interaction !== interactionGeneration.current || !scope) return;
       setUserDeleteError(null);
       setPolicyDeleteError(null);
-      setNotice({ tone: 'success', message: 'ACL policy deleted.' });
+      setNotice(() => ({ tone: 'success', message: t('ACL policy deleted.') }));
       void loadAclRecords(scope);
     } catch (error) {
-      if (mounted.current && interaction === interactionGeneration.current) setPolicyDeleteError('Unable to delete the ACL policy.');
+      if (mounted.current && interaction === interactionGeneration.current) setPolicyDeleteError(() => t('Unable to delete the ACL policy.'));
     } finally {
       mutationInFlight.current = false;
       if (mounted.current) setMutating(false);
     }
   };
 
-  const visibleUsers = useMemo(() => filterAclUsers(users, usersSearch), [users, usersSearch]);
+  const locale = useLocale();
+  const visibleUsers = useMemo(() => filterAclUsers(users, usersSearch), [users, usersSearch, locale]);
   const policyRows = useMemo(() => flattenAclPolicies(policies), [policies]);
-  const enabledUsers = useMemo(() => users.filter((user) => {
-    const status = (user.userStatus || 'enable').toLowerCase();
-    return status !== 'disable' && !status.includes('disabled');
-  }).length, [users]);
+  const enabledUsers = useMemo(() => users.filter((user) => normalizeUserStatus(user.userStatus) === 'enable').length, [users]);
   const visiblePolicies = useMemo(() => filterAclPolicyRows(policyRows, policiesSearch), [policyRows, policiesSearch]);
-  const pagedUsers = useMemo(() => visibleUsers.slice((usersPage - 1) * pageSize, usersPage * pageSize), [usersPage, visibleUsers]);
+  const currentUsersPage = Math.min(usersPage, Math.max(1, Math.ceil(visibleUsers.length / pageSize)));
+  const pagedUsers = useMemo(() => visibleUsers.slice((currentUsersPage - 1) * pageSize, currentUsersPage * pageSize), [currentUsersPage, visibleUsers]);
   const pagedPolicies = useMemo(() => visiblePolicies.slice((policiesPage - 1) * pageSize, policiesPage * pageSize), [policiesPage, visiblePolicies]);
   const scopeReady = Boolean(confirmedScope && createAclScopeQuery(confirmedScope, brokers));
   const hasRevealablePasswords = users.some((user) => Boolean(user.password?.length));
@@ -291,38 +291,38 @@ export default function AclPage() {
   useEffect(() => {
     setPoliciesPage(1);
   }, [policiesSearch]);
-  if (loadingScope) return <LoadingState label="Loading ACL scope" />;
+  if (loadingScope) return <LoadingState label={t('Loading ACL scope')} />;
   if (scopeError && brokers.length === 0) return <ErrorState message={scopeError} onRetry={() => window.location.reload()} />;
 
   return (
     <>
-      <PageHeader title="ACL Management" description="Manage ACL users and permissions for the selected cluster and broker." actions={
-        <Button type="button" variant="secondary" onClick={refresh} disabled={!scopeReady || loadingRecords || mutating}><RefreshCw size={15} aria-hidden="true" /> Refresh</Button>
+      <PageHeader title={t('ACL Management')} description={t('Manage ACL users and permissions for the selected cluster and broker.')} actions={
+        <Button type="button" variant="secondary" onClick={refresh} disabled={!scopeReady || loadingRecords || mutating}><RefreshCw size={15} aria-hidden="true" /> {t('Refresh')}</Button>
       } />
       {notice ? <div className={`notice notice-${notice.tone}`}>{notice.message}</div> : null}
       <AclScopePicker brokers={brokers} draftScope={draftScope} confirmedScope={confirmedScope} disabled={loadingRecords} onDraftScopeChange={changeDraftScope} onConfirm={confirmScope} />
       {scopeReady && !loadingRecords && !recordsError ? (
-        <section className="acl-stat-grid" aria-label="Confirmed ACL scope summary">
-          <article className="acl-stat-card"><div><span>Users</span><strong>{users.length}</strong><small>Accounts in this broker scope</small></div><span className="acl-stat-icon"><Users size={19} aria-hidden="true" /></span></article>
-          <article className="acl-stat-card"><div><span>Enabled</span><strong>{enabledUsers}</strong><small>Users currently enabled</small></div><span className="acl-stat-icon"><UserCheck size={19} aria-hidden="true" /></span></article>
-          <article className="acl-stat-card"><div><span>Policy rules</span><strong>{policyRows.length}</strong><small>Flattened resource permissions</small></div><span className="acl-stat-icon"><FileKey2 size={19} aria-hidden="true" /></span></article>
+        <section className="acl-stat-grid" data-surface="panel" aria-label={t('Confirmed ACL scope summary')}>
+          <article className="acl-stat-card"><div><span>{t('Users')}</span><strong>{users.length}</strong><small>{t('Accounts in this broker scope')}</small></div><span className="acl-stat-icon"><Users size={19} aria-hidden="true" /></span></article>
+          <article className="acl-stat-card"><div><span>{t('Enabled')}</span><strong>{enabledUsers}</strong><small>{t('Users currently enabled')}</small></div><span className="acl-stat-icon"><UserCheck size={19} aria-hidden="true" /></span></article>
+          <article className="acl-stat-card"><div><span>{t('Policy rules')}</span><strong>{policyRows.length}</strong><small>{t('Flattened resource permissions')}</small></div><span className="acl-stat-icon"><FileKey2 size={19} aria-hidden="true" /></span></article>
         </section>
       ) : null}
       <Tabs value={activeTab} onValueChange={(value) => changeTab(value as AclTab)} className="acl-workspace">
-        <TabsList className="acl-tabs" aria-label="ACL records">
-          <TabsTrigger value="users"><UserPlus size={15} aria-hidden="true" /> ACL Users</TabsTrigger>
-          <TabsTrigger value="policies"><FileKey2 size={15} aria-hidden="true" /> ACL Policies</TabsTrigger>
+        <TabsList className="acl-tabs" aria-label={t('ACL records')}>
+          <TabsTrigger value="users"><UserPlus size={15} aria-hidden="true" /> {t('ACL Users')}</TabsTrigger>
+          <TabsTrigger value="policies"><FileKey2 size={15} aria-hidden="true" /> {t('ACL Policies')}</TabsTrigger>
         </TabsList>
-        <TabsContent value="users" className="acl-table-panel">
-          <AclTableHeader title="ACL Users" description="Manage credentials, account status, and access changes for the selected broker." search={usersSearch} onSearchChange={setUsersSearch} searchLabel="Search ACL users" placeholder="Search users" actions={<>
-            {hasRevealablePasswords ? <Button type="button" variant="secondary" aria-label={showPasswords ? 'Hide passwords' : 'Reveal passwords'} aria-pressed={showPasswords} onClick={() => setShowPasswords((value) => !value)} disabled={!scopeReady}>{showPasswords ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}{showPasswords ? 'Hide' : 'Reveal'}</Button> : null}
-            <Button type="button" disabled={!scopeReady || mutating} onClick={() => openUserDialog(null)}><Plus size={15} aria-hidden="true" /> Add User</Button>
+        <TabsContent value="users" className="acl-table-panel" data-surface="panel">
+          <AclTableHeader title={t('ACL Users')} description={t('Manage credentials, account status, and access changes for the selected broker.')} search={usersSearch} onSearchChange={setUsersSearch} searchLabel={t('Search ACL users')} placeholder={t('Search users')} actions={<>
+            {hasRevealablePasswords ? <Button type="button" variant="secondary" aria-label={showPasswords ? t('Hide passwords') : t('Reveal passwords')} aria-pressed={showPasswords} onClick={() => setShowPasswords((value) => !value)} disabled={!scopeReady}>{showPasswords ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}{showPasswords ? t('Hide') : t('Reveal')}</Button> : null}
+            <Button type="button" disabled={!scopeReady || mutating} onClick={() => openUserDialog(null)}><Plus size={15} aria-hidden="true" /> {t('Add User')}</Button>
           </>} />
           {userDeleteError ? <div className="acl-action-error" role="alert">{userDeleteError}</div> : null}
-          {scopeReady ? <AclUsersTable rows={pagedUsers} total={visibleUsers.length} page={usersPage} pageSize={pageSize} loading={loadingRecords} error={recordsError} onRetry={refresh} showPasswords={showPasswords} disabled={mutating} onPageChange={setUsersPage} onEdit={openUserDialog} onDelete={(username) => void deleteUser(username)} /> : <AclScopeEmptyState />}
+          {scopeReady ? <AclUsersTable rows={pagedUsers} total={visibleUsers.length} page={currentUsersPage} pageSize={pageSize} loading={loadingRecords} error={recordsError} onRetry={refresh} showPasswords={showPasswords} disabled={mutating} onPageChange={setUsersPage} onEdit={openUserDialog} onDelete={(username) => void deleteUser(username)} /> : <AclScopeEmptyState />}
         </TabsContent>
-        <TabsContent value="policies" className="acl-table-panel">
-          <AclTableHeader title="ACL Policies" description="Review and manage subject permissions for resources in the selected broker." search={policiesSearch} onSearchChange={setPoliciesSearch} searchLabel="Search ACL policies" placeholder="Search subject, resource, action, source IP" actions={<Button type="button" disabled={!scopeReady || mutating} onClick={() => openPolicyDialog(null)}><Plus size={15} aria-hidden="true" /> Add ACL Policy</Button>} />
+        <TabsContent value="policies" className="acl-table-panel" data-surface="panel">
+          <AclTableHeader title={t('ACL Policies')} description={t('Review and manage subject permissions for resources in the selected broker.')} search={policiesSearch} onSearchChange={setPoliciesSearch} searchLabel={t('Search ACL policies')} placeholder={t('Search subject, resource, action, source IP')} actions={<Button type="button" disabled={!scopeReady || mutating} onClick={() => openPolicyDialog(null)}><Plus size={15} aria-hidden="true" /> {t('Add ACL Policy')}</Button>} />
           {policyDeleteError ? <div className="acl-action-error" role="alert">{policyDeleteError}</div> : null}
           {scopeReady ? <AclPoliciesTable rows={pagedPolicies} total={visiblePolicies.length} page={policiesPage} pageSize={pageSize} loading={loadingRecords} error={recordsError} onRetry={refresh} disabled={mutating} onPageChange={setPoliciesPage} onEdit={openPolicyDialog} onDelete={(policy) => void deletePolicy(policy)} /> : <AclScopeEmptyState />}
         </TabsContent>
@@ -338,5 +338,5 @@ function AclTableHeader({ title, description, search, onSearchChange, searchLabe
 }
 
 function AclScopeEmptyState() {
-  return <div className="empty-state"><h2>Confirm an ACL scope</h2><p>Select and confirm a valid cluster and broker before loading ACL users or policies.</p></div>;
+  return <div className="empty-state"><h2>{t('Confirm an ACL scope')}</h2><p>{t('Select and confirm a valid cluster and broker before loading ACL users or policies.')}</p></div>;
 }

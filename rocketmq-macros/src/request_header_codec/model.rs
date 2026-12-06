@@ -564,7 +564,7 @@ pub(super) fn classify_type(ty: &Type, generic_types: &HashSet<String>, flattene
         };
     }
     match segment.ident.to_string().as_str() {
-        "String" | "CheetahString" => ValueKind::String,
+        "String" | "CheetahString" | "CheetahText" => ValueKind::String,
         "bool" => ValueKind::Bool,
         "i32" => ValueKind::I32,
         "i64" => ValueKind::I64,

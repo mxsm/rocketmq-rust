@@ -1,15 +1,7 @@
-import {
-  Activity,
-  Boxes,
-  Gauge,
-  Globe2,
-  Layers3,
-  ServerCog,
-  ShieldCheck,
-} from "lucide-react";
+import { Boxes, ShieldCheck } from "lucide-react";
 import { useMemo } from "react";
 
-import type { FleetRegistration } from "@/api/enterpriseTypes";
+import type { FleetInspectionRun, FleetRegistration } from "@/api/enterpriseTypes";
 import {
   EnterpriseBoundary,
   EnterpriseMetric,
@@ -24,13 +16,24 @@ import {
   useEnterpriseData,
   useVirtualRows,
 } from "@/hooks/useEnterpriseData";
+import { useFleetMessages } from "@/i18n/fleetMessages";
+import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
+
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise, includesRecord } from "@/features/reliability/enterpriseScope";
 
 const PAGE_SIZE = 50;
 const ROW_HEIGHT = 58;
 const VIEWPORT_HEIGHT = 464;
 
 export function EnterpriseFleetPage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("fleet");
+  const m = useFleetMessages();
+  const { locale, timeZone } = useOperatorPreferences();
+  const clock = useMemo(
+    () => new Intl.DateTimeFormat(locale, { timeZone, timeStyle: "medium", hour12: false }),
+    [locale, timeZone],
+  );
   const snapshot = resource.data;
   const filteredRegistrations = useMemo(
     () =>
@@ -70,6 +73,18 @@ export function EnterpriseFleetPage() {
   const runningInspection = snapshot?.inspections.items.find(
     (inspection) => inspection.state === "running",
   );
+  const progress = runningInspection && inspectionProgress(runningInspection);
+  const session = usePageToolSession();
+  const visible = pageRows.filter((row) => includesRecord(session, row));
+  usePageSnapshot("get_fleet_summary", "Summarize the authorized fleet registrations on the current filtered directory page.",
+    JSON.stringify([resource.filters, currentPage]), session && canReadEnterprise(session) && !resource.loading &&
+    snapshot && snapshot.fleet.tenant.id === session.tenantId ? {
+      observed_at: snapshot.fleet.observed_at, region: resource.filters.region || null, page: currentPage,
+      visible_count: visible.length, active: visible.filter((r) => r.state === "active").length,
+      degraded: visible.filter((r) => r.state === "read_only_degraded").length,
+      states: visible.map(({ cluster_id, state }) => ({ cluster_id, state })), partial: visible.length !== pageRows.length,
+      has_more: currentPage < pageCount,
+    } : undefined);
 
   const download = () => {
     exportCsv(
@@ -100,12 +115,11 @@ export function EnterpriseFleetPage() {
   return (
     <div className="page enterprise-page fleet-command-page">
       <PageHeader
-        eyebrow="ENTERPRISE FLEET / COMMAND DECK"
-        title="Fleet 全局态势"
-        description="按 Tenant、Region 与 Cluster 汇总 100 集群状态；查询条件可通过 URL 分享，批量操作继续受配额、审批和 Agent 围栏约束。"
+        title={m.title}
+        description={m.description}
         actions={
           <EnterpriseBoundary>
-            页面只读取 Fleet 索引；任何发布或变更都跳转到类型化 Plan。
+            {m.boundary}
           </EnterpriseBoundary>
         }
       />
@@ -122,46 +136,32 @@ export function EnterpriseFleetPage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${snapshot.fleet.tenant.name} · ${snapshot.fleet.fleet.owner}`}
-              icon={<Globe2 size={18} />}
-              label="纳管集群"
+              label={m.managed}
               value={snapshot.fleet.registrations.length}
             />
             <EnterpriseMetric
-              detail={`${health.degraded} degraded · ${health.onboarding} onboarding`}
-              icon={<Activity size={18} />}
-              label="Active"
-              tone={health.degraded > 0 ? "warning" : "success"}
+              detail={m.healthSummary(health.degraded, health.onboarding)}
+              label={m.active}
               value={health.active}
             />
             <EnterpriseMetric
-              detail="驻留标签随查询与导出保留"
-              icon={<Layers3 size={18} />}
-              label="Region"
-              tone="success"
+              detail={m.activeRegions(snapshot.fleet.regions.filter((region) => region.active).length)}
+              label={m.regions}
               value={snapshot.fleet.regions.length}
             />
             <EnterpriseMetric
               detail={
                 runningInspection
-                  ? `${runningInspection.completed_clusters}/${runningInspection.cluster_ids.length} clusters`
-                  : "当前无运行中的批量巡检"
+                  ? m.inspected(runningInspection.completed_clusters, runningInspection.cluster_ids.length)
+                  : m.noInspection
               }
-              icon={<Gauge size={18} />}
-              label="巡检进度"
-              tone={runningInspection ? "warning" : "success"}
-              value={
-                runningInspection
-                  ? `${Math.round(
-                      (runningInspection.completed_clusters /
-                        runningInspection.cluster_ids.length) *
-                        100,
-                    )}%`
-                  : "IDLE"
-              }
+              label={m.progress}
+              value={progress ?? (runningInspection ? "—" : m.idle)}
             />
           </section>
 
           <EnterpriseScopeBar
+            searchContext="fleet"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}
@@ -173,7 +173,7 @@ export function EnterpriseFleetPage() {
             }))}
           />
 
-          <section className="fleet-region-strip" aria-label="区域状态">
+          <section className="fleet-region-strip" aria-label={m.regionalStatus}>
             {snapshot.fleet.regions.map((region) => {
               const regionClusters = snapshot.fleet.registrations.filter(
                 (registration) => registration.region_id === region.id,
@@ -184,9 +184,7 @@ export function EnterpriseFleetPage() {
               ).length;
               return (
                 <button
-                  className={
-                    resource.filters.region === region.id ? "selected" : ""
-                  }
+                  aria-pressed={resource.filters.region === region.id}
                   key={region.id}
                   onClick={() =>
                     resource.setFilter(
@@ -197,13 +195,12 @@ export function EnterpriseFleetPage() {
                   type="button"
                 >
                   <span>
-                    <Globe2 size={14} />
                     {region.display_name}
                   </span>
                   <strong>{regionClusters.length}</strong>
                   <small>
-                    {degraded > 0 ? `${degraded} degraded` : "all nominal"} ·{" "}
-                    {region.residency_tags.join(" / ")}
+                    {m.regionDegraded(degraded)}
+                    {region.residency_tags.length > 0 && ` · ${region.residency_tags.join(" / ")}`}
                   </small>
                 </button>
               );
@@ -213,54 +210,60 @@ export function EnterpriseFleetPage() {
           <section className="enterprise-split-grid fleet-primary-grid">
             <DataSurface
               className="fleet-registry-surface"
-              description="服务端分页上限 200；当前页进一步采用固定行高虚拟渲染。"
               meta={
                 <span className="surface-meta">
-                  {filteredRegistrations.length} matched
+                  {m.clusters(filteredRegistrations.length)} · {timeZone}
                 </span>
               }
-              title="Cluster Registry"
+              title={m.registry}
             >
-              <div className="fleet-table-header" role="row">
-                <span>Cluster</span>
-                <span>Region / Env</span>
-                <span>Owner</span>
-                <span>State</span>
-                <span>Revision</span>
-                <span>Observed</span>
-              </div>
-              <div
-                className="fleet-virtual-viewport"
-                onScroll={virtual.onScroll}
-                role="table"
-                style={{ height: VIEWPORT_HEIGHT }}
-                tabIndex={0}
-              >
+              <div role="table" aria-label={m.registry} aria-rowcount={pageRows.length + 1}>
+                <div className="fleet-table-header" role="row" aria-rowindex={1}>
+                  <span role="columnheader">{m.cluster}</span>
+                  <span role="columnheader">{m.regionEnv}</span>
+                  <span role="columnheader">{m.owner}</span>
+                  <span role="columnheader">{m.state}</span>
+                  <span role="columnheader">{m.revision}</span>
+                  <span role="columnheader">{m.updated}</span>
+                </div>
                 <div
-                  className="fleet-virtual-spacer"
-                  style={{ height: virtual.totalHeight }}
+                  className="fleet-virtual-viewport"
+                  onScroll={virtual.onScroll}
+                  role="rowgroup"
+                  style={{ maxHeight: VIEWPORT_HEIGHT }}
+                  tabIndex={pageRows.length * ROW_HEIGHT > VIEWPORT_HEIGHT ? 0 : undefined}
                 >
                   <div
-                    className="fleet-virtual-window"
-                    style={{ transform: `translateY(${virtual.offsetTop}px)` }}
+                    className="fleet-virtual-spacer"
+                    style={{ height: virtual.totalHeight }}
                   >
-                    {pageRows
-                      .slice(virtual.start, virtual.end)
-                      .map((registration) => (
-                        <FleetRow
-                          key={registration.cluster_id}
-                          registration={registration}
-                          region={
-                            snapshot.fleet.regions.find(
-                              (region) =>
-                                region.id === registration.region_id,
-                            )?.display_name ?? registration.region_id
-                          }
-                        />
-                      ))}
+                    <div
+                      className="fleet-virtual-window"
+                      style={{ transform: `translateY(${virtual.offsetTop}px)` }}
+                    >
+                      {pageRows
+                        .slice(virtual.start, virtual.end)
+                        .map((registration, index) => (
+                          <FleetRow
+                            key={registration.cluster_id}
+                            registration={registration}
+                            clock={clock}
+                            rowIndex={virtual.start + index + 2}
+                            region={
+                              snapshot.fleet.regions.find(
+                                (region) =>
+                                  region.id === registration.region_id,
+                              )?.display_name ?? registration.region_id
+                            }
+                          />
+                        ))}
+                    </div>
                   </div>
                 </div>
               </div>
+              {pageRows.length === 0 && (
+                <p className="fleet-empty" role="status">{m.empty}</p>
+              )}
               <EnterprisePageFooter
                 onPage={(page) => resource.setFilter("page", page)}
                 page={currentPage}
@@ -271,24 +274,20 @@ export function EnterpriseFleetPage() {
 
             <div className="fleet-side-stack">
               <DataSurface
-                description="状态排序包含文字与图标，不依赖颜色识别。"
-                title="Worst clusters"
+                description={m.priorityOrder}
+                title={m.priorities}
               >
                 <div className="fleet-worst-list">
                   {worstRegistrations(snapshot.fleet.registrations).map(
                     (registration) => (
                       <article key={registration.cluster_id}>
-                        <span className="fleet-worst-icon">
-                          <ServerCog size={15} />
-                        </span>
                         <div>
                           <strong>{registration.external_cluster_key}</strong>
                           <small>
-                            {registration.owner} · revision{" "}
-                            {registration.lifecycle_revision}
+                            {registration.owner} · r{registration.lifecycle_revision}
                           </small>
                         </div>
-                        <EnterpriseStatus value={registration.state} />
+                        <EnterpriseStatus value={registration.state} label={m.registration[registration.state]} />
                       </article>
                     ),
                   )}
@@ -296,8 +295,8 @@ export function EnterpriseFleetPage() {
               </DataSurface>
 
               <DataSurface
-                description="运行中任务受并发、Token、Evidence bytes 和超时预算约束。"
-                title="Inspection capacity"
+                description={m.inspectionDetail}
+                title={m.inspections}
               >
                 <div className="fleet-inspection-list">
                   {snapshot.inspections.items.map((inspection) => (
@@ -307,27 +306,21 @@ export function EnterpriseFleetPage() {
                           <Boxes size={14} />
                           {inspection.pack_ids.join(" + ")}
                         </span>
-                        <EnterpriseStatus value={inspection.state} />
+                        <EnterpriseStatus value={inspection.state} label={m.inspection[inspection.state]} />
                       </header>
                       <div className="fleet-progress-track">
                         <span
                           style={{
-                            width: `${Math.min(
-                              100,
-                              (inspection.completed_clusters /
-                                inspection.cluster_ids.length) *
-                                100,
-                            )}%`,
+                            width: inspectionProgress(inspection) ?? "0%",
                           }}
                         />
                       </div>
                       <footer>
                         <span>
-                          {inspection.completed_clusters}/
-                          {inspection.cluster_ids.length} clusters
+                          {m.inspected(inspection.completed_clusters, inspection.cluster_ids.length)}
                         </span>
                         <span>
-                          max {inspection.max_concurrency} ·{" "}
+                          {m.concurrency} {inspection.max_concurrency} ·{" "}
                           {Math.round(inspection.model_token_budget / 1_000)}K
                           tokens
                         </span>
@@ -341,10 +334,9 @@ export function EnterpriseFleetPage() {
 
           <aside className="enterprise-assurance-strip">
             <ShieldCheck size={16} />
-            <strong>Isolation confirmed</strong>
+            <strong>{m.access}</strong>
             <span>
-              Tenant claim、Region residency 与 Cluster allowlist
-              在服务端重新校验；客户端筛选不扩大授权范围。
+              {m.accessDetail}
             </span>
             <code>{snapshot.fleet.schema_version}</code>
           </aside>
@@ -357,35 +349,43 @@ export function EnterpriseFleetPage() {
 function FleetRow({
   registration,
   region,
+  clock,
+  rowIndex,
 }: {
   registration: FleetRegistration;
   region: string;
+  clock: Intl.DateTimeFormat;
+  rowIndex: number;
 }) {
+  const m = useFleetMessages();
+  const updated = Date.parse(registration.updated_at);
   return (
-    <div className="fleet-table-row" role="row">
-      <span>
+    <div className="fleet-table-row" role="row" aria-rowindex={rowIndex}>
+      <span role="cell">
         <strong>{registration.external_cluster_key}</strong>
         <small>{registration.cluster_id}</small>
       </span>
-      <span>
+      <span role="cell">
         <strong>{region}</strong>
         <small>{registration.environment}</small>
       </span>
-      <span>{registration.owner}</span>
-      <span>
-        <EnterpriseStatus value={registration.state} />
+      <span role="cell">{registration.owner}</span>
+      <span role="cell">
+        <EnterpriseStatus value={registration.state} label={m.registration[registration.state]} />
       </span>
-      <code>r{registration.lifecycle_revision}</code>
-      <time dateTime={registration.updated_at}>
-        {new Date(registration.updated_at).toLocaleTimeString("zh-CN", {
-          hour12: false,
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-        })}
-      </time>
+      <code role="cell">r{registration.lifecycle_revision}</code>
+      <span role="cell">
+        <time dateTime={registration.updated_at} title={registration.updated_at}>
+          {Number.isFinite(updated) ? clock.format(updated) : "—"}
+        </time>
+      </span>
     </div>
   );
+}
+
+function inspectionProgress(inspection: FleetInspectionRun) {
+  if (!inspection.cluster_ids.length) return undefined;
+  return `${Math.min(100, Math.round(inspection.completed_clusters / inspection.cluster_ids.length * 100))}%`;
 }
 
 function filterRegistrations(

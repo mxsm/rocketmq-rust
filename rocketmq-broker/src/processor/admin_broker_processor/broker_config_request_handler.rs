@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::config::error::BrokerConfigError;
@@ -43,9 +45,10 @@ use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::CommitLogReadMode;
+
+mod store_pressure;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
-use sysinfo::Disks;
 use tracing::warn;
 
 use crate::auth::auth_admin_service::AuthAdminService;
@@ -93,7 +96,7 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
         &self,
         topic_config_list: Vec<Arc<TopicConfig>>,
         data_version: DataVersion,
-    ) -> crate::broker_error::BrokerResult<crate::topic::manager::topic_config_coordinator::TopicConfigCommandOutcome>
+    ) -> crate::broker_error::BrokerResult<crate::topic::manager::topic_config_coordinator::TopicConfigCommandReport>
     {
         let runtime = self.broker_runtime_inner.clone();
         let single_topic_registration = runtime.broker_config().enable_single_topic_register;
@@ -378,6 +381,9 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
         let mut body = String::new();
         for (key, value) in combine_map {
             body.push_str(&format!("{key}:{value}\n"));
+        }
+        if let Some(version) = self.broker_runtime_inner.client_event_limit_runtime_version() {
+            body.push_str(&format!("maxClientEventCountRuntimeVersion:{version}\n"));
         }
         if !body.is_empty() {
             response.set_body_mut_ref(body);
@@ -683,6 +689,15 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
         let mut runtime_info = message_store.get_runtime_info();
         let generation = self.broker_runtime_inner.runtime_config_snapshot();
         let store_health = message_store.health_snapshot();
+        store_pressure::append_runtime_info(
+            &mut runtime_info,
+            store_pressure::PressurePolicyContext {
+                generation: generation.id().value(),
+                broker: generation.broker(),
+                configured_store: generation.store(),
+                active_store: message_store.get_message_store_config(),
+            },
+        );
         let broker_shutdown = self.broker_runtime_inner.is_shutdown();
         let broker_active = self.is_special_service_running();
         runtime_info.insert(
@@ -763,6 +778,11 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
             "storeSyncFlushQueueDepth".to_string(),
             store_health.flush_backlog.queue_depth.to_string(),
         );
+        // The Store already publishes the cumulative counter. Preserve its
+        // absence for unsupported stores instead of manufacturing a zero.
+        if let Some(timeout_total) = runtime_info.get("syncFlushTimeoutTotal").cloned() {
+            runtime_info.insert("storeSyncFlushTimeoutTotal".to_string(), timeout_total);
+        }
         runtime_info.insert(
             "storeSyncFlushOldestWaitMillis".to_string(),
             store_health.flush_backlog.oldest_wait_millis.to_string(),
@@ -867,6 +887,14 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
         runtime_info.insert("authCredentialRotationSupported".to_string(), "false".to_string());
         if let Some(control) = self.broker_runtime_inner.log_filter_control() {
             let status = control.status();
+            if let Some((instance, generation)) = control.target_identity() {
+                runtime_info.insert("sreLoggerTargetInstance".to_owned(), instance.to_owned());
+                runtime_info.insert("sreLoggerTargetGeneration".to_owned(), format!("{generation:032x}"));
+                runtime_info.insert(
+                    "sreLoggerSoftwareVersion".to_owned(),
+                    env!("CARGO_PKG_VERSION").to_owned(),
+                );
+            }
             runtime_info.insert("sreLogFilterControlSupported".to_string(), "true".to_string());
             runtime_info.insert("sreLogFilterEffective".to_string(), status.effective_filter);
             if let Some(operation_id) = status.active_operation_id {
@@ -1052,20 +1080,20 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
             mix_all::human_readable_byte_count(default_message_store.remain_how_many_data_to_flush(), false),
         );
         let store_path_root_dir = &self.broker_runtime_inner.message_store_config().store_path_root_dir;
-        let commit_log_dir = std::path::Path::new(store_path_root_dir.as_str());
-        if commit_log_dir.exists() {
-            let disks = Disks::new_with_refreshed_list();
-            let path_str = commit_log_dir.to_str().unwrap();
-            for disk in &disks {
-                if disk.mount_point().to_str() == Some(path_str) {
+        if let Some(commit_log_dir) = store_capacity_query_path(Path::new(store_path_root_dir.as_str())) {
+            match fs4::statvfs(commit_log_dir) {
+                Ok(stats) => {
                     runtime_info.insert(
                         "commitLogDirCapacity".to_string(),
                         format!(
                             "Total : {}, Free : {}.",
-                            mix_all::human_readable_byte_count(disk.total_space() as i64, false),
-                            mix_all::human_readable_byte_count(disk.available_space() as i64, false,)
+                            mix_all::human_readable_byte_count(stats.total_space() as i64, false),
+                            mix_all::human_readable_byte_count(stats.available_space() as i64, false),
                         ),
                     );
+                }
+                Err(_) => {
+                    warn!("disk information is unavailable; omitting commit log capacity from runtime diagnostics");
                 }
             }
         }
@@ -1077,6 +1105,12 @@ impl<MS: BrokerAdminStore> BrokerConfigRequestHandler<MS> {
     fn is_special_service_running(&self) -> bool {
         true
     }
+}
+
+fn store_capacity_query_path(store_root: &Path) -> Option<PathBuf> {
+    // On Windows a relative path can make the volume query select the boot drive.
+    let path = std::path::absolute(store_root).ok()?;
+    path.is_dir().then_some(path)
 }
 
 fn legal_in_sync_ack_offset(runtime: &HARuntimeInfo) -> u64 {
@@ -1094,10 +1128,12 @@ fn legal_in_sync_ack_offset(runtime: &HARuntimeInfo) -> u64 {
 mod tests {
     use std::collections::HashMap;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::SystemTime;
 
     use super::legal_in_sync_ack_offset;
+    use super::store_capacity_query_path;
 
     use crate::config::broker_config::BrokerConfig;
     #[cfg(feature = "rocksdb_store")]
@@ -1282,6 +1318,36 @@ mod tests {
         let _ = fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
 
+    #[test]
+    fn capacity_query_resolves_a_relative_store_root() {
+        let path = store_capacity_query_path(Path::new(".")).expect("existing store root");
+        assert!(path.is_absolute());
+        assert_eq!(
+            path.canonicalize().unwrap(),
+            std::env::current_dir().unwrap().canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn capacity_query_skips_a_missing_store_root() {
+        let directory = tempfile::tempdir().unwrap();
+        assert!(store_capacity_query_path(&directory.path().join("missing")).is_none());
+    }
+
+    #[tokio::test]
+    async fn runtime_info_reports_capacity_for_a_store_subdirectory() {
+        let runtime = new_test_runtime("runtime-info-capacity", false).await;
+        let config = runtime.message_store_config();
+        let root = config.store_path_root_dir.as_str();
+        fs::create_dir_all(root).unwrap();
+        let info = BrokerConfigRequestHandler::new(runtime.admin_runtime_for_test()).prepare_runtime_info();
+        let _ = fs::remove_dir_all(root);
+
+        let capacity = info.get("commitLogDirCapacity").expect("store filesystem capacity");
+        assert!(capacity.starts_with("Total : "));
+        assert!(capacity.contains(", Free : "));
+    }
+
     #[tokio::test]
     async fn runtime_diagnostics_generation_comes_from_the_atomic_config_snapshot() {
         let runtime = new_test_runtime("sre-diagnostics-generation", false).await;
@@ -1298,6 +1364,11 @@ mod tests {
             Some("1")
         );
         assert_eq!(initial.get("storeWriteable").map(|value| value.as_str()), Some("true"));
+        assert!(initial.contains_key("syncFlushTimeoutTotal"));
+        assert_eq!(
+            initial.get("storeSyncFlushTimeoutTotal"),
+            initial.get("syncFlushTimeoutTotal")
+        );
         assert!(initial.contains_key("storeConfirmOffset"));
         assert!(initial.contains_key("haLegalInSyncAckOffset"));
         assert_eq!(

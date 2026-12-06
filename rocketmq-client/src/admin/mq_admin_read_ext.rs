@@ -25,8 +25,8 @@ use std::net::SocketAddr;
 use cheetah_string::CheetahString;
 use rand::seq::IndexedRandom;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::mix_all;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
@@ -56,6 +56,9 @@ pub struct BrokerConfigAllowlisted {
     pub pull_message_thread_pool_nums: Option<u32>,
     pub flush_delay_offset_interval_ms: Option<u64>,
     pub max_client_event_count: Option<i32>,
+    /// Versioned live-default support observed from GetBrokerConfig, never inferred
+    /// from a visible value or a Broker software-version string.
+    pub max_client_event_count_runtime_version: Option<u32>,
 }
 
 /// Topic configuration paired with the Broker's monotonic metadata version.
@@ -336,6 +339,7 @@ impl MQAdminReadExt for DefaultMQAdminExt {
             pull_message_thread_pool_nums: parse_allowlisted_value(&properties, "pullMessageThreadPoolNums")?,
             flush_delay_offset_interval_ms: parse_allowlisted_value(&properties, "flushDelayOffsetInterval")?,
             max_client_event_count: parse_allowlisted_value(&properties, "maxClientEventCount")?,
+            max_client_event_count_runtime_version: parse_client_event_limit_runtime_version(&properties),
         })
     }
 
@@ -567,25 +571,7 @@ impl MQAdminReadExt for DefaultMQAdminExt {
         producer_group: CheetahString,
         topic: CheetahString,
     ) -> crate::ClientResult<ProducerConnection> {
-        let timeout = self.inner().remoting_timeout_millis()?;
-        let route = self
-            .inner()
-            .mq_client_api()?
-            .get_topic_route_info_from_name_server(&topic, timeout)
-            .await?;
-        let mut result = ProducerConnection::new();
-        if let Some(broker_addr) = route.and_then(|route| {
-            route
-                .broker_datas
-                .choose(&mut rand::rng())
-                .and_then(BrokerDataExt::select_broker_addr)
-        }) {
-            result = self
-                .inner()
-                .mq_client_api()?
-                .get_producer_connection_list(broker_addr.as_str(), producer_group, timeout)
-                .await?;
-        }
+        let result = self.observe_producer_connection_info(producer_group, topic).await?;
         if result.connection_set().is_empty() {
             return Err(crate::mq_client_err!("Not found the producer group connection"));
         }
@@ -695,7 +681,7 @@ impl MQAdminMessageReadExt for DefaultMQAdminExt {
             .await?;
         Ok(MessageMetadataRead {
             topic: topic.to_string(),
-            message_id: message.msg_id().to_string(),
+            message_id: message.offset_msg_id().to_string(),
             unique_message_id: message
                 .properties()
                 .get(rocketmq_model::common::message::MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
@@ -707,9 +693,9 @@ impl MQAdminMessageReadExt for DefaultMQAdminExt {
             queue_offset: message.queue_offset(),
             store_size: message.store_size(),
             reconsume_times: message.reconsume_times(),
-            sys_flag: message.sys_flag(),
+            sys_flag: message.meta.sys_flag.bits(),
             flag: message.flag(),
-            prepared_transaction_offset: message.prepared_transaction_offset(),
+            prepared_transaction_offset: message.meta.prepared_transaction_offset,
         })
     }
 
@@ -744,10 +730,10 @@ fn message_lookup_target(
     ))
 }
 
-fn project_message_metadata(message: MessageExt, topic: String) -> MessageMetadataRead {
+fn project_message_metadata(message: StoredMessage, topic: String) -> MessageMetadataRead {
     MessageMetadataRead {
         topic,
-        message_id: message.msg_id().to_string(),
+        message_id: message.offset_msg_id().to_string(),
         unique_message_id: None,
         born_timestamp: message.born_timestamp(),
         store_timestamp: message.store_timestamp(),
@@ -755,9 +741,9 @@ fn project_message_metadata(message: MessageExt, topic: String) -> MessageMetada
         queue_offset: message.queue_offset(),
         store_size: message.store_size(),
         reconsume_times: message.reconsume_times(),
-        sys_flag: message.sys_flag(),
+        sys_flag: message.meta.sys_flag.bits(),
         flag: message.flag(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
+        prepared_transaction_offset: message.meta.prepared_transaction_offset,
     }
 }
 
@@ -776,6 +762,15 @@ where
         Some(cluster) => fetch_cluster(cluster).await,
         None => fetch_global().await,
     }
+}
+
+fn parse_client_event_limit_runtime_version(
+    properties: &std::collections::HashMap<CheetahString, CheetahString>,
+) -> Option<u32> {
+    properties
+        .get("maxClientEventCountRuntimeVersion")
+        .filter(|value| value.as_str() == "1")
+        .map(|_| 1)
 }
 
 fn parse_allowlisted_value<T>(
@@ -905,10 +900,9 @@ mod tests {
 
     use bytes::Bytes;
     use cheetah_string::CheetahString;
-    use rocketmq_model::common::message::message_ext::MessageExt;
     use rocketmq_model::common::message::MessageConst;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_model::common::mix_all;
+    use rocketmq_model::message::StoredMessage;
     use rocketmq_protocol::protocol::body::topic::topic_list::TopicList;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
 
@@ -945,21 +939,22 @@ mod tests {
 
     #[test]
     fn topic_free_metadata_projection_ignores_body_properties_and_hosts() {
-        let mut message = MessageExt::default();
-        message.set_topic("actual-topic".into());
-        message.set_msg_id("raw-offset-id".into());
-        message.set_body(Bytes::from_static(b"must-not-be-read"));
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            "must-not-be-read".into(),
-        );
-        message.set_born_host("192.0.2.10:1234".parse().unwrap());
-        message.set_store_host("192.0.2.11:10911".parse().unwrap());
+        let mut message = StoredMessage {
+            topic: "actual-topic".into(),
+            body: Some(Bytes::from_static(b"must-not-be-read")),
+            ..Default::default()
+        };
+        message
+            .properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "must-not-be-read")
+            .unwrap();
+        message.meta.born_host = rocketmq_model::message::HostAddr::V4([192, 0, 2, 10], 1234);
+        message.meta.store_host = rocketmq_model::message::HostAddr::V4([192, 0, 2, 11], 10911);
 
         let metadata = project_message_metadata(message, "actual-topic".to_owned());
 
         assert_eq!(metadata.topic, "actual-topic");
-        assert_eq!(metadata.message_id, "raw-offset-id");
+        assert_eq!(metadata.message_id, "C000020B00002A9F0000000000000000");
         assert_eq!(metadata.unique_message_id, None);
     }
 
@@ -1060,6 +1055,18 @@ mod tests {
 
         let error = parse_allowlisted_value::<u64>(&properties, "flushDelayOffsetInterval").unwrap_err();
         assert_invalid_argument(&error);
+    }
+
+    #[test]
+    fn client_event_runtime_capability_requires_the_exact_observed_marker() {
+        let mut properties = HashMap::from([("maxClientEventCount".into(), "100".into())]);
+        assert_eq!(super::parse_client_event_limit_runtime_version(&properties), None);
+        for value in ["", "0", "2", "01", "+1", " 1", "true"] {
+            properties.insert("maxClientEventCountRuntimeVersion".into(), value.into());
+            assert_eq!(super::parse_client_event_limit_runtime_version(&properties), None);
+        }
+        properties.insert("maxClientEventCountRuntimeVersion".into(), "1".into());
+        assert_eq!(super::parse_client_event_limit_runtime_version(&properties), Some(1));
     }
 
     #[test]

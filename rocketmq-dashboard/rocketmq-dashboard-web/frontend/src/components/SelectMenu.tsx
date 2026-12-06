@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
@@ -17,7 +18,7 @@ interface SelectMenuProps {
   searchPlaceholder?: string;
 }
 
-export default function SelectMenu({ value, options, onChange, ariaLabel, className, searchable = false, searchPlaceholder = 'Search' }: SelectMenuProps) {
+export default function SelectMenu({ value, options, onChange, ariaLabel, className, searchable = false, searchPlaceholder = t('Search') }: SelectMenuProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const menuId = useId();
@@ -77,7 +78,7 @@ export default function SelectMenu({ value, options, onChange, ariaLabel, classN
         <ChevronDown size={14} aria-hidden="true" />
       </button>
       {open ? (
-        <div className="select-menu-popover">
+        <div className="select-menu-popover" data-surface="overlay">
           {searchable ? (
             <label className="select-menu-search">
               <Search size={14} aria-hidden="true" />
@@ -85,7 +86,7 @@ export default function SelectMenu({ value, options, onChange, ariaLabel, classN
                 ref={searchRef}
                 value={query}
                 placeholder={searchPlaceholder}
-                aria-label={`${ariaLabel} search`}
+                aria-label={t('{ariaLabel} search', { ariaLabel })}
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
@@ -109,9 +110,7 @@ export default function SelectMenu({ value, options, onChange, ariaLabel, classN
               </button>
             ))}
             {filteredOptions.length === 0 ? (
-              <div className="select-menu-empty" role="presentation">
-                No matching options
-              </div>
+              <div className="select-menu-empty" role="presentation">{t('No matching options')}</div>
             ) : null}
           </div>
         </div>

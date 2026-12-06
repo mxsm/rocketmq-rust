@@ -17,6 +17,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use tokio::sync::oneshot;
 
@@ -27,12 +28,13 @@ use crate::codec::prepare_response;
 use crate::dispatch::BoundResponse;
 use crate::dispatch::RemotingResponse;
 use crate::dispatch::RequestControlView;
-use crate::dispatch::ResponseCompletionOutcome;
+use crate::dispatch::RequestLifecycleState;
+use crate::dispatch::ResponseCompletionResult;
 use crate::dispatch::ResponseDisposition;
 use crate::dispatch::ResponseOperationalFailure;
 use crate::dispatch::ResponseReceipt;
 use crate::dispatch::ResponseSendClaim;
-use crate::dispatch::ResponseSendOutcome;
+use crate::dispatch::ResponseSendResult;
 use crate::dispatch::ResponseTerminalState;
 use crate::dispatch::WriteProgress;
 use crate::server::SessionHandle;
@@ -40,7 +42,6 @@ use crate::server::SessionHandle;
 #[derive(Clone)]
 pub(crate) struct ResponseDeliveryContext {
     control: RequestControlView,
-    slot: Arc<ResponseCompletionSlot>,
     transport_drop: ResponseTransportDropHandle,
     #[cfg(test)]
     enqueue_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -50,11 +51,9 @@ pub(crate) struct ResponseDeliveryContext {
 
 impl ResponseDeliveryContext {
     fn new(control: RequestControlView) -> Self {
-        let slot = Arc::new(ResponseCompletionSlot::new());
         Self {
             control,
-            transport_drop: ResponseTransportDropHandle::new(Arc::clone(&slot)),
-            slot,
+            transport_drop: ResponseTransportDropHandle::new(),
             #[cfg(test)]
             enqueue_gate: None,
             #[cfg(test)]
@@ -67,7 +66,7 @@ impl ResponseDeliveryContext {
     }
 
     fn slot(&self) -> &Arc<ResponseCompletionSlot> {
-        &self.slot
+        &self.transport_drop.slot
     }
 
     pub(crate) fn transport_drop_handle(&self) -> ResponseTransportDropHandle {
@@ -93,7 +92,7 @@ impl ResponseDeliveryContext {
 }
 
 pub(super) struct LocalResponseSenderState {
-    sender: parking_lot::Mutex<Option<oneshot::Sender<Result<RemotingResponse, ResponseCompletionOutcome>>>>,
+    sender: parking_lot::Mutex<Option<oneshot::Sender<Result<RemotingResponse, ResponseCompletionResult>>>>,
     sender_taken: Arc<AtomicBool>,
     control: RequestControlView,
     slot: Arc<ResponseCompletionSlot>,
@@ -105,7 +104,7 @@ pub(super) struct LocalResponseSenderState {
 
 impl LocalResponseSenderState {
     fn new(
-        sender: oneshot::Sender<Result<RemotingResponse, ResponseCompletionOutcome>>,
+        sender: oneshot::Sender<Result<RemotingResponse, ResponseCompletionResult>>,
         sender_taken: Arc<AtomicBool>,
         control: RequestControlView,
         slot: Arc<ResponseCompletionSlot>,
@@ -134,7 +133,7 @@ impl LocalResponseSenderState {
         self
     }
 
-    fn take_sender(&self) -> Option<oneshot::Sender<Result<RemotingResponse, ResponseCompletionOutcome>>> {
+    fn take_sender(&self) -> Option<oneshot::Sender<Result<RemotingResponse, ResponseCompletionResult>>> {
         let sender = self.sender.lock().take();
         if sender.is_some() {
             self.sender_taken.store(true, Ordering::Release);
@@ -151,21 +150,21 @@ impl LocalResponseSenderState {
             return;
         };
         if self.slot.close_if_open(ResponseTerminalState::Closed) {
-            let _ = sender.send(Err(ResponseCompletionOutcome::SessionClosed));
+            let _ = sender.send(Err(ResponseCompletionResult::SessionClosed));
         }
     }
 }
 
 /// Single owner of an exact in-process response handoff.
 pub(crate) struct LocalResponseReceiver {
-    receiver: oneshot::Receiver<Result<RemotingResponse, ResponseCompletionOutcome>>,
+    receiver: oneshot::Receiver<Result<RemotingResponse, ResponseCompletionResult>>,
     control: RequestControlView,
     slot: Arc<ResponseCompletionSlot>,
     sender_taken: Arc<AtomicBool>,
 }
 
 impl LocalResponseReceiver {
-    pub(crate) async fn receive(mut self) -> Result<RemotingResponse, ResponseCompletionOutcome> {
+    pub(crate) async fn receive(mut self) -> Result<RemotingResponse, ResponseCompletionResult> {
         if let Some(stop) = current_stop(&self.control) {
             self.slot.finish_external(stop);
             return Err(stop.into_outcome());
@@ -182,7 +181,7 @@ impl LocalResponseReceiver {
         };
         result.map_err(|_| {
             self.slot.finish_external(ResponseStop::SessionClosed);
-            ResponseCompletionOutcome::SessionClosed
+            ResponseCompletionResult::SessionClosed
         })?
     }
 }
@@ -287,7 +286,7 @@ impl ResponseSink {
     pub(crate) async fn send_response(
         self,
         bound: BoundResponse,
-    ) -> Result<ResponseCompletionOutcome, ResponseOperationalFailure> {
+    ) -> Result<ResponseCompletionResult, ResponseOperationalFailure> {
         match self {
             Self::Network(session) => send_network_response(session, bound).await,
             Self::Local(sink) => send_local_response(sink, bound).await,
@@ -298,7 +297,7 @@ impl ResponseSink {
         self,
         bound: BoundResponse,
         deferred_claim: &mut ResponseSendClaim,
-    ) -> Result<ResponseCompletionOutcome, ResponseOperationalFailure> {
+    ) -> Result<ResponseCompletionResult, ResponseOperationalFailure> {
         match self {
             Self::Network(session) => send_deferred_network(session, bound, deferred_claim).await,
             Self::Local(sink) => send_deferred_local(sink, bound).await,
@@ -310,17 +309,15 @@ async fn send_deferred_network(
     session: Arc<SessionHandle>,
     bound: BoundResponse,
     deferred_claim: &mut ResponseSendClaim,
-) -> Result<ResponseCompletionOutcome, ResponseOperationalFailure> {
+) -> Result<ResponseCompletionResult, ResponseOperationalFailure> {
     let Some(context) = session.response_context() else {
-        return Ok(ResponseCompletionOutcome::SessionClosed);
+        return Ok(ResponseCompletionResult::SessionClosed);
     };
-    let mut response_claim = match context.slot().claim().await {
+    let response_claim = match context.slot().claim().await {
         Ok(claim) => claim,
         Err(outcome) => return Ok(outcome),
     };
-    let response_drop = context.transport_drop_handle();
-    response_claim.observe_transport_drop(response_drop.clone());
-    let deferred_drop = deferred_claim.observe_transport_drop(response_drop.delegation_token());
+    let deferred_drop = deferred_claim.observe_transport_drop(context.transport_drop_handle());
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
         response_claim.finish(stop.terminal());
@@ -354,18 +351,18 @@ async fn send_deferred_network(
         .send_prepared_deferred_response(prepared, context.control(), deferred_drop)
         .await;
     match send {
-        ResponseSendOutcome::Written => {
+        ResponseSendResult::Written => {
             response_claim.finish(ResponseTerminalState::Completed);
-            Ok(ResponseCompletionOutcome::Completed(ResponseReceipt::new(
+            Ok(ResponseCompletionResult::Completed(ResponseReceipt::new(
                 metadata.request_id(),
                 ResponseDisposition::TransportWritten,
             )))
         }
-        ResponseSendOutcome::Rejected(outcome) => {
+        ResponseSendResult::Rejected(outcome) => {
             response_claim.finish(terminal_for_outcome(outcome));
             Ok(outcome)
         }
-        ResponseSendOutcome::OperationalFailure(error) => {
+        ResponseSendResult::OperationalFailure(error) => {
             response_claim.finish(terminal_for_operational_failure(&error));
             Err(error)
         }
@@ -375,22 +372,21 @@ async fn send_deferred_network(
 async fn send_deferred_local(
     sink: LocalResponseSink,
     bound: BoundResponse,
-) -> Result<ResponseCompletionOutcome, ResponseOperationalFailure> {
+) -> Result<ResponseCompletionResult, ResponseOperationalFailure> {
     send_local_response(sink, bound).await
 }
 
 async fn send_network_response(
     session: Arc<SessionHandle>,
     bound: BoundResponse,
-) -> Result<ResponseCompletionOutcome, ResponseOperationalFailure> {
+) -> Result<ResponseCompletionResult, ResponseOperationalFailure> {
     let Some(context) = session.response_context() else {
-        return Ok(ResponseCompletionOutcome::SessionClosed);
+        return Ok(ResponseCompletionResult::SessionClosed);
     };
-    let mut claim = match context.slot().claim().await {
+    let claim = match context.slot().claim().await {
         Ok(claim) => claim,
         Err(outcome) => return Ok(outcome),
     };
-    claim.observe_transport_drop(context.transport_drop_handle());
     let request_id = bound.request_id();
     if let Some(stop) = current_stop(context.control()) {
         claim.finish(stop.terminal());
@@ -421,18 +417,18 @@ async fn send_network_response(
     }
 
     match connection.send_prepared_response(prepared, context.control()).await {
-        ResponseSendOutcome::Written => {
+        ResponseSendResult::Written => {
             claim.finish(ResponseTerminalState::Completed);
-            Ok(ResponseCompletionOutcome::Completed(ResponseReceipt::new(
+            Ok(ResponseCompletionResult::Completed(ResponseReceipt::new(
                 metadata.request_id(),
                 ResponseDisposition::TransportWritten,
             )))
         }
-        ResponseSendOutcome::Rejected(outcome) => {
+        ResponseSendResult::Rejected(outcome) => {
             claim.finish(terminal_for_outcome(outcome));
             Ok(outcome)
         }
-        ResponseSendOutcome::OperationalFailure(error) => {
+        ResponseSendResult::OperationalFailure(error) => {
             claim.finish(terminal_for_operational_failure(&error));
             Err(error)
         }
@@ -442,7 +438,7 @@ async fn send_network_response(
 async fn send_local_response(
     sink: LocalResponseSink,
     bound: BoundResponse,
-) -> Result<ResponseCompletionOutcome, ResponseOperationalFailure> {
+) -> Result<ResponseCompletionResult, ResponseOperationalFailure> {
     let state = Arc::clone(&sink.state);
     let claim = match state.slot.claim().await {
         Ok(claim) => claim,
@@ -460,7 +456,7 @@ async fn send_local_response(
     let (request_id, head, body) = bound.into_parts();
     let response = RemotingResponse::from_bound_parts(head, body);
     match claim.commit_local_handoff(&state, response) {
-        Ok(()) => Ok(ResponseCompletionOutcome::Completed(ResponseReceipt::new(
+        Ok(()) => Ok(ResponseCompletionResult::Completed(ResponseReceipt::new(
             request_id,
             ResponseDisposition::InProcessAccepted,
         ))),
@@ -476,11 +472,11 @@ enum ResponseStop {
 }
 
 impl ResponseStop {
-    fn into_outcome(self) -> ResponseCompletionOutcome {
+    fn into_outcome(self) -> ResponseCompletionResult {
         match self {
-            Self::Cancelled => ResponseCompletionOutcome::Cancelled,
-            Self::SessionClosed => ResponseCompletionOutcome::SessionClosed,
-            Self::DeadlineExceeded => ResponseCompletionOutcome::DeadlineExpired,
+            Self::Cancelled => ResponseCompletionResult::Cancelled,
+            Self::SessionClosed => ResponseCompletionResult::SessionClosed,
+            Self::DeadlineExceeded => ResponseCompletionResult::DeadlineExpired,
         }
     }
 
@@ -496,27 +492,27 @@ impl ResponseStop {
 }
 
 fn current_stop(control: &RequestControlView) -> Option<ResponseStop> {
-    if control.parent_is_cancelled() {
-        Some(ResponseStop::Cancelled)
-    } else if control.session_is_closed() {
-        Some(ResponseStop::SessionClosed)
-    } else if control
-        .deadline()
-        .is_some_and(crate::deadline::RequestDeadline::is_expired)
-    {
-        Some(ResponseStop::DeadlineExceeded)
-    } else {
-        None
+    match control.lifecycle_state() {
+        RequestLifecycleState::ParentCancelled => Some(ResponseStop::Cancelled),
+        RequestLifecycleState::SessionClosed => Some(ResponseStop::SessionClosed),
+        RequestLifecycleState::Active
+            if control
+                .deadline()
+                .is_some_and(crate::deadline::RequestDeadline::is_expired) =>
+        {
+            Some(ResponseStop::DeadlineExceeded)
+        }
+        RequestLifecycleState::Active => None,
     }
 }
 
-fn terminal_for_outcome(outcome: ResponseCompletionOutcome) -> ResponseTerminalState {
+fn terminal_for_outcome(outcome: ResponseCompletionResult) -> ResponseTerminalState {
     match outcome {
-        ResponseCompletionOutcome::Completed(_) => ResponseTerminalState::Completed,
-        ResponseCompletionOutcome::AlreadyCompleted(state) => state,
-        ResponseCompletionOutcome::Cancelled => ResponseTerminalState::Cancelled,
-        ResponseCompletionOutcome::SessionClosed => ResponseTerminalState::Closed,
-        ResponseCompletionOutcome::DeadlineExpired | ResponseCompletionOutcome::QueueSaturated => {
+        ResponseCompletionResult::Completed(_) => ResponseTerminalState::Completed,
+        ResponseCompletionResult::AlreadyCompleted(state) => state,
+        ResponseCompletionResult::Cancelled => ResponseTerminalState::Cancelled,
+        ResponseCompletionResult::SessionClosed => ResponseTerminalState::Closed,
+        ResponseCompletionResult::DeadlineExpired | ResponseCompletionResult::QueueSaturated => {
             ResponseTerminalState::Failed {
                 progress: WriteProgress::NotStarted,
             }
@@ -542,37 +538,32 @@ enum ResponseCompletionState {
 
 struct ResponseCompletionSlot {
     state: parking_lot::Mutex<ResponseCompletionState>,
-    changed: tokio::sync::Notify,
+    changed: OnceLock<Box<tokio::sync::Notify>>,
+    transport_delegated: AtomicBool,
 }
 
 #[derive(Clone)]
 pub(crate) struct ResponseTransportDropHandle {
     slot: Arc<ResponseCompletionSlot>,
-    delegated: Arc<AtomicBool>,
 }
 
 impl ResponseTransportDropHandle {
-    fn new(slot: Arc<ResponseCompletionSlot>) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            slot,
-            delegated: Arc::new(AtomicBool::new(false)),
+            slot: Arc::new(ResponseCompletionSlot::new()),
         }
     }
 
     pub(crate) fn delegate(&self) {
-        self.delegated.store(true, Ordering::Release);
+        self.slot.transport_delegated.store(true, Ordering::Release);
     }
 
     pub(crate) fn resume_outer(&self) {
-        self.delegated.store(false, Ordering::Release);
+        self.slot.transport_delegated.store(false, Ordering::Release);
     }
 
-    pub(crate) fn delegation_token(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.delegated)
-    }
-
-    fn is_delegated(&self) -> bool {
-        self.delegated.load(Ordering::Acquire)
+    pub(crate) fn is_delegated(&self) -> bool {
+        self.slot.transport_delegated.load(Ordering::Acquire)
     }
 
     pub(crate) fn finish_dropped(&self, progress: WriteProgress) {
@@ -584,26 +575,20 @@ impl ResponseCompletionSlot {
     fn new() -> Self {
         Self {
             state: parking_lot::Mutex::new(ResponseCompletionState::Open),
-            changed: tokio::sync::Notify::new(),
+            changed: OnceLock::new(),
+            transport_delegated: AtomicBool::new(false),
         }
     }
 
-    async fn claim(self: &Arc<Self>) -> Result<ResponseClaim, ResponseCompletionOutcome> {
+    async fn claim(self: &Arc<Self>) -> Result<ResponseClaim, ResponseCompletionResult> {
         loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
+            let changed = {
                 let mut state = self.state.lock();
                 match &mut *state {
                     ResponseCompletionState::Open => {
                         *state = ResponseCompletionState::Claimed;
                         return Ok(ResponseClaim {
                             slot: Some(Arc::clone(self)),
-                            drop_state: ResponseTerminalState::Failed {
-                                progress: WriteProgress::NotStarted,
-                            },
-                            transport_drop: None,
                         });
                     }
                     ResponseCompletionState::Claimed => {}
@@ -615,14 +600,25 @@ impl ResponseCompletionSlot {
                         if claimant_stop.is_none() {
                             if *primary_session_closed {
                                 *primary_session_closed = false;
-                                return Err(ResponseCompletionOutcome::SessionClosed);
+                                return Err(ResponseCompletionResult::SessionClosed);
                             }
-                            return Err(ResponseCompletionOutcome::AlreadyCompleted(*state));
+                            return Err(ResponseCompletionResult::AlreadyCompleted(*state));
                         }
                     }
                 }
-            }
+                // A Notified created under the state lock observes every later broadcast,
+                // including one that happens before the future is polled.
+                self.changed
+                    .get_or_init(|| Box::new(tokio::sync::Notify::new()))
+                    .notified()
+            };
             changed.await;
+        }
+    }
+
+    fn notify_waiting_claimants(&self) {
+        if let Some(changed) = self.changed.get() {
+            changed.notify_waiters();
         }
     }
 
@@ -635,7 +631,7 @@ impl ResponseCompletionSlot {
                 claimant_stop: None,
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 
@@ -649,7 +645,7 @@ impl ResponseCompletionSlot {
                 claimant_stop,
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 
@@ -663,7 +659,7 @@ impl ResponseCompletionSlot {
                 claimant_stop: claimed.then_some(ResponseStop::SessionClosed),
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 
@@ -676,14 +672,14 @@ impl ResponseCompletionSlot {
                 claimant_stop: None,
             };
             drop(state);
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
             true
         } else {
             false
         }
     }
 
-    fn finish_claim_stop(&self, stop: ResponseStop) -> ResponseCompletionOutcome {
+    fn finish_claim_stop(&self, stop: ResponseStop) -> ResponseCompletionResult {
         let mut state = self.state.lock();
         let (error, changed) = match &mut *state {
             ResponseCompletionState::Claimed => {
@@ -703,9 +699,9 @@ impl ResponseCompletionSlot {
                     (external_stop.into_outcome(), true)
                 } else if *primary_session_closed {
                     *primary_session_closed = false;
-                    (ResponseCompletionOutcome::SessionClosed, true)
+                    (ResponseCompletionResult::SessionClosed, true)
                 } else {
-                    (ResponseCompletionOutcome::AlreadyCompleted(*state), false)
+                    (ResponseCompletionResult::AlreadyCompleted(*state), false)
                 }
             }
             ResponseCompletionState::Open => {
@@ -719,7 +715,7 @@ impl ResponseCompletionSlot {
         };
         drop(state);
         if changed {
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
         error
     }
@@ -728,7 +724,7 @@ impl ResponseCompletionSlot {
         &self,
         sender_state: &LocalResponseSenderState,
         response: RemotingResponse,
-    ) -> Result<(), ResponseCompletionOutcome> {
+    ) -> Result<(), ResponseCompletionResult> {
         let mut state = self.state.lock();
         let (result, changed) = match &mut *state {
             ResponseCompletionState::Claimed => {
@@ -748,7 +744,7 @@ impl ResponseCompletionSlot {
                             primary_session_closed: false,
                             claimant_stop: None,
                         };
-                        Err(ResponseCompletionOutcome::SessionClosed)
+                        Err(ResponseCompletionResult::SessionClosed)
                     };
                     (result, true)
                 } else {
@@ -757,7 +753,7 @@ impl ResponseCompletionSlot {
                         primary_session_closed: false,
                         claimant_stop: None,
                     };
-                    (Err(ResponseCompletionOutcome::SessionClosed), true)
+                    (Err(ResponseCompletionResult::SessionClosed), true)
                 }
             }
             ResponseCompletionState::Terminal {
@@ -769,9 +765,9 @@ impl ResponseCompletionSlot {
                     (Err(stop.into_outcome()), true)
                 } else if *primary_session_closed {
                     *primary_session_closed = false;
-                    (Err(ResponseCompletionOutcome::SessionClosed), true)
+                    (Err(ResponseCompletionResult::SessionClosed), true)
                 } else {
-                    (Err(ResponseCompletionOutcome::AlreadyCompleted(*state)), false)
+                    (Err(ResponseCompletionResult::AlreadyCompleted(*state)), false)
                 }
             }
             ResponseCompletionState::Open => {
@@ -780,22 +776,24 @@ impl ResponseCompletionSlot {
                     primary_session_closed: false,
                     claimant_stop: None,
                 };
-                (Err(ResponseCompletionOutcome::SessionClosed), true)
+                (Err(ResponseCompletionResult::SessionClosed), true)
             }
         };
         drop(state);
         if changed {
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
         result
     }
 
-    fn abandon_claim(&self, terminal: ResponseTerminalState) {
+    fn abandon_claim(&self) {
         let mut state = self.state.lock();
         let changed = match &mut *state {
             ResponseCompletionState::Claimed => {
                 *state = ResponseCompletionState::Terminal {
-                    state: terminal,
+                    state: ResponseTerminalState::Failed {
+                        progress: WriteProgress::NotStarted,
+                    },
                     primary_session_closed: false,
                     claimant_stop: None,
                 };
@@ -809,29 +807,23 @@ impl ResponseCompletionSlot {
         };
         drop(state);
         if changed {
-            self.changed.notify_waiters();
+            self.notify_waiting_claimants();
         }
     }
 }
 
 struct ResponseClaim {
     slot: Option<Arc<ResponseCompletionSlot>>,
-    drop_state: ResponseTerminalState,
-    transport_drop: Option<ResponseTransportDropHandle>,
 }
 
 impl ResponseClaim {
-    fn observe_transport_drop(&mut self, transport_drop: ResponseTransportDropHandle) {
-        self.transport_drop = Some(transport_drop);
-    }
-
     fn finish(mut self, terminal: ResponseTerminalState) {
         if let Some(slot) = self.slot.take() {
             slot.finish_claim(terminal);
         }
     }
 
-    fn finish_stop(mut self, stop: ResponseStop) -> ResponseCompletionOutcome {
+    fn finish_stop(mut self, stop: ResponseStop) -> ResponseCompletionResult {
         self.slot
             .take()
             .map_or_else(|| stop.into_outcome(), |slot| slot.finish_claim_stop(stop))
@@ -841,9 +833,9 @@ impl ResponseClaim {
         mut self,
         sender_state: &LocalResponseSenderState,
         response: RemotingResponse,
-    ) -> Result<(), ResponseCompletionOutcome> {
+    ) -> Result<(), ResponseCompletionResult> {
         self.slot.take().map_or_else(
-            || Err(ResponseCompletionOutcome::SessionClosed),
+            || Err(ResponseCompletionResult::SessionClosed),
             |slot| slot.commit_local_handoff(sender_state, response),
         )
     }
@@ -851,15 +843,10 @@ impl ResponseClaim {
 
 impl Drop for ResponseClaim {
     fn drop(&mut self) {
-        if self
-            .transport_drop
-            .as_ref()
-            .is_some_and(ResponseTransportDropHandle::is_delegated)
-        {
-            return;
-        }
         if let Some(slot) = self.slot.take() {
-            slot.abandon_claim(self.drop_state);
+            if !slot.transport_delegated.load(Ordering::Acquire) {
+                slot.abandon_claim();
+            }
         }
     }
 }

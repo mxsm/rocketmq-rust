@@ -28,7 +28,7 @@ pub const TOPIC: &str = "RequestSendTestTopic";
 pub const TAG: &str = "RequestTag";
 pub const REQUEST_TIMEOUT_MS: u64 = 3000;
 
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 pub fn main() -> ClientResult<()> {
@@ -57,7 +57,7 @@ async fn run(client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>
             move |response, error| match (response, error) {
                 (Some(message), None) => {
                     let body = message
-                        .get_body()
+                        .body()
                         .map(|body| String::from_utf8_lossy(body.as_ref()).into_owned())
                         .unwrap_or_default();
                     println!("request callback response: topic={}, body={}", message.topic(), body);

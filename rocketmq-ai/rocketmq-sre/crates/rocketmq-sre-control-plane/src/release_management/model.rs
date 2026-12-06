@@ -92,6 +92,8 @@ pub(super) struct EnterpriseEventPage {
 pub(super) struct IntegrationHealthView {
     pub(super) schema_version: &'static str,
     pub(super) health: IntegrationHealth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) notification_transport: Option<super::notifications::NotificationAttempt>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -102,6 +104,7 @@ pub(super) struct RegisterIntegrationTargetRequest {
     pub(super) descriptor_version: String,
     pub(super) name: String,
     pub(super) adapter_kind: IntegrationAdapterKind,
+    #[serde(default)]
     pub(super) endpoint: String,
     pub(super) secret_reference: Option<String>,
     pub(super) notification_target_id: Option<NotificationTargetId>,

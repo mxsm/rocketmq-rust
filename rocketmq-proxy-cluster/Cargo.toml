@@ -27,6 +27,7 @@ rust-version.workspace = true
 
 [features]
 default = []
+tls = ["rocketmq-transport/tls"]
 bench-support = []
 observability = ["rocketmq-client-rust/observability-metrics", "rocketmq-observability/otel-metrics"]
 observability-traces = ["rocketmq-client-rust/observability"]
@@ -57,10 +58,6 @@ criterion = { version = "0.8", features = ["html_reports"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
-[[example]]
-name = "architecture_proxy_performance_collector"
-required-features = ["bench-support"]
-
 [[bench]]
 name = "cluster_executor"
 harness = false
@@ -70,7 +67,7 @@ required-features = ["bench-support"]
 libc = "0.2.186"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
 ] }

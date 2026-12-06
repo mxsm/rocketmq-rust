@@ -28,8 +28,16 @@ use crate::core::query::AdminQueryResult;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
 
+mod store_pressure;
+pub use store_pressure::{
+    StoreDiskUsageDiagnostics, StorePressureDiagnostics, StorePressureGenerationStatus, StorePressureObservationSource,
+    StorePressurePolicyDiagnostics, StorePressureRuntimeDiagnostics, StoreUsageRatio,
+    STORE_PRESSURE_DIAGNOSTICS_SCHEMA_VERSION,
+};
+
 /// Stable schema version emitted by the read-only broker diagnostics query.
 pub const BROKER_DIAGNOSTICS_SCHEMA_VERSION: &str = "rocketmq.admin-broker-diagnostics.v1";
+pub use rocketmq_protocol::protocol::body::store_progress::{StoreProgressPoint, StoreProgressWindow, TieredWalPoint};
 /// Stable schema version emitted by the bounded Broker log-filter query.
 pub const BROKER_LOG_FILTER_STATE_SCHEMA_VERSION: &str = "rocketmq.admin-broker-log-filter-state.v1";
 /// Maximum number of physical instances accepted for one logical Broker.
@@ -317,6 +325,8 @@ pub struct BrokerDiagnostics {
     pub readiness: Option<BrokerReadinessDiagnostics>,
     pub config: Option<BrokerConfigSummary>,
     pub store_health: Option<StoreHealthDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_pressure: Option<StorePressureDiagnostics>,
     #[serde(default)]
     pub ha: HaDiagnostics,
     pub recovery: Option<RecoveryDiagnostics>,
@@ -406,6 +416,10 @@ pub struct BrokerAllowlistedConfig {
     pub pull_message_thread_pool_nums: Option<u32>,
     pub flush_delay_offset_interval_ms: Option<u64>,
     pub max_client_event_count: Option<i32>,
+    /// A recognized target read capability; absence includes old Brokers and
+    /// unknown/malformed markers. It does not attest a physical product version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_client_event_count_runtime_version: Option<u32>,
 }
 
 /// One address-free Broker instance configuration observation.
@@ -526,12 +540,22 @@ impl<'de> Deserialize<'de> for QueryBrokerLogFilterStateTargetRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokerLogFilterState {
     pub schema_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_identity: Option<BrokerLoggerTargetIdentity>,
     pub supported: bool,
     pub logger: String,
     pub level: Option<BrokerLogLevel>,
     pub active_operation_id: Option<String>,
     pub last_completed_operation_id: Option<String>,
     pub expires_at_millis: Option<u64>,
+}
+
+/// Deployment identity and binary version sampled in the same RPC as the log filter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerLoggerTargetIdentity {
+    pub instance_id: String,
+    pub generation: String,
+    pub software_version: String,
 }
 
 /// One address-free Broker instance log-filter observation.
@@ -621,7 +645,7 @@ pub trait BrokerAdmin: Send {
         _request: &'a ProbeBrokerRuntimeTargetRequest,
     ) -> AdminFuture<'a, BrokerRuntimeTargetStatus> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "probe_broker_runtime_target",
                 "exact Broker target probing is not implemented by this adapter",
             ))
@@ -643,7 +667,7 @@ pub trait BrokerAdmin: Send {
         _request: &'a QueryBrokerDiagnosticsTargetRequest,
     ) -> AdminFuture<'a, AdminQueryResult<QueryBrokerDiagnosticsResult>> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_broker_diagnostics_target",
                 "exact Broker diagnostics are not implemented by this adapter",
             ))
@@ -665,7 +689,7 @@ pub trait BrokerAdmin: Send {
         _request: &'a QueryBrokerAllowlistedConfigTargetRequest,
     ) -> AdminFuture<'a, AdminQueryResult<Vec<BrokerAllowlistedConfigTarget>>> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_allowlisted_config_target",
                 "exact Broker configuration query is not implemented by this adapter",
             ))
@@ -677,7 +701,7 @@ pub trait BrokerAdmin: Send {
         _request: &'a QueryBrokerLogFilterStateRequest,
     ) -> AdminFuture<'a, BrokerLogFilterState> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_log_filter_state",
                 "typed Broker log-filter query is not implemented by this adapter",
             ))
@@ -694,7 +718,7 @@ pub trait BrokerAdmin: Send {
         _request: &'a QueryBrokerLogFilterStateTargetRequest,
     ) -> AdminFuture<'a, AdminQueryResult<Vec<BrokerLogFilterStateTarget>>> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_log_filter_state_target",
                 "exact Broker log-filter query is not implemented by this adapter",
             ))
@@ -726,7 +750,7 @@ pub trait BrokerQueryAdmin: Send {
         _request: &'a ProbeBrokerRuntimeTargetRequest,
     ) -> AdminFuture<'a, BrokerRuntimeTargetStatus> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "probe_broker_runtime_target",
                 "exact Broker target probing is not implemented by this adapter",
             ))
@@ -748,7 +772,7 @@ pub trait BrokerQueryAdmin: Send {
         _request: &'a QueryBrokerDiagnosticsTargetRequest,
     ) -> AdminFuture<'a, AdminQueryResult<QueryBrokerDiagnosticsResult>> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_broker_diagnostics_target",
                 "exact Broker diagnostics are not implemented by this adapter",
             ))
@@ -770,7 +794,7 @@ pub trait BrokerQueryAdmin: Send {
         _request: &'a QueryBrokerAllowlistedConfigTargetRequest,
     ) -> AdminFuture<'a, AdminQueryResult<Vec<BrokerAllowlistedConfigTarget>>> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_allowlisted_config_target",
                 "exact Broker configuration query is not implemented by this adapter",
             ))
@@ -782,7 +806,7 @@ pub trait BrokerQueryAdmin: Send {
         _request: &'a QueryBrokerLogFilterStateRequest,
     ) -> AdminFuture<'a, BrokerLogFilterState> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_log_filter_state",
                 "typed Broker log-filter query is not implemented by this adapter",
             ))
@@ -799,7 +823,7 @@ pub trait BrokerQueryAdmin: Send {
         _request: &'a QueryBrokerLogFilterStateTargetRequest,
     ) -> AdminFuture<'a, AdminQueryResult<Vec<BrokerLogFilterStateTarget>>> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "query_log_filter_state_target",
                 "exact Broker log-filter query is not implemented by this adapter",
             ))
@@ -895,7 +919,7 @@ pub struct PatchBrokerConfigRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PatchBrokerConfigOutcome {
+pub enum BrokerConfigPatchResult {
     Applied {
         previous_generation: u64,
         generation: u64,
@@ -916,11 +940,11 @@ pub trait BrokerMutationAdmin: Send {
     fn patch_config_if_generation<'a>(
         &'a mut self,
         request: &'a PatchBrokerConfigRequest,
-    ) -> AdminFuture<'a, PatchBrokerConfigOutcome>;
+    ) -> AdminFuture<'a, BrokerConfigPatchResult>;
 
     fn set_log_filter_ttl<'a>(&'a mut self, _request: &'a SetBrokerLogFilterTtlRequest) -> AdminFuture<'a, ()> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "set_log_filter_ttl",
                 "typed Broker log-filter mutation is not implemented by this adapter",
             ))
@@ -929,7 +953,7 @@ pub trait BrokerMutationAdmin: Send {
 
     fn restore_log_filter<'a>(&'a mut self, _request: &'a RestoreBrokerLogFilterRequest) -> AdminFuture<'a, ()> {
         Box::pin(async {
-            Err(crate::core::AdminError::backend(
+            Err(crate::core::AdminError::operation_failed(
                 "restore_log_filter",
                 "typed Broker log-filter mutation is not implemented by this adapter",
             ))
@@ -942,6 +966,13 @@ pub(crate) fn project_broker_log_filter_state(logger: String, runtime: &KVTable)
     let supported = runtime_bool(runtime, "sreLogFilterControlSupported").unwrap_or(false);
     BrokerLogFilterState {
         schema_version: BROKER_LOG_FILTER_STATE_SCHEMA_VERSION.to_owned(),
+        target_identity: (|| {
+            Some(BrokerLoggerTargetIdentity {
+                instance_id: bounded_runtime_identifier(runtime, "sreLoggerTargetInstance")?,
+                generation: bounded_runtime_identifier(runtime, "sreLoggerTargetGeneration")?,
+                software_version: bounded_runtime_identifier(runtime, "sreLoggerSoftwareVersion")?,
+            })
+        })(),
         supported,
         level: supported
             .then(|| runtime_value(runtime, "sreLogFilterEffective"))
@@ -1110,8 +1141,8 @@ fn bounded_runtime_identifier(runtime: &KVTable, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-#[cfg(any(feature = "read-client-adapter", test))]
-fn effective_log_level(filter: &str, logger: &str) -> Option<BrokerLogLevel> {
+#[cfg(any(feature = "read-client-adapter", feature = "mutation-client-adapter", test))]
+pub(crate) fn effective_log_level(filter: &str, logger: &str) -> Option<BrokerLogLevel> {
     let mut selected = None;
     let mut selected_target_len = 0usize;
     for directive in filter.split(',').map(str::trim).filter(|value| !value.is_empty()) {
@@ -1162,6 +1193,7 @@ pub(crate) fn project_broker_diagnostics(broker_name: String, broker_id: u64, ru
         readiness,
         config,
         store_health,
+        store_pressure: store_pressure::parse(runtime),
         ha: parse_ha(runtime),
         recovery: parse_recovery(runtime),
         background_index_rebuild,
@@ -1204,6 +1236,7 @@ fn unsupported_diagnostics(broker_name: String, broker_id: u64) -> BrokerDiagnos
         readiness: None,
         config: None,
         store_health: None,
+        store_pressure: None,
         ha: HaDiagnostics::default(),
         recovery: None,
         background_index_rebuild: None,
@@ -1392,7 +1425,7 @@ mod tests {
             ("storeHaPendingRequestCount", "0"),
             ("storeHaPendingOldestWaitMillis", "0"),
             ("storeSyncFlushQueueDepth", "0"),
-            ("storeSyncFlushTimeoutTotal", "0"),
+            ("storeSyncFlushTimeoutTotal", "37"),
             ("storeSyncFlushOldestWaitMillis", "0"),
             ("recoveryReportAvailable", "false"),
             ("backgroundIndexRebuildState", "idle"),
@@ -1428,6 +1461,13 @@ mod tests {
             Some("LocalFile")
         );
         assert_eq!(diagnostics.coverage, BrokerDiagnosticsCoverage::Available);
+        assert_eq!(
+            diagnostics
+                .store_health
+                .as_ref()
+                .map(|health| health.sync_flush.timeout_total),
+            Some(37)
+        );
         let encoded = serde_json::to_string(&diagnostics).expect("diagnostics should serialize");
         assert!(!encoded.contains("secretAccessKey"));
         assert!(!encoded.contains("must-not-escape"));
@@ -1438,6 +1478,26 @@ mod tests {
         let diagnostics = project_broker_diagnostics("broker-a".to_owned(), 0, &KVTable { table: HashMap::new() });
         assert_eq!(diagnostics.coverage, BrokerDiagnosticsCoverage::Unsupported);
         assert!(diagnostics.config.is_none());
+    }
+
+    #[test]
+    fn missing_sync_flush_timeout_is_not_replaced_with_a_healthy_zero() {
+        let table = HashMap::from([
+            ("storeWriteable", "true"),
+            ("storeLastFlushError", "false"),
+            ("storeOsPageCacheBusy", "false"),
+            ("storeTransientPoolDeficient", "false"),
+            ("storeDispatchBehindBytes", "0"),
+            ("storeShutdown", "false"),
+            ("storeHaPendingRequestCount", "0"),
+            ("storeHaPendingOldestWaitMillis", "0"),
+            ("storeSyncFlushQueueDepth", "0"),
+            ("storeSyncFlushOldestWaitMillis", "0"),
+        ])
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect();
+        assert!(parse_store_health(&KVTable { table }).is_none());
     }
 
     #[test]

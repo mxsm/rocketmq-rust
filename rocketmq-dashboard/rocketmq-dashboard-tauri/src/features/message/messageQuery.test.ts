@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildMessageQuery, createMessageQueryController, parseMessageTime, type MessageQueryDraft } from './messageQuery';
+import { buildMessageQuery, createMessageQueryController, messageResultPage, parseMessageTime, type MessageQueryDraft } from './messageQuery';
 import type { MessageIdQueryRequest, MessageKeyQueryRequest, MessagePageQueryRequest, MessagePageResponse, MessageSummary } from './types/message.types';
 
 const draft: MessageQueryDraft = { mode: 'key', topic: ' orders.events ', key: ' order-1 ', messageId: 'id-1', begin: '2026-09-11T08:00', end: '2026-09-11T09:00' };
@@ -12,6 +12,18 @@ describe('Message query model', () => {
         expect(buildMessageQuery(draft)).toEqual({ mode: 'key', topic: 'orders.events', key: 'order-1' });
         expect(buildMessageQuery({ ...draft, mode: 'id' })).toEqual({ mode: 'id', topic: 'orders.events', messageId: 'id-1' });
         expect(buildMessageQuery({ ...draft, mode: 'time' })).toEqual({ mode: 'time', topic: 'orders.events', begin: parseMessageTime(draft.begin), end: parseMessageTime(draft.end) });
+    });
+    it('paginates only the returned local items and clamps the page after a shorter result', () => {
+        const items = Array.from({ length: 13 }, (_, i) => ({ ...summary, msgId: String(i) }));
+        const result = { query: buildMessageQuery(draft), items, total: 64, page: 1, totalPages: 1, taskId: null };
+        expect(messageResultPage(result, 2)).toEqual({ page: 2, pageCount: 2, items: [items[12]] });
+        expect(messageResultPage({ ...result, items: [items[0]] }, 2)).toEqual({ page: 1, pageCount: 1, items: [items[0]] });
+        expect(messageResultPage(null, 2)).toEqual({ page: 1, pageCount: 0, items: [] });
+    });
+    it('uses the returned page and rows for a time scan', () => {
+        const query = buildMessageQuery({ ...draft, mode: 'time' });
+        const result = { query, items: [summary], total: 13, page: 2, totalPages: 2, taskId: 'cursor-1' };
+        expect(messageResultPage(result, 1)).toEqual({ page: 2, pageCount: 2, items: [summary] });
     });
     it('rejects empty identity, invalid calendar dates and reversed windows', () => {
         expect(() => buildMessageQuery({ ...draft, topic: ' ' })).toThrow();

@@ -37,7 +37,6 @@ use rocketmq_model::common::config::TopicConfig;
 #[cfg(test)]
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::message_single::Message;
@@ -45,9 +44,9 @@ use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mq_version::CURRENT_VERSION;
 #[cfg(test)]
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::acl_info::AclInfo;
 use rocketmq_protocol::protocol::body::broker_body::cluster_info::ClusterInfo;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
@@ -69,10 +68,11 @@ use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 use rocketmq_protocol::protocol::route_facade::BrokerDataExt;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::schedule::simple_scheduler::ScheduledTaskManager;
-use rocketmq_runtime::tokio_lock::RocketMQTokioMutex;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::ResourceBudget;
+use rocketmq_runtime::ScheduledExecutionPolicy;
+use rocketmq_runtime::ScheduledTaskConfig;
+use rocketmq_runtime::ScheduledTaskGroup;
 use rocketmq_transport::api::ConnectionNetEvent;
 use rocketmq_transport::api::RPCHook;
 use rocketmq_transport::api::RequestDeadline;
@@ -96,8 +96,9 @@ use crate::consumer::pull_callback::PullCallback;
 use crate::consumer::pull_result::PullResult;
 use crate::consumer::pull_status::PullStatus;
 use crate::factory::client_tables::*;
+use crate::factory::route_miss::RouteMissLookups;
 use crate::factory::route_update::RouteUpdateCoordinator;
-use crate::factory::route_update::TopicRouteApplyOutcome;
+use crate::factory::route_update::TopicRouteApplyStatus;
 use crate::implementation::client_remoting_processor::ClientRemotingProcessor;
 use crate::implementation::communication_mode::CommunicationMode;
 use crate::implementation::find_broker_result::FindBrokerResult;
@@ -244,9 +245,9 @@ pub struct MQClientInstance {
     pub(crate) mq_admin_impl: Arc<MQAdminImpl>,
     pub(crate) topic_route_table: SharedTopicRouteTable,
     topic_end_points_table: SharedTopicEndPointsTable,
-    lock_namesrv: Arc<RocketMQTokioMutex<()>>,
+    lock_namesrv: Arc<tokio::sync::Mutex<()>>,
     route_update_coordinator: RouteUpdateCoordinator,
-    lock_heartbeat: Arc<RocketMQTokioMutex<()>>,
+    lock_heartbeat: Arc<tokio::sync::Mutex<()>>,
 
     lifecycle_transition: Mutex<()>,
     service_state: StdRwLock<ServiceState>,
@@ -256,12 +257,13 @@ pub struct MQClientInstance {
     broker_addr_table: SharedBrokerAddrTable,
     broker_version_table: SharedBrokerVersionTable,
     send_heartbeat_times_total: Arc<AtomicI64>,
-    scheduled_task_manager: ScheduledTaskManager,
+    scheduled_tasks: ScheduledTaskGroup,
     /// HeartbeatV2: Cache of broker address -> last fingerprint
     broker_heartbeat_fingerprint_table: SharedBrokerHeartbeatFingerprintTable,
     /// HeartbeatV2: Set of brokers that support V2 protocol
     broker_support_v2_heartbeat_set: SharedBrokerSupportV2HeartbeatSet,
     route_refresh_state: Arc<TopicRouteRefreshState>,
+    route_miss_lookups: RouteMissLookups,
     consumer_stats_manager: ConsumerStatsManager,
     connection_event_shutdown: CancellationToken,
     connection_event_task_handle: StdMutex<Option<ClientTrackedTaskHandle>>,
@@ -303,6 +305,26 @@ pub struct HeartbeatRouteIndexProbe {
 enum TopicRouteRefreshKind {
     Periodic,
     RouteMiss,
+}
+
+/// What a route-miss lookup does once no other lookup of its topic is in progress.
+enum RouteMissTurn<'a> {
+    /// Query the NameServer, holding `turn` until the reply is applied against `request_version`.
+    Query {
+        request_version: u64,
+        turn: tokio::sync::MutexGuard<'a, ()>,
+    },
+    /// A lookup that finished while this caller waited applied a route for the topic.
+    Applied,
+    /// The caller's deadline passed while another lookup of the topic was in progress.
+    TimedOut,
+}
+
+fn route_miss_turn_timed_out(deadline: RequestDeadline) -> RetryInput {
+    RetryInput::BusinessError(ClientError::timeout(
+        "waiting for another topic route lookup",
+        deadline.budget_millis(),
+    ))
 }
 
 impl MQClientInstance {
@@ -414,7 +436,7 @@ impl MQClientInstance {
         let broker_version_table = Arc::new(DashMap::default());
         let broker_heartbeat_fingerprint_table = Arc::new(DashMap::default());
         let broker_support_v2_heartbeat_set = Arc::new(DashMap::default());
-        let lock_namesrv: Arc<RocketMQTokioMutex<()>> = Arc::default();
+        let lock_namesrv: Arc<tokio::sync::Mutex<()>> = Arc::default();
         let route_refresh_state = Arc::new(TopicRouteRefreshState::default());
         let route_update_coordinator = RouteUpdateCoordinator::new(
             producer_table.clone(),
@@ -474,10 +496,11 @@ impl MQClientInstance {
             broker_addr_table,
             broker_version_table,
             send_heartbeat_times_total: Arc::new(AtomicI64::new(0)),
-            scheduled_task_manager: ScheduledTaskManager::new_legacy_compatibility(),
+            scheduled_tasks: service_context.scheduled_tasks("client-instance-schedules"),
             broker_heartbeat_fingerprint_table,
             broker_support_v2_heartbeat_set,
             route_refresh_state,
+            route_miss_lookups: RouteMissLookups::new(),
             consumer_stats_manager: ConsumerStatsManager::new(service_context.component("consumer-stats")),
             connection_event_shutdown: CancellationToken::new(),
             connection_event_task_handle: StdMutex::new(None),
@@ -638,23 +661,15 @@ impl MQClientInstance {
 
     pub(crate) async fn send_with_default_producer_impl(
         &self,
-        message: &mut Message,
+        message: Message,
     ) -> crate::ClientResult<Option<SendResult>> {
         let producer_impl = {
             let default_producer = self.default_producer.lock().await;
             default_producer.default_mqproducer_impl.as_ref().cloned()
         }
         .ok_or_else(|| crate::ClientError::not_initialized("DefaultMQProducerImpl"))?;
-        producer_impl.send(message).await
+        producer_impl.send(message.into()).await
     }
-
-    pub fn on_channel_connect(&self, _remote_addr: &str) {}
-
-    pub fn on_channel_close(&self, _remote_addr: &str) {}
-
-    pub fn on_channel_exception(&self, _remote_addr: &str) {}
-
-    pub fn on_channel_idle(&self, _remote_addr: &str) {}
 
     pub async fn on_channel_active(&self, remote_addr: &str) {
         let matched_brokers: Vec<_> = self
@@ -841,19 +856,14 @@ impl MQClientInstance {
         self.shutdown_rebalance_delay_tasks(Duration::from_secs(1)).await;
 
         info!("MQClientInstance[{}] shutting down scheduled tasks", self.client_id);
-        let scheduled_report = self
-            .scheduled_task_manager
-            .shutdown_all(SCHEDULED_TASK_SHUTDOWN_TIMEOUT)
-            .await;
+        let scheduled_report = self.scheduled_tasks.shutdown(SCHEDULED_TASK_SHUTDOWN_TIMEOUT).await;
         if scheduled_report.is_healthy() {
-            info!(
-                "MQClientInstance[{}] scheduled tasks stopped: {:?}",
-                self.client_id, scheduled_report
-            );
+            info!("MQClientInstance[{}] scheduled tasks stopped", self.client_id);
         } else {
             warn!(
-                "MQClientInstance[{}] scheduled task shutdown unhealthy: {:?}",
-                self.client_id, scheduled_report
+                "MQClientInstance[{}] scheduled task shutdown unhealthy: {}",
+                self.client_id,
+                scheduled_report.to_json()
             );
         }
 
@@ -1073,19 +1083,26 @@ impl MQClientInstance {
     }
 
     fn start_scheduled_task(&self, this: Arc<Self>) -> crate::ClientResult<()> {
-        info!("Starting scheduled tasks with ScheduledTaskManager");
+        info!("Starting client instance scheduled tasks");
 
         if self.client_config.namesrv_addr.is_none() {
             if let Some(mq_client_api_impl) = self.mq_client_api_impl.load_full() {
-                self.scheduled_task_manager
-                    .add_fixed_rate_task_async(Duration::from_secs(10), Duration::from_secs(120), move |_token| {
-                        let mq_client_api_impl = Arc::clone(&mq_client_api_impl);
-                        async move {
-                            info!("ScheduledTask: fetchNameServerAddr");
-                            mq_client_api_impl.fetch_name_server_addr().await;
-                            Ok(())
-                        }
-                    })
+                self.scheduled_tasks
+                    .schedule(
+                        ScheduledTaskConfig::fixed_rate_no_overlap(
+                            "client.fetch-name-server-addr",
+                            Duration::from_secs(120),
+                        )
+                        .with_initial_delay(Duration::from_secs(10)),
+                        ScheduledExecutionPolicy::default(),
+                        move || {
+                            let mq_client_api_impl = Arc::clone(&mq_client_api_impl);
+                            async move {
+                                info!("ScheduledTask: fetchNameServerAddr");
+                                mq_client_api_impl.fetch_name_server_addr().await;
+                            }
+                        },
+                    )
                     .map_err(|error| client_scheduled_task_startup_failed("fetchNameServerAddr", error))?;
             } else {
                 warn!(
@@ -1097,16 +1114,19 @@ impl MQClientInstance {
 
         let client_instance = this.clone();
         let poll_name_server_interval = self.client_config.poll_name_server_interval;
-        self.scheduled_task_manager
-            .add_fixed_rate_task_async(
-                Duration::from_millis(10),
-                Duration::from_millis(poll_name_server_interval as u64),
-                move |_token| {
+        self.scheduled_tasks
+            .schedule(
+                ScheduledTaskConfig::fixed_rate_no_overlap(
+                    "client.update-topic-route",
+                    Duration::from_millis(poll_name_server_interval as u64),
+                )
+                .with_initial_delay(Duration::from_millis(10)),
+                ScheduledExecutionPolicy::default(),
+                move || {
                     let instance = Arc::clone(&client_instance);
                     async move {
                         info!("ScheduledTask: update_topic_route_info_from_name_server");
                         instance.update_topic_route_info_from_name_server().await;
-                        Ok(())
                     }
                 },
             )
@@ -1114,17 +1134,20 @@ impl MQClientInstance {
 
         let client_instance = this.clone();
         let heartbeat_broker_interval = self.client_config.heartbeat_broker_interval;
-        self.scheduled_task_manager
-            .add_fixed_rate_task_async(
-                Duration::from_secs(1),
-                Duration::from_millis(heartbeat_broker_interval as u64),
-                move |_token| {
+        self.scheduled_tasks
+            .schedule(
+                ScheduledTaskConfig::fixed_rate_no_overlap(
+                    "client.heartbeat",
+                    Duration::from_millis(heartbeat_broker_interval as u64),
+                )
+                .with_initial_delay(Duration::from_secs(1)),
+                ScheduledExecutionPolicy::default(),
+                move || {
                     let instance = Arc::clone(&client_instance);
                     async move {
                         info!("ScheduledTask: clean_offline_broker and send_heartbeat");
                         instance.clean_offline_broker().await;
                         instance.send_heartbeat_to_all_broker_with_lock().await;
-                        Ok(())
                     }
                 },
             )
@@ -1132,16 +1155,19 @@ impl MQClientInstance {
 
         let client_instance = this;
         let persist_consumer_offset_interval = self.client_config.persist_consumer_offset_interval as u64;
-        self.scheduled_task_manager
-            .add_fixed_rate_task_async(
-                Duration::from_secs(10),
-                Duration::from_millis(persist_consumer_offset_interval),
-                move |_token| {
+        self.scheduled_tasks
+            .schedule(
+                ScheduledTaskConfig::fixed_rate_no_overlap(
+                    "client.persist-consumer-offset",
+                    Duration::from_millis(persist_consumer_offset_interval),
+                )
+                .with_initial_delay(Duration::from_secs(10)),
+                ScheduledExecutionPolicy::default(),
+                move || {
                     let instance = Arc::clone(&client_instance);
                     async move {
                         info!("ScheduledTask: persistAllConsumerOffset");
                         instance.persist_all_consumer_offset().await;
-                        Ok(())
                     }
                 },
             )
@@ -1149,7 +1175,7 @@ impl MQClientInstance {
 
         info!(
             "All scheduled tasks started, total tasks: {}",
-            self.scheduled_task_manager.task_count()
+            self.scheduled_tasks.snapshot().len()
         );
         Ok(())
     }
@@ -1270,15 +1296,22 @@ impl MQClientInstance {
     ) -> Result<Option<TopicPublishInfo>, RetryInput> {
         self.route_refresh_state.metrics.record_attempt();
         let started = Instant::now();
-        let request_version = self.topic_route_version(topic);
         let Some(mq_client_api_impl) = self.mq_client_api_impl.load_full() else {
             self.route_refresh_state.metrics.record_failure();
             self.record_topic_route_refresh_finish(
                 TopicRouteRefreshKind::RouteMiss,
                 started,
-                TopicRouteApplyOutcome::Unchanged,
+                TopicRouteApplyStatus::Unchanged,
             );
             return Err(RetryInput::BusinessError(ClientError::not_started()));
+        };
+        let (request_version, _turn) = match self.take_route_miss_turn(topic, deadline).await {
+            RouteMissTurn::Query { request_version, turn } => (request_version, turn),
+            RouteMissTurn::Applied => return Ok(self.reuse_applied_route(topic, started)),
+            RouteMissTurn::TimedOut => {
+                self.record_single_route_refresh_failure(started);
+                return Err(route_miss_turn_timed_out(deadline));
+            }
         };
 
         let topic_route_data = match mq_client_api_impl
@@ -1314,10 +1347,17 @@ impl MQClientInstance {
     ) -> Result<Option<TopicPublishInfo>, RetryInput> {
         self.route_refresh_state.metrics.record_attempt();
         let started = Instant::now();
-        let request_version = self.topic_route_version(topic);
         let Some(mq_client_api_impl) = self.mq_client_api_impl.load_full() else {
             self.record_single_route_refresh_failure(started);
             return Err(RetryInput::BusinessError(ClientError::not_started()));
+        };
+        let (request_version, _turn) = match self.take_route_miss_turn(topic, deadline).await {
+            RouteMissTurn::Query { request_version, turn } => (request_version, turn),
+            RouteMissTurn::Applied => return Ok(self.reuse_applied_route(topic, started)),
+            RouteMissTurn::TimedOut => {
+                self.record_single_route_refresh_failure(started);
+                return Err(route_miss_turn_timed_out(deadline));
+            }
         };
 
         let topic_route_data = match mq_client_api_impl
@@ -1358,7 +1398,7 @@ impl MQClientInstance {
         self.record_topic_route_refresh_finish(
             TopicRouteRefreshKind::RouteMiss,
             started,
-            TopicRouteApplyOutcome::Unchanged,
+            TopicRouteApplyStatus::Unchanged,
         );
     }
 
@@ -1376,26 +1416,53 @@ impl MQClientInstance {
             .await;
         self.record_topic_route_refresh_finish(TopicRouteRefreshKind::RouteMiss, started, outcome);
         match outcome {
-            TopicRouteApplyOutcome::Applied => self.route_refresh_state.metrics.record_success(),
-            TopicRouteApplyOutcome::Unchanged | TopicRouteApplyOutcome::Stale => {
+            TopicRouteApplyStatus::Applied => self.route_refresh_state.metrics.record_success(),
+            TopicRouteApplyStatus::Unchanged | TopicRouteApplyStatus::Stale => {
                 self.route_refresh_state.metrics.record_skip()
             }
         }
 
-        if matches!(outcome, TopicRouteApplyOutcome::Stale) {
-            let current_route = self
-                .topic_route_table
-                .get(topic)
-                .map(|entry| TopicRouteData::from_existing(entry.value()));
-            if let Some(mut current_route) = current_route {
-                let mut current_publish_info = topic_route_data2topic_publish_info(topic, &mut current_route);
-                current_publish_info.have_topic_router_info = true;
-                return Some(current_publish_info);
-            }
-            return None;
+        if matches!(outcome, TopicRouteApplyStatus::Stale) {
+            return self.current_topic_publish_info(topic);
         }
 
         Some(publish_info)
+    }
+
+    fn current_topic_publish_info(&self, topic: &CheetahString) -> Option<TopicPublishInfo> {
+        let mut current_route = self
+            .topic_route_table
+            .get(topic)
+            .map(|entry| TopicRouteData::from_existing(entry.value()))?;
+        let mut current_publish_info = topic_route_data2topic_publish_info(topic, &mut current_route);
+        current_publish_info.have_topic_router_info = true;
+        Some(current_publish_info)
+    }
+
+    /// Waits until no other route-miss lookup of `topic` is in progress.
+    ///
+    /// Concurrent misses of one topic would otherwise each query the NameServer. A caller that
+    /// waited while another lookup applied a route for `topic` is told so and reuses that route.
+    async fn take_route_miss_turn(&self, topic: &CheetahString, deadline: RequestDeadline) -> RouteMissTurn<'_> {
+        let observed_version = self.topic_route_version(topic);
+        let Ok(turn) = deadline.timeout(self.route_miss_lookups.lock(topic)).await else {
+            return RouteMissTurn::TimedOut;
+        };
+        let request_version = self.topic_route_version(topic);
+        if request_version != observed_version && self.topic_route_table.contains_key(topic) {
+            return RouteMissTurn::Applied;
+        }
+        RouteMissTurn::Query { request_version, turn }
+    }
+
+    fn reuse_applied_route(&self, topic: &CheetahString, started: Instant) -> Option<TopicPublishInfo> {
+        self.route_refresh_state.metrics.record_skip();
+        self.record_topic_route_refresh_finish(
+            TopicRouteRefreshKind::RouteMiss,
+            started,
+            TopicRouteApplyStatus::Unchanged,
+        );
+        self.current_topic_publish_info(topic)
     }
 
     async fn update_topic_route_info_from_name_server_default_with_kind(
@@ -1407,16 +1474,39 @@ impl MQClientInstance {
     ) -> bool {
         self.route_refresh_state.metrics.record_attempt();
         let started = Instant::now();
-        let request_version = self.topic_route_version(topic);
 
         let Some(mq_client_api_impl) = self.mq_client_api_impl.load_full() else {
             error!(
                 "updateTopicRouteInfoFromNameServer skipped because mq_client_api_impl is None, Topic: {}. [{}]",
                 topic, self.client_id
             );
-            self.record_topic_route_refresh_finish(refresh_kind, started, TopicRouteApplyOutcome::Unchanged);
+            self.record_topic_route_refresh_finish(refresh_kind, started, TopicRouteApplyStatus::Unchanged);
             self.route_refresh_state.metrics.record_failure();
             return false;
+        };
+        // Misses arrive in bursts; the periodic refresh queries each topic once per round.
+        let (request_version, _turn) = match refresh_kind {
+            TopicRouteRefreshKind::Periodic => (self.topic_route_version(topic), None),
+            TopicRouteRefreshKind::RouteMiss => {
+                let deadline = RequestDeadline::from_timeout_millis(self.client_config.mq_client_api_timeout);
+                match self.take_route_miss_turn(topic, deadline).await {
+                    RouteMissTurn::Query { request_version, turn } => (request_version, Some(turn)),
+                    RouteMissTurn::Applied => {
+                        self.record_topic_route_refresh_finish(refresh_kind, started, TopicRouteApplyStatus::Unchanged);
+                        self.route_refresh_state.metrics.record_skip();
+                        return true;
+                    }
+                    RouteMissTurn::TimedOut => {
+                        warn!(
+                            "updateTopicRouteInfoFromNameServer timed out waiting for another lookup, Topic: {}. [{}]",
+                            topic, self.client_id
+                        );
+                        self.record_topic_route_refresh_finish(refresh_kind, started, TopicRouteApplyStatus::Unchanged);
+                        self.route_refresh_state.metrics.record_failure();
+                        return false;
+                    }
+                }
+            }
         };
 
         let topic_route_data = if let (true, Some(producer_config)) = (is_default, producer_config) {
@@ -1458,11 +1548,11 @@ impl MQClientInstance {
                 .await;
             self.record_topic_route_refresh_finish(refresh_kind, started, outcome);
             match outcome {
-                TopicRouteApplyOutcome::Applied => {
+                TopicRouteApplyStatus::Applied => {
                     self.route_refresh_state.metrics.record_success();
                     return true;
                 }
-                TopicRouteApplyOutcome::Unchanged | TopicRouteApplyOutcome::Stale => {
+                TopicRouteApplyStatus::Unchanged | TopicRouteApplyStatus::Stale => {
                     self.route_refresh_state.metrics.record_skip();
                     return false;
                 }
@@ -1475,7 +1565,7 @@ impl MQClientInstance {
             self.route_refresh_state.metrics.record_failure();
         }
 
-        self.record_topic_route_refresh_finish(refresh_kind, started, TopicRouteApplyOutcome::Unchanged);
+        self.record_topic_route_refresh_finish(refresh_kind, started, TopicRouteApplyStatus::Unchanged);
         false
     }
 
@@ -1528,7 +1618,7 @@ impl MQClientInstance {
         &self,
         refresh_kind: TopicRouteRefreshKind,
         started: Instant,
-        _outcome: TopicRouteApplyOutcome,
+        _outcome: TopicRouteApplyStatus,
     ) {
         if matches!(refresh_kind, TopicRouteRefreshKind::RouteMiss) {
             self.route_refresh_state
@@ -1542,10 +1632,17 @@ impl MQClientInstance {
         topic: &CheetahString,
         topic_route_data: &mut TopicRouteData,
         request_version: u64,
-    ) -> TopicRouteApplyOutcome {
+    ) -> TopicRouteApplyStatus {
         self.route_update_coordinator
             .apply_if_fresh(topic, topic_route_data, request_version)
             .await
+    }
+
+    /// Registers a Broker's addresses by id, as a route update would, so tests can reach a
+    /// loopback Broker without a NameServer.
+    #[cfg(test)]
+    pub(crate) fn insert_broker_addrs_for_test(&self, broker_name: CheetahString, addrs: HashMap<u64, CheetahString>) {
+        self.broker_addr_table.insert(broker_name, addrs);
     }
 
     fn remove_broker_route_index(&self, addr: &CheetahString) {
@@ -1580,11 +1677,8 @@ impl MQClientInstance {
     }
 
     pub async fn clean_offline_broker(&self) {
-        let lock = self
-            .lock_namesrv
-            .try_lock_timeout(Duration::from_millis(LOCK_TIMEOUT_MILLIS))
-            .await;
-        if let Some(_lock) = lock {
+        let lock = tokio::time::timeout(Duration::from_millis(LOCK_TIMEOUT_MILLIS), self.lock_namesrv.lock()).await;
+        if let Ok(_lock) = lock {
             let mut updated_table = HashMap::new();
             let mut broker_name_set = HashSet::new();
 
@@ -1617,7 +1711,7 @@ impl MQClientInstance {
         }
     }
     pub async fn send_heartbeat_to_all_broker_with_lock(&self) -> bool {
-        let _guard = match self.lock_heartbeat.try_lock().await {
+        let _guard = match self.lock_heartbeat.try_lock().ok() {
             Some(g) => g,
             None => {
                 warn!("lock heartBeat, but failed. [{}]", self.client_id);
@@ -1635,7 +1729,10 @@ impl MQClientInstance {
     }
 
     pub async fn send_heartbeat_to_all_broker_with_lock_v2(&self, is_rebalance: bool) -> bool {
-        let _guard = match self.lock_heartbeat.try_lock_timeout(Duration::from_secs(2)).await {
+        let _guard = match tokio::time::timeout(Duration::from_secs(2), self.lock_heartbeat.lock())
+            .await
+            .ok()
+        {
             Some(g) => g,
             None => {
                 warn!("lock heartBeat, but failed. [{}]", self.client_id);
@@ -1656,6 +1753,15 @@ impl MQClientInstance {
             .ok_or(crate::ClientError::not_started())
     }
 
+    /// Pulls once from `broker_addr` and decodes the messages found.
+    ///
+    /// A complete record that cannot be decoded, such as a body that cannot be decompressed, is
+    /// logged and left out of the result, so a caller that moves to the returned next offset does
+    /// not pull it again forever.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request fails or the response's record sizes are broken.
     pub async fn pull_message_from_broker(
         &self,
         broker_addr: &str,
@@ -1675,6 +1781,8 @@ impl MQClientInstance {
             .load_full()
             .ok_or(crate::ClientError::not_started())?;
 
+        let topic = request_header.topic.clone();
+        let queue_id = request_header.queue_id;
         let mut result = MQClientAPIImpl::pull_message(
             api_impl.clone(),
             CheetahString::from(broker_addr),
@@ -1687,8 +1795,13 @@ impl MQClientInstance {
         .ok_or_else(|| sync_pull_result_missing("MQClientInstance::pull_message"))?;
 
         if result.pull_result.pull_status == PullStatus::Found {
-            if let Some(mut message_binary) = result.message_binary.take() {
-                let messages = MessageDecoder::decodes_batch(&mut message_binary, true, true);
+            if let Some(message_binary) = result.message_binary.take() {
+                let messages = crate::implementation::decode_pull_batch_skipping_invalid(
+                    &message_binary,
+                    broker_addr,
+                    topic.as_str(),
+                    queue_id,
+                )?;
                 result.pull_result.set_msg_found_list(Some(messages));
             }
         }
@@ -1732,7 +1845,7 @@ impl MQClientInstance {
         &self,
         broker_addr: &str,
         broker_name: Option<&str>,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &str,
         delay_level: i32,
         timeout_millis: u64,
@@ -2121,7 +2234,7 @@ impl MQClientInstance {
         addr: &CheetahString,
         strict_lock_mode: bool,
     ) -> bool {
-        let _guard = match self.lock_heartbeat.try_lock().await {
+        let _guard = match self.lock_heartbeat.try_lock().ok() {
             Some(g) => g,
             None => {
                 if strict_lock_mode {
@@ -2800,7 +2913,7 @@ impl MQClientInstance {
 
     pub async fn consume_message_directly(
         &self,
-        message: MessageExt,
+        message: StoredMessage,
         consumer_group: &CheetahString,
         broker_name: Option<CheetahString>,
     ) -> Option<ConsumeMessageDirectlyResult> {
@@ -2895,7 +3008,7 @@ pub async fn run_route_refresh_concurrent_stale_guard_probe(
         .get(&topic)
         .and_then(|entry| entry.value().order_topic_conf.clone());
     let route_version = instance.topic_route_version(&topic);
-    let stale_skipped = matches!(outcome, TopicRouteApplyOutcome::Stale);
+    let stale_skipped = matches!(outcome, TopicRouteApplyStatus::Stale);
     let kept_current_route = final_order_topic_conf
         .as_ref()
         .is_some_and(|value| value.as_str() == "broker-new:1");
@@ -3215,6 +3328,251 @@ mod tests {
             .await
             .assert_no_task_leak()
             .expect("route preparation runtime tasks drained");
+    }
+
+    /// Answers every pull with a found response carrying `body`.
+    struct FoundPullProcessor {
+        body: bytes::Bytes,
+    }
+
+    impl SessionProcessor for FoundPullProcessor {
+        fn process(
+            &self,
+            request: RemotingCommand,
+        ) -> Pin<Box<dyn Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>> {
+            Box::pin(async move {
+                if request.code() != RequestCode::PullMessage.to_i32() {
+                    return Err(
+                        ClientError::illegal_argument(format!("unexpected request code {}", request.code())).into(),
+                    );
+                }
+                let header =
+                    rocketmq_protocol::protocol::header::pull_message_response_header::PullMessageResponseHeader {
+                        next_begin_offset: 8,
+                        min_offset: 0,
+                        max_offset: 10,
+                        ..Default::default()
+                    };
+                Ok(
+                    RemotingCommand::create_response_command_with_code_and_header(ResponseCode::Success, header)
+                        .set_body(self.body.clone())
+                        .set_opaque(request.opaque()),
+                )
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_from_broker_skips_an_undecodable_record_and_keeps_its_neighbours() {
+        use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+
+        let compressed = MessageSysFlag::COMPRESSED_FLAG | MessageSysFlag::COMPRESSION_ZLIB_TYPE;
+        let mut body = bytes::BytesMut::new();
+        for (queue_offset, undecodable) in [(5, false), (6, true), (7, false)] {
+            let message = StoredMessage {
+                topic: "TopicA".into(),
+                body: Some(bytes::Bytes::from_static(b"not a zlib stream")),
+                meta: rocketmq_model::message::StoreMeta {
+                    queue_id: 3,
+                    queue_offset,
+                    sys_flag: rocketmq_model::message::SysFlag::from_bits(if undecodable { compressed } else { 0 }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            rocketmq_protocol::message::frame::encode_frame(&message, &mut body).expect("message should encode");
+        }
+
+        let server_runtime = RuntimeContext::from_current("pull-from-broker-test");
+        let server = SessionTransportServer::bind(
+            server_runtime.service_context("pull-server"),
+            SessionTransportServerConfig::loopback(),
+            Arc::new(FoundPullProcessor { body: body.freeze() }) as Arc<dyn SessionProcessor>,
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        )
+        .await
+        .expect("bind pull server");
+        let broker_addr = server.local_addr().to_string();
+        server.start().expect("start pull server");
+
+        let client_runtime = crate::runtime::test_client_runtime("pull-from-broker-test");
+        let mut client_config = ClientConfig::default();
+        client_config.set_vip_channel_enabled(false);
+        let instance = MQClientInstance::new_arc(
+            client_config,
+            0,
+            "pull-from-broker-client",
+            None,
+            client_runtime.component("instance"),
+            client_runtime.telemetry_handle().clone(),
+            client_runtime.pool().request_future_holder(),
+        );
+        instance
+            .get_mq_client_api_impl()
+            .expect("client API")
+            .start()
+            .await
+            .expect("start pull transport");
+
+        let header = PullMessageRequestHeader {
+            consumer_group: CheetahString::from_static_str("GroupA"),
+            topic: CheetahString::from_static_str("TopicA"),
+            queue_id: 3,
+            queue_offset: 5,
+            max_msg_nums: 32,
+            ..Default::default()
+        };
+        let result = instance
+            .pull_message_from_broker(&broker_addr, header, 2_000)
+            .await
+            .expect("an undecodable record must not fail the pull");
+        assert_eq!(result.pull_status, PullStatus::Found);
+        assert_eq!(
+            result.next_begin_offset(),
+            8,
+            "the caller moves past the skipped record"
+        );
+        let offsets: Vec<_> = result
+            .msg_found_list()
+            .expect("found messages")
+            .iter()
+            .map(|message| message.meta.queue_offset)
+            .collect();
+        assert_eq!(offsets, [5, 7]);
+
+        instance.shutdown().await;
+        client_runtime
+            .shutdown()
+            .await
+            .assert_no_task_leak()
+            .expect("client runtime tasks drained");
+        server
+            .shutdown_until(ShutdownDeadline::after(Duration::from_secs(5)))
+            .await
+            .assert_no_task_leak()
+            .expect("pull server tasks drained");
+        server_runtime
+            .shutdown_tasks(Duration::from_secs(5))
+            .await
+            .assert_no_task_leak()
+            .expect("pull server runtime tasks drained");
+    }
+
+    /// A client instance whose only NameServer is a loopback server answering from `processor`.
+    struct RouteLookupFixture {
+        server_runtime: RuntimeContext,
+        server: Arc<SessionTransportServer>,
+        processor: Arc<RoutePreparationProcessor>,
+        client_runtime: Arc<crate::runtime::ClientRuntime>,
+        instance: Arc<MQClientInstance>,
+    }
+
+    impl RouteLookupFixture {
+        async fn start(scope: &'static str) -> Self {
+            let server_runtime = RuntimeContext::from_current(scope);
+            let processor = Arc::new(RoutePreparationProcessor::default());
+            let server = SessionTransportServer::bind(
+                server_runtime.service_context("route-lookup-server"),
+                SessionTransportServerConfig::loopback(),
+                Arc::clone(&processor) as Arc<dyn SessionProcessor>,
+                Arc::new(AdmissionController::new(AdmissionLimits::default())),
+            )
+            .await
+            .expect("bind route lookup server");
+            let name_server_addr = server.local_addr().to_string();
+            server.start().expect("start route lookup server");
+
+            let client_runtime = crate::runtime::test_client_runtime(scope);
+            let mut client_config = ClientConfig::default();
+            client_config.set_vip_channel_enabled(false);
+            let instance = MQClientInstance::new_arc(
+                client_config,
+                0,
+                scope,
+                None,
+                client_runtime.component("instance"),
+                client_runtime.telemetry_handle().clone(),
+                client_runtime.pool().request_future_holder(),
+            );
+            let api = instance.get_mq_client_api_impl().expect("client API");
+            api.update_name_server_address_list_sync(&name_server_addr);
+            api.start().await.expect("start route lookup transport");
+            Self {
+                server_runtime,
+                server,
+                processor,
+                client_runtime,
+                instance,
+            }
+        }
+
+        async fn shutdown(self) {
+            self.instance.shutdown().await;
+            self.client_runtime
+                .shutdown()
+                .await
+                .assert_no_task_leak()
+                .expect("client runtime tasks drained");
+            self.server
+                .shutdown_until(ShutdownDeadline::after(Duration::from_secs(5)))
+                .await
+                .assert_no_task_leak()
+                .expect("route lookup server tasks drained");
+            self.server_runtime
+                .shutdown_tasks(Duration::from_secs(5))
+                .await
+                .assert_no_task_leak()
+                .expect("route lookup runtime tasks drained");
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_send_route_misses_of_one_topic_query_the_name_server_once() {
+        let fixture = RouteLookupFixture::start("concurrent-send-route-miss-test").await;
+        fixture.processor.push(default_topic_route_response(8));
+        let topic = CheetahString::from_static_str("cold-topic");
+        let producer_config = ProducerConfig::default();
+        let deadline = RequestDeadline::from_timeout_millis(2_000);
+
+        // More misses than the NameServer connection's control queue holds.
+        let lookups = (0..128).map(|_| {
+            fixture
+                .instance
+                .prepare_topic_publish_info_once(&topic, &producer_config, deadline)
+        });
+        for result in futures::future::join_all(lookups).await {
+            let publish_info = result
+                .expect("a waiting lookup reuses the applied route")
+                .expect("the route is available");
+            assert_eq!(publish_info.message_queue_list.len(), 8);
+        }
+        assert_eq!(
+            fixture.processor.topics(),
+            vec![topic],
+            "the burst asks the NameServer once"
+        );
+
+        fixture.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_route_miss_refreshes_of_one_topic_query_the_name_server_once() {
+        let fixture = RouteLookupFixture::start("concurrent-route-miss-refresh-test").await;
+        fixture.processor.push(default_topic_route_response(8));
+        let topic = CheetahString::from_static_str("cold-refresh-topic");
+
+        let refreshes = (0..16).map(|_| fixture.instance.update_topic_route_info_from_name_server_topic(&topic));
+        assert!(
+            futures::future::join_all(refreshes)
+                .await
+                .into_iter()
+                .all(|applied| applied),
+            "every refresh sees the applied route"
+        );
+        assert_eq!(fixture.processor.topics(), vec![topic.clone()]);
+        assert!(fixture.instance.topic_route_table.contains_key(&topic));
+
+        fixture.shutdown().await;
     }
 
     #[tokio::test]
@@ -3681,18 +4039,21 @@ mod tests {
         instance.set_service_state(ServiceState::Running);
         assert!(instance.connection_event_task_count() > 0);
         instance
-            .scheduled_task_manager
-            .add_fixed_delay_task(Duration::from_secs(60), Duration::from_secs(60), |_token| async {
-                Ok(())
-            })
+            .scheduled_tasks
+            .schedule(
+                ScheduledTaskConfig::fixed_delay("client.shutdown-test", Duration::from_secs(60))
+                    .with_initial_delay(Duration::from_secs(60)),
+                ScheduledExecutionPolicy::default(),
+                || async {},
+            )
             .expect("scheduled shutdown test task should start");
 
-        assert_eq!(instance.scheduled_task_manager.task_count(), 1);
+        assert_eq!(instance.scheduled_tasks.group().task_count(), 1);
 
         instance.shutdown().await;
 
         assert_eq!(instance.service_state(), ServiceState::ShutdownAlready);
-        assert_eq!(instance.scheduled_task_manager.task_count(), 0);
+        assert_eq!(instance.scheduled_tasks.group().task_count(), 0);
         assert_eq!(instance.connection_event_task_count(), 0);
     }
 
@@ -3849,7 +4210,7 @@ mod tests {
 
         let outcome = instance.apply_topic_route_data_if_fresh(&topic, &mut route, 0).await;
 
-        assert_eq!(outcome, TopicRouteApplyOutcome::Applied);
+        assert_eq!(outcome, TopicRouteApplyStatus::Applied);
         assert!(!producer.is_publish_topic_need_update(&topic));
         assert!(!consumer.is_subscribe_topic_need_update(topic.as_str()).await);
         assert_eq!(instance.topic_route_version(&topic), 1);
@@ -3870,6 +4231,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn route_refresh_drops_static_endpoints_when_a_topic_becomes_ordinary() {
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_utils::TopicQueueMappingUtils;
+
+        let instance = test_instance(ClientConfig::default(), "static-route-refresh");
+        let topic = CheetahString::from_static_str("StaticTopic");
+        let broker = CheetahString::from_static_str("broker-a");
+        let mapping = TopicQueueMappingInfo {
+            curr_id_map: Some(HashMap::from([(0, 0)])),
+            ..TopicQueueMappingInfo::new(topic.clone(), 1, broker.clone(), 1)
+        };
+        let mut route = heartbeat_route_with_addr(&broker, "127.0.0.1:10911");
+        route.topic_queue_mapping_by_broker = Some(HashMap::from([(broker.clone(), mapping)]));
+        let logical_broker = TopicQueueMappingUtils::get_mock_broker_name(mix_all::METADATA_SCOPE_GLOBAL);
+        let queue = MessageQueue::from_parts(&topic, logical_broker.clone(), 0);
+        assert_eq!(
+            instance.apply_topic_route_data_if_fresh(&topic, &mut route, 0).await,
+            TopicRouteApplyStatus::Applied
+        );
+        assert_eq!(instance.get_broker_name_from_message_queue(&queue).await, broker);
+
+        route.topic_queue_mapping_by_broker = None;
+        assert_eq!(
+            instance.apply_topic_route_data_if_fresh(&topic, &mut route, 1).await,
+            TopicRouteApplyStatus::Applied
+        );
+        assert_eq!(
+            instance.get_broker_name_from_message_queue(&queue).await,
+            logical_broker
+        );
+    }
+
+    #[tokio::test]
     async fn heartbeat_route_index_updates_on_route_refresh() {
         let client_config = ClientConfig {
             namesrv_addr: None,
@@ -3887,8 +4281,8 @@ mod tests {
             .apply_topic_route_data_if_fresh(&topic, &mut second_route, 1)
             .await;
 
-        assert_eq!(first_outcome, TopicRouteApplyOutcome::Applied);
-        assert_eq!(second_outcome, TopicRouteApplyOutcome::Applied);
+        assert_eq!(first_outcome, TopicRouteApplyStatus::Applied);
+        assert_eq!(second_outcome, TopicRouteApplyStatus::Applied);
         assert!(!instance.is_broker_addr_in_route_index("127.0.0.1:10911"));
         assert!(instance.is_broker_addr_in_route_index("127.0.0.2:10911"));
     }
@@ -3965,17 +4359,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn channel_event_methods_match_java_listener_contract_without_match() {
+    async fn channel_active_without_matching_broker_is_safe() {
         let client_config = ClientConfig {
             namesrv_addr: None,
             ..Default::default()
         };
         let instance = test_instance(client_config, "channel-event-test");
 
-        instance.on_channel_connect("127.0.0.1:10911");
-        instance.on_channel_close("127.0.0.1:10911");
-        instance.on_channel_exception("127.0.0.1:10911");
-        instance.on_channel_idle("127.0.0.1:10911");
         instance.on_channel_active("127.0.0.1:10911").await;
     }
 

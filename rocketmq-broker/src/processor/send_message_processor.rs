@@ -13,14 +13,13 @@
 // limitations under the License.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::config::broker_config::BrokerConfig;
-use crate::send_message_constants::apply_topic_delivery_properties;
-use crate::send_message_constants::has_valid_compaction_key;
+use crate::send_message_constants::apply_indexed_topic_delivery_properties;
+use crate::send_message_constants::valid_compaction_key;
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rand::RngExt;
@@ -32,13 +31,9 @@ use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::key_builder::KeyBuilder;
 use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_enum::MessageType;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::mq_version::RocketMqVersion;
@@ -49,15 +44,17 @@ use rocketmq_model::common::FAQUrl;
 use rocketmq_model::common::TopicFilterType;
 use rocketmq_model::common::TopicSysFlag;
 use rocketmq_model::common::TopicSysFlag::build_sys_flag;
+use rocketmq_model::message::Properties;
+use rocketmq_model::message::PropertyError;
+use rocketmq_model::message::SysFlag;
 use rocketmq_model::utils::cleanup_policy_utils;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::RemotingSysResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode::SystemError;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
-use rocketmq_protocol::common::message::message_decoder::string_to_message_properties;
 use rocketmq_protocol::protocol::header::consumer_send_msg_back_request_header::ConsumerSendMsgBackRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::parse_request_header;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
@@ -68,7 +65,7 @@ use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_context::TopicQueueMappingContext;
 use rocketmq_runtime::common::time_utils;
-use rocketmq_runtime::common::util_all;
+use rocketmq_store::append::{AppendBatch, AppendMessage};
 use rocketmq_store::store_append_receipt;
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerStatsManager;
@@ -77,17 +74,17 @@ use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_store::StatsType;
 use rocketmq_store::StoreAppendReceipt;
+use rocketmq_store::StoreHealthScope;
 use rocketmq_store::StoreHealthSnapshot;
 use rocketmq_store::SyncFlushRuntimeInfo;
 use rocketmq_store_api::MessageAppender;
-use rocketmq_store_api::StoreHealth;
 use rocketmq_transport::api::error_response as remoting_error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestId;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ResponseObservation;
 use tracing::debug;
 use tracing::info;
@@ -112,8 +109,9 @@ pub(super) mod structured_store;
 
 use capability::SendMessagePolicy;
 use capability::SendMessageProcessorContext;
-use message_builder::clear_reserved_properties;
-use message_builder::enrich_parsed_send_message_request_properties;
+pub(super) use message_builder::append_from_send_request;
+pub(super) use message_builder::enrich_send_message_properties;
+use message_builder::is_broker_reserved_property;
 use message_builder::recall_handle_topic_and_timestamp;
 use message_builder::should_create_uniq_key;
 use structured_store::append_message_with_control_reply;
@@ -127,9 +125,8 @@ pub struct SendMessageProcessor<MS: BrokerWriteStore, TS> {
     after_hooks: Arc<Mutex<HashMap<RequestId, SendMessageContext>>>,
 }
 
-struct SendCompletionFacts {
+struct SendHookMetadata {
     policy: Arc<SendMessagePolicy>,
-    opaque: i32,
     body_len: i32,
     owner: Option<CheetahString>,
     auth_type: Option<CheetahString>,
@@ -137,25 +134,55 @@ struct SendCompletionFacts {
     owner_self: Option<CheetahString>,
 }
 
-impl SendCompletionFacts {
+impl SendHookMetadata {
     fn capture(request: &RemotingCommand, policy: Arc<SendMessagePolicy>) -> Self {
-        let binding = HashMap::new();
-        let ext_fields = request.ext_fields().unwrap_or(&binding);
+        // One walk over the header: a send header is otherwise never turned into a field map.
+        // As in that map, the last occurrence of a repeated field wins.
+        let (mut owner, mut auth_type, mut owner_parent, mut owner_self) = (None, None, None, None);
+        request.for_each_ext_field(|key, value| {
+            let slot = if key == BrokerStatsManager::COMMERCIAL_OWNER {
+                &mut owner
+            } else if key == BrokerStatsManager::ACCOUNT_AUTH_TYPE {
+                &mut auth_type
+            } else if key == BrokerStatsManager::ACCOUNT_OWNER_PARENT {
+                &mut owner_parent
+            } else if key == BrokerStatsManager::ACCOUNT_OWNER_SELF {
+                &mut owner_self
+            } else {
+                return;
+            };
+            *slot = Some(value);
+        });
         Self {
             policy,
-            opaque: request.opaque(),
-            body_len: request.body().as_ref().map_or(0, |body| body.len() as i32),
-            owner: ext_fields.get(BrokerStatsManager::COMMERCIAL_OWNER).cloned(),
-            auth_type: ext_fields.get(BrokerStatsManager::ACCOUNT_AUTH_TYPE).cloned(),
-            owner_parent: ext_fields.get(BrokerStatsManager::ACCOUNT_OWNER_PARENT).cloned(),
-            owner_self: ext_fields.get(BrokerStatsManager::ACCOUNT_OWNER_SELF).cloned(),
+            body_len: request.body().map_or(0, |body| body.len() as i32),
+            owner: owner.map(CheetahString::from),
+            auth_type: auth_type.map(CheetahString::from),
+            owner_parent: owner_parent.map(CheetahString::from),
+            owner_self: owner_self.map(CheetahString::from),
         }
     }
 }
 
+/// Remark for a request whose properties cannot take a field the Broker sets on it.
+fn broker_property_remark(error: PropertyError) -> String {
+    format!("the message properties cannot take a Broker field: {error}")
+}
+
 struct ParsedSendRequest {
     header: SendMessageRequestHeader,
-    properties: HashMap<CheetahString, CheetahString>,
+    properties: Properties,
+}
+
+impl ParsedSendRequest {
+    fn from_header(header: SendMessageRequestHeader) -> Option<Self> {
+        let mut wire = Properties::from_frame(header.properties.clone().unwrap_or_default()).ok()?;
+        wire.remove_base_where(is_broker_reserved_property);
+        Some(Self {
+            header,
+            properties: wire,
+        })
+    }
 }
 
 fn add_send_response_metadata(response: &mut RemotingCommand, region_id: CheetahString, trace_on: bool) {
@@ -210,7 +237,12 @@ where
                     ),
             );
         }
-        let snapshot = match self.inner.context.store.health_snapshot() {
+        let snapshot = match self
+            .inner
+            .context
+            .store
+            .health_snapshot(send_health_scope(policy.as_ref()))
+        {
             Ok(snapshot) => snapshot,
             Err(_) => {
                 return Some(
@@ -242,11 +274,14 @@ where
     MS: BrokerWriteStore + BrokerMasterAddressStore + 'static,
     TS: TransactionalMessageService + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 
     fn observe_response(&self, observation: ResponseObservation) {
+        if !self.has_send_message_hook() {
+            return;
+        }
         let Some(observation) = observation.write_projection() else {
             return;
         };
@@ -254,18 +289,6 @@ where
             return;
         };
         self.inner.execute_send_message_hook_after(None, &mut context);
-    }
-}
-
-fn send_request_peer(origin: &RequestOrigin) -> crate::broker_error::BrokerResult<SocketAddr> {
-    match origin {
-        RequestOrigin::Network { peer } => Ok(peer.address()),
-        RequestOrigin::Embedded { .. } => Err(crate::broker_error::invalid_argument(
-            "SendMessage requires a trusted network origin for the persisted born host",
-        )),
-        _ => Err(crate::broker_error::invariant_violated(
-            "SendMessage received an unrecognized request origin",
-        )),
     }
 }
 
@@ -277,7 +300,7 @@ where
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original = request.original_identity();
         let origin = request.origin().clone();
         let control = request.control().clone();
@@ -308,7 +331,7 @@ where
                         opaque: original.original_opaque(),
                     },
                 ))?
-                .into_handler_outcome()
+                .into_response_action()
             }
             Err(error) => Err(error),
         }
@@ -324,12 +347,12 @@ where
         original_oneway: bool,
         request: &mut RemotingCommand,
         parsed_request: Option<ParsedSendRequest>,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let request_code = RequestCode::from(original_code);
         debug!("SendMessageProcessor received request code: {:?}", request_code);
         match request_code {
             RequestCode::SendMessage | RequestCode::SendMessageV2 | RequestCode::SendBatchMessage => {
-                let inbound_peer = send_request_peer(&origin)?;
+                let inbound_peer = crate::processor::born_host::trusted_born_host(&origin)?;
                 self.process_send_message(
                     inbound_peer,
                     control,
@@ -357,7 +380,7 @@ where
                     opaque: original_opaque,
                 },
             ))?
-            .into_handler_outcome(),
+            .into_response_action(),
         }
     }
 
@@ -370,19 +393,29 @@ where
         request_code: RequestCode,
         request: &mut RemotingCommand,
         parsed_request: Option<ParsedSendRequest>,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         // One immutable generation follows the request through completion. Permission
         // remains live so a configuration snapshot cannot preserve revoked access.
         let policy = self.inner.context.policy.snapshot();
         let ParsedSendRequest {
             header: mut request_header,
-            properties: parsed_properties,
+            properties: mut request_properties,
         } = match parsed_request {
             Some(parsed_request) => parsed_request,
             None => {
                 let header = parse_request_header(request, request_code)?;
-                let properties = string_to_message_properties(header.properties.as_ref());
-                ParsedSendRequest { header, properties }
+                let Some(parsed) = ParsedSendRequest::from_header(header) else {
+                    let response = self
+                        .inner
+                        .context
+                        .command_factory
+                        .create_response_command_with_code_remark(
+                            ResponseCode::MessageIllegal,
+                            "Message property text exceeds 65535 bytes",
+                        );
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
+                };
+                parsed
             }
         };
         let mapping_context = self
@@ -395,14 +428,28 @@ where
             &mut request_header,
             &mapping_context,
         ) {
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
 
-        let (send_message_context, mut request_properties) =
-            self.inner
-                .build_msg_context_at(&policy, inbound_peer, &mut request_header, request, parsed_properties);
-        self.inner.execute_send_message_hook_before(&send_message_context);
-        clear_reserved_properties(&mut request_header, &mut request_properties);
+        if let Err(error) =
+            enrich_send_message_properties(&mut request_properties, policy.region_id.clone(), policy.trace_on)
+        {
+            let response = self
+                .inner
+                .context
+                .command_factory
+                .create_response_command_with_code_remark(ResponseCode::MessageIllegal, error.to_string());
+            return BrokerResponseParts::from_command(response)?.into_response_action();
+        }
+        let send_message_context = if self.has_send_message_hook() {
+            let context =
+                self.inner
+                    .build_msg_context_at(&policy, inbound_peer, &request_header, request, &request_properties);
+            self.inner.execute_send_message_hook_before(&context);
+            context
+        } else {
+            SendMessageContext::default()
+        };
 
         if request_header.is_batch() {
             self.send_batch_message(
@@ -447,10 +494,9 @@ where
             RequestCode::SendMessage | RequestCode::SendMessageV2 | RequestCode::SendBatchMessage
         )
         .then(|| {
-            parse_request_header(request, request_code).ok().map(|header| {
-                let properties = string_to_message_properties(header.properties.as_ref());
-                ParsedSendRequest { header, properties }
-            })
+            parse_request_header(request, request_code)
+                .ok()
+                .and_then(ParsedSendRequest::from_header)
         })
         .flatten();
         #[cfg(feature = "otel-traces")]
@@ -521,12 +567,12 @@ where
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
-        request_properties: HashMap<CheetahString, CheetahString>,
+        request_properties: Properties,
         mut mapping_context: TopicQueueMappingContext,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut response = self.pre_send_at(&policy, inbound_peer, request, &request_header).await;
         if response.code() != -1 {
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
 
         let mut topic_config = self
@@ -540,73 +586,82 @@ where
             queue_id = self.inner.random_queue_id(topic_config.write_queue_nums) as i32;
         }
 
-        let mut message_ext = MessageExtBrokerInner::default();
-        message_ext
-            .message_ext_inner
-            .message
-            .set_topic(request_header.topic().clone());
-        message_ext.message_ext_inner.queue_id = queue_id;
-        let mut properties = request_properties;
+        let mut message = match append_from_send_request(
+            &policy,
+            inbound_peer,
+            request,
+            &request_header,
+            request_properties,
+            queue_id,
+        ) {
+            Ok(message) => message,
+            Err(error) => {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                )?
+                .into_response_action()
+            }
+        };
         if !self
             .handle_retry_and_dlq(
                 &policy,
                 &request_header,
                 &mut response,
                 request,
-                &mut message_ext.message_ext_inner,
+                &mut message,
                 &mut topic_config,
-                &mut properties,
             )
             .await
         {
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
-        apply_topic_delivery_properties(&topic_config, request_header.topic(), &mut properties, &mut queue_id);
-        message_ext.message_ext_inner.queue_id = queue_id;
-        message_ext.message_ext_inner.message.set_body(request.body().cloned());
-        message_ext.message_ext_inner.message.set_flag(request_header.flag);
-        if should_create_uniq_key(&properties) {
-            properties.insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                CheetahString::from_string(MessageClientIDSetter::create_uniq_id()),
-            );
+        queue_id = message.queue_id();
+        let topic = message.topic().clone();
+        let properties = message.message_mut().properties_mut();
+        let delivery = apply_indexed_topic_delivery_properties(&topic_config, &topic, properties, &mut queue_id)
+            .and_then(|()| {
+                if should_create_uniq_key(properties) {
+                    properties.set(
+                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                        MessageClientIDSetter::create_uniq_id_cheetah().as_str(),
+                    )
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = delivery {
+            return BrokerResponseParts::from_command(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(broker_property_remark(error)),
+            )?
+            .into_response_action();
         }
         let tra_flag = properties
             .get(MessageConst::PROPERTY_TRANSACTION_PREPARED)
             .is_some_and(|value| value.parse().unwrap_or(false));
-        message_ext.message_ext_inner.message.set_properties(properties);
         if cleanup_policy_utils::get_delete_policy(Some(&topic_config)) == CleanupPolicy::COMPACTION
-            && !has_valid_compaction_key(message_ext.message_ext_inner.message.properties().as_map())
+            && !valid_compaction_key(properties.get(MessageConst::PROPERTY_KEYS))
         {
             return BrokerResponseParts::from_command(
                 response
                     .set_code(ResponseCode::MessageIllegal)
                     .set_remark("Required message key is missing"),
             )?
-            .into_handler_outcome();
+            .into_response_action();
         }
-        message_ext.tags_code = MessageExtBrokerInner::tags_string2tags_code(
-            &topic_config.topic_filter_type,
-            message_ext.tags().unwrap_or_default().as_str(),
-        );
-        message_ext.message_ext_inner.born_timestamp = request_header.born_timestamp;
-        message_ext.message_ext_inner.born_host = inbound_peer;
-        message_ext.message_ext_inner.store_host = policy.store_host;
-        message_ext.message_ext_inner.reconsume_times = request_header.reconsume_times.unwrap_or(0);
-        message_ext
-            .message_ext_inner
-            .message
-            .properties_mut()
-            .as_map_mut()
-            .insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-                policy.broker_cluster_name.clone(),
-            );
-        message_ext.properties_string =
-            MessageDecoder::message_properties_to_string(message_ext.message_ext_inner.message.properties().as_map());
-
-        let transactional = if tra_flag
-            && !(message_ext.reconsume_times() > 0 && message_ext.message_ext_inner.message.delay_time_level() > 0)
+        if let Err(error) = properties.set(MessageConst::PROPERTY_CLUSTER, &policy.broker_cluster_name) {
+            return BrokerResponseParts::from_command(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(broker_property_remark(error)),
+            )?
+            .into_response_action();
+        }
+        message.metadata_mut().queue_id = queue_id;
+        let transactional = if tra_flag && !(message.reconsume_times() > 0 && message.message().delay_time_level() > 0)
         {
             if policy.reject_transaction_message {
                 return BrokerResponseParts::from_command(response.set_code(ResponseCode::NoPermission).set_remark(
@@ -615,7 +670,7 @@ where
                         policy.broker_ip
                     ),
                 ))?
-                .into_handler_outcome();
+                .into_response_action();
             }
             true
         } else {
@@ -623,24 +678,25 @@ where
         };
 
         let start = Instant::now();
-        let topic = message_ext.topic().clone();
         let topic_message_type = crate::metrics::broker_metrics_manager::get_message_type(&request_header);
-        let transaction_id = MessageClientIDSetter::get_uniq_id(&message_ext.message_ext_inner.message);
-        let recall_handle = self.build_recall_handle(&policy, &message_ext);
+        let transaction_id = MessageClientIDSetter::get_uniq_id(message.message());
+        let recall_handle = self.build_recall_handle(&policy, message.message());
         if !self.inner.check_broker_permission(&policy, &mut response) {
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
-        let completion_facts = SendCompletionFacts::capture(request, policy);
+        let hook_metadata = self
+            .has_send_message_hook()
+            .then(|| SendHookMetadata::capture(request, policy));
         if transactional {
             let mut store = TransactionalMessageAppender::new(self.inner.transactional_message_service.as_ref());
-            let result = match await_store(StoreAwaitControl::Request(control), store.append_message(message_ext))
+            let result = match await_store(StoreAwaitControl::Request(control), store.append_message(message))
                 .await
                 .map_err(|StoreAwaitStopped| crate::broker_error::invariant_violated("message store await stopped"))?
             {
                 Ok(result) => result,
                 Err(error) => {
                     let response = map_store_api_error(error).apply_to(response);
-                    return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
                 }
             };
             let (max_phy_offset, flushed_where) = self
@@ -652,7 +708,7 @@ where
             let completion = self.handle_put_message_result(
                 store_append_receipt(result, max_phy_offset, flushed_where),
                 &mut response,
-                completion_facts,
+                hook_metadata,
                 topic.as_str(),
                 transaction_id,
                 recall_handle,
@@ -674,12 +730,12 @@ where
 
         let mut store = self.inner.context.store.clone();
         let processor = self;
-        let reply = append_message_with_control_reply(control, &mut store, message_ext, move |result| match result {
+        let reply = append_message_with_control_reply(control, &mut store, message, move |result| match result {
             Ok(receipt) => {
                 let completion = processor.handle_put_message_result(
                     receipt,
                     &mut response,
-                    completion_facts,
+                    hook_metadata,
                     topic.as_str(),
                     transaction_id,
                     recall_handle,
@@ -710,8 +766,8 @@ where
         })
         .await
         .map_err(|error| crate::broker_error::internal("send-message-store", error))?;
-        let (outcome, _) = reply.into_parts();
-        Ok(outcome)
+        let (response_action, _) = reply.into_parts();
+        Ok(response_action)
     }
 
     #[allow(
@@ -728,12 +784,12 @@ where
         request: &mut RemotingCommand,
         mut send_message_context: SendMessageContext,
         request_header: SendMessageRequestHeader,
-        request_properties: HashMap<CheetahString, CheetahString>,
+        request_properties: Properties,
         mut mapping_context: TopicQueueMappingContext,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut response = self.pre_send_at(&policy, inbound_peer, request, &request_header).await;
         if response.code() != -1 {
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
         let topic_config = self
             .inner
@@ -749,101 +805,102 @@ where
             return BrokerResponseParts::from_command(response.set_code(ResponseCode::MessageIllegal).set_remark(
                 format!("message topic length too long {}", request_header.topic().len()),
             ))?
-            .into_handler_outcome();
+            .into_response_action();
         }
         if !request_header.topic.is_empty() && request_header.topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
             return BrokerResponseParts::from_command(response.set_code(ResponseCode::MessageIllegal).set_remark(
                 format!("batch request does not support retry group  {}", request_header.topic()),
             ))?
-            .into_handler_outcome();
+            .into_response_action();
         }
 
-        let mut message_ext = MessageExtBrokerInner::default();
-        message_ext
-            .message_ext_inner
-            .message
-            .set_topic(request_header.topic().clone());
-        message_ext.message_ext_inner.queue_id = queue_id;
-        let mut sys_flag = request_header.sys_flag;
-        if TopicFilterType::MultiTag == topic_config.topic_filter_type {
-            sys_flag |= MessageSysFlag::MULTI_TAGS_FLAG;
-        }
-        message_ext.message_ext_inner.sys_flag = sys_flag;
-        message_ext.message_ext_inner.message.set_flag(request_header.flag);
-        message_ext.message_ext_inner.message.set_properties(request_properties);
-        message_ext.message_ext_inner.message.set_body(request.body().cloned());
-        message_ext.message_ext_inner.born_timestamp = request_header.born_timestamp;
-        message_ext.message_ext_inner.born_host = inbound_peer;
-        message_ext.message_ext_inner.store_host = policy.store_host;
-        message_ext.message_ext_inner.reconsume_times = request_header.reconsume_times.unwrap_or(0);
-        message_ext.message_ext_inner.message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
-            policy.broker_cluster_name.clone(),
-        );
-
-        let mut batch_message = MessageExtBatch {
-            message_ext_broker_inner: message_ext,
-            is_inner_batch: false,
-            encoded_buff: None,
+        let mut message = match append_from_send_request(
+            &policy,
+            inbound_peer,
+            request,
+            &request_header,
+            request_properties,
+            queue_id,
+        ) {
+            Ok(message) => message,
+            Err(error) => {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(error.to_string()),
+                )?
+                .into_response_action()
+            }
         };
-        let mut is_inner_batch = false;
+        if topic_config.topic_filter_type == TopicFilterType::MultiTag {
+            message.metadata_mut().sys_flag =
+                SysFlag::from_bits(request_header.sys_flag | MessageSysFlag::MULTI_TAGS_FLAG);
+        }
+        if let Err(error) = message
+            .message_mut()
+            .properties_mut()
+            .set(MessageConst::PROPERTY_CLUSTER, &policy.broker_cluster_name)
+        {
+            return BrokerResponseParts::from_command(
+                response
+                    .set_code(ResponseCode::MessageIllegal)
+                    .set_remark(broker_property_remark(error)),
+            )?
+            .into_response_action();
+        }
         let mut response_header = SendMessageResponseHeader::default();
-        let batch_uniq_id =
-            MessageClientIDSetter::get_uniq_id(&batch_message.message_ext_broker_inner.message_ext_inner.message);
-        if batch_uniq_id.is_some() && QueueTypeUtils::is_batch_cq_arc_mut(Some(&topic_config)) {
-            let sys_flag = batch_message.message_ext_broker_inner.message_ext_inner.sys_flag;
-            batch_message.message_ext_broker_inner.message_ext_inner.sys_flag =
-                sys_flag | MessageSysFlag::NEED_UNWRAP_FLAG | MessageSysFlag::INNER_BATCH_FLAG;
-            batch_message.is_inner_batch = true;
-            let inner_num = MessageDecoder::count_inner_msg_num(
-                batch_message
-                    .message_ext_broker_inner
-                    .message_ext_inner
-                    .message
-                    .get_body()
-                    .cloned(),
-            );
-            batch_message
-                .message_ext_broker_inner
-                .message_ext_inner
-                .message
-                .put_property(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
-                    CheetahString::from_string(inner_num.to_string()),
-                );
-            batch_message.message_ext_broker_inner.properties_string = message_properties_to_string(
-                batch_message
-                    .message_ext_broker_inner
-                    .message_ext_inner
-                    .message
-                    .properties()
-                    .as_map(),
-            );
+        let batch_uniq_id = MessageClientIDSetter::get_uniq_id(message.message());
+        let is_inner_batch = batch_uniq_id.is_some() && QueueTypeUtils::is_batch_cq_arc_mut(Some(&topic_config));
+        if is_inner_batch {
+            let sys_flag = message.sys_flag().bits();
+            let inner_num = if MessageSysFlag::check(sys_flag, MessageSysFlag::COMPRESSED_FLAG) {
+                None
+            } else {
+                MessageDecoder::validated_inner_batch_count(message.message().body_slice())
+            };
+            let Some(inner_num) = inner_num else {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark("invalid inner batch body"),
+                )?
+                .into_response_action();
+            };
+            message.metadata_mut().sys_flag =
+                SysFlag::from_bits(sys_flag | MessageSysFlag::NEED_UNWRAP_FLAG | MessageSysFlag::INNER_BATCH_FLAG);
+            if let Err(error) = message.message_mut().properties_mut().set(
+                MessageConst::PROPERTY_INNER_NUM,
+                cheetah_from_integer(inner_num).as_str(),
+            ) {
+                return BrokerResponseParts::from_command(
+                    response
+                        .set_code(ResponseCode::MessageIllegal)
+                        .set_remark(broker_property_remark(error)),
+                )?
+                .into_response_action();
+            }
             response_header.set_batch_uniq_id(batch_uniq_id);
-            is_inner_batch = true;
         }
         let start = Instant::now();
-        let transaction_id =
-            MessageClientIDSetter::get_uniq_id(&batch_message.message_ext_broker_inner.message_ext_inner.message);
-        let topic = batch_message.message_ext_broker_inner.message_ext_inner.topic().clone();
+        let transaction_id = MessageClientIDSetter::get_uniq_id(message.message());
+        let topic = message.topic().clone();
         let topic_message_type = crate::metrics::broker_metrics_manager::get_message_type(&request_header);
         if !self.inner.check_broker_permission(&policy, &mut response) {
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
-        let completion_facts = SendCompletionFacts::capture(request, policy);
+        let hook_metadata = self
+            .has_send_message_hook()
+            .then(|| SendHookMetadata::capture(request, policy));
         let processor = self;
-        let reply = if is_inner_batch {
-            let mut store = self.inner.context.store.clone();
-            append_message_with_control_reply(
-                control,
-                &mut store,
-                batch_message.message_ext_broker_inner,
-                move |result| match result {
+        let reply =
+            if is_inner_batch {
+                let mut store = self.inner.context.store.clone();
+                append_message_with_control_reply(control, &mut store, message, move |result| match result {
                     Ok(receipt) => {
                         let completion = processor.handle_put_message_result(
                             receipt,
                             &mut response,
-                            completion_facts,
+                            hook_metadata,
                             topic.as_str(),
                             transaction_id,
                             None,
@@ -871,50 +928,51 @@ where
                             StoreHookCompletion::NoAfterHook,
                         )
                     }
-                },
-            )
-            .await
-        } else {
-            let mut store = self.inner.context.store.clone();
-            append_message_with_control_reply(control, &mut store, batch_message, move |result| match result {
-                Ok(receipt) => {
-                    let completion = processor.handle_put_message_result(
-                        receipt,
-                        &mut response,
-                        completion_facts,
-                        topic.as_str(),
-                        transaction_id,
-                        None,
-                        &mut send_message_context,
-                        queue_id,
-                        start,
-                        &mut mapping_context,
-                        topic_message_type,
-                        MessageType::NormalMsg,
-                    );
-                    processor.prepare_send_store_reply(
-                        request_id,
-                        original_oneway,
-                        completion,
-                        response,
-                        send_message_context,
-                    )
-                }
-                Err(error) => {
-                    let view = error
-                        .public_view()
-                        .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
-                    (
-                        remoting_error_response(view, RemotingErrorTarget::Existing(response)),
-                        StoreHookCompletion::NoAfterHook,
-                    )
-                }
-            })
-            .await
-        }
-        .map_err(|error| crate::broker_error::internal("send-batch-message-store", error))?;
-        let (outcome, _) = reply.into_parts();
-        Ok(outcome)
+                })
+                .await
+            } else {
+                let mut store = self.inner.context.store.clone();
+                append_message_with_control_reply(control, &mut store, AppendBatch::new(message), move |result| {
+                    match result {
+                        Ok(receipt) => {
+                            let completion = processor.handle_put_message_result(
+                                receipt,
+                                &mut response,
+                                hook_metadata,
+                                topic.as_str(),
+                                transaction_id,
+                                None,
+                                &mut send_message_context,
+                                queue_id,
+                                start,
+                                &mut mapping_context,
+                                topic_message_type,
+                                MessageType::NormalMsg,
+                            );
+                            processor.prepare_send_store_reply(
+                                request_id,
+                                original_oneway,
+                                completion,
+                                response,
+                                send_message_context,
+                            )
+                        }
+                        Err(error) => {
+                            let view = error
+                                .public_view()
+                                .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
+                            (
+                                remoting_error_response(view, RemotingErrorTarget::Existing(response)),
+                                StoreHookCompletion::NoAfterHook,
+                            )
+                        }
+                    }
+                })
+                .await
+            }
+            .map_err(|error| crate::broker_error::internal("send-batch-message-store", error))?;
+        let (response_action, _) = reply.into_parts();
+        Ok(response_action)
     }
 
     fn finish_send_message_response(
@@ -924,11 +982,14 @@ where
         result: (Option<RemotingCommand>, bool),
         response: RemotingCommand,
         mut send_message_context: SendMessageContext,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let (mut response, after_canonical_write) = match result {
             (Some(response), _) => (response, false),
             (None, after_canonical_write) => (response, after_canonical_write),
         };
+        if !self.has_send_message_hook() {
+            return BrokerResponseParts::from_command(response)?.into_response_action();
+        }
         if after_canonical_write && !original_oneway {
             self.inner
                 .update_send_message_context_from_response(&response, &mut send_message_context);
@@ -937,7 +998,7 @@ where
             self.inner
                 .execute_send_message_hook_after(Some(&mut response), &mut send_message_context);
         }
-        BrokerResponseParts::from_command(response)?.into_handler_outcome()
+        BrokerResponseParts::from_command(response)?.into_response_action()
     }
 
     fn prepare_send_store_reply(
@@ -952,6 +1013,9 @@ where
             (Some(response), _) => (response, false),
             (None, after_canonical_write) => (response, after_canonical_write),
         };
+        if !self.has_send_message_hook() {
+            return (response, StoreHookCompletion::NoAfterHook);
+        }
         if after_canonical_write && !original_oneway {
             self.inner
                 .update_send_message_context_from_response(&response, &mut send_message_context);
@@ -1077,12 +1141,15 @@ where
             stats.inc_queue_put_size(topic, queue_id, append_result.wrote_bytes);
         }
 
-        stats.inc_topic_put_nums(topic, append_result.msg_num, 1);
-        stats.inc_topic_put_size(topic, append_result.wrote_bytes);
-        stats.inc_broker_put_nums(topic, append_result.msg_num);
         let latency_millis = begin_time_millis.elapsed().as_millis();
         let latency_ms_for_stats = latency_millis.min(i32::MAX as u128) as i32;
-        stats.inc_topic_put_latency(topic, queue_id, latency_ms_for_stats);
+        stats.record_put_success(
+            topic,
+            queue_id,
+            append_result.msg_num,
+            append_result.wrote_bytes,
+            latency_ms_for_stats,
+        );
 
         if let Some(metrics) = self.inner.context.broker_metrics_manager.as_ref() {
             let msg_num = u64::try_from(append_result.msg_num.max(0)).unwrap_or_default();
@@ -1097,17 +1164,13 @@ where
     /// Update send message context for hooks
     fn update_send_context_on_success(
         &self,
-        policy: &SendMessagePolicy,
+        metadata: SendHookMetadata,
         send_message_context: &mut SendMessageContext,
         response_header: &SendMessageResponseHeader,
         append_receipt: &StoreAppendReceipt,
-        owner: Option<CheetahString>,
-        auth_type: Option<CheetahString>,
-        owner_parent: Option<CheetahString>,
-        owner_self: Option<CheetahString>,
     ) {
-        let commercial_size_per_msg = policy.commercial_size_per_msg;
-        let commercial_base_count = policy.commercial_base_count;
+        let commercial_size_per_msg = metadata.policy.commercial_size_per_msg;
+        let commercial_base_count = metadata.policy.commercial_base_count;
 
         send_message_context.msg_id = response_header.msg_id().clone();
         send_message_context.queue_id = Some(response_header.queue_id());
@@ -1123,13 +1186,13 @@ where
         send_message_context.commercial_send_stats = StatsType::SendSuccess;
         send_message_context.commercial_send_times = inc_value;
         send_message_context.commercial_send_size = append_result.wrote_bytes;
-        send_message_context.commercial_owner = owner.unwrap_or_default();
+        send_message_context.commercial_owner = metadata.owner.unwrap_or_default();
 
         send_message_context.send_stat = StatsType::SendSuccess;
         send_message_context.commercial_send_msg_num = commercial_msg_num;
-        send_message_context.account_auth_type = auth_type.unwrap_or_default();
-        send_message_context.account_owner_parent = owner_parent.unwrap_or_default();
-        send_message_context.account_owner_self = owner_self.unwrap_or_default();
+        send_message_context.account_auth_type = metadata.auth_type.unwrap_or_default();
+        send_message_context.account_owner_parent = metadata.owner_parent.unwrap_or_default();
+        send_message_context.account_owner_self = metadata.owner_self.unwrap_or_default();
         send_message_context.send_msg_size = append_result.wrote_bytes;
         send_message_context.send_msg_num = append_result.msg_num;
     }
@@ -1137,16 +1200,12 @@ where
     /// Update send message context for failure case
     fn update_send_context_on_failure(
         &self,
-        policy: &SendMessagePolicy,
+        metadata: SendHookMetadata,
         send_message_context: &mut SendMessageContext,
         append_receipt: &StoreAppendReceipt,
-        request_body_len: i32,
-        owner: Option<CheetahString>,
-        auth_type: Option<CheetahString>,
-        owner_parent: Option<CheetahString>,
-        owner_self: Option<CheetahString>,
     ) {
-        let commercial_size_per_msg = policy.commercial_size_per_msg;
+        let commercial_size_per_msg = metadata.policy.commercial_size_per_msg;
+        let request_body_len = metadata.body_len;
 
         let msg_num = append_receipt
             .result()
@@ -1158,13 +1217,13 @@ where
         send_message_context.commercial_send_stats = StatsType::SendFailure;
         send_message_context.commercial_send_times = commercial_msg_num;
         send_message_context.commercial_send_size = request_body_len;
-        send_message_context.commercial_owner = owner.unwrap_or_default();
+        send_message_context.commercial_owner = metadata.owner.unwrap_or_default();
 
         send_message_context.send_stat = StatsType::SendFailure;
         send_message_context.commercial_send_msg_num = commercial_msg_num;
-        send_message_context.account_auth_type = auth_type.unwrap_or_default();
-        send_message_context.account_owner_parent = owner_parent.unwrap_or_default();
-        send_message_context.account_owner_self = owner_self.unwrap_or_default();
+        send_message_context.account_auth_type = metadata.auth_type.unwrap_or_default();
+        send_message_context.account_owner_parent = metadata.owner_parent.unwrap_or_default();
+        send_message_context.account_owner_self = metadata.owner_self.unwrap_or_default();
         send_message_context.send_msg_size = request_body_len;
         send_message_context.send_msg_num = msg_num;
     }
@@ -1177,7 +1236,7 @@ where
         &self,
         append_receipt: StoreAppendReceipt,
         response: &mut RemotingCommand,
-        completion_facts: SendCompletionFacts,
+        hook_metadata: Option<SendHookMetadata>,
         topic: &str,
         transaction_id: Option<CheetahString>,
         recall_handle: Option<CheetahString>,
@@ -1196,8 +1255,6 @@ where
                 "Store append completed without a successful send response"
             );
         }
-
-        let has_send_message_hook = self.has_send_message_hook();
 
         if send_ok {
             response.set_command_custom_header_ref(SendMessageResponseHeader::default());
@@ -1218,8 +1275,8 @@ where
                     response_header,
                     &append_receipt,
                     queue_id_int,
-                    transaction_id.clone(),
-                    recall_handle.clone(),
+                    transaction_id,
+                    recall_handle,
                 );
 
                 let rewrite_result = rewrite_response_for_static_topic(
@@ -1231,34 +1288,20 @@ where
                     return (rewrite_result, false);
                 }
 
-                if has_send_message_hook {
+                if let Some(metadata) = hook_metadata {
                     self.update_send_context_on_success(
-                        &completion_facts.policy,
+                        metadata,
                         send_message_context,
                         response_header,
                         &append_receipt,
-                        completion_facts.owner,
-                        completion_facts.auth_type,
-                        completion_facts.owner_parent,
-                        completion_facts.owner_self,
                     );
                 }
             }
 
-            response.set_opaque_mut(completion_facts.opaque);
             (None, true)
         } else {
-            if has_send_message_hook {
-                self.update_send_context_on_failure(
-                    &completion_facts.policy,
-                    send_message_context,
-                    &append_receipt,
-                    completion_facts.body_len,
-                    completion_facts.owner,
-                    completion_facts.auth_type,
-                    completion_facts.owner_parent,
-                    completion_facts.owner_self,
-                );
+            if let Some(metadata) = hook_metadata {
+                self.update_send_context_on_failure(metadata, send_message_context, &append_receipt);
             }
             (None, false)
         }
@@ -1267,20 +1310,15 @@ where
     fn build_recall_handle(
         &self,
         policy: &SendMessagePolicy,
-        message: &MessageExtBrokerInner,
+        message: &rocketmq_model::common::message::message_single::Message,
     ) -> Option<CheetahString> {
-        let max_delay_sec = if policy.timer_store_mode == rocketmq_store_api::TimerStoreMode::ExtendedTimeline {
-            u64::from(policy.timer_maximum_horizon_days).saturating_mul(86_400)
-        } else {
-            policy.timer_max_delay_sec
-        };
         let (real_topic, timestamp) =
-            recall_handle_topic_and_timestamp(message, max_delay_sec, policy.timer_precision_ms)?;
+            recall_handle_topic_and_timestamp(message, policy.timer_route.max_delay_sec, policy.timer_precision_ms)?;
         if real_topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
             return None;
         }
 
-        let uniq_id = MessageClientIDSetter::get_uniq_id(&message.message_ext_inner.message)?;
+        let uniq_id = MessageClientIDSetter::get_uniq_id(message)?;
         let broker_name = policy.broker_name.clone();
 
         Some(CheetahString::from_string(HandleV1::build_handle(
@@ -1309,7 +1347,7 @@ where
                 .set_code(RemotingSysResponseCode::SystemError)
                 .set_remark(format!(
                     "broker unable to service, until {}",
-                    util_all::time_millis_to_human_string2(start_timestamp)
+                    time_utils::time_millis_to_human_string2(start_timestamp)
                 ));
             return response;
         }
@@ -1326,9 +1364,8 @@ where
         request_header: &SendMessageRequestHeader,
         response: &mut RemotingCommand,
         request: &RemotingCommand,
-        msg: &mut MessageExt,
+        message: &mut AppendMessage,
         topic_config: &mut Arc<rocketmq_model::common::config::TopicConfig>,
-        properties: &mut HashMap<CheetahString, CheetahString>,
     ) -> bool {
         let mut new_topic = request_header.topic();
         if !new_topic.is_empty() && new_topic.starts_with(RETRY_GROUP_TOPIC_PREFIX) {
@@ -1373,10 +1410,16 @@ where
                 send_retry_message_to_dead_letter_queue_directly = true;
             }
             if reconsume_times > max_reconsume_times || send_retry_message_to_dead_letter_queue_directly {
-                properties.insert(
-                    CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL),
-                    CheetahString::from_static_str("-1"),
-                );
+                if let Err(error) = message
+                    .message_mut()
+                    .properties_mut()
+                    .set(MessageConst::PROPERTY_DELAY_TIME_LEVEL, "-1")
+                {
+                    response
+                        .with_code(ResponseCode::MessageIllegal)
+                        .with_remark(broker_property_remark(error));
+                    return false;
+                }
                 let topic_ = CheetahString::from_string(mix_all::get_dlq_topic(group_name.as_str()));
                 new_topic = &topic_;
                 let queue_id_int = self.inner.random_queue_id(retry_config::DLQ_NUMS_PER_GROUP) as i32;
@@ -1393,9 +1436,8 @@ where
                         0,
                     )
                     .await;
-                msg.message.set_topic(new_topic.clone());
-                msg.queue_id = queue_id_int;
-                msg.message.set_delay_time_level(0);
+                message.message_mut().set_topic(new_topic.clone());
+                message.metadata_mut().queue_id = queue_id_int;
                 if new_topic_config.is_none() {
                     response
                         .with_code(ResponseCode::SystemError)
@@ -1411,7 +1453,7 @@ where
         if TopicFilterType::MultiTag == topic_config.topic_filter_type {
             sys_flag |= MessageSysFlag::MULTI_TAGS_FLAG;
         }
-        msg.sys_flag = sys_flag;
+        message.metadata_mut().sys_flag = SysFlag::from_bits(sys_flag);
         true
     }
 }
@@ -1501,7 +1543,7 @@ impl<'a, TS> TransactionalMessageAppender<'a, TS> {
     }
 }
 
-impl<TS> MessageAppender<MessageExtBrokerInner> for TransactionalMessageAppender<'_, TS>
+impl<TS> MessageAppender<AppendMessage> for TransactionalMessageAppender<'_, TS>
 where
     TS: TransactionalMessageService,
 {
@@ -1509,7 +1551,7 @@ where
 
     async fn append_message(
         &mut self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<Self::Receipt, rocketmq_store_api::StoreError> {
         Ok(self.service.prepare_message(message).await)
     }
@@ -1532,24 +1574,13 @@ fn set_success_response_header(
         .expect("append result must exist for successful send");
     response_header.set_msg_id(
         append_result
-            .get_message_id()
+            .get_message_id_cheetah()
             .expect("message_id must exist for successful send"),
     );
     response_header.set_queue_id(queue_id);
     response_header.set_queue_offset(append_result.logics_offset);
     response_header.set_transaction_id(transaction_id);
     response_header.set_recall_handle(recall_handle);
-}
-
-fn append_message_with_store<'a, S, M>(
-    store: &'a mut S,
-    message: M,
-) -> impl Future<Output = Result<Result<S::Receipt, rocketmq_store_api::StoreError>, StoreAwaitStopped>> + Send + 'a
-where
-    S: MessageAppender<M> + 'a,
-    M: Send + 'a,
-{
-    await_store(StoreAwaitControl::Legacy, store.append_message(message))
 }
 
 fn map_legacy_store_wait_stopped(_: StoreAwaitStopped) -> SharedError {
@@ -1594,14 +1625,14 @@ impl StoreApiErrorProjection {
 }
 
 fn map_store_api_error(error: rocketmq_store_api::StoreError) -> StoreApiErrorProjection {
-    use rocketmq_error::STORAGE_BACKEND_UNAVAILABLE;
     use rocketmq_error::STORAGE_MAPPED_FILE_NOT_FOUND;
     use rocketmq_error::STORAGE_OPERATION_TIMED_OUT;
     use rocketmq_error::STORAGE_OPERATION_UNSUPPORTED;
+    use rocketmq_error::STORAGE_UNAVAILABLE;
     use rocketmq_store_api::StoreOperation;
 
     let descriptor = error.descriptor();
-    let retry = if (descriptor == &STORAGE_BACKEND_UNAVAILABLE && error.operation() == StoreOperation::Append)
+    let retry = if (descriptor == &STORAGE_UNAVAILABLE && error.operation() == StoreOperation::Append)
         || (descriptor == &STORAGE_MAPPED_FILE_NOT_FOUND && error.operation() == StoreOperation::Append)
         || descriptor == &STORAGE_OPERATION_UNSUPPORTED
     {
@@ -1625,12 +1656,16 @@ fn map_store_api_error(error: rocketmq_store_api::StoreError) -> StoreApiErrorPr
     }
 }
 
-fn store_health_reject_remark_from<P, S>(policy: &P, store: &S) -> Option<String>
-where
-    P: SendBackpressurePolicy,
-    S: StoreHealth<Snapshot = StoreHealthSnapshot>,
-{
-    store_health_reject_remark(policy, store.health_snapshot())
+/// The parts of the store health snapshot that [`store_health_reject_remark`] consults under
+/// `policy`: a reason whose thresholds are all disabled does not need its store state.
+fn send_health_scope(policy: &impl SendBackpressurePolicy) -> StoreHealthScope {
+    StoreHealthScope {
+        flush_backlog: policy.sync_flush_backlog_reject_depth() > 0
+            || policy.sync_flush_backlog_reject_wait_millis() > 0,
+        replication: policy.ha_pending_reject_count() > 0 || policy.ha_pending_reject_wait_millis() > 0,
+        dispatch_lag: policy.reput_lag_reject_bytes() > 0,
+        watermarks: false,
+    }
 }
 
 fn store_health_reject_remark(policy: &impl SendBackpressurePolicy, snapshot: StoreHealthSnapshot) -> Option<String> {
@@ -1840,12 +1875,12 @@ where
             ));
         }
         // Early return: message not found
-        let msg_ext: Option<MessageExt> = self
+        let stored = self
             .context
             .store
-            .look_message_by_offset(request_header.offset)
+            .look_stored_message_by_offset(request_header.offset)
             .map_err(|_| message_store_not_initialized())?;
-        let Some(mut msg_ext) = msg_ext else {
+        let Some(stored) = stored else {
             return Ok(Some(
                 self.context.command_factory.create_response_command_with_code_remark(
                     ResponseCode::SystemError,
@@ -1857,21 +1892,38 @@ where
         {
             rocketmq_observability::trace::record_current_message_properties_with_handle(
                 &self.context.telemetry,
-                msg_ext.get_properties(),
-                msg_ext.get_body().map(|body| body.len()),
+                &stored.properties,
+                stored.body().map(|body| body.len()),
             );
         }
 
-        let retry_topic = msg_ext.property(&CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC));
-        if retry_topic.is_none() {
-            let topic = msg_ext.topic().clone();
-            MessageAccessor::put_property(
-                &mut msg_ext,
-                CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
-                topic,
-            );
+        let mut message = match AppendMessage::resend(&stored) {
+            Ok(message) => message,
+            Err(error) => {
+                return Ok(Some(
+                    self.context
+                        .command_factory
+                        .create_response_command_with_code_remark(ResponseCode::MessageIllegal, error.to_string()),
+                ))
+            }
+        };
+        let retry_properties = if stored.property(MessageConst::PROPERTY_RETRY_TOPIC).is_none() {
+            message
+                .message_mut()
+                .properties_mut()
+                .set(MessageConst::PROPERTY_RETRY_TOPIC, &stored.topic)
+        } else {
+            Ok(())
         }
-        msg_ext.set_wait_store_msg_ok(false);
+        .and_then(|()| message.message_mut().set_wait_store_msg_ok(false));
+        if let Err(error) = retry_properties {
+            return Ok(Some(
+                self.context.command_factory.create_response_command_with_code_remark(
+                    ResponseCode::MessageIllegal,
+                    broker_property_remark(error),
+                ),
+            ));
+        }
         let mut delay_level = request_header.delay_level;
         let mut max_reconsume_times = subscription_group_config.retry_max_times();
         if request.rocketmq_version() >= RocketMqVersion::V3_4_9 {
@@ -1881,7 +1933,7 @@ where
         }
 
         //judge DLQ
-        let is_dlq = if msg_ext.reconsume_times >= max_reconsume_times || delay_level < 0 {
+        let is_dlq = if stored.meta.reconsume_times >= max_reconsume_times || delay_level < 0 {
             new_topic = CheetahString::from_string(mix_all::get_dlq_topic(&request_header.group));
             queue_id_int = 0;
             let topic_config_inner = self
@@ -1904,46 +1956,53 @@ where
                     ),
                 ));
             }
-            msg_ext.set_delay_time_level(0);
+            if let Err(error) = message.message_mut().set_delay_time_level(0) {
+                return Ok(Some(
+                    self.context.command_factory.create_response_command_with_code_remark(
+                        ResponseCode::MessageIllegal,
+                        broker_property_remark(error),
+                    ),
+                ));
+            }
             true
         } else {
             if 0 == delay_level {
-                delay_level = retry_config::DEFAULT_RETRY_DELAY_LEVEL + msg_ext.reconsume_times();
+                delay_level = retry_config::DEFAULT_RETRY_DELAY_LEVEL.saturating_add(stored.meta.reconsume_times);
             }
-            msg_ext.set_delay_time_level(delay_level);
+            if let Err(error) = message.message_mut().set_delay_time_level(delay_level) {
+                return Ok(Some(
+                    self.context.command_factory.create_response_command_with_code_remark(
+                        ResponseCode::MessageIllegal,
+                        broker_property_remark(error),
+                    ),
+                ));
+            }
             false
         };
-        let mut msg_inner = MessageExtBrokerInner::default();
-        msg_inner.set_topic(new_topic);
-        if let Some(body) = msg_ext.get_body() {
-            msg_inner.set_body(body.clone());
+        message.message_mut().set_topic(new_topic.clone());
+        let metadata = message.metadata_mut();
+        metadata.queue_id = queue_id_int;
+        metadata.store_host = policy.store_host.into();
+        metadata.reconsume_times = stored.meta.reconsume_times.saturating_add(1);
+        metadata.prepared_transaction_offset = 0;
+        let origin_id = stored
+            .property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
+            .map(CheetahString::from_slice)
+            .unwrap_or_else(|| CheetahString::from_slice(stored.offset_msg_id().as_str()));
+        if let Err(error) = MessageAccessor::set_origin_message_id(message.message_mut(), origin_id) {
+            return Ok(Some(
+                self.context.command_factory.create_response_command_with_code_remark(
+                    ResponseCode::MessageIllegal,
+                    broker_property_remark(error),
+                ),
+            ));
         }
-        msg_inner.set_flag(msg_ext.get_flag());
-        MessageAccessor::set_properties(&mut msg_inner, msg_ext.get_properties().clone());
-        msg_inner.properties_string = message_properties_to_string(msg_ext.get_properties());
-        msg_inner.tags_code =
-            MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str());
-        msg_inner.message_ext_inner.queue_id = queue_id_int;
-        msg_inner.message_ext_inner.sys_flag = msg_ext.sys_flag;
-        msg_inner.message_ext_inner.born_timestamp = msg_ext.born_timestamp;
-        msg_inner.message_ext_inner.born_host = msg_ext.born_host;
-        msg_inner.message_ext_inner.store_host = policy.store_host;
-        msg_inner.message_ext_inner.reconsume_times = msg_ext.reconsume_times + 1;
-
-        let origin_msg_id = if let Some(id) = MessageAccessor::get_origin_message_id(&msg_ext) {
-            id
-        } else {
-            msg_ext.msg_id.clone()
-        };
-        MessageAccessor::set_origin_message_id(&mut msg_inner, origin_msg_id);
-        msg_inner.properties_string = message_properties_to_string(msg_ext.get_properties());
-
-        let inner_topic = msg_inner.get_topic().clone();
+        let inner_topic = new_topic;
         let mut response = self.context.command_factory.create_success_response_command();
         if !self.check_broker_permission(&policy, &mut response) {
             return Ok(Some(response));
         }
-        let put_message_result = await_store(StoreAwaitControl::Legacy, self.context.store.put_message(msg_inner))
+        let put_message_result = await_store(StoreAwaitControl::Legacy, self.context.store.put_message(message))
             .await
             .map_err(map_legacy_store_wait_stopped)?
             .map_err(|_| message_store_not_initialized())?;
@@ -2033,12 +2092,11 @@ where
         &self,
         policy: &SendMessagePolicy,
         inbound_peer: SocketAddr,
-        request_header: &mut SendMessageRequestHeader,
+        request_header: &SendMessageRequestHeader,
         request: &RemotingCommand,
-        properties: HashMap<CheetahString, CheetahString>,
-    ) -> (SendMessageContext, HashMap<CheetahString, CheetahString>) {
+        properties: &Properties,
+    ) -> SendMessageContext {
         let namespace = NamespaceUtil::get_namespace_from_resource(request_header.topic.as_str());
-        let region_id = policy.region_id.to_string();
 
         let mut send_message_context = SendMessageContext {
             namespace: CheetahString::from_string(namespace),
@@ -2051,34 +2109,25 @@ where
         send_message_context.born_host(CheetahString::from_string(inbound_peer.to_string()));
         send_message_context.broker_addr(policy.broker_addr.clone());
         send_message_context.queue_id(Some(request_header.queue_id));
-        send_message_context.broker_region_id(CheetahString::from_string(region_id.clone()));
+        send_message_context.broker_region_id(policy.region_id.clone());
         send_message_context.born_time_stamp(request_header.born_timestamp);
         send_message_context.request_time_stamp(time_utils::current_millis() as i64);
 
-        if let Some(owner) = request.ext_fields() {
-            if let Some(value) = owner.get(BrokerStatsManager::COMMERCIAL_OWNER) {
-                send_message_context.commercial_owner(value.clone());
-            }
+        if let Some(value) = request.ext_field(BrokerStatsManager::COMMERCIAL_OWNER) {
+            send_message_context.commercial_owner(CheetahString::from(value));
         }
-        let properties = enrich_parsed_send_message_request_properties(
-            request_header,
-            properties,
-            region_id.as_str(),
-            policy.trace_on,
-        );
-
         if let Some(unique_key) = properties.get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
             send_message_context.msg_unique_key = CheetahString::from_slice(unique_key);
         } else {
             send_message_context.msg_unique_key = CheetahString::empty();
         }
 
-        if properties.contains_key(MessageConst::PROPERTY_SHARDING_KEY) {
+        if properties.get(MessageConst::PROPERTY_SHARDING_KEY).is_some() {
             send_message_context.msg_type = MessageType::OrderMsg;
         } else {
             send_message_context.msg_type = MessageType::NormalMsg;
         }
-        (send_message_context, properties)
+        send_message_context
     }
 
     pub(crate) async fn msg_check_at(
@@ -2269,44 +2318,58 @@ mod tests {
     use rocketmq_protocol::protocol::SerializeType;
     use rocketmq_store::store_append_receipt;
     use rocketmq_store::FlushBacklog;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::PutMessageResult;
     use rocketmq_store::PutMessageStatus;
     use rocketmq_store::StoreAppendReceipt;
+    use rocketmq_store::StoreHealthScope;
     use rocketmq_store::StoreHealthSnapshot;
-    use rocketmq_store::StorePorts;
     use rocketmq_store::SyncFlushRuntimeInfo;
+    use rocketmq_store_api::MessageAppender;
+    use rocketmq_store_api::StoreHealth;
 
     use crate::mqtrace::send_message_context::SendMessageContext;
     use crate::mqtrace::send_message_hook::SendMessageHook;
     use crate::send_message_constants::error_messages;
 
     use super::add_send_response_metadata;
-    use super::append_message_with_store;
+    use super::await_store;
     use super::broker_send_permission_denied;
     use super::has_registered_send_message_hooks;
-    use super::has_valid_compaction_key;
     use super::map_put_status_to_response;
     use super::map_store_api_error;
     use super::message_body_limit_violation;
     use super::message_store_not_initialized;
     use super::no_retry_queue_response;
+    use super::send_health_scope;
     use super::store_health_reject_remark;
-    use super::store_health_reject_remark_from;
     use super::sync_flush_backlog_reject_remark;
     use super::StoreApiRetryDisposition;
+    use super::StoreAwaitControl;
     use crate::send_message_constants::apply_topic_delivery_properties;
+    use crate::send_message_constants::has_valid_compaction_key;
+
+    #[test]
+    fn received_header_enforces_the_byte_limit_before_parsing_properties() {
+        let header = |bytes: usize| super::SendMessageRequestHeader {
+            properties: Some(format!("k\u{1}{}", "v".repeat(bytes - 2)).into()),
+            ..Default::default()
+        };
+        assert!(super::ParsedSendRequest::from_header(header(65_535)).is_some());
+        assert!(super::ParsedSendRequest::from_header(header(65_536)).is_none());
+    }
 
     #[test]
     fn send_shared_seam_accepts_an_arc_held_leaf() {
         type TransactionService =
             crate::transaction::queue::default_transactional_message_service::DefaultTransactionalMessageService<
-                StorePorts,
+                MessageStore,
             >;
 
         fn call_shared<'a>(
-            leaf: &'a Arc<super::SendMessageProcessor<StorePorts, TransactionService>>,
+            leaf: &'a Arc<super::SendMessageProcessor<MessageStore, TransactionService>>,
             request: &'a mut super::RemotingRequest,
-        ) -> impl Future<Output = crate::broker_error::BrokerResult<super::HandlerOutcome>> + 'a {
+        ) -> impl Future<Output = crate::broker_error::BrokerResult<super::ResponseAction>> + 'a {
             leaf.process_shared(request)
         }
 
@@ -2424,7 +2487,7 @@ mod tests {
         ) -> impl Future<Output = Result<Self::Receipt, rocketmq_store_api::StoreError>> + Send {
             let result = self.receipt.take().ok_or_else(|| {
                 rocketmq_store_api::StoreError::new(
-                    &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+                    &rocketmq_error::STORAGE_UNAVAILABLE,
                     rocketmq_store_api::StoreOperation::Append,
                 )
             });
@@ -2459,6 +2522,33 @@ mod tests {
 
         let hooks: Vec<Box<dyn SendMessageHook>> = vec![Box::new(NoopSendMessageHook)];
         assert!(has_registered_send_message_hooks(&hooks));
+    }
+
+    #[test]
+    fn send_hook_metadata_keeps_the_last_account_field_and_request_body_length() {
+        let header = concat!(
+            r#"{"code":10,"language":"RUST","version":0,"opaque":17,"flag":0,"extFields":{"#,
+            r#""Owner":"old","AUTH_TYPE":"signed","OWNER_PARENT":"parent","OWNER_SELF":"self","Owner":"new"}}"#,
+        );
+        let mut encoded = bytes::BytesMut::from(header);
+        let request = RemotingCommand::header_decode(&mut encoded, header.len(), SerializeType::JSON)
+            .unwrap()
+            .unwrap()
+            .set_body(bytes::Bytes::from_static(b"payload"));
+        let broker = BrokerConfig::default();
+        let policy = super::SendMessagePolicy::from_configs(
+            &broker,
+            &rocketmq_store::MessageStoreConfig::default(),
+            ([127, 0, 0, 1], 10911).into(),
+            crate::broker::broker_runtime_config_state::BrokerPermissionState::new(broker.broker_permission),
+        );
+        let metadata = super::SendHookMetadata::capture(&request, Arc::new(policy));
+
+        assert_eq!(metadata.owner.as_deref(), Some("new"));
+        assert_eq!(metadata.auth_type.as_deref(), Some("signed"));
+        assert_eq!(metadata.owner_parent.as_deref(), Some("parent"));
+        assert_eq!(metadata.owner_self.as_deref(), Some("self"));
+        assert_eq!(metadata.body_len, 7);
     }
 
     #[test]
@@ -2591,9 +2681,9 @@ mod tests {
                 StoreApiRetryDisposition::Never,
             ),
             (
-                &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+                &rocketmq_error::STORAGE_UNAVAILABLE,
                 RemotingResponseCode::SystemError,
-                "Storage backend is unavailable",
+                "Storage is unavailable",
                 StoreApiRetryDisposition::SwitchBroker,
             ),
             (
@@ -2691,12 +2781,12 @@ mod tests {
 
         let cases = [
             (
-                &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+                &rocketmq_error::STORAGE_UNAVAILABLE,
                 StoreOperation::Append,
                 StoreApiRetryDisposition::SwitchBroker,
             ),
             (
-                &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+                &rocketmq_error::STORAGE_UNAVAILABLE,
                 StoreOperation::Read,
                 StoreApiRetryDisposition::Never,
             ),
@@ -2768,14 +2858,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn append_seam_depends_only_on_message_appender() {
+    async fn store_await_preserves_message_appender_receipt() {
         let expected = store_append_receipt(PutMessageResult::new_default(PutMessageStatus::PutOk), 20, 20);
         let mut store = CapabilityStore {
             health: StoreHealthSnapshot::default(),
             receipt: Some(expected),
         };
 
-        let actual = append_message_with_store(&mut store, ())
+        let actual = await_store(StoreAwaitControl::Legacy, store.append_message(()))
             .await
             .expect("legacy append await remains active")
             .expect("append succeeds");
@@ -2786,7 +2876,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_seam_depends_only_on_store_health() {
+    fn store_health_snapshot_rejection_preserves_error_code() {
         let store = CapabilityStore {
             health: StoreHealthSnapshot {
                 writable: false,
@@ -2796,8 +2886,8 @@ mod tests {
             receipt: None,
         };
 
-        let remark =
-            store_health_reject_remark_from(&BrokerConfig::default(), &store).expect("non-writable store rejects");
+        let remark = store_health_reject_remark(&BrokerConfig::default(), store.health_snapshot())
+            .expect("non-writable store rejects");
 
         assert!(remark.contains("reason=store_not_writeable"));
         assert!(remark.contains("lastFlushErrorCode=storage.write.failed"));
@@ -2896,6 +2986,27 @@ mod tests {
                 "legacy status {legacy:?}"
             );
         }
+    }
+
+    #[test]
+    fn send_health_scope_reads_only_enabled_backpressure_state() {
+        assert_eq!(send_health_scope(&BrokerConfig::default()), StoreHealthScope::CORE);
+
+        let broker_config = BrokerConfig {
+            sync_flush_backlog_reject_wait_millis: 100,
+            ha_pending_reject_count: 4,
+            reput_lag_reject_bytes: 1024,
+            ..BrokerConfig::default()
+        };
+        assert_eq!(
+            send_health_scope(&broker_config),
+            StoreHealthScope {
+                flush_backlog: true,
+                replication: true,
+                dispatch_lag: true,
+                watermarks: false,
+            }
+        );
     }
 
     #[test]

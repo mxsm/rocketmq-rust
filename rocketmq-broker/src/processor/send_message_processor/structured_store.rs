@@ -17,9 +17,9 @@ use std::future::Future;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_store_api::MessageAppender;
 use rocketmq_store_api::StoreError;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::RequestControlView;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::TransportContractViolation;
 
 #[derive(Clone)]
@@ -72,13 +72,13 @@ pub(crate) enum StoreHookCompletion {
 }
 
 pub(crate) struct StructuredStoreReply {
-    outcome: HandlerOutcome,
+    response_action: ResponseAction,
     hook_completion: StoreHookCompletion,
 }
 
 impl StructuredStoreReply {
-    pub(crate) fn into_parts(self) -> (HandlerOutcome, StoreHookCompletion) {
-        (self.outcome, self.hook_completion)
+    pub(crate) fn into_parts(self) -> (ResponseAction, StoreHookCompletion) {
+        (self.response_action, self.hook_completion)
     }
 }
 
@@ -100,11 +100,11 @@ where
         .await
         .map_err(|StoreAwaitStopped| StructuredStoreReplyError::Cancelled)?;
     let (response, hook_completion) = build_response(result);
-    let outcome = RemotingResponse::command(response)
-        .map(HandlerOutcome::Reply)
+    let response_action = RemotingResponse::command(response)
+        .map(ResponseAction::Reply)
         .map_err(StructuredStoreReplyError::from)?;
     Ok(StructuredStoreReply {
-        outcome,
+        response_action,
         hook_completion,
     })
 }
@@ -122,7 +122,9 @@ where
     M: Send,
     B: FnOnce(Result<S::Receipt, StoreError>) -> (RemotingCommand, StoreHookCompletion),
 {
-    await_store_reply(control, store.append_message(message), build_response).await
+    // Each layer above takes the store future by value, and a move copies a future's full size.
+    // Boxed where it is created, the future is copied once and the layers move a pointer.
+    await_store_reply(control, Box::pin(store.append_message(message)), build_response).await
 }
 
 #[cfg(test)]

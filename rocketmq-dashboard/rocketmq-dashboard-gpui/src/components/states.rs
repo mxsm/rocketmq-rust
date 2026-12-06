@@ -21,6 +21,8 @@ use gpui_component::{
     skeleton::Skeleton,
 };
 
+use crate::i18n::tr;
+
 /// Renders the standard startup loading card using the official Skeleton component.
 pub fn loading_state(foreground: Hsla, muted_foreground: Hsla) -> Div {
     div()
@@ -35,13 +37,13 @@ pub fn loading_state(foreground: Hsla, muted_foreground: Hsla) -> Div {
                 .text_xl()
                 .font_semibold()
                 .text_color(foreground)
-                .child("Starting RocketMQ Dashboard"),
+                .child(tr("Starting RocketMQ Dashboard")),
         )
         .child(
             div()
                 .text_sm()
                 .text_color(muted_foreground)
-                .child("Loading local dashboard settings…"),
+                .child(tr("Loading local dashboard settings…")),
         )
         .child(Skeleton::new().h(px(18.)))
         .child(Skeleton::new().secondary().h(px(18.)).w(px(360.)))
@@ -103,12 +105,17 @@ pub fn error_state(
                 .child(description.to_owned()),
         )
         .when_some(retry, |this, retry| {
-            this.child(Button::new("retry-startup").label("Retry").primary().on_click(retry))
+            this.child(
+                Button::new("retry-startup")
+                    .label(tr("Retry"))
+                    .primary()
+                    .on_click(retry),
+            )
         })
         .when_some(open_config, |this, open_config| {
             this.child(
                 Button::new("open-config-location")
-                    .label("Open configuration")
+                    .label(tr("Open configuration"))
                     .outline()
                     .on_click(open_config),
             )

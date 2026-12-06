@@ -40,10 +40,13 @@ use std::sync::RwLock as StdRwLock;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
+use crate::utils::store_util;
+use crate::utils::store_util::ensure_dir_ok;
 use crate::StoreResult;
 use arc_swap::ArcSwap;
-use bytes::Buf;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
@@ -52,11 +55,7 @@ use rocketmq_model::common::attribute::cleanup_policy::CleanupPolicy;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::is_lmq;
 use rocketmq_model::common::mix_all::is_sys_consumer_group_for_no_cold_read_limit;
@@ -66,22 +65,22 @@ use rocketmq_model::common::mix_all::RETRY_GROUP_TOPIC_PREFIX;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::PropertyError;
 use rocketmq_model::utils::cleanup_policy_utils::get_delete_policy;
 use rocketmq_model::utils::cleanup_policy_utils::get_delete_policy_arc_mut;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
 use rocketmq_runtime::common::file_utils::string_to_file;
-use rocketmq_runtime::common::system_clock::SystemClock;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all;
-use rocketmq_runtime::common::util_all::ensure_dir_ok;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::ScheduledTaskGroup;
 use rocketmq_runtime::ScheduledTaskSnapshot;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_store_api::checkpoint::CheckpointOffsets as ReleaseCheckpointOffsets;
+use rocketmq_store_api::StoreHealthScope;
+use rocketmq_store_api::TimerRecallRegistration;
 use rocketmq_store_api::TimerRecallRequest;
 use rocketmq_store_api::TimerRecallStatus;
 use rocketmq_store_api::TimerStoreMode;
@@ -112,14 +111,6 @@ use rocketmq_store_local::message_store::reput::ReputPolicy;
 use rocketmq_store_local::message_store::LocalStoreComposition;
 
 use crate::base::allocate_mapped_file_service::AllocateMappedFileService;
-use crate::base::backend_ops::canonical_health_snapshot;
-use crate::base::backend_ops::BackendHealthSnapshot;
-use crate::base::backend_ops::BackendOps;
-use crate::base::backend_ops::MessageStoreShutdownReport;
-use crate::base::backend_ops::PutMessagePreflight;
-use crate::base::backend_ops::StateMachineVersionView;
-use crate::base::backend_ops::StoreHealthRecorder;
-use crate::base::backend_read_ops::BackendReadOps;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::commit_log_dispatcher::MessageIndexRuntimeHandle;
 use crate::base::dispatch_request::DispatchRequest;
@@ -129,6 +120,14 @@ use crate::base::message_result::AppendMessageResult;
 use crate::base::message_result::PutMessageResult;
 use crate::base::message_status_enum::GetMessageStatus;
 use crate::base::message_status_enum::PutMessageStatus;
+use crate::base::message_store_engine::build_store_health_snapshot;
+use crate::base::message_store_engine::MessageStoreEngine;
+use crate::base::message_store_engine::MessageStoreShutdownReport;
+use crate::base::message_store_engine::PutMessagePreflight;
+use crate::base::message_store_engine::StateMachineVersionView;
+use crate::base::message_store_engine::StoreHealthIndicators;
+use crate::base::message_store_engine::StoreHealthRecorder;
+use crate::base::message_store_reader::MessageStoreReader;
 use crate::base::query_message_request::QueryMessageRequest;
 use crate::base::query_message_result::QueryMessageResult;
 use crate::base::select_result::SelectMappedBufferResult;
@@ -139,15 +138,12 @@ use crate::capability::ConsumeQueueStatistics;
 use crate::config::flush_disk_type::FlushDiskType;
 use crate::config::message_store_config::LinuxMemoryLockMode;
 use crate::config::message_store_config::MessageStoreConfig;
-use crate::config::store_path_config_helper::get_store_path_batch_consume_queue;
-use crate::config::store_path_config_helper::get_store_path_consume_queue_ext;
 use crate::filter::ArcMessageFilter;
 use crate::filter::MessageFilter;
 use crate::ha::general_ha_service::GeneralHAService;
 use crate::ha::ha_service::HAService;
-use crate::hook::put_message_hook::BoxedPutMessageHook;
+use crate::hook::put_message_hook::ArcPutMessageHook;
 use crate::hook::put_message_hook::PutMessageHook;
-use crate::hook::send_message_back_hook::SendMessageBackHook;
 use crate::index::index_dispatch::CommitLogDispatcherBuildIndex;
 use crate::index::index_service::IndexService;
 use crate::kv::compaction_dispatch::CommitLogDispatcherCompaction;
@@ -185,7 +181,9 @@ use crate::store_error::StoreError;
 use crate::store_error::StoreOperation;
 use crate::store_path_config_helper::get_abort_file;
 use crate::store_path_config_helper::get_store_checkpoint;
+use crate::store_path_config_helper::get_store_path_batch_consume_queue;
 use crate::store_path_config_helper::get_store_path_consume_queue;
+use crate::store_path_config_helper::get_store_path_consume_queue_ext;
 #[cfg(feature = "tieredstore")]
 use crate::tieredstore::resolve_tiered_dispatch_body_with_reader;
 #[cfg(feature = "tieredstore")]
@@ -200,8 +198,13 @@ use crate::timer::delivery::TimelineDeliveryCoordinator;
 use crate::timer::engine::TimerEngine;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::engine::WorkBudget;
+use crate::timer::native::NativeDeliveryFeed;
+use crate::timer::native::NativeRecallVerdict;
+use crate::timer::native::NativeServiceRole;
+use crate::timer::native::NativeTimerService;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::role::TimerRoleState;
+use crate::timer::source_wake::TimerSourceWake;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::timeline::ExtendedTimelineEngine;
 #[cfg(feature = "extended_timeline")]
@@ -209,11 +212,11 @@ use crate::timer::timeline::ShadowTimelineMaterializer;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::timeline::TimelineAdmissionController;
 #[cfg(feature = "extended_timeline")]
-use crate::timer::timeline::TimelineAdmissionOutcome;
+use crate::timer::timeline::TimelineAdmissionDecision;
+#[cfg(feature = "extended_timeline")]
+use crate::timer::timeline::TimelineCompletionFeed;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::timeline::TimelineCompletionReconciler;
-#[cfg(feature = "extended_timeline")]
-use crate::timer::timeline::TimelineCompletionWake;
 #[cfg(feature = "extended_timeline")]
 use crate::timer::timeline::TimelineDueScanner;
 #[cfg(feature = "extended_timeline")]
@@ -226,6 +229,7 @@ use crate::timer::timeline::TimelineRecallService;
 use crate::timer::timeline::TimelineSnapshotManager;
 use crate::timer::timer_message_store::TimerMessageStore;
 use crate::timer::timer_message_store::TimerStoreContext;
+use crate::timer::timer_message_store::TIMER_TOPIC;
 use crate::transfer::segment::SegmentLease;
 use crate::utils::store_util::TOTAL_PHYSICAL_MEMORY_SIZE;
 #[cfg(feature = "extended_timeline")]
@@ -244,6 +248,7 @@ mod read_path;
 mod recovery;
 mod reput_pipeline;
 mod root_lock;
+mod store_progress;
 mod write_path;
 
 use lmq_quota::LmqQuotaController;
@@ -298,9 +303,12 @@ enum PendingHAService {
 ///
 /// The handle deliberately excludes queue, index, dispatcher, and lifecycle
 /// mutation APIs while retaining replica append/read, confirm publication, and
-/// replication progress state shared by the owning Store.
+/// replication progress state shared by the owning Store. Its one queue operation
+/// rebuilds the queue offset table when the Store becomes master, and replica appends and
+/// confirm offsets wake the reput service so that replicated data is dispatched.
 #[derive(Clone)]
 pub(crate) struct HAReplicaStoreHandle {
+    store_progress: Arc<store_progress::StoreProgress>,
     message_store_config: Arc<MessageStoreConfig>,
     shutdown: Arc<AtomicBool>,
     running_flags: Arc<RunningFlags>,
@@ -309,6 +317,13 @@ pub(crate) struct HAReplicaStoreHandle {
     state_machine_version: Arc<AtomicI64>,
     controller_epoch_start_offset: Arc<AtomicI64>,
     commit_log: CommitLogReplicaHandle,
+    consume_queue_store: ConsumeQueueStore,
+    reput_notify: ReputNotifyHandle,
+    /// The end of what every CommitLog dispatcher has seen.
+    dispatch_frontier: Arc<AtomicI64>,
+    native_timer: Option<Arc<NativeTimerService>>,
+    native_shadow: Option<Arc<NativeTimerService>>,
+    runtime_scope: StoreRuntimeScope,
 }
 
 impl HAReplicaStoreHandle {
@@ -383,6 +398,20 @@ impl HAReplicaStoreHandle {
             .store(epoch_start_offset, Ordering::SeqCst);
     }
 
+    #[inline]
+    pub(crate) fn get_controller_epoch_start_offset(&self) -> i64 {
+        self.controller_epoch_start_offset.load(Ordering::SeqCst)
+    }
+
+    /// Rebuilds the next queue offsets that the write path assigns from.
+    ///
+    /// A replica appends and dispatches without assigning offsets, so its table goes stale. Java's
+    /// `AutoSwitchHAService#changeToMaster` rebuilds it before the Store accepts writes as master.
+    pub(crate) fn recover_topic_queue_table(&self) {
+        let mut consume_queue_store = self.consume_queue_store.clone();
+        consume_queue_store.recover_offset_table(self.get_min_phy_offset());
+    }
+
     pub(crate) async fn append_replica_data(
         &self,
         start_offset: i64,
@@ -399,7 +428,9 @@ impl HAReplicaStoreHandle {
             .commit_log
             .append_data(start_offset, data, data_start, data_length)
             .await?;
-        if !appended {
+        if appended {
+            self.reput_notify.notify_dispatchable();
+        } else {
             error!(
                 "HA replica append failed, physical offset={}, data length={}",
                 start_offset, data_length
@@ -411,6 +442,91 @@ impl HAReplicaStoreHandle {
     #[inline]
     pub(crate) fn publish_confirm_offset(&self, phy_offset: i64) {
         self.commit_log.publish_confirm_offset(phy_offset);
+        // In controller mode the reput service stops at the confirm offset.
+        self.reput_notify.notify_dispatchable();
+    }
+
+    /// Cuts off a record the old master did not finish sending, and returns the new end of the
+    /// log if it cut anything. Replication frames end at any byte.
+    pub(crate) async fn cut_unfinished_record(&self) -> Result<Option<i64>, StoreError> {
+        // The consume queues end at a record boundary, and nothing behind them is dispatched yet.
+        let start = self
+            .consume_queue_store
+            .get_max_phy_offset_in_consume_queue_global()
+            .max(self.commit_log.get_min_offset())
+            .max(0);
+        self.commit_log
+            .cut_unfinished_record(start, dispatch::reput_read_max_bytes(&self.message_store_config))
+            .await
+    }
+
+    /// Cuts the log back to `offset`, with what was dispatched from the part that goes: the
+    /// consume queues, Reput's position and what a native timer engine took from it. A master
+    /// that accepts writes without waiting for its replicas dispatched its whole log, and a
+    /// replica what the master let it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when Reput does not come to rest within `dispatch_timeout`, or a step of the cut
+    /// fails. Each step leaves alone what is cut already, so a later cut completes this one.
+    pub(crate) async fn cut_back_to(&self, offset: i64, dispatch_timeout: Duration) -> Result<(), StoreError> {
+        let _reset = self.store_progress.reset();
+        // First, or Reput could still read what is about to go.
+        self.publish_confirm_offset(self.get_confirm_offset_directly().min(offset));
+        if !self.wait_until_dispatched(dispatch_timeout).await {
+            return Err(
+                StoreError::new(&rocketmq_error::STORAGE_OPERATION_TIMED_OUT, StoreOperation::Append)
+                    .in_component(StoreComponent::CommitLog)
+                    .with_detail("Reput did not stop in time to cut the CommitLog back"),
+            );
+        }
+        self.reput_notify.rewind_to(offset);
+        self.dispatch_frontier.fetch_min(offset, Ordering::AcqRel);
+        for native_timer in self.native_timer.iter().chain(&self.native_shadow) {
+            let native_timer = Arc::clone(native_timer);
+            self.runtime_scope
+                .spawn_io("ha-cut-native-timers", move || native_timer.cut_back(offset))
+                .await?
+                .map_err(|error| {
+                    StoreError::new(&rocketmq_error::STORAGE_WRITE_FAILED, StoreOperation::Append)
+                        .in_component(StoreComponent::CommitLog)
+                        .with_detail("the native timer engine could not take back what is cut off")
+                        .with_source(error)
+                })?;
+        }
+        let consume_queue_store = self.consume_queue_store.clone();
+        let consume_queues_cut = self
+            .runtime_scope
+            .spawn_io("ha-cut-consume-queues", move || {
+                consume_queue_store.truncate_dirty_with_outcome(offset)
+            })
+            .await?;
+        if !consume_queues_cut {
+            return Err(
+                StoreError::new(&rocketmq_error::STORAGE_WRITE_FAILED, StoreOperation::Append)
+                    .in_component(StoreComponent::CommitLog)
+                    .with_detail("the consume queues could not be cut back to the new master"),
+            );
+        }
+        if !self.commit_log.truncate_tail(offset).await {
+            return Err(
+                StoreError::new(&rocketmq_error::STORAGE_WRITE_FAILED, StoreOperation::Append)
+                    .in_component(StoreComponent::CommitLog)
+                    .with_detail("the CommitLog could not be cut back to the new master"),
+            );
+        }
+        let replica_store = self.clone();
+        self.runtime_scope
+            .spawn_io("ha-recover-topic-queue-table", move || {
+                replica_store.recover_topic_queue_table()
+            })
+            .await
+    }
+
+    /// Waits until the dispatchers saw all that is dispatchable, or `timeout` passes, and says
+    /// which came first.
+    pub(crate) async fn wait_until_dispatched(&self, timeout: Duration) -> bool {
+        self.reput_notify.wait_until_dispatched(timeout).await
     }
 }
 
@@ -435,7 +551,7 @@ pub(crate) struct TimerMessageWriteHandle {
 }
 
 impl TimerMessageWriteHandle {
-    pub(crate) async fn put_message(&self, mut msg: MessageExtBrokerInner) -> PutMessageResult {
+    pub(crate) async fn put_message(&self, mut msg: AppendMessage) -> PutMessageResult {
         if !self
             .lifecycle
             .is_available_for_io(self.shutdown.load(Ordering::Acquire))
@@ -450,7 +566,10 @@ impl TimerMessageWriteHandle {
                 return result;
             }
         }
-        let lmq_dispatch_queue_keys = self.prepare_lmq_dispatch(&mut msg);
+        let lmq_dispatch_queue_keys = match self.prepare_lmq_dispatch(&mut msg) {
+            Ok(queue_keys) => queue_keys,
+            Err(error) => return PutMessageResult::new_default(PutMessageStatus::from_property_error(error)),
+        };
         let lmq_quota_reservation = match self.reserve_lmq_quota(&lmq_dispatch_queue_keys) {
             Some(reservation) => reservation,
             None => return PutMessageResult::new_default(PutMessageStatus::LmqConsumeQueueNumExceeded),
@@ -458,10 +577,11 @@ impl TimerMessageWriteHandle {
         let lmq_dispatch_message_num = Self::lmq_dispatch_message_num(&msg);
 
         if msg
-            .message_ext_inner
+            .message()
             .properties()
-            .contains_key(MessageConst::PROPERTY_INNER_NUM)
-            && !MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG)
+            .get(MessageConst::PROPERTY_INNER_NUM)
+            .is_some()
+            && !MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
         {
             warn!(
                 "[BUG]The message had property {} but is not an inner batch",
@@ -469,7 +589,7 @@ impl TimerMessageWriteHandle {
             );
             return PutMessageResult::new_default(PutMessageStatus::MessageIllegal);
         }
-        if MessageSysFlag::check(msg.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG) {
+        if MessageSysFlag::check(msg.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG) {
             let topic_config = self.topic_config_table.get(msg.topic()).as_deref().cloned();
             if !QueueTypeUtils::is_batch_cq_arc_mut(topic_config.as_ref()) {
                 error!("[BUG]The message is an inner batch but cq type is not batch cq");
@@ -502,22 +622,31 @@ impl TimerMessageWriteHandle {
         result
     }
 
-    fn prepare_lmq_dispatch(&self, msg: &mut MessageExtBrokerInner) -> Vec<String> {
+    /// Collects the LMQ queues of a multi-dispatch message and records their next offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns the property error when the message cannot take the offsets property.
+    fn prepare_lmq_dispatch(&self, msg: &mut AppendMessage) -> Result<Vec<String>, PropertyError> {
         if !self.message_store_config.enable_multi_dispatch {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Some(multi_dispatch_queue) = msg.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH) else {
-            return Vec::new();
+        let Some(multi_dispatch_queue) = msg
+            .message()
+            .properties()
+            .get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
+        else {
+            return Ok(Vec::new());
         };
         if multi_dispatch_queue.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut queue_keys = Vec::new();
         let mut unique_queue_keys = HashSet::new();
         let mut saw_queue = false;
         let mut is_all_lmq_dispatch = true;
-        for queue_name in multi_dispatch_queue.split_str(MULTI_DISPATCH_QUEUE_SPLITTER) {
+        for queue_name in multi_dispatch_queue.split(MULTI_DISPATCH_QUEUE_SPLITTER) {
             if queue_name.is_empty() {
                 is_all_lmq_dispatch = false;
                 continue;
@@ -533,13 +662,15 @@ impl TimerMessageWriteHandle {
             }
         }
         if msg
-            .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
+            .message()
+            .properties()
+            .get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
             .is_some_and(|queue_offset| !queue_offset.is_empty())
         {
-            return queue_keys;
+            return Ok(queue_keys);
         }
         if !(saw_queue && is_all_lmq_dispatch) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
 
         let mut queue_offsets = String::new();
@@ -553,11 +684,9 @@ impl TimerMessageWriteHandle {
                 self.consume_queue_store.get_lmq_queue_offset(queue_key.as_str())
             );
         }
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
-            CheetahString::from_string(queue_offsets),
-        );
-        queue_keys
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, queue_offsets)?;
+        Ok(queue_keys)
     }
 
     fn reserve_lmq_quota(&self, queue_keys: &[String]) -> Option<Option<LmqQuotaReservation>> {
@@ -582,8 +711,10 @@ impl TimerMessageWriteHandle {
             .map(Some)
     }
 
-    fn lmq_dispatch_message_num(msg: &MessageExtBrokerInner) -> i16 {
-        msg.property(MessageConst::PROPERTY_INNER_NUM)
+    fn lmq_dispatch_message_num(msg: &AppendMessage) -> i16 {
+        msg.message()
+            .properties()
+            .get(MessageConst::PROPERTY_INNER_NUM)
             .and_then(|message_num| message_num.parse::<i16>().ok())
             .unwrap_or(1)
     }
@@ -591,6 +722,7 @@ impl TimerMessageWriteHandle {
 
 ///Using local files to store message data, which is also the default method.
 pub struct LocalFileMessageStore {
+    store_progress: Arc<store_progress::StoreProgress>,
     runtime_scope: StoreRuntimeScope,
     telemetry: crate::telemetry::StoreTelemetry,
     message_store_config: Arc<MessageStoreConfig>,
@@ -633,6 +765,18 @@ pub struct LocalFileMessageStore {
     compaction_service: Option<CompactionService>,
 
     timer_message_store: Option<Arc<TimerMessageStore>>,
+    /// Woken by Reput after it dispatches Timer topic records; the timer source stages wait on it.
+    timer_source_wake: Arc<TimerSourceWake>,
+    /// The native timer engine, run under `timerStoreMode = native`.
+    native_timer: Option<Arc<NativeTimerService>>,
+    /// The lowest CommitLog offset the native timer engine still needs; `-1` without it.
+    native_timer_cleanup_pin: Arc<AtomicI64>,
+    /// The native deliveries Reput dispatches while this Broker is a slave.
+    native_delivery_feed: Arc<NativeDeliveryFeed>,
+    /// The native timer engine in shadow, `[store.timerNative] shadowEnable` under another mode.
+    native_shadow: Option<Arc<NativeTimerService>>,
+    /// The other engines' deliveries, which the shadow compares itself with.
+    native_shadow_feed: Arc<NativeDeliveryFeed>,
     #[cfg(feature = "extended_timeline")]
     extended_timeline_cleanup_pin: Arc<AtomicI64>,
     #[cfg(feature = "extended_timeline")]
@@ -644,7 +788,7 @@ pub struct LocalFileMessageStore {
     #[cfg(feature = "extended_timeline")]
     extended_timeline_recall_service: Option<Arc<TimelineRecallService>>,
     #[cfg(feature = "extended_timeline")]
-    extended_timeline_completion_wake: Arc<TimelineCompletionWake>,
+    extended_timeline_completion_feed: Arc<TimelineCompletionFeed>,
     #[cfg(feature = "extended_timeline")]
     extended_timeline_completion_reconciler: Option<Arc<TimelineCompletionReconciler>>,
     #[cfg(feature = "extended_timeline")]
@@ -664,7 +808,6 @@ pub struct LocalFileMessageStore {
     transient_store_pool: TransientStorePool,
     root_dependencies_wired: bool,
     master_store_in_process: StdRwLock<Option<Arc<dyn Any + Send + Sync>>>,
-    send_message_back_hook: StdRwLock<Option<Arc<dyn SendMessageBackHook>>>,
     pending_ha_service: Option<PendingHAService>,
     ha_service: Option<GeneralHAService>,
     flush_consume_queue_service: FlushConsumeQueueService,
@@ -713,8 +856,8 @@ fn notify_message_arrive_for_multi_dispatch(
         return;
     }
 
-    let mut queue_iter = multi_dispatch_queue.split_str(MULTI_DISPATCH_QUEUE_SPLITTER);
-    let mut offset_iter = multi_queue_offset.split_str(MULTI_DISPATCH_QUEUE_SPLITTER);
+    let mut queue_iter = multi_dispatch_queue.split(MULTI_DISPATCH_QUEUE_SPLITTER);
+    let mut offset_iter = multi_queue_offset.split(MULTI_DISPATCH_QUEUE_SPLITTER);
     loop {
         match (queue_iter.next(), offset_iter.next()) {
             (None, None) => break,
@@ -728,8 +871,8 @@ fn notify_message_arrive_for_multi_dispatch(
     }
 
     for (queue_name, queue_offset) in multi_dispatch_queue
-        .split_str(MULTI_DISPATCH_QUEUE_SPLITTER)
-        .zip(multi_queue_offset.split_str(MULTI_DISPATCH_QUEUE_SPLITTER))
+        .split(MULTI_DISPATCH_QUEUE_SPLITTER)
+        .zip(multi_queue_offset.split(MULTI_DISPATCH_QUEUE_SPLITTER))
     {
         let Ok(queue_offset) = queue_offset.parse::<i64>() else {
             return;
@@ -847,12 +990,14 @@ impl LocalFileMessageStore {
 
 #[allow(unused_variables)]
 #[allow(unused_assignments)]
-impl BackendOps for LocalFileMessageStore {
+impl MessageStoreEngine for LocalFileMessageStore {
     async fn load(&mut self) -> bool {
         self.load_store().await
     }
 
     async fn start(&mut self) -> Result<(), StoreError> {
+        let progress = self.store_progress.clone();
+        let _reset = progress.reset();
         self.start_store().await
     }
 
@@ -876,11 +1021,11 @@ impl BackendOps for LocalFileMessageStore {
         self.destroy_store();
     }
 
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult {
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
         self.put_message_shared(msg).await
     }
 
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
         self.put_messages_shared(message_ext_batch).await
     }
 
@@ -925,6 +1070,35 @@ impl BackendOps for LocalFileMessageStore {
         }
     }
 
+    fn register_native_timer_recall(
+        &self,
+        registration: &TimerRecallRegistration,
+    ) -> Result<TimerRecallStatus, StoreError> {
+        if self.message_store_config.timer_store_mode != TimerStoreMode::Native {
+            return Ok(TimerRecallStatus::Unsupported);
+        }
+        let Some(native_timer) = self.native_timer.as_ref() else {
+            return Ok(TimerRecallStatus::Retry);
+        };
+        let verdict = native_timer.register_recall(
+            registration.key.as_bytes(),
+            registration.generation,
+            registration.deliver_ms,
+        );
+        Ok(match verdict {
+            Ok(NativeRecallVerdict::Cancelled) => TimerRecallStatus::Cancelled,
+            Ok(NativeRecallVerdict::TooLate) => TimerRecallStatus::TooLate,
+            // No timer the engine admits can have that deadline.
+            Err(_rejection) => TimerRecallStatus::NotFound,
+        })
+    }
+
+    fn withdraw_native_timer_recall(&self, registration: &TimerRecallRegistration) {
+        if let Some(native_timer) = self.native_timer.as_ref() {
+            native_timer.withdraw_recall(registration.key.as_bytes(), registration.generation);
+        }
+    }
+
     #[inline]
     fn get_timer_message_store(&self) -> Option<&Arc<TimerMessageStore>> {
         self.timer_message_store.as_ref()
@@ -942,6 +1116,13 @@ impl BackendOps for LocalFileMessageStore {
     fn get_runtime_info(&self) -> HashMap<String, String> {
         // First get the base runtime info from the store stats service
         let mut result = self.store_stats_service.get_runtime_info();
+        if let Some(value) = self
+            .store_progress
+            .sample(self)
+            .and_then(|window| serde_json::to_string(&window).ok())
+        {
+            result.insert("storeProgressWindowV1".to_owned(), value);
+        }
 
         // Add disk space usage for commit log
         {
@@ -951,7 +1132,7 @@ impl BackendOps for LocalFileMessageStore {
 
             for cl_path in paths {
                 let cl_path = cl_path.trim();
-                let physic_ratio = if util_all::is_path_exists(cl_path) {
+                let physic_ratio = if store_util::is_path_exists(cl_path) {
                     store_path_disk_used_ratio(cl_path)
                 } else {
                     -1.0
@@ -1059,8 +1240,8 @@ impl BackendOps for LocalFileMessageStore {
             .to_string(),
         );
         result.insert(
-            "ioUringBackendStatus".to_string(),
-            crate::log_file::mapped_file::io_uring_backend_status()
+            "ioUringBuildSupport".to_string(),
+            crate::log_file::mapped_file::io_uring_build_support()
                 .as_str()
                 .to_string(),
         );
@@ -1476,6 +1657,9 @@ impl BackendOps for LocalFileMessageStore {
                     result.insert("timerPipelineMetrics".to_string(), pipeline_metrics);
                 }
             }
+            if let Some(draining) = timer_message_store.draining_file_format() {
+                result.insert("timerDrainingFileFormat".to_string(), draining.as_str().to_string());
+            }
         } else {
             result.insert("timerReadBehind".to_string(), "0".to_string());
             result.insert("timerOffsetBehind".to_string(), "0".to_string());
@@ -1490,6 +1674,31 @@ impl BackendOps for LocalFileMessageStore {
         result.insert(
             "timerStoreMode".to_string(),
             self.message_store_config.timer_store_mode.as_str().to_string(),
+        );
+        if let Some(native_timer) = self.native_timer.as_ref() {
+            result.insert("timerNativeRole".to_string(), native_timer.role_name().to_string());
+            if let Ok(native_metrics) = serde_json::to_string(&native_timer.runtime_metrics()) {
+                result.insert("timerNativeMetrics".to_string(), native_metrics);
+            }
+            if let Some(pipeline_snapshot) = native_timer.pipeline_diagnostics() {
+                if let Ok(pipeline_metrics) = serde_json::to_string(
+                    &crate::timer::timer_metrics::TimerMetrics::pipeline_runtime_metrics(pipeline_snapshot),
+                ) {
+                    result.insert("timerNativePipelineMetrics".to_string(), pipeline_metrics);
+                }
+            }
+        }
+        if let Some(native_shadow) = self.native_shadow.as_ref() {
+            if let Ok(shadow_metrics) = serde_json::to_string(&native_shadow.runtime_metrics()) {
+                result.insert("timerNativeShadowMetrics".to_string(), shadow_metrics);
+            }
+            if let Ok(shadow_samples) = serde_json::to_string(&native_shadow.shadow_samples()) {
+                result.insert("timerNativeShadowSamples".to_string(), shadow_samples);
+            }
+        }
+        result.insert(
+            "timerFileFormat".to_string(),
+            self.message_store_config.timer_file_format.as_str().to_string(),
         );
         result.insert(
             "timerMaximumHorizonDays".to_string(),
@@ -1793,6 +2002,7 @@ impl BackendOps for LocalFileMessageStore {
     }
 
     fn reset_write_offset(&self, phy_offset: i64) -> bool {
+        let _reset = self.store_progress.reset();
         self.commit_log.reset_offset(phy_offset)
     }
 
@@ -1825,10 +2035,19 @@ impl BackendOps for LocalFileMessageStore {
     }
 
     fn health_snapshot(&self) -> rocketmq_store_api::StoreHealthSnapshot {
-        canonical_health_snapshot(
-            self.store_health_snapshot(),
-            self.get_max_phy_offset(),
-            self.get_flushed_where(),
+        self.scoped_health_snapshot(StoreHealthScope::FULL)
+    }
+
+    fn scoped_health_snapshot(&self, scope: StoreHealthScope) -> rocketmq_store_api::StoreHealthSnapshot {
+        let (appended_watermark, durable_watermark) = if scope.watermarks {
+            (self.get_max_phy_offset(), self.get_flushed_where())
+        } else {
+            (0, 0)
+        };
+        build_store_health_snapshot(
+            self.collect_scoped_health_indicators(scope),
+            appended_watermark,
+            durable_watermark,
         )
     }
 
@@ -1873,7 +2092,7 @@ impl BackendOps for LocalFileMessageStore {
 
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     ) {
@@ -1922,10 +2141,6 @@ impl BackendOps for LocalFileMessageStore {
 
     fn get_store_checkpoint_arc(&self) -> Arc<StoreCheckpoint> {
         self.store_checkpoint.clone().unwrap()
-    }
-
-    fn get_system_clock(&self) -> Arc<SystemClock> {
-        Arc::new(SystemClock)
     }
 
     fn get_commit_log(&self) -> &CommitLog {
@@ -1979,22 +2194,22 @@ impl BackendOps for LocalFileMessageStore {
         self.store_runtime_state.broker_role() == BrokerRole::SyncMaster
     }
 
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError> {
-        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag());
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
+        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag().bits());
         if tran_type == MessageSysFlag::TRANSACTION_NOT_TYPE || tran_type == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
             self.consume_queue_store.assign_queue_offset(msg);
         }
         Ok(())
     }
 
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
-        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag());
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
+        let tran_type = MessageSysFlag::get_transaction_value(msg.sys_flag().bits());
         if tran_type == MessageSysFlag::TRANSACTION_NOT_TYPE || tran_type == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
             self.consume_queue_store.increase_queue_offset(msg, message_num);
         }
     }
 
-    fn get_master_store_in_process<M: BackendOps + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
+    fn get_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
         let guard = match self.master_store_in_process.read() {
             Ok(guard) => guard,
             Err(error) => {
@@ -2007,7 +2222,10 @@ impl BackendOps for LocalFileMessageStore {
         Some(Arc::clone(boxed_master_store.as_ref()))
     }
 
-    fn set_master_store_in_process<M: BackendOps + Send + Sync + 'static>(&self, master_store_in_process: Arc<M>) {
+    fn set_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(
+        &self,
+        master_store_in_process: Arc<M>,
+    ) {
         let mut guard = match self.master_store_in_process.write() {
             Ok(guard) => guard,
             Err(error) => {
@@ -2092,6 +2310,17 @@ impl BackendOps for LocalFileMessageStore {
         if !self.sync_extended_timeline_controller_role(previous_role, broker_role, external_term)? {
             return Ok(false);
         }
+        // Before the CommitLog role, as Extended does: a failed epoch write keeps the old role
+        // with delivery fenced. `sync_timer_message_store_role` below then finds it in place.
+        if let Some(native_timer) = self.native_timer.as_ref() {
+            native_timer
+                .change_delivery_role(broker_role != BrokerRole::Slave, external_term)
+                .map_err(|error| {
+                    StoreError::new(&rocketmq_error::STORAGE_WRITE_FAILED, StoreOperation::Admin)
+                        .with_detail("failed to persist the native timer delivery epoch")
+                        .with_source(error)
+                })?;
+        }
         self.commit_log.sync_broker_role(broker_role);
         self.refresh_controller_confirm_offset_after_role_change();
         self.sync_timer_message_store_role();
@@ -2133,14 +2362,13 @@ impl BackendOps for LocalFileMessageStore {
 
         let mut encoded_messages = BytesMut::with_capacity(size);
         for buffer_result in buffer_results {
-            let Some(mut bytes) = buffer_result.get_bytes() else {
+            let Ok(mut bytes) = buffer_result.try_get_buffer() else {
                 continue;
             };
-
-            for message in MessageDecoder::decodes_batch(&mut bytes, true, false) {
-                match MessageDecoder::encode_uniquely(&message, false) {
-                    Ok(encoded) => encoded_messages.extend_from_slice(encoded.as_ref()),
-                    Err(error) => warn!("skip uniquely encoding message while calculating checksum: {}", error),
+            while !bytes.is_empty() {
+                match rocketmq_protocol::message::frame::append_checksum_frame(bytes, &mut encoded_messages) {
+                    Ok(consumed) => bytes = &bytes[consumed..],
+                    Err(_) => break,
                 }
             }
         }
@@ -2167,6 +2395,7 @@ impl BackendOps for LocalFileMessageStore {
             return Ok(false);
         }
 
+        let _reset = self.store_progress.reset();
         if !self.consume_queue_store.truncate_dirty_with_outcome(offset_to_truncate) {
             warn!(offset_to_truncate, "consume-queue truncation remains pending");
             return Ok(false);
@@ -2191,33 +2420,8 @@ impl BackendOps for LocalFileMessageStore {
             .success
     }
 
-    fn get_put_message_hook_list(&self) -> Vec<Arc<dyn PutMessageHook>> {
-        self.put_message_hook_list
-            .snapshot()
-            .into_iter()
-            .map(|hook| hook as Arc<dyn PutMessageHook>)
-            .collect()
-    }
-
-    fn set_send_message_back_hook(&self, send_message_back_hook: Arc<dyn SendMessageBackHook>) {
-        let mut guard = match self.send_message_back_hook.write() {
-            Ok(guard) => guard,
-            Err(error) => {
-                error!("send_message_back_hook lock poisoned: {error}");
-                return;
-            }
-        };
-        *guard = Some(send_message_back_hook);
-    }
-
-    fn get_send_message_back_hook(&self) -> Option<Arc<dyn SendMessageBackHook>> {
-        match self.send_message_back_hook.read() {
-            Ok(guard) => guard.clone(),
-            Err(error) => {
-                error!("send_message_back_hook lock poisoned: {error}");
-                None
-            }
-        }
+    fn get_put_message_hook_list(&self) -> Vec<ArcPutMessageHook> {
+        self.put_message_hook_list.snapshot()
     }
 
     fn get_last_file_from_offset(&self) -> i64 {
@@ -2319,8 +2523,8 @@ impl BackendOps for LocalFileMessageStore {
         }
     }
 
-    fn set_put_message_hook(&mut self, put_message_hook: BoxedPutMessageHook) {
-        self.put_message_hook_list.push(Arc::from(put_message_hook));
+    fn set_put_message_hook(&mut self, put_message_hook: ArcPutMessageHook) {
+        self.put_message_hook_list.push(put_message_hook);
     }
 
     fn get_ha_service(&self) -> Option<&GeneralHAService> {

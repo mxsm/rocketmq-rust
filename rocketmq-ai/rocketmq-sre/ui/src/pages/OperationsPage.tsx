@@ -2,11 +2,8 @@ import {
   AlarmClockCheck,
   AlertTriangle,
   ArrowUpRight,
-  CalendarDays,
   CheckCircle2,
-  ClipboardCheck,
   Download,
-  FileClock,
   GitMerge,
   LoaderCircle,
   RotateCcw,
@@ -14,7 +11,10 @@ import {
   Split,
   UserRoundCheck,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuth } from "@/auth/AuthContext";
+import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { Link } from "react-router-dom";
 
 import type {
@@ -41,9 +41,18 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import { useSreData } from "@/data/SreDataContext";
+import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
+import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 
 type Finding = ShiftHandoffSummary["unresolved_incidents"][number];
+type IncidentGroup = NonNullable<ShiftHandoffSummary["incident_activity"]>["truncated_groups"][number];
 type OperationKind = IncidentOperationRequest["action"];
+
+const incidentGroups: IncidentGroup[] = ["new", "ended", "unresolved", "awaiting_acknowledgement"];
+
+function incidentIds(findings: Finding[]) {
+  return findings.flatMap(finding => finding.incident_id ? [finding.incident_id] : []);
+}
 
 const operationLabels: Record<OperationKind, string> = {
   acknowledge: "确认事件",
@@ -56,53 +65,54 @@ const operationLabels: Record<OperationKind, string> = {
 
 export function OperationsPage() {
   const { api, clusters, loading } = useSreData();
+  const { session } = useAuth();
   const [clusterId, setClusterId] = useState("all");
-  const [handoff, setHandoff] = useState<ShiftHandoffSummary>();
-  const [daily, setDaily] = useState<OperationsReport>();
-  const [weekly, setWeekly] = useState<OperationsReport>();
   const [reportWindow, setReportWindow] =
     useState<OperationsReportWindow>("daily");
-  const [error, setError] = useState<string>();
-  const [refreshToken, setRefreshToken] = useState(0);
+  const [downloadError, setDownloadError] = useState<string>();
   const requestedCluster = clusterId === "all" ? undefined : clusterId;
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(undefined);
-    void Promise.all([
-      api.getShiftHandoff(requestedCluster, controller.signal),
-      api.getOperationsReport(
-        "daily",
-        requestedCluster,
-        controller.signal,
-      ),
-      api.getOperationsReport(
-        "weekly",
-        requestedCluster,
-        controller.signal,
-      ),
-    ])
-      .then(([nextHandoff, nextDaily, nextWeekly]) => {
-        setHandoff(nextHandoff);
-        setDaily(nextDaily);
-        setWeekly(nextWeekly);
-      })
-      .catch((cause: unknown) => {
-        if (!controller.signal.aborted) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : "运营摘要暂不可用。",
-          );
-        }
-      });
-    return () => controller.abort();
-  }, [api, refreshToken, requestedCluster]);
-
-  const report = reportWindow === "daily" ? daily : weekly;
+  const load = useCallback(async (signal: AbortSignal) => {
+    const [handoff, daily, weekly] = await Promise.all([
+      api.getShiftHandoff(requestedCluster, signal),
+      api.getOperationsReport("daily", requestedCluster, signal),
+      api.getOperationsReport("weekly", requestedCluster, signal),
+    ]);
+    return { handoff, daily, weekly };
+  }, [api, requestedCluster]);
+  const resource = useAsyncResource(load);
+  const handoff = resource.data?.handoff;
+  const activity = handoff?.incident_activity;
+  const report = resource.data?.[reportWindow];
+  const error = downloadError ?? (resource.error ? (resource.error instanceof Error ? resource.error.message : "运营摘要暂不可用。") : undefined);
+  const authorized = (finding: { cluster_id: string }) =>
+    session?.clusterIds.includes(finding.cluster_id) && (!requestedCluster || finding.cluster_id === requestedCluster);
+  const matching = handoff && report && session && session.clusterIds.length > 0 &&
+    (!requestedCluster || session.clusterIds.includes(requestedCluster)) &&
+    handoff.tenant_id === session.tenantId && report.tenant_id === session.tenantId && report.window === reportWindow &&
+    [handoff.unresolved_incidents, handoff.new_incidents, activity?.ended_incidents ?? [],
+      activity?.awaiting_acknowledgement ?? [], handoff.assigned_transfers ?? [], handoff.overdue_action_items, handoff.source_gaps,
+      handoff.expiring_certificates, handoff.capacity_risks, report.forecast_errors].every(rows => rows.every(authorized));
+  usePageSnapshot("get_shift_handoff_summary", "Read the visible shift incident groups, bounded incident IDs, truncation and report period for the authorized cluster selection.",
+    JSON.stringify([clusterId, reportWindow]), matching && !resource.loading && !resource.error ? {
+      observed_at: handoff.generated_at, window_start: handoff.window_start, partial: handoff.partial || report.partial || !activity || !handoff.assigned_transfers,
+      unresolved_incident_count: handoff.unresolved_incidents.length, new_incident_count: handoff.new_incidents.length,
+      ended_incident_count: activity?.ended_incidents.length ?? null,
+      awaiting_acknowledgement_count: activity?.awaiting_acknowledgement.length ?? null,
+      new_incident_ids: incidentIds(handoff.new_incidents), unresolved_incident_ids: incidentIds(handoff.unresolved_incidents),
+      ended_incident_ids: activity ? incidentIds(activity.ended_incidents) : null,
+      awaiting_acknowledgement_ids: activity ? incidentIds(activity.awaiting_acknowledgement) : null,
+      assigned_transfer_ids: handoff.assigned_transfers ? incidentIds(handoff.assigned_transfers) : null,
+      assigned_transfers_truncated: handoff.assigned_transfers_truncated ?? null,
+      truncated_groups: activity ? incidentGroups.filter(group => activity.truncated_groups.includes(group)) : null,
+      overdue_action_item_count: handoff.overdue_action_items.length, source_gap_count: handoff.source_gaps.length,
+      capacity_risks: handoff.capacity_risks.length, expiring_certificates: handoff.expiring_certificates.length,
+      report: { window: report.window, start: report.window_start, end: report.window_end, observed_at: report.generated_at,
+        forecast_error_samples: report.forecast_errors.length },
+    } : undefined);
 
   const downloadReport = async (format: "markdown" | "html") => {
-    setError(undefined);
+    setDownloadError(undefined);
     try {
       const blob = await api.downloadOperationsReport(
         reportWindow,
@@ -118,7 +128,7 @@ export function OperationsPage() {
       anchor.click();
       URL.revokeObjectURL(href);
     } catch (cause) {
-      setError(
+      setDownloadError(
         cause instanceof Error ? cause.message : "运营报告下载失败。",
       );
     }
@@ -127,12 +137,11 @@ export function OperationsPage() {
   return (
     <div className="page operations-page">
       <PageHeader
-        eyebrow="P2-11 · DAILY OPERATIONS"
         title="值班运营与预防性工作台"
         description="汇总交接班风险、日报/周报和 Incident 元数据操作。集群资源始终只读；确认、分派、抑制、合并与拆分只写入 SRE 审计域。"
         actions={
           <div className="operations-header-actions">
-            <Select value={clusterId} onValueChange={setClusterId}>
+            <Select value={clusterId} onValueChange={value => { setDownloadError(undefined); setClusterId(value); }}>
               <SelectTrigger
                 aria-label="运营集群范围"
                 className="cluster-select"
@@ -156,7 +165,7 @@ export function OperationsPage() {
         }
       />
 
-      {loading && !handoff ? (
+      {(loading || resource.loading) && !handoff ? (
         <div className="state-panel" role="status">
           <LoaderCircle className="spin" size={24} />
           正在生成交接班摘要…
@@ -208,7 +217,7 @@ export function OperationsPage() {
                 initialIncidentId={
                   handoff.unresolved_incidents[0]?.incident_id ?? ""
                 }
-                onApplied={() => setRefreshToken((value) => value + 1)}
+                onApplied={() => void resource.reload()}
               />
             </TabsContent>
           </Tabs>
@@ -230,12 +239,12 @@ function OperationsSummary({
   handoff: ShiftHandoffSummary;
   report?: OperationsReport;
 }) {
+  const truncated = handoff.incident_activity?.truncated_groups;
   const cards = [
     {
       label: "未解决 Incident",
-      value: handoff.unresolved_incidents.length,
-      detail: `${handoff.new_incidents.length} 条本班次新增`,
-      icon: FileClock,
+      value: `${handoff.unresolved_incidents.length}${truncated?.includes("unresolved") ? "+" : ""}`,
+      detail: `${handoff.new_incidents.length}${truncated?.includes("new") ? "+" : ""} 条本班次新增`,
       warning: handoff.unresolved_incidents.length > 0,
     },
     {
@@ -244,14 +253,12 @@ function OperationsSummary({
         handoff.capacity_risks.length +
         handoff.expiring_certificates.length,
       detail: "未来 30 天阈值",
-      icon: AlarmClockCheck,
       warning: handoff.capacity_risks.length > 0,
     },
     {
       label: "逾期 Action Item",
       value: handoff.overdue_action_items.length,
       detail: "需明确 Owner 与到期时间",
-      icon: ClipboardCheck,
       warning: handoff.overdue_action_items.length > 0,
     },
     {
@@ -261,22 +268,18 @@ function OperationsSummary({
           ? "N/A"
           : report.forecast_mean_absolute_error.toFixed(3),
       detail: `${report?.forecast_errors.length ?? 0} 个回测样本`,
-      icon: CalendarDays,
       warning: false,
     },
   ];
   return (
     <section className="operations-summary-grid" aria-label="运营摘要">
-      {cards.map(({ icon: Icon, ...card }) => (
+      {cards.map((card) => (
         <article
           className={`operations-summary-card${
             card.warning ? " warning" : ""
           }`}
           key={card.label}
         >
-          <span className="operations-summary-icon">
-            <Icon size={17} />
-          </span>
           <div>
             <span>{card.label}</span>
             <strong>{card.value}</strong>
@@ -293,13 +296,29 @@ function HandoffWorkspace({
 }: {
   handoff: ShiftHandoffSummary;
 }) {
+  const activity = handoff.incident_activity;
   return (
     <div className="operations-section-grid">
+      {handoff.assigned_transfers && <FindingSection findings={handoff.assigned_transfers}
+        title="交给我的事件" description="按下次检查时间排列，包含上一班留下的待接交班。"
+        truncated={handoff.assigned_transfers_truncated ?? false} />}
       <FindingSection
-        description="新建与仍在处理的 Incident，已排除当前有效抑制和合并源事件。"
+        description="仍在处理的事件，排除当前有效抑制和合并源。"
         findings={handoff.unresolved_incidents}
         title="未解决 Incident"
+        truncated={activity?.truncated_groups.includes("unresolved")}
       />
+      <FindingSection findings={handoff.new_incidents} title="班内新增"
+        description={activity ? "按创建时间排列，包含本班次已结束的事件。" : "旧服务仅从未解决事件中提取本班新增，结果可能不完整。"}
+        truncated={activity?.truncated_groups.includes("new")} />
+      {activity ? <>
+        <FindingSection findings={activity.awaiting_acknowledgement} title="待接手"
+          description="仍在处理且尚无人工确认的事件。"
+          truncated={activity.truncated_groups.includes("awaiting_acknowledgement")} />
+        <FindingSection findings={activity.ended_incidents} title="班内结束"
+          description="按本班次内已记录的解决或升级时间排列。"
+          truncated={activity.truncated_groups.includes("ended")} />
+      </> : <p className="inline-alert warning">当前服务版本未提供班内结束与待接手分组。</p>}
       <FindingSection
         description="近期变点与部署、配置、证书和运营状态变化。"
         findings={[...handoff.risk_trends, ...handoff.recent_changes]}
@@ -334,6 +353,7 @@ function ReportWorkspace({
   onWindowChange: (value: OperationsReportWindow) => void;
   onDownload: (format: "markdown" | "html") => Promise<void>;
 }) {
+  const { formatDateTime } = useOperatorPreferences();
   if (!report) {
     return <div className="state-panel">正在生成运营报告…</div>;
   }
@@ -343,8 +363,8 @@ function ReportWorkspace({
         <div>
           <strong>运营报告</strong>
           <span>
-            {formatTime(report.window_start)} →{" "}
-            {formatTime(report.window_end)}
+            {formatDateTime(report.window_start)} →{" "}
+            {formatDateTime(report.window_end)}
           </span>
         </div>
         <div>
@@ -411,11 +431,15 @@ function FindingSection({
   title,
   description,
   findings,
+  truncated = false,
 }: {
   title: string;
   description?: string;
   findings: Finding[];
+  truncated?: boolean;
 }) {
+  const { formatDateTime } = useOperatorPreferences();
+  const severityLabels = new Map(Object.entries(useIncidentInboxMessages().severityLabels));
   return (
     <section className="operations-finding-section">
       <header>
@@ -423,8 +447,9 @@ function FindingSection({
           <h2>{title}</h2>
           {description && <p>{description}</p>}
         </div>
-        <Badge variant="outline">{findings.length}</Badge>
+        <Badge variant="outline">{findings.length}{truncated && "+"}</Badge>
       </header>
+      {truncated && <p>仅显示本组前 {findings.length} 条。</p>}
       {findings.length === 0 ? (
         <div className="operations-empty">
           <CheckCircle2 size={17} />
@@ -436,17 +461,16 @@ function FindingSection({
             <article
               key={`${finding.category}-${finding.cluster_id}-${finding.incident_id ?? index}`}
             >
-              <span
-                className={`operations-severity ${finding.severity}`}
-                aria-hidden="true"
-              />
               <div>
+                <div className="operations-finding-meta">
+                  <span className={`operations-severity ${finding.severity}`}>
+                    {severityLabels.get(finding.severity) ?? finding.severity}
+                  </span>
+                  <time dateTime={finding.observed_at}>{formatDateTime(finding.observed_at)}</time>
+                </div>
                 <strong>{finding.title}</strong>
                 <p>{finding.detail}</p>
-                <small>
-                  {finding.category} · {finding.suggested_owner} ·{" "}
-                  {formatTime(finding.observed_at)}
-                </small>
+                <small>{finding.category} · {finding.suggested_owner}</small>
               </div>
               <Link to={finding.deep_link}>
                 查看
@@ -680,6 +704,7 @@ function IncidentStateCard({
 }: {
   state?: IncidentOperationsState;
 }) {
+  const { formatDateTime } = useOperatorPreferences();
   return (
     <section className="operations-finding-section incident-state-card">
       <header>
@@ -709,21 +734,21 @@ function IncidentStateCard({
             <dt>Ack SLA</dt>
             <dd className={state.sla.acknowledgement_breached ? "risk" : ""}>
               {state.sla.acknowledgement_breached ? "已超时" : "正常"} ·{" "}
-              {formatTime(state.sla.acknowledgement_due_at)}
+              {formatDateTime(state.sla.acknowledgement_due_at)}
             </dd>
           </div>
           <div>
             <dt>Resolve SLA</dt>
             <dd className={state.sla.resolution_breached ? "risk" : ""}>
               {state.sla.resolution_breached ? "已超时" : "正常"} ·{" "}
-              {formatTime(state.sla.resolution_due_at)}
+              {formatDateTime(state.sla.resolution_due_at)}
             </dd>
           </div>
           <div>
             <dt>Suppressed until</dt>
             <dd>
               {state.suppressed_until
-                ? formatTime(state.suppressed_until)
+                ? formatDateTime(state.suppressed_until)
                 : "未抑制"}
             </dd>
           </div>
@@ -739,7 +764,7 @@ function IncidentStateCard({
           </div>
           <div>
             <dt>Updated</dt>
-            <dd>{formatTime(state.updated_at)}</dd>
+            <dd>{formatDateTime(state.updated_at)}</dd>
           </div>
         </dl>
       )}
@@ -762,11 +787,4 @@ function operationIcon(operation: OperationKind) {
     case "reopen":
       return <RotateCcw size={15} />;
   }
-}
-
-function formatTime(value: string) {
-  return new Date(value).toLocaleString("zh-CN", {
-    hour12: false,
-    timeZone: "Asia/Shanghai",
-  });
 }

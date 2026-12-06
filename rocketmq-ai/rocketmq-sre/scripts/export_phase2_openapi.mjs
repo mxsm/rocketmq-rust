@@ -15,6 +15,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { extendInspectionTemplates } from "./openapi/inspection_templates.mjs";
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const workspace = resolve(scriptDirectory, "..");
@@ -39,6 +40,9 @@ const schemaFiles = new Map([
   ["PostmortemRevision", "postmortem-revision.schema.json"],
   ["ActionItem", "action-item.schema.json"],
   ["Phase2ContractManifest", "phase2-contract-manifest.schema.json"],
+  ["IncidentHandoffCommand", "incident-handoff-command.schema.json"],
+  ["IncidentHandoffPage", "incident-handoff-page.schema.json"],
+  ["IncidentHandoffVersion", "incident-handoff-version.schema.json"],
   ["IncidentOperationRequest", "incident-operation-request.schema.json"],
   ["IncidentOperationResult", "incident-operation-result.schema.json"],
   ["IncidentOperationsState", "incident-operations-state.schema.json"],
@@ -120,19 +124,7 @@ const dateTime = {
   type: "string",
   format: "date-time",
 };
-const inspectionTemplates = [
-  "cluster_health",
-  "consumer",
-  "broker",
-  "telemetry",
-  "full_cluster",
-  "producer_consumer",
-  "store_ha",
-  "routing_proxy",
-  "security",
-  "upgrade",
-  "disaster_recovery",
-];
+const inspectionTemplate = { $ref: "#/components/schemas/InspectionTemplate" };
 const eventEntryCommonProperties = {
   schema_version: {
     type: "string",
@@ -176,10 +168,8 @@ const workflowSymptomFamily = {
   maxLength: 128,
 };
 
-document.components.schemas.CreateInspectionRequest.properties.template.enum =
-  inspectionTemplates;
-document.components.schemas.InspectionRun.properties.template.enum =
-  inspectionTemplates;
+document.components.schemas.CreateInspectionRequest.properties.template = inspectionTemplate;
+document.components.schemas.InspectionRun.properties.template = inspectionTemplate;
 
 Object.assign(document.components.schemas, {
   AlertmanagerAlertRequest: {
@@ -448,10 +438,7 @@ Object.assign(document.components.schemas, {
         type: "string",
         const: "scheduled_inspection",
       },
-      template: {
-        type: "string",
-        enum: inspectionTemplates,
-      },
+      template: inspectionTemplate,
       schedule: {
         oneOf: [
           {
@@ -1695,6 +1682,49 @@ document.paths["/v1/incidents/{id}/operations"] = {
   },
 };
 
+document.paths["/v1/incidents/{id}/shift-handoffs"] = {
+  get: {
+    operationId: "getIncidentHandoffs",
+    parameters: [
+      { $ref: "#/components/parameters/Id" },
+      {
+        name: "before",
+        in: "query",
+        schema: uuid,
+        description: "Exclusive event cursor from the preceding page.",
+      },
+    ],
+    responses: {
+      200: {
+        description: "Scoped shift handoff history and latest available diagnosis revision",
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/IncidentHandoffPage" } },
+        },
+      },
+    },
+  },
+  post: {
+    operationId: "applyIncidentHandoff",
+    "x-max-body-bytes": 16384,
+    parameters: [{ $ref: "#/components/parameters/Id" }],
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": { schema: { $ref: "#/components/schemas/IncidentHandoffCommand" } },
+      },
+    },
+    responses: {
+      200: {
+        description: "Immutable handoff version",
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/IncidentHandoffVersion" } },
+        },
+      },
+      409: { description: "Stale version, changed diagnosis or conflicting command ID." },
+    },
+  },
+};
+
 document.paths["/v1/operations/shift-handoff"] = {
   get: {
     operationId: "getShiftHandoff",
@@ -1767,6 +1797,8 @@ document.paths["/v1/operations/reports"] = {
   },
 };
 
+extendInspectionTemplates({ document,
+  schema: JSON.parse(await readFile(join(schemasDirectory, "inspection-template.schema.json"), "utf8")) });
 await writeFile(outputPath, `${JSON.stringify(document, null, 2)}\n`, "utf8");
 console.log(
   `PHASE2_OPENAPI_EXPORTED paths=${Object.keys(document.paths).length} schemas=${Object.keys(document.components.schemas).length}`,

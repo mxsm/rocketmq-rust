@@ -30,6 +30,27 @@
         "broker.container.add_remove.v1"
       ],
       "type": "string"
+    },
+    "LoggerTargetIdentity": {
+      "additionalProperties": false,
+      "description": "Identity sampled from the running logger controller alongside its state.",
+      "properties": {
+        "generation": {
+          "type": "string"
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "software_version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "instance_id",
+        "generation",
+        "software_version"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -38,6 +59,16 @@
   "properties": {
     "action": {
       "$ref": "#/$defs/ExecutionAction"
+    },
+    "logger_target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoggerTargetIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "observed_at": {
       "format": "date-time",

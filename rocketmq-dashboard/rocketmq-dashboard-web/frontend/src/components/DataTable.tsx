@@ -1,9 +1,11 @@
+import { t } from '../i18n';
 import { RefreshCw, Search } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useMemo, useState } from 'react';
 import EmptyState from './EmptyState';
 
 export interface DataTableColumn<T> {
+  id: string;
   header: string;
   render: (row: T) => ReactNode;
   width?: string;
@@ -24,8 +26,8 @@ export default function DataTable<T>({
   rows,
   columns,
   getRowId,
-  searchPlaceholder = 'Search',
-  emptyTitle = 'No rows',
+  searchPlaceholder = t('Search'),
+  emptyTitle = t('No rows'),
   onRefresh
 }: DataTableProps<T>) {
   const [query, setQuery] = useState('');
@@ -44,7 +46,7 @@ export default function DataTable<T>({
   const visibleRows = filteredRows.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   return (
-    <section className="table-shell">
+    <section className="table-shell" data-surface="panel">
       <div className="table-toolbar">
         <label className="search-box">
           <Search size={16} aria-hidden="true" />
@@ -58,7 +60,7 @@ export default function DataTable<T>({
           />
         </label>
         {onRefresh ? (
-          <button type="button" className="icon-button" onClick={onRefresh} title="Refresh">
+          <button type="button" className="icon-button" onClick={onRefresh} title={t('Refresh')}>
             <RefreshCw size={16} aria-hidden="true" />
           </button>
         ) : null}
@@ -68,7 +70,7 @@ export default function DataTable<T>({
           <thead>
             <tr>
               {columns.map((column) => (
-                <th key={column.header} style={{ width: column.width }}>
+                <th key={column.id} style={{ width: column.width }}>
                   {column.header}
                 </th>
               ))}
@@ -78,7 +80,7 @@ export default function DataTable<T>({
             {visibleRows.map((row) => (
               <tr key={getRowId(row)}>
                 {columns.map((column) => (
-                  <td key={column.header}>{column.render(row)}</td>
+                  <td key={column.id}>{column.render(row)}</td>
                 ))}
               </tr>
             ))}
@@ -88,20 +90,16 @@ export default function DataTable<T>({
       {visibleRows.length === 0 ? <EmptyState title={emptyTitle} /> : null}
       <div className="table-footer">
         <span>
-          {filteredRows.length} rows / page {currentPage} of {pageCount}
+          {t('{rows} rows / page {page} of {pages}', { rows: filteredRows.length, page: currentPage, pages: pageCount })}
         </span>
         <div className="pagination">
-          <button type="button" className="button button-secondary" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>
-            Previous
-          </button>
+          <button type="button" className="button button-secondary" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>{t('Previous')}</button>
           <button
             type="button"
             className="button button-secondary"
             disabled={currentPage >= pageCount}
             onClick={() => setPage(currentPage + 1)}
-          >
-            Next
-          </button>
+          >{t('Next')}</button>
         </div>
       </div>
     </section>

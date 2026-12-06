@@ -30,7 +30,7 @@ use crate::clients::nameserver_endpoint::NameServerEndpoint;
 use crate::codec::remoting_command_codec::FrameLimits;
 use crate::deadline::RequestDeadline;
 use crate::error::TransportError;
-use crate::request_outcome::OutboundRequestOutcome;
+use crate::request_outcome::OutboundRequestResult;
 use crate::request_processor::default_request_processor::DefaultRequestProcessor;
 use crate::runtime::config::client_config::TransportClientConfig;
 use crate::runtime::processor::RequestProcessor;
@@ -52,7 +52,12 @@ pub struct TransportClientBuilder<PR> {
     transport_security: Option<Arc<TransportSecurity>>,
     telemetry: TransportTelemetry,
     frame_limits: FrameLimits,
+    max_pending_requests: usize,
 }
+
+/// Requests one client may have awaiting a response, the default of the Java client's async
+/// semaphore.
+pub(crate) const DEFAULT_MAX_PENDING_REQUESTS: usize = 65_535;
 
 impl<PR> TransportClientBuilder<PR>
 where
@@ -85,6 +90,15 @@ where
         Ok(self)
     }
 
+    /// Sets how many requests may await a response at once, at least one; the default is 65,535.
+    ///
+    /// A request beyond the limit waits for a slot until its deadline, and is rejected as
+    /// saturated only then. Pending requests also stay within the table's retained-byte limit.
+    pub fn max_pending_requests(mut self, max_pending_requests: usize) -> Self {
+        self.max_pending_requests = max_pending_requests.max(1);
+        self
+    }
+
     /// Builds the transport client.
     ///
     /// # Errors
@@ -99,6 +113,7 @@ where
             self.service_context,
             self.telemetry,
             self.frame_limits,
+            self.max_pending_requests,
         )?;
         if let Some(transport_security) = self.transport_security {
             client = client.with_transport_security(transport_security);
@@ -210,6 +225,13 @@ where
         Ok(self)
     }
 
+    /// Sets how many requests may await a response at once; see
+    /// [`TransportClientBuilder::max_pending_requests`].
+    pub fn max_pending_requests(mut self, max_pending_requests: usize) -> Self {
+        self.transport = self.transport.max_pending_requests(max_pending_requests);
+        self
+    }
+
     /// Builds the nameserver-aware remoting client.
     ///
     /// # Errors
@@ -308,6 +330,7 @@ impl<PR: RequestProcessor + Sync + Clone + 'static> TransportClient<PR> {
             transport_security: None,
             telemetry: TransportTelemetry::noop(),
             frame_limits: FrameLimits::java_compatibility(),
+            max_pending_requests: DEFAULT_MAX_PENDING_REQUESTS,
         }
     }
 }
@@ -393,7 +416,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
         target: RequestTarget,
         request: RemotingCommand,
         deadline: RequestDeadline,
-    ) -> Result<OutboundRequestOutcome, TransportError> {
+    ) -> Result<OutboundRequestResult, TransportError> {
         self.request_inner(target, request, deadline).await
     }
 
@@ -439,24 +462,24 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
     /// # Examples
     ///
     /// ```rust,ignore
-    /// # use rocketmq_transport::api::OutboundRequestOutcome;
+    /// # use rocketmq_transport::api::OutboundRequestResult;
     /// # use rocketmq_transport::clients::TransportClient;
     /// # use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
     /// # async fn example(client: &TransportClient) -> Result<(), rocketmq_transport::api::TransportError> {
     /// let request = RemotingCommand::create_request_command(/* ... */);
-    /// let outcome = client.invoke_request(
+    /// let request_result = client.invoke_request(
     ///     Some(&"127.0.0.1:10911".into()),
     ///     request,
     ///     3000 // 3 second timeout
     /// ).await?;
-    /// match outcome {
-    ///     OutboundRequestOutcome::Response(response) => {
+    /// match request_result {
+    ///     OutboundRequestResult::Response(response) => {
     ///         let _ = response.code();
     ///     }
-    ///     OutboundRequestOutcome::Rejected(rejection) => {
+    ///     OutboundRequestResult::Rejected(rejection) => {
     ///         let _ = (rejection.reason(), rejection.stage());
     ///     }
-    ///     OutboundRequestOutcome::Contract(contract) => {
+    ///     OutboundRequestResult::Contract(contract) => {
     ///         let _ = (contract.reason(), contract.stage());
     ///     }
     /// }
@@ -468,7 +491,7 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
         addr: Option<&CheetahString>,
         request: RemotingCommand,
         timeout_millis: u64,
-    ) -> Result<OutboundRequestOutcome, TransportError> {
+    ) -> Result<OutboundRequestResult, TransportError> {
         self.invoke_request_with_deadline(addr, request, RequestDeadline::from_timeout_millis(timeout_millis))
             .await
     }
@@ -535,19 +558,6 @@ impl<PR: Send + Sync + Clone + 'static> TransportClient<PR> {
     /// It is not a DNS, socket, or network reachability probe.
     pub fn reconcile_cached_connection(&self, addr: &CheetahString) -> CachedConnectionState {
         self.reconcile_cached_connection_inner(addr)
-    }
-
-    /// Retained compatibility facade for direct cached-session cleanup.
-    ///
-    /// This method is not a DNS, socket, or network reachability probe. Use
-    /// [`Self::reconcile_cached_connection`] when the caller needs the typed
-    /// cache state.
-    #[deprecated(
-        since = "1.0.0",
-        note = "use TransportClient::reconcile_cached_connection; is_address_reachable is not a network probe"
-    )]
-    pub fn is_address_reachable(&self, addr: &CheetahString) {
-        self.is_address_reachable_inner(addr);
     }
 
     pub fn close_clients(&self, addrs: Vec<String>) {

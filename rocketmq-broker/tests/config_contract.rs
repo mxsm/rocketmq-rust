@@ -408,6 +408,36 @@ fn every_validated_section_rejects_an_invalid_candidate() {
 }
 
 #[test]
+fn metadata_io_byte_bound_is_validated_and_reaches_the_resources_section() {
+    let zero = BrokerConfig {
+        metadata_io_max_pending_bytes: 0,
+        ..BrokerConfig::default()
+    };
+    assert_invalid_section(
+        ValidatedBrokerConfig::try_from_parts(zero, MessageStoreConfig::default()),
+        ConfigSection::Resources,
+    );
+
+    const BOUND: u64 = 256 * 1024 * 1024;
+    let broker = BrokerConfig {
+        metadata_io_max_pending_bytes: BOUND,
+        process_memory_limit_bytes: 512 * 1024 * 1024,
+        ..BrokerConfig::default()
+    };
+    let validated = ValidatedBrokerConfig::try_from_parts(broker, MessageStoreConfig::default())
+        .expect("a positive metadata I/O byte bound should validate");
+    assert_eq!(
+        validated.sections().resources().metadata_io_max_pending_bytes() as u64,
+        BOUND
+    );
+    assert_eq!(
+        BrokerConfig::default().metadata_io_max_pending_bytes,
+        64 * 1024 * 1024,
+        "the default matches the runtime metadata actor default"
+    );
+}
+
+#[test]
 fn resource_budget_is_derived_from_the_validated_process_hard_limit() {
     const HARD_LIMIT: u64 = 512 * 1024 * 1024;
     let broker = BrokerConfig {
@@ -481,7 +511,29 @@ fn dynamic_patch_is_validated_and_static_fields_require_restart() {
         ));
     }
 
-    for (key, value) in [("listenPort", "20911"), ("maxClientEventCount", "101")] {
+    for value in ["1", "101", "10000"] {
+        let event_limit = HashMap::from([(
+            CheetahString::from_static_str("maxClientEventCount"),
+            CheetahString::from_static_str(value),
+        )]);
+        let transaction = ConfigUpdateTransaction::from_broker_patch(ConfigGeneration::INITIAL, &current, &event_limit)
+            .expect("the shared runtime event limit accepts its canonical reviewed range");
+        assert_eq!(transaction.expected_generation(), ConfigGeneration::INITIAL);
+    }
+    for value in ["0", "10001", "-1", "01", "+1", " 1", "2147483648"] {
+        let invalid_limit = HashMap::from([(
+            CheetahString::from_static_str("maxClientEventCount"),
+            CheetahString::from_static_str(value),
+        )]);
+        let error = ConfigUpdateTransaction::from_broker_patch(ConfigGeneration::INITIAL, &current, &invalid_limit)
+            .expect_err("invalid or noncanonical event limits must not build a transaction");
+        assert!(matches!(
+            error,
+            BrokerConfigError::InvalidProperty { key, .. } if key == "maxClientEventCount"
+        ));
+    }
+
+    for (key, value) in [("listenPort", "20911"), ("flushDiskType", "SYNC_FLUSH")] {
         let static_field = HashMap::from([(
             CheetahString::from_static_str(key),
             CheetahString::from_static_str(value),

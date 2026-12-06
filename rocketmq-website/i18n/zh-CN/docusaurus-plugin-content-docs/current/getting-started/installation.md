@@ -15,7 +15,7 @@ rustup show active-toolchain
 cargo --version
 ```
 
-后续命令默认从仓库根目录运行，另有说明除外。rustup 会使用仓库选择的工具链。根源码包版本为 1.0.0；假定存在同标签 crate、压缩包或镜像之前，先查看 [GitHub releases](https://github.com/mxsm/rocketmq-rust/releases)。
+后续命令默认从仓库根目录运行，另有说明除外。rustup 会使用仓库选择的工具链。根源码包版本为 1.2.0。稳定版下载见 [1.1.0 发布页](https://github.com/mxsm/rocketmq-rust/releases/tag/v1.1.0)。
 
 ## 只构建本次需要的组件
 

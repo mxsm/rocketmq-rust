@@ -24,15 +24,14 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
+use rocketmq_protocol::message::frame::FrameView;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
@@ -65,6 +64,10 @@ fn service_context() -> ChildServiceContext {
 }
 
 fn new_formal_store(root: &TempDir) -> LocalFileMessageStore {
+    new_formal_store_with_scheduler_interval(root, 10)
+}
+
+fn new_formal_store_with_scheduler_interval(root: &TempDir, scheduler_interval_ms: u64) -> LocalFileMessageStore {
     let mut config = MessageStoreConfig {
         store_path_root_dir: root.path().to_string_lossy().into_owned().into(),
         read_uncommitted: true,
@@ -79,7 +82,7 @@ fn new_formal_store(root: &TempDir) -> LocalFileMessageStore {
         mapped_file_size_consume_queue: 200,
         ..MessageStoreConfig::default()
     };
-    config.timer_store_config.scheduler_interval_ms = 10;
+    config.timer_store_config.scheduler_interval_ms = scheduler_interval_ms;
     config.timer_store_config.materialize_batch_messages = 8;
     config.timer_store_config.due_scan_messages = 8;
     config.timer_store_config.minimum_free_bytes = 1;
@@ -110,13 +113,13 @@ fn new_formal_store(root: &TempDir) -> LocalFileMessageStore {
     store
 }
 
-fn canonical_timer(deliver_at_ms: i64) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn canonical_timer(deliver_at_ms: i64) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"formal-long-horizon-payload"));
+    message.set_body(Some(Bytes::from_static(b"formal-long-horizon-payload")));
     for (key, value) in [
         (MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC.to_owned()),
+        ("OrderId", "A-17".to_owned()),
         (MessageConst::PROPERTY_REAL_QUEUE_ID, "0".to_owned()),
         (TIMER_OUT_MS, deliver_at_ms.to_string()),
         (
@@ -135,10 +138,9 @@ fn canonical_timer(deliver_at_ms: i64) -> MessageExtBrokerInner {
         (MessageConst::PROPERTY_TIMER_GENERATION, "0".to_owned()),
         (MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN, DELIVERY_TOKEN.to_owned()),
     ] {
-        message.put_property(CheetahString::from_static_str(key), CheetahString::from_string(value));
+        message.put_property(key, value).unwrap();
     }
-    message.properties_string = message_properties_to_string(message.get_properties());
-    message
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
 #[tokio::test]
@@ -150,7 +152,7 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
     store.start().await.expect("start formal store");
 
     let deliver_at_ms = current_millis() as i64 + 1_500;
-    assert!(store.put_message(canonical_timer(deliver_at_ms)).await.is_ok());
+    assert!(store.append_message(canonical_timer(deliver_at_ms)).await.is_ok());
     store.reput_once().await;
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -187,21 +189,29 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
         .await
         .expect("final real-topic message");
     assert_eq!(result.message_count(), 1);
-    let mut bytes = result.message_mapped_list()[0].get_bytes().expect("final frame bytes");
-    let delivered = MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode final message");
+    let bytes = result.message_mapped_list()[0].get_bytes().expect("final frame bytes");
+    let delivered = FrameView::parse(&bytes)
+        .and_then(|view| view.materialize(Default::default()))
+        .expect("decode final message");
     assert_eq!(delivered.topic(), REAL_TOPIC);
+    assert_eq!(delivered.property("OrderId"), Some("A-17"));
+    for removed in [
+        MessageConst::PROPERTY_REAL_TOPIC,
+        MessageConst::PROPERTY_REAL_QUEUE_ID,
+        TIMER_OUT_MS,
+    ] {
+        assert_eq!(delivered.property(removed), None, "{removed}");
+    }
     assert_eq!(
-        delivered.body(),
-        Some(Bytes::from_static(b"formal-long-horizon-payload"))
+        delivered.body.as_deref(),
+        Some(b"formal-long-horizon-payload".as_slice())
     );
     assert_eq!(
-        delivered.property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-        )),
-        Some(CheetahString::from_static_str(DELIVERY_TOKEN))
+        delivered.property(MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN),
+        Some(DELIVERY_TOKEN)
     );
     let dequeue_time = delivered
-        .property(&CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS))
+        .property(MessageConst::PROPERTY_TIMER_DEQUEUE_MS)
         .and_then(|value| value.parse::<i64>().ok())
         .expect("final dequeue timestamp");
     assert!(dequeue_time >= deliver_at_ms);
@@ -248,6 +258,36 @@ async fn timer_delivery_is_not_early_and_preserves_the_admission_token() {
 }
 
 #[tokio::test]
+async fn admission_charges_unmaterialized_sources_their_commit_log_size() {
+    let root = TempDir::new().expect("temporary store root");
+    // With a one-minute interval the materializer runs only at start-up, so the whole burst
+    // stays unmaterialized while it is admitted.
+    let mut store = new_formal_store_with_scheduler_interval(&root, 60_000);
+    store.init().await.expect("initialize formal store");
+    assert!(store.load().await, "load formal store");
+    store.start().await.expect("start formal store");
+
+    let deliver_at_ms = current_millis() as i64 + 600_000;
+    for sent in 0..1_100 {
+        let result = store.append_message(canonical_timer(deliver_at_ms)).await;
+        assert!(
+            result.is_ok(),
+            "message {sent} was rejected with {:?}",
+            result.put_message_status()
+        );
+        store.reput_once().await;
+    }
+    let lag = store
+        .get_runtime_info()
+        .get("timerExtendedMaterializationLag")
+        .and_then(|lag| lag.parse::<u64>().ok())
+        .expect("materialization lag metric");
+    assert!(lag >= 1_024, "the burst must stay unmaterialized, lag={lag}");
+
+    store.shutdown().await;
+}
+
+#[tokio::test]
 async fn canary_horizon_rejects_a_message_supported_by_the_physical_format() {
     let root = TempDir::new().expect("temporary store root");
     let mut store = new_formal_store(&root);
@@ -257,7 +297,7 @@ async fn canary_horizon_rejects_a_message_supported_by_the_physical_format() {
 
     let four_days_ms = 4 * 86_400_000;
     let result = store
-        .put_message(canonical_timer(current_millis() as i64 + four_days_ms))
+        .append_message(canonical_timer(current_millis() as i64 + four_days_ms))
         .await;
     assert!(!result.is_ok(), "the 3-day canary horizon must bound new admissions");
 

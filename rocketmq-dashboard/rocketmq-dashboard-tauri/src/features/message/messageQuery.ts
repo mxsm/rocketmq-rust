@@ -1,4 +1,5 @@
-import { dashboardErrorMessage } from '../../services/invoke';
+import { InputError, displayFeedback, localizedSnapshot, type Feedback } from '../../i18n/feedback';
+import { dashboardFeedback } from '../../services/invoke';
 import type { MessageService } from '../../services/message.service';
 import type { MessageSummary } from './types/message.types';
 
@@ -16,38 +17,48 @@ export interface MessageQueryDraft {
     end: string;
 }
 
+function localDateTime(timestamp: number): string {
+    const offset = new Date(timestamp).getTimezoneOffset();
+    return new Date(timestamp - offset * 60_000).toISOString().slice(0, 19);
+}
+
+export function defaultMessageQueryWindow(lookbackHours: number) {
+    const end = Date.now();
+    return { begin: localDateTime(end - lookbackHours * 3_600_000), end: localDateTime(end) };
+}
+
 export function parseMessageTime(value: string): number {
     const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
-    if (!parts) throw new Error('Enter a valid local date and time.');
+    if (!parts) throw new InputError('Enter a valid local date and time.');
     const [year, month, day, hour, minute] = parts.slice(1, 6).map(Number);
     const seconds = Number(parts[6] ?? 0);
     const date = new Date(value);
     const timestamp = date.getTime();
     if (!Number.isSafeInteger(timestamp) || timestamp < 0 || date.getFullYear() !== year || date.getMonth() + 1 !== month ||
         date.getDate() !== day || date.getHours() !== hour || date.getMinutes() !== minute || date.getSeconds() !== seconds) {
-        throw new Error('The local date and time is invalid or does not exist in this time zone.');
+        throw new InputError('The local date and time is invalid or does not exist in this time zone.');
     }
     return timestamp;
 }
 
 export function buildMessageQuery(draft: MessageQueryDraft): MessageQuery {
     const topic = draft.topic.trim();
-    if (!topic) throw new Error('Enter a Topic.');
+    if (!topic) throw new InputError('Enter a Topic.');
     switch (draft.mode) {
         case 'key': {
             const key = draft.key.trim();
-            if (!key) throw new Error('Enter a message Key.');
+            if (!key) throw new InputError('Enter a message Key.');
             return { mode: 'key', topic, key };
         }
         case 'id': {
             const messageId = draft.messageId.trim();
-            if (!messageId) throw new Error('Enter a message ID.');
+            if (!messageId) throw new InputError('Enter a message ID.');
             return { mode: 'id', topic, messageId };
         }
         case 'time': {
             const begin = parseMessageTime(draft.begin);
             const end = parseMessageTime(draft.end);
-            if (end < begin) throw new Error('End time must be at or after begin time.');
+            if (end < begin) throw new InputError('End time must be at or after begin time.');
             return { mode: 'time', topic, begin, end };
         }
     }
@@ -62,8 +73,20 @@ export interface MessageQueryResult {
     taskId: string | null;
 }
 
+const messagePageSize = 12;
+
+export function messageResultPage(result: MessageQueryResult | null, localPage: number) {
+    if (result?.query.mode === 'time') {
+        return { page: result.page, pageCount: result.totalPages, items: result.items };
+    }
+    const items = result?.items ?? [];
+    const pageCount = Math.ceil(items.length / messagePageSize);
+    const page = Math.min(localPage, Math.max(1, pageCount));
+    return { page, pageCount, items: items.slice((page - 1) * messagePageSize, page * messagePageSize) };
+}
+
 type QueryService = Pick<typeof MessageService, 'queryMessageByTopicKey' | 'queryMessageById' | 'queryMessagePageByTopic'>;
-interface QueryState { result: MessageQueryResult | null; pending: boolean; error: string; receivedAt: number | null; }
+interface QueryState { result: MessageQueryResult | null; pending: boolean; error: Feedback; receivedAt: number | null; }
 
 /** Cursor reuse is confined to one normalized Topic/time window and one mounted connection context. */
 export function createMessageQueryController(service: QueryService, contextIsCurrent: () => boolean) {
@@ -102,18 +125,18 @@ export function createMessageQueryController(service: QueryService, contextIsCur
                     }
                     case 'time': {
                         const response = await service.queryMessagePageByTopic({ topic: query.topic, begin: query.begin, end: query.end,
-                            pageNum: page, pageSize: 12, taskId: restart ? undefined : previous?.taskId ?? undefined });
+                            pageNum: page, pageSize: messagePageSize, taskId: restart ? undefined : previous?.taskId ?? undefined });
                         result = { query, items: response.page.content, total: response.page.totalElements,
                             page: response.page.number + 1, totalPages: response.page.totalPages, taskId: response.taskId };
                         break;
                     }
                 }
                 if (!isCurrent()) return false;
-                if (result.items.some(item => item.topic !== query.topic)) throw new Error('The message response does not match the queried Topic.');
+                if (result.items.some(item => item.topic !== query.topic)) throw new InputError('The message response does not match the queried Topic.');
                 publish({ result, pending: false, error: '', receivedAt: Date.now() });
                 return true;
             } catch (error) {
-                if (isCurrent()) publish({ ...state, pending: false, error: dashboardErrorMessage(error, 'Message query failed.') });
+                if (isCurrent()) publish({ ...state, pending: false, error: dashboardFeedback(error, 'Message query failed.') });
                 return false;
             } finally {
                 if (request === generation) flight = null;
@@ -126,7 +149,7 @@ export function createMessageQueryController(service: QueryService, contextIsCur
         read, reset,
         start: () => { active = true; },
         stop: () => { active = false; reset(); },
-        getSnapshot: () => state,
+        getSnapshot: localizedSnapshot(() => state, value => ({ ...value, error: displayFeedback(value.error) })),
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     };
 }

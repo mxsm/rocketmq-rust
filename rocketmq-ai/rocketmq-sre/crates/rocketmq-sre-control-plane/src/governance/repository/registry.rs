@@ -324,6 +324,16 @@ impl GovernanceRepository {
         logical_key: &str,
         version: &str,
     ) -> Result<GovernanceOverride, ControlPlaneRequestFailure> {
+        Self::governance_override_on(&self.pool, tenant_id, kind, logical_key, version).await
+    }
+
+    pub(in crate::governance) async fn governance_override_on<'e>(
+        connection: impl sqlx::PgExecutor<'e>,
+        tenant_id: TenantId,
+        kind: GovernanceObjectKind,
+        logical_key: &str,
+        version: &str,
+    ) -> Result<GovernanceOverride, ControlPlaneRequestFailure> {
         let row = sqlx::query(
             "SELECT artifact.id AS artifact_id, version.*
              FROM governance_artifacts artifact
@@ -338,7 +348,7 @@ impl GovernanceRepository {
         .bind(object_kind_name(kind))
         .bind(logical_key)
         .bind(version)
-        .fetch_optional(&self.pool)
+        .fetch_optional(connection)
         .await?;
         let Some(row) = row else {
             return Ok(GovernanceOverride {

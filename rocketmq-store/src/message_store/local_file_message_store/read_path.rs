@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use rocketmq_store_local::mapped_file::ResidencyCheck;
 
 pub(super) fn estimate_in_mem_by_commit_offset(
     offset_py: i64,
@@ -62,6 +63,24 @@ pub(super) fn is_the_batch_full(
 }
 
 impl LocalFileMessageStore {
+    /// Page-cache residency is consumed only by cold-data flow control and by a tiered store that
+    /// reads remotely when local data is not in memory. Without either, a read does not ask the
+    /// kernel, matching RocketMQ Java's `ColdDataCheckService::isDataInPageCache`.
+    pub(super) fn read_path_residency_check(&self) -> ResidencyCheck {
+        #[cfg(feature = "tieredstore")]
+        let tiered_needs_residency = self
+            .tiered_store
+            .as_ref()
+            .is_some_and(|tiered_store| tiered_store.reads_by_local_page_cache_residency());
+        #[cfg(not(feature = "tieredstore"))]
+        let tiered_needs_residency = false;
+        if self.message_store_config.cold_data_flow_control_enable || tiered_needs_residency {
+            ResidencyCheck::Probe
+        } else {
+            ResidencyCheck::AssumeResident
+        }
+    }
+
     pub(crate) fn apply_runtime_index_safety(&self, result: &mut QueryMessageResult) {
         self.apply_runtime_index_safety_at(result, self.current_index_safe_offset());
     }
@@ -142,6 +161,8 @@ impl LocalFileMessageStore {
             }
         }
         let begin_time = Instant::now();
+        let residency = self.read_path_residency_check();
+        let cold_data_flow_control = self.message_store_config.cold_data_flow_control_enable;
 
         let mut status = GetMessageStatus::NoMessageInQueue;
 
@@ -188,12 +209,17 @@ impl LocalFileMessageStore {
                 status = GetMessageStatus::NoMatchedMessage;
                 let mut max_phy_offset_pulling = 0;
                 let mut cq_file_num = 0;
+                // The last queue offset the filter window below admits.
+                let filter_window_end = offset.saturating_add(
+                    i64::from(max_filter_message_size) / i64::from(consume_queue.get_unit_size().max(1)),
+                );
+                let mut select_count = max_msg_nums;
                 while get_result.buffer_total_size() <= 0
                     && next_begin_offset < max_offset
                     && cq_file_num < self.message_store_config.travel_cq_file_num_when_get_message
                 {
                     cq_file_num += 1;
-                    let buffer_consume_queue = consume_queue.iterate_from_with_count(next_begin_offset, max_msg_nums);
+                    let buffer_consume_queue = consume_queue.iterate_from_with_count(next_begin_offset, select_count);
                     if buffer_consume_queue.is_none() {
                         status = GetMessageStatus::OffsetFoundNull;
                         next_begin_offset = self.next_offset_correction(
@@ -212,6 +238,7 @@ impl LocalFileMessageStore {
                     let Some(mut buffer_consume_queue) = buffer_consume_queue else {
                         break;
                     };
+                    let mut selection_exhausted = false;
                     loop {
                         if next_begin_offset >= max_offset {
                             break;
@@ -263,11 +290,10 @@ impl LocalFileMessageStore {
                             let requires_payload = message_filter
                                 .as_ref()
                                 .is_some_and(|filter| filter.requires_commit_log_payload());
-                            let selected = if requires_payload {
-                                self.commit_log.get_message(offset_py, size_py)
-                            } else {
-                                self.commit_log.get_message_for_transfer(offset_py, size_py)
-                            };
+                            // Both transfer modes select from the mapping: a read-only mapping yields
+                            // an owner-backed range and a writable one a copy of the message. Either
+                            // avoids the per-message positional read of a file-range selection.
+                            let selected = self.commit_log.get_message_with(offset_py, size_py, residency);
                             let Some(select_result) = selected else {
                                 if get_result_ref.buffer_total_size() == 0 {
                                     status = GetMessageStatus::MessageWasRemoving;
@@ -284,14 +310,16 @@ impl LocalFileMessageStore {
                                     _ => TieredLocalResidency::Disk,
                                 };
                             }
-                            self.commit_log.get_cold_data_check_service().observe_message_residency(
-                                group,
-                                topic,
-                                queue_id,
-                                cq_unit.queue_offset,
-                                in_cache,
-                            );
-                            if self.message_store_config.cold_data_flow_control_enable
+                            if cold_data_flow_control {
+                                self.commit_log.get_cold_data_check_service().observe_message_residency(
+                                    group,
+                                    topic,
+                                    queue_id,
+                                    cq_unit.queue_offset,
+                                    in_cache,
+                                );
+                            }
+                            if cold_data_flow_control
                                 && !is_sys_consumer_group_for_no_cold_read_limit(group)
                                 && !in_cache
                             {
@@ -318,8 +346,22 @@ impl LocalFileMessageStore {
                             status = GetMessageStatus::Found;
                             next_phy_file_start_offset = i64::MIN;
                         } else {
+                            selection_exhausted = true;
                             break;
                         }
+                    }
+                    // The first selection holds `max_msg_nums` units. When the filter rejected all
+                    // of them, read the rest of the filter window before this counts as a traveled
+                    // file, as Java's iteration covers the window; otherwise a filtered consumer
+                    // skips only one batch of non-matching messages per pull.
+                    if selection_exhausted
+                        && select_count == max_msg_nums
+                        && get_result.buffer_total_size() <= 0
+                        && next_begin_offset <= filter_window_end
+                        && next_begin_offset < max_offset
+                    {
+                        select_count = i32::try_from(filter_window_end - next_begin_offset + 1).unwrap_or(i32::MAX);
+                        cq_file_num -= 1;
                     }
                 }
                 if disk_fall_recorded {
@@ -445,17 +487,21 @@ impl LocalFileMessageStore {
             query_message_result.index_last_update_phyoffset = query_offset_result.get_index_last_update_phyoffset();
             let phy_offsets = query_offset_result.get_phy_offsets();
             for (m, offset) in phy_offsets.iter().copied().enumerate() {
-                if m == 0 {
-                    if let Some(msg) = self.look_message_by_offset(offset) {
-                        last_query_msg_time = msg.store_timestamp;
-                    } else {
-                        warn!("index query returned unreadable message offset {offset}");
-                    }
-                }
                 // An index offset identifies one message, not the remaining
                 // CommitLog segment. Returning the tail leaks adjacent Topics
                 // and duplicates records when multiple offsets share a segment.
                 let result = self.select_one_message_by_offset(offset);
+                if m == 0 {
+                    let timestamp = result
+                        .as_ref()
+                        .and_then(|record| record.try_get_buffer().ok())
+                        .and_then(|frame| rocketmq_protocol::message::frame::frame_store_timestamp(frame).ok());
+                    if let Some(timestamp) = timestamp {
+                        last_query_msg_time = timestamp;
+                    } else {
+                        warn!("index query returned unreadable message offset {offset}");
+                    }
+                }
                 if let Some(sbr) = result {
                     query_message_result.add_message(sbr);
                 }
@@ -523,7 +569,7 @@ impl LocalFileMessageStore {
     }*/
 }
 
-impl BackendReadOps for LocalFileMessageStore {
+impl MessageStoreReader for LocalFileMessageStore {
     fn is_message_in_cold_area(
         &self,
         group: &CheetahString,
@@ -676,36 +722,17 @@ impl BackendReadOps for LocalFileMessageStore {
         Ok(self.get_offset_in_queue_by_time_with_boundary(topic, queue_id, timestamp, boundary_type))
     }
 
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        if let Some(sbr) = self.commit_log.get_message(commit_log_offset, 4) {
-            let size = sbr.get_buffer().get_i32();
-            self.look_message_by_offset_with_size(commit_log_offset, size)
-        } else {
-            None
-        }
-    }
-
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        let sbr = self.commit_log.get_message(commit_log_offset, size);
-        if let Some(sbr) = sbr {
-            if let Some(mut value) = sbr.get_bytes() {
-                MessageDecoder::decode(&mut value, true, false, false, false, false)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
-        let sbr = self.commit_log.get_message(commit_log_offset, 4);
-        if let Some(sbr) = sbr {
-            let size = sbr.get_buffer().get_i32();
-            self.commit_log.get_message(commit_log_offset, size)
-        } else {
-            None
+        if commit_log_offset < 0 {
+            return None;
         }
+        let prefix = self.commit_log.get_message(commit_log_offset, 4)?;
+        let size = i32::from_be_bytes(prefix.try_get_buffer().ok()?.try_into().ok()?);
+        if size <= 0 {
+            return None;
+        }
+        commit_log_offset.checked_add(i64::from(size))?;
+        self.commit_log.get_message(commit_log_offset, size)
     }
 
     fn select_one_message_by_offset_with_size(

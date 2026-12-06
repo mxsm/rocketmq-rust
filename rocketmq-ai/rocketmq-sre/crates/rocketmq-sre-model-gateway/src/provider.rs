@@ -18,8 +18,8 @@ use std::time::UNIX_EPOCH;
 use rocketmq_sre_contracts::CorrelationId;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::CanonicalEmbeddingRequest;
 use crate::ir::CanonicalEmbeddingResponse;
 use crate::ir::CanonicalModelRequest;
@@ -60,9 +60,9 @@ impl InvocationContext {
     /// # Errors
     ///
     /// Returns cancellation or timeout if the invocation must not start.
-    pub fn ensure_active(&self) -> Result<(), ProviderStatusOutcome> {
+    pub fn ensure_active(&self) -> Result<(), ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::Cancelled));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::Cancelled));
         }
         if let Some(deadline) = self.deadline_unix_ms
             && current_unix_ms() >= deadline
@@ -89,13 +89,13 @@ pub trait ChatModelProvider: Send + Sync {
     /// # Errors
     ///
     /// Expected provider refusals are returned as a closed
-    /// [`ProviderStatusOutcome::Rejected`]. Operational failures remain stable,
+    /// [`ProviderOperationFailure::Rejected`]. Operational failures remain stable,
     /// redacted [`ProviderError`] values.
     fn invoke(
         &self,
         context: &InvocationContext,
         request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome>;
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure>;
 
     /// Starts a bounded canonical stream.
     ///
@@ -107,8 +107,8 @@ pub trait ChatModelProvider: Send + Sync {
         &self,
         _context: &InvocationContext,
         _request: &CanonicalModelRequest,
-    ) -> Result<BoundedModelStream, ProviderStatusOutcome> {
-        Err(ProviderStatusOutcome::rejected(
+    ) -> Result<BoundedModelStream, ProviderOperationFailure> {
+        Err(ProviderOperationFailure::rejected(
             ProviderRejection::CapabilityUnsupported,
         ))
     }
@@ -129,7 +129,7 @@ pub trait EmbeddingProvider: Send + Sync {
         &self,
         context: &InvocationContext,
         request: &CanonicalEmbeddingRequest,
-    ) -> Result<CanonicalEmbeddingResponse, ProviderStatusOutcome>;
+    ) -> Result<CanonicalEmbeddingResponse, ProviderOperationFailure>;
 }
 
 /// Provider-neutral reranking boundary.
@@ -147,7 +147,7 @@ pub trait RerankProvider: Send + Sync {
         &self,
         context: &InvocationContext,
         request: &CanonicalRerankRequest,
-    ) -> Result<CanonicalRerankResponse, ProviderStatusOutcome>;
+    ) -> Result<CanonicalRerankResponse, ProviderOperationFailure>;
 }
 
 fn current_unix_ms() -> u64 {

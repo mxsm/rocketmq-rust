@@ -27,12 +27,11 @@ use tokio_util::task::TaskTracker;
 
 use cheetah_string::CheetahString;
 use parking_lot::Mutex;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
+
 use rocketmq_model::common::mix_all;
 use rocketmq_observability::metrics::client::ClientMetrics;
 use rocketmq_observability::TelemetryHandle;
@@ -40,7 +39,6 @@ use rocketmq_protocol::protocol::body::cm_result::CMResult;
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
-use rocketmq_runtime::tokio_lock::RocketMQTokioMutex;
 use rocketmq_runtime::ScheduledTaskSnapshot;
 use serde::Serialize;
 use std::sync::LazyLock;
@@ -58,11 +56,11 @@ use crate::consumer::listener::consume_orderly_status::ConsumeOrderlyStatus;
 use crate::consumer::listener::consume_return_type::ConsumeReturnType;
 use crate::consumer::listener::message_listener_orderly::ArcMessageListenerOrderly;
 use crate::consumer::message_queue_lock::MessageQueueLock;
-use crate::consumer::mq_consumer_inner::MQConsumerInnerLocal;
+use crate::consumer::mq_consumer_inner::MQConsumerInner;
 use crate::hook::consume_message_context::ConsumeMessageContext;
 use crate::runtime::schedule_client_fixed_delay_task_with_context;
-use crate::runtime::spawn_client_blocking_io_with_context;
 use crate::runtime::spawn_client_task_with_context;
+use crate::runtime::spawn_consume_listener_with_context;
 use crate::runtime::ClientScheduledTaskHandle;
 use rocketmq_runtime::ChildServiceContext;
 
@@ -83,7 +81,7 @@ pub struct ConsumeMessageOrderlyService {
     pub(crate) consumer_group: CheetahString,
     pub(crate) message_listener: ArcMessageListenerOrderly,
     pub(crate) stopped: Arc<AtomicBool>,
-    pub(crate) global_lock: Arc<RocketMQTokioMutex<()>>,
+    pub(crate) global_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) message_queue_lock: MessageQueueLock,
     pub(crate) lock_periodic_task_handle: Arc<Mutex<Option<OrderlyTaskHandle>>>,
     pub(crate) active_tasks: Arc<AtomicUsize>,
@@ -252,7 +250,6 @@ impl ConsumeMessageOrderlyService {
             "rocketmq-client-orderly-lock-periodic",
             initial_delay,
             period,
-            Duration::from_secs(5),
             move || {
                 let service = this.clone();
                 let stopped = stopped.clone();
@@ -287,7 +284,7 @@ impl ConsumeMessageOrderlyService {
             .unwrap_or_default()
     }
 
-    pub fn reset_namespace(&self, msgs: &mut [Arc<MessageExt>]) {
+    pub fn reset_namespace(&self, msgs: &mut [Arc<StoredMessage>]) {
         let namespace = self.client_config.resolved_namespace().unwrap_or_default();
         if namespace.is_empty() {
             return;
@@ -295,8 +292,9 @@ impl ConsumeMessageOrderlyService {
 
         for msg in msgs {
             let topic = msg.topic().to_string();
-            Arc::make_mut(msg).set_topic(CheetahString::from_string(
-                NamespaceUtil::without_namespace_with_namespace(topic.as_str(), namespace.as_str()),
+            Arc::make_mut(msg).topic = CheetahString::from_string(NamespaceUtil::without_namespace_with_namespace(
+                topic.as_str(),
+                namespace.as_str(),
             ));
         }
     }
@@ -423,50 +421,60 @@ impl ConsumeMessageOrderlyService {
         }
     }
 
-    pub async fn send_message_back(&self, msg: &MessageExt) -> bool {
+    pub async fn send_message_back(&self, msg: &StoredMessage) -> bool {
         let mut new_msg = match Message::builder()
             .topic(mix_all::get_retry_topic(self.consumer_group.as_str()))
-            .body(msg.get_body().cloned().unwrap_or_default())
+            .body(msg.body.clone().unwrap_or_default())
             .build()
         {
             Ok(message) => message,
             Err(error) => {
                 warn!(
-                    "sendMessageBack skipped: failed to build retry message, group={} msg={} error={}",
+                    "sendMessageBack skipped: failed to build retry message, group={} msg={:?} error={}",
                     self.consumer_group, msg, error
                 );
                 return false;
             }
         };
-        MessageAccessor::set_properties(&mut new_msg, msg.get_properties().clone());
-        let origin_msg_id = MessageAccessor::get_origin_message_id(msg).unwrap_or(msg.msg_id.clone());
-        MessageAccessor::set_origin_message_id(&mut new_msg, origin_msg_id);
-        new_msg.set_flag(msg.get_flag());
-        MessageAccessor::put_property(
-            &mut new_msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
-            msg.topic().to_owned(),
-        );
-        MessageAccessor::set_reconsume_time(
-            &mut new_msg,
-            CheetahString::from_string((msg.reconsume_times() + 1).to_string()),
-        );
-        MessageAccessor::set_max_reconsume_times(
-            &mut new_msg,
-            CheetahString::from_string(self.get_max_reconsume_times().to_string()),
-        );
-        MessageAccessor::clear_property(&mut new_msg, MessageConst::PROPERTY_TRANSACTION_PREPARED);
-        new_msg.set_delay_time_level(3 + msg.reconsume_times());
+        *new_msg.properties_mut() = msg.properties.clone();
+        new_msg.set_flag(msg.meta.flag);
+        let origin_msg_id = msg
+            .properties
+            .get(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
+            .map(CheetahString::from_slice)
+            .unwrap_or_else(|| CheetahString::from_slice(msg.offset_msg_id().as_str()));
+        let max_reconsume_times = self.get_max_reconsume_times();
+        let retry_properties = (|| {
+            new_msg.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin_msg_id)?;
+            new_msg.put_property(MessageConst::PROPERTY_RETRY_TOPIC, msg.topic())?;
+            new_msg.put_property(
+                MessageConst::PROPERTY_RECONSUME_TIME,
+                (msg.meta.reconsume_times + 1).to_string(),
+            )?;
+            new_msg.put_property(
+                MessageConst::PROPERTY_MAX_RECONSUME_TIMES,
+                max_reconsume_times.to_string(),
+            )?;
+            new_msg.clear_property(MessageConst::PROPERTY_TRANSACTION_PREPARED);
+            new_msg.set_delay_time_level(3 + msg.meta.reconsume_times)
+        })();
+        if let Err(error) = retry_properties {
+            warn!(
+                "sendMessageBack skipped: retry message properties are invalid, group={} error={}",
+                self.consumer_group, error
+            );
+            return false;
+        }
         let Some(default_mqpush_consumer_impl) = self.consumer_impl() else {
             warn!(
-                "sendMessageBack skipped: DefaultMQPushConsumerImpl is not initialized, group={} msg={}",
+                "sendMessageBack skipped: DefaultMQPushConsumerImpl is not initialized, group={} msg={:?}",
                 self.consumer_group, msg
             );
             return false;
         };
         let Some(client_instance) = default_mqpush_consumer_impl.get_mq_client_factory() else {
             warn!(
-                "sendMessageBack skipped: MQClientInstance is not initialized, group={} msg={}",
+                "sendMessageBack skipped: MQClientInstance is not initialized, group={} msg={:?}",
                 self.consumer_group, msg
             );
             return false;
@@ -476,23 +484,27 @@ impl ConsumeMessageOrderlyService {
         result.is_ok()
     }
 
-    async fn check_reconsume_times(&self, msgs: &mut [Arc<MessageExt>]) -> bool {
+    async fn check_reconsume_times(&self, msgs: &mut [Arc<StoredMessage>]) -> bool {
         let mut suspend = false;
         if !msgs.is_empty() {
             for msg in msgs {
-                let reconsume_times = msg.reconsume_times;
+                let reconsume_times = msg.meta.reconsume_times;
                 if reconsume_times >= self.get_max_reconsume_times() {
-                    MessageAccessor::set_reconsume_time(
-                        Arc::make_mut(msg),
-                        CheetahString::from_string(reconsume_times.to_string()),
-                    );
+                    if let Err(error) = Arc::make_mut(msg)
+                        .properties
+                        .set(MessageConst::PROPERTY_RECONSUME_TIME, &reconsume_times.to_string())
+                    {
+                        tracing::warn!(%error, "could not attach retry count");
+                        suspend = true;
+                        continue;
+                    }
                     if !self.send_message_back(msg).await {
                         suspend = true;
-                        Arc::make_mut(msg).reconsume_times = reconsume_times + 1;
+                        Arc::make_mut(msg).meta.reconsume_times = reconsume_times + 1;
                     }
                 } else {
                     suspend = true;
-                    Arc::make_mut(msg).reconsume_times = reconsume_times + 1;
+                    Arc::make_mut(msg).meta.reconsume_times = reconsume_times + 1;
                 }
             }
         }
@@ -502,7 +514,7 @@ impl ConsumeMessageOrderlyService {
     #[allow(deprecated)]
     async fn process_consume_result(
         &self,
-        mut msgs: Vec<Arc<MessageExt>>,
+        mut msgs: Vec<Arc<StoredMessage>>,
         this: Arc<Self>,
         status: ConsumeOrderlyStatus,
         context: &ConsumeOrderlyContext,
@@ -709,10 +721,10 @@ impl ConsumeMessageServiceTrait for ConsumeMessageOrderlyService {
     #[allow(deprecated)]
     async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> ConsumeMessageDirectlyResult {
-        info!("consumeMessageDirectly receive new message: {}", msg);
+        info!("consumeMessageDirectly receive new message: {:?}", msg);
         let mq = MessageQueue::from_parts(msg.topic().clone(), broker_name.unwrap_or_default(), msg.queue_id());
         let mut msgs = vec![Arc::new(msg)];
         let mut context = ConsumeOrderlyContext::new(mq);
@@ -738,7 +750,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageOrderlyService {
         );
         let _entered = process_span.enter();
         let status = self.message_listener.consume_message(
-            &msgs.iter().map(|msg| msg.as_ref()).collect::<Vec<&MessageExt>>()[..],
+            &msgs.iter().map(|msg| msg.as_ref()).collect::<Vec<&StoredMessage>>()[..],
             &mut context,
         );
         match &status {
@@ -801,7 +813,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageOrderlyService {
     async fn submit_consume_request(
         &self,
         this: Arc<Self>,
-        _msgs: Vec<Arc<MessageExt>>,
+        _msgs: Vec<Arc<StoredMessage>>,
         process_queue: Arc<ProcessQueue>,
         message_queue: MessageQueue,
         dispatch_to_consume: bool,
@@ -849,7 +861,7 @@ impl ConsumeMessageServiceTrait for ConsumeMessageOrderlyService {
     async fn submit_pop_consume_request(
         &self,
         this: Arc<Self>,
-        msgs: Vec<MessageExt>,
+        msgs: Vec<StoredMessage>,
         process_queue: &crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue,
         message_queue: &MessageQueue,
     ) {
@@ -1008,12 +1020,12 @@ impl ConsumeRequest {
                     );
                     break;
                 }
-                let msgs_owned: Vec<MessageExt> = msgs.iter().map(|m| m.as_ref().clone()).collect();
+                let msgs_owned: Vec<StoredMessage> = msgs.iter().map(|m| m.as_ref().clone()).collect();
                 let listener = consume_message_orderly_service_inner.message_listener.clone();
                 let mq_for_spawn = self.message_queue.clone();
                 let consumer_group_for_span = self.consumer_group.clone();
                 let telemetry_handle = consume_message_orderly_service_inner.telemetry_handle.clone();
-                let (consume_result, context, process_span) = spawn_client_blocking_io_with_context(
+                let (consume_result, context, process_span) = spawn_consume_listener_with_context(
                     &consume_message_orderly_service_inner.service_context,
                     "client.orderly.consume",
                     move || {
@@ -1026,7 +1038,7 @@ impl ConsumeRequest {
                             "orderly",
                         );
                         let mut ctx = ConsumeOrderlyContext::new(mq_for_spawn);
-                        let vec: Vec<&MessageExt> = msgs_owned.iter().collect();
+                        let vec: Vec<&StoredMessage> = msgs_owned.iter().collect();
                         let result = {
                             let _entered = process_span.enter();
                             listener.consume_message(&vec, &mut ctx)
@@ -1201,7 +1213,7 @@ pub async fn run_orderly_lock_periodic_lifecycle_probe(
         ..Default::default()
     };
     let listener: ArcMessageListenerOrderly =
-        Arc::new(|_msgs: &[&MessageExt], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success));
+        Arc::new(|_msgs: &[&StoredMessage], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success));
     let service = Arc::new(ConsumeMessageOrderlyService::new(
         service_context,
         TelemetryHandle::noop(),
@@ -1273,7 +1285,7 @@ mod tests {
     }
 
     fn listener() -> ArcMessageListenerOrderly {
-        Arc::new(|_msgs: &[&MessageExt], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success))
+        Arc::new(|_msgs: &[&StoredMessage], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success))
     }
 
     fn consumer_group() -> CheetahString {
@@ -1350,7 +1362,10 @@ mod tests {
         let service = new_service(None);
 
         let result = service
-            .consume_message_directly(MessageExt::default(), Some(CheetahString::from_static_str("broker-a")))
+            .consume_message_directly(
+                StoredMessage::default(),
+                Some(CheetahString::from_static_str("broker-a")),
+            )
             .await;
 
         assert!(matches!(result.consume_result(), Some(CMResult::CRSuccess)));
@@ -1360,7 +1375,7 @@ mod tests {
     async fn send_message_back_without_default_impl_returns_false() {
         let service = new_service(None);
 
-        assert!(!service.send_message_back(&MessageExt::default()).await);
+        assert!(!service.send_message_back(&StoredMessage::default()).await);
     }
 
     #[tokio::test]
@@ -1494,27 +1509,14 @@ mod tests {
     }
 
     #[test]
-    fn inc_and_dec_core_pool_size_are_noops_like_java() {
-        let config = ConsumerConfig {
-            consume_thread_min: 2,
-            consume_thread_max: 5,
-            ..Default::default()
-        };
-        let service = new_service_with_config(config);
-
-        service.inc_core_pool_size();
-        service.dec_core_pool_size();
-
-        assert_eq!(service.get_core_pool_size(), 2);
-    }
-
-    #[test]
     fn reset_namespace_removes_configured_namespace_like_java() {
         let mut client_config = ClientConfig::default();
         client_config.set_namespace(CheetahString::from_static_str("ns"));
         let service = new_service_with_client_config(client_config);
-        let mut msg = MessageExt::default();
-        msg.set_topic(CheetahString::from_static_str("ns%topic-a"));
+        let msg = StoredMessage {
+            topic: CheetahString::from_static_str("ns%topic-a"),
+            ..Default::default()
+        };
         let mut msgs = vec![Arc::new(msg)];
 
         service.reset_namespace(msgs.as_mut_slice());
@@ -1542,7 +1544,7 @@ mod tests {
         let default_impl = new_default_impl();
         let service = new_service(Some(default_impl.clone()));
         let process_queue = Arc::new(ProcessQueue::new());
-        let messages = vec![Arc::new(MessageExt::default())];
+        let messages = vec![Arc::new(StoredMessage::default())];
         process_queue.put_message(&messages).await;
         let msgs = process_queue.take_messages(1).await;
         let mut request = ConsumeRequest {

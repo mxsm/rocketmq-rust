@@ -14,9 +14,7 @@
 
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_runtime::common::util_all::YYYY_MM_DD_HH_MM_SS_SSS;
-use rocketmq_runtime::common::util_all::parse_date;
+use rocketmq_model::message::StoredMessage;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
@@ -55,56 +53,59 @@ pub struct PrintMsgByQueueSubCommand {
     #[arg(
         short = 'b',
         long = "beginTimestamp",
+        value_parser = super::parse_print_timestamp,
         required = false,
         help = "Begin timestamp[currentTimeMillis|yyyy-MM-dd#HH:mm:ss:SSS]"
     )]
-    begin_timestamp: Option<String>,
+    begin_timestamp: Option<u64>,
 
     #[arg(
         short = 'e',
         long = "endTimestamp",
+        value_parser = super::parse_print_timestamp,
         required = false,
         help = "End timestamp[currentTimeMillis|yyyy-MM-dd#HH:mm:ss:SSS]"
     )]
-    end_timestamp: Option<String>,
+    end_timestamp: Option<u64>,
 
     #[arg(
         short = 'p',
         long = "print",
-        required = false,
-        default_value = "false",
-        help = "Print msg. eg: true | false(default)"
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        help = "Print messages"
     )]
     print_msg: bool,
 
     #[arg(
         short = 'd',
         long = "printBody",
-        required = false,
-        default_value = "false",
-        help = "Print body. eg: true | false(default)"
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        help = "Print message bodies"
     )]
     print_body: bool,
 
     #[arg(
         short = 'f',
         long = "calculate",
-        required = false,
-        default_value = "false",
-        help = "Calculate by tag. eg: true | false(default)"
+        action = clap::ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        value_name = "BOOL",
+        help = "Calculate counts by tag"
     )]
     calculate_by_tag: bool,
-}
-
-fn timestamp_format(value: &str) -> u64 {
-    if let Ok(ts) = value.parse::<u64>() {
-        return ts;
-    }
-    let date_str = value.replace('#', " ");
-    if let Some(dt) = parse_date(&date_str, YYYY_MM_DD_HH_MM_SS_SSS) {
-        return dt.and_utc().timestamp_millis() as u64;
-    }
-    0
 }
 
 impl CommandExecute for PrintMsgByQueueSubCommand {
@@ -113,15 +114,13 @@ impl CommandExecute for PrintMsgByQueueSubCommand {
         credentials: Option<rocketmq_admin_core::core::security::AdminCredentials>,
         client_runtime: std::sync::Arc<rocketmq_admin_core::client_adapter::ClientRuntime>,
     ) -> CanonicalResult<()> {
-        let begin_timestamp = self.begin_timestamp.as_deref().map(str::trim).map(timestamp_format);
-        let end_timestamp = self.end_timestamp.as_deref().map(str::trim).map(timestamp_format);
         let request = PrintMessagesByQueueRequest::try_new(
             self.topic.clone(),
             self.broker_name.clone(),
             self.queue_id,
             self.sub_expression.clone(),
-            begin_timestamp,
-            end_timestamp,
+            self.begin_timestamp,
+            self.end_timestamp,
             self.print_msg,
             self.calculate_by_tag,
         )?;
@@ -134,7 +133,7 @@ impl CommandExecute for PrintMsgByQueueSubCommand {
             client_runtime,
             |event| {
                 match event {
-                    MessagePullEvent::Messages { messages } => print_messages(&messages, &charset_name, print_body),
+                    MessagePullEvent::Messages { messages, .. } => print_messages(&messages, &charset_name, print_body),
                     MessagePullEvent::PullError { error } => eprintln!("Pull message error: {}", error),
                     MessagePullEvent::TagCounts(tag_counts) => print_calculate_by_tag(tag_counts),
                     _ => {}
@@ -152,7 +151,7 @@ fn print_calculate_by_tag(tag_counts: Vec<(String, i64)>) {
     }
 }
 
-fn print_messages(msgs: &[MessageExt], _charset_name: &str, print_body: bool) {
+fn print_messages(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
     for msg in msgs {
         let body_str = if print_body {
             if let Some(body) = msg.body() {
@@ -163,7 +162,7 @@ fn print_messages(msgs: &[MessageExt], _charset_name: &str, print_body: bool) {
         } else {
             "NOT PRINT BODY".to_string()
         };
-        let msg_ref: &MessageExt = msg;
-        println!("MSGID: {} {} BODY: {}", msg.msg_id(), msg_ref, body_str);
+        let msg_ref: &StoredMessage = msg;
+        println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body_str);
     }
 }

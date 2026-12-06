@@ -36,17 +36,19 @@ use std::time::Duration;
 use crate::admin::capability::{AuthAdmin, BrokerAdmin, ConsumerAdmin, OffsetAdmin, RouteAdmin, TopicAdmin};
 use crate::base::client_config::ClientConfig;
 use crate::common::admin_tools_result_code_enum::AdminToolsResultCodeEnum;
+use crate::implementation::mq_client_api_impl::encode_topic_attributes;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::base::plain_access_config::PlainAccessConfig;
 use rocketmq_model::common::base::service_state::ServiceState;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_builder::MessageBuilder;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::StoredMessage;
 
 #[test]
 fn query_message_header_preserves_index_type_and_last_key() {
@@ -84,6 +86,7 @@ use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
 
+use super::merge_order_conf_entries;
 use super::DefaultMQAdminExtImpl;
 
 #[test]
@@ -254,13 +257,22 @@ fn merge_order_conf_entries_adds_new_broker_value() {
 }
 
 #[test]
+fn merge_order_conf_entries_preserves_existing_input_handling() {
+    let existing = "broker-b:4;;ignored;broker-a:2;broker-b:8";
+    assert_eq!(merge_order_conf_entries(existing, " "), "broker-a:2;broker-b:8");
+    assert_eq!(merge_order_conf_entries(existing, "bare"), "bare;broker-a:2;broker-b:8");
+}
+
+#[test]
 fn encode_topic_attributes_matches_java_attribute_parser_format() {
     let mut attributes = HashMap::<CheetahString, CheetahString>::new();
+    assert_eq!(encode_topic_attributes(&attributes), None);
+
     attributes.insert("+message.type".into(), "NORMAL".into());
-
-    let encoded = encode_topic_attributes(&attributes);
-
-    assert_eq!(encoded, Some(CheetahString::from("+message.type=NORMAL")));
+    attributes.insert("-obsolete".into(), CheetahString::new());
+    let encoded = encode_topic_attributes(&attributes).unwrap();
+    let tokens: BTreeSet<_> = encoded.as_str().split(',').collect();
+    assert_eq!(tokens, BTreeSet::from(["+message.type=NORMAL", "-obsolete"]));
 }
 
 #[test]
@@ -334,13 +346,17 @@ fn timestamp_to_java_long_rejects_values_outside_java_range() {
 }
 
 #[test]
-fn timeout_millis_to_u64_rejects_values_outside_rust_range() {
+fn remoting_timeout_millis_rejects_values_outside_rust_range() {
+    let mut admin = new_unstarted_admin();
+    admin.timeout_millis = Duration::from_millis(u64::MAX);
     assert_eq!(
-        timeout_millis_to_u64(Duration::from_millis(u64::MAX)).expect("max u64 millis is valid"),
+        admin.remoting_timeout_millis().expect("max u64 millis is valid"),
         u64::MAX
     );
 
-    let error = timeout_millis_to_u64(Duration::from_secs(u64::MAX))
+    admin.timeout_millis = Duration::from_secs(u64::MAX);
+    let error = admin
+        .remoting_timeout_millis()
         .expect_err("duration larger than u64 milliseconds should be rejected");
 
     assert_invalid_argument(&error);
@@ -388,11 +404,11 @@ fn search_offset_timestamp_to_java_long_rejects_values_outside_java_range() {
 #[test]
 fn java_long_to_u64_rejects_negative_values_from_broker() {
     assert_eq!(
-        java_long_to_u64("searchOffset", "offset", 42).expect("positive Java long should convert"),
+        java_long_to_u64_field("searchOffset", "offset", 42).expect("positive Java long should convert"),
         42
     );
 
-    let error = java_long_to_u64("searchOffset", "offset", -1).expect_err("negative broker offset must not wrap");
+    let error = java_long_to_u64_field("searchOffset", "offset", -1).expect_err("negative broker offset must not wrap");
 
     assert_invalid_argument(&error);
 }
@@ -579,65 +595,14 @@ fn producer_connection_with_entries_represents_online_group() {
 }
 
 #[test]
-fn select_consumer_direct_connection_uses_requested_client_when_present() {
-    let consumer_group = CheetahString::from("group-a");
-    let requested_client_id = CheetahString::from("client-b");
-    let mut consumer_connection = ConsumerConnection::new();
-    let mut first = Connection::new();
-    first.set_client_id("client-a".into());
-    first.set_client_addr("127.0.0.1:1001".into());
-    let mut second = Connection::new();
-    second.set_client_id(requested_client_id.clone());
-    second.set_client_addr("127.0.0.1:1002".into());
-    consumer_connection.insert_connection(first);
-    consumer_connection.insert_connection(second);
-
-    let (client_id, client_addr) =
-        select_consumer_direct_connection(&consumer_group, &consumer_connection, Some(&requested_client_id))
-            .expect("requested client should be selected");
-
-    assert_eq!(client_id, requested_client_id);
-    assert_eq!(client_addr, CheetahString::from("127.0.0.1:1002"));
-}
-
-#[test]
-fn select_consumer_direct_connection_returns_first_available_client_when_unspecified() {
-    let consumer_group = CheetahString::from("group-a");
-    let mut consumer_connection = ConsumerConnection::new();
-    let mut only = Connection::new();
-    only.set_client_id("client-a".into());
-    only.set_client_addr("127.0.0.1:1001".into());
-    consumer_connection.insert_connection(only);
-
-    let (client_id, client_addr) =
-        select_consumer_direct_connection(&consumer_group, &consumer_connection, Some(&CheetahString::default()))
-            .expect("single consumer should be selected");
-
-    assert_eq!(client_id, CheetahString::from("client-a"));
-    assert_eq!(client_addr, CheetahString::from("127.0.0.1:1001"));
-}
-
-#[test]
-fn select_consumer_direct_connection_errors_when_group_is_offline() {
-    let consumer_group = CheetahString::from("group-a");
-    let consumer_connection = ConsumerConnection::new();
-
-    let error = select_consumer_direct_connection(&consumer_group, &consumer_connection, None)
-        .expect_err("offline group should not resolve a client");
-
-    assert!(error.is(&rocketmq_error::CORE_ARGUMENT_INVALID));
-}
-
-#[test]
 #[allow(deprecated)]
 fn resolve_consumed_track_type_marks_filtered_subscription() {
-    let message = MessageBuilder::new()
-        .topic("TopicTest")
-        .body_slice(b"payload")
-        .tags("TagA")
-        .build_unchecked();
-    let mut message_ext = MessageExt::default();
-    message_ext.set_message_inner(message);
+    let mut message_ext = StoredMessage {
+        topic: "TopicTest".into(),
+        body: Some(bytes::Bytes::from_static(b"payload")),
+        ..Default::default()
+    };
+    message_ext.properties.set("TAGS", "TagA").unwrap();
 
     let mut subscription = SubscriptionData {
         topic: CheetahString::from("TopicTest"),
@@ -658,15 +623,14 @@ fn resolve_consumed_track_type_marks_filtered_subscription() {
 
 #[test]
 fn is_message_consumed_returns_true_when_offset_has_advanced_on_master() {
-    let message = MessageBuilder::new()
-        .topic("TopicTest")
-        .body_slice(b"payload")
-        .build_unchecked();
-    let mut message_ext = MessageExt::default();
-    message_ext.set_message_inner(message);
-    message_ext.set_queue_id(1);
-    message_ext.set_queue_offset(10);
-    message_ext.set_store_host("127.0.0.1:10911".parse().expect("store host"));
+    let mut message_ext = StoredMessage {
+        topic: "TopicTest".into(),
+        body: Some(bytes::Bytes::from_static(b"payload")),
+        ..Default::default()
+    };
+    message_ext.meta.queue_id = 1;
+    message_ext.meta.queue_offset = 10;
+    message_ext.meta.store_host = rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911);
 
     let mut consume_stats = ConsumeStats::new();
     let mut offset_wrapper = OffsetWrapper::default();
@@ -768,13 +732,6 @@ fn broker_cleanup_cluster_helpers_match_java_cluster_expansion() {
             CheetahString::from("127.0.0.1:10912")
         ]
     );
-}
-
-#[test]
-fn parse_response_code_from_message_reads_consumer_not_online_code() {
-    let code = parse_response_code_from_message("CODE: 206 DESC: Not found the consumer group connection");
-
-    assert_eq!(code, Some(ResponseCode::ConsumerNotOnline));
 }
 
 #[test]

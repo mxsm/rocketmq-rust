@@ -15,11 +15,12 @@
 pub const NAME_VALUE_SEPARATOR: char = '\u{0001}';
 pub const PROPERTY_SEPARATOR: char = '\u{0002}';
 
-use std::collections::HashMap;
-
-use cheetah_string::CheetahString;
-
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+#[inline]
+pub(crate) fn upper_hex_pair(byte: u8) -> [u8; 2] {
+    [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 0x0f)]]
+}
 
 pub fn bytes_to_string(bytes: &[u8]) -> String {
     let mut value = String::with_capacity(bytes.len() * 2);
@@ -57,30 +58,6 @@ pub fn write_short(buffer: &mut [char], position: usize, value: i16) {
     for (offset, shift) in (0..4).zip((0..=12).rev().step_by(4)) {
         buffer[position + offset] = HEX[((value >> shift) & 0x0f) as usize] as char;
     }
-}
-
-pub fn message_properties_to_string(properties: &HashMap<CheetahString, CheetahString>) -> CheetahString {
-    let mut value = String::new();
-    for (name, property) in properties {
-        value.push_str(name);
-        value.push(NAME_VALUE_SEPARATOR);
-        value.push_str(property);
-        value.push(PROPERTY_SEPARATOR);
-    }
-    CheetahString::from_string(value)
-}
-
-pub fn string_to_message_properties(properties: Option<&CheetahString>) -> HashMap<CheetahString, CheetahString> {
-    let Some(properties) = properties else {
-        return HashMap::new();
-    };
-    properties
-        .split_char(PROPERTY_SEPARATOR)
-        .filter_map(|entry| {
-            let (name, value) = entry.split_once(NAME_VALUE_SEPARATOR)?;
-            (!name.is_empty()).then(|| (CheetahString::from_slice(name), CheetahString::from_slice(value)))
-        })
-        .collect()
 }
 
 fn hex_value(byte: u8) -> Option<u8> {

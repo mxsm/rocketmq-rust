@@ -15,9 +15,9 @@
 use std::sync::Arc;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_runtime::common::time_utils::current_millis;
 
 use crate::consumer::listener::consume_return_type::ConsumeReturnType;
@@ -50,42 +50,34 @@ impl ConsumeMessageTraceHookImpl {
     /// Messages with `PROPERTY_TRACE_SWITCH = "false"` are skipped. Returns `Some((beans,
     /// region_id))` if at least one message has tracing enabled, or `None` if all messages have
     /// tracing disabled.
-    fn build_trace_beans(&self, messages: &[Arc<MessageExt>]) -> Option<(Vec<TraceBean>, CheetahString)> {
+    fn build_trace_beans(&self, messages: &[Arc<StoredMessage>]) -> Option<(Vec<TraceBean>, CheetahString)> {
         let mut beans = Vec::with_capacity(messages.len());
         let mut region_id = CheetahString::new();
 
         for msg_arc in messages {
             let msg = msg_arc.as_ref();
 
-            // Check if trace is enabled for this message
-            if let Some(trace_switch) =
-                msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH))
-            {
-                if trace_switch.as_str() == "false" {
-                    continue; // Skip messages with trace disabled
-                }
+            if msg.properties.get(MessageConst::PROPERTY_TRACE_SWITCH) == Some("false") {
+                continue;
             }
-
-            if let Some(region) = msg.get_property(&CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION)) {
-                region_id = region.clone();
+            if let Some(region) = msg.properties.get(MessageConst::PROPERTY_MSG_REGION) {
+                region_id = CheetahString::from_slice(region);
             }
-
-            // Build trace bean for this message
+            let physical = CheetahString::from_slice(msg.offset_msg_id().as_str());
             let trace_bean = TraceBean {
                 topic: Self::without_namespace(msg.topic()),
-                // Producer traces use UNIQ_KEY. Keep the same identity after
-                // delivery, where MessageExt::msg_id contains the physical ID.
                 msg_id: msg
-                    .get_property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                    ))
+                    .properties
+                    .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                     .filter(|id| !id.is_empty())
-                    .unwrap_or_else(|| msg.msg_id().clone()),
-                offset_msg_id: msg.msg_id().clone(),
-                tags: msg.get_tags().unwrap_or_default(),
+                    .map(CheetahString::from_slice)
+                    .unwrap_or_else(|| physical.clone()),
+                offset_msg_id: physical,
+                tags: msg.properties.tags().map(CheetahString::from_slice).unwrap_or_default(),
                 keys: msg
-                    .keys()
-                    .map(|keys_vec| CheetahString::from_string(keys_vec.join(" ")))
+                    .properties
+                    .get(MessageConst::PROPERTY_KEYS)
+                    .map(CheetahString::from_slice)
                     .unwrap_or_default(),
                 store_host: CheetahString::new(),
                 client_host: CheetahString::new(),
@@ -184,9 +176,9 @@ impl ConsumeMessageHook for ConsumeMessageTraceHookImpl {
             group_name: Self::without_namespace(&context.consumer_group),
             cost_time: 0,
             is_success: true,
-            request_id: CheetahString::from_string(
-                rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter::create_uniq_id(),
-            ),
+            request_id:
+                rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter::create_uniq_id_cheetah(
+                ),
             context_code: 0,
             access_channel: None,
             trace_beans: Some(beans),
@@ -276,8 +268,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use rocketmq_model::common::message::message_ext::MessageExt;
-    use rocketmq_model::common::message::MessageTrait;
+    use rocketmq_model::message::StoredMessage;
 
     use super::*;
     use crate::base::access_channel::AccessChannel;
@@ -327,19 +318,18 @@ mod tests {
         }
     }
 
-    fn message(topic: &str, msg_id: &str, region: &str, trace_on: Option<&str>) -> Arc<MessageExt> {
-        let mut msg = MessageExt::default();
-        msg.set_topic(CheetahString::from_string(topic.to_string()));
-        msg.set_msg_id(CheetahString::from_string(msg_id.to_string()));
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_MSG_REGION),
-            CheetahString::from_string(region.to_string()),
-        );
+    fn message(topic: &str, offset: i64, region: &str, trace_on: Option<&str>) -> Arc<StoredMessage> {
+        let mut msg = StoredMessage {
+            topic: CheetahString::from_slice(topic),
+            ..Default::default()
+        };
+        msg.meta.store_host = rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911);
+        msg.meta.commit_log_offset = offset;
+        msg.properties.set(MessageConst::PROPERTY_MSG_REGION, region).unwrap();
         if let Some(trace_on) = trace_on {
-            msg.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_SWITCH),
-                CheetahString::from_string(trace_on.to_string()),
-            );
+            msg.properties
+                .set(MessageConst::PROPERTY_TRACE_SWITCH, trace_on)
+                .unwrap();
         }
         Arc::new(msg)
     }
@@ -347,18 +337,21 @@ mod tests {
     #[test]
     fn consume_trace_correlates_producer_unique_id_and_retains_physical_id() {
         let hook = ConsumeMessageTraceHookImpl::new(Arc::new(CapturingTraceDispatcher::new()));
-        let mut delivery = message("TopicA", "physical-offset-id", "RegionA", None);
-        Arc::make_mut(&mut delivery).put_property(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX.into(),
-            "producer-unique-id".into(),
-        );
+        let mut delivery = message("TopicA", 1, "RegionA", None);
+        Arc::make_mut(&mut delivery)
+            .properties
+            .set(
+                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
+                "producer-unique-id",
+            )
+            .unwrap();
         let (beans, _) = hook.build_trace_beans(&[delivery]).unwrap();
         assert_eq!(beans[0].msg_id, "producer-unique-id");
-        assert_eq!(beans[0].offset_msg_id, "physical-offset-id");
+        assert_eq!(beans[0].offset_msg_id, "7F00000100002A9F0000000000000001");
         let (legacy, _) = hook
-            .build_trace_beans(&[message("TopicA", "legacy-physical-id", "RegionA", None)])
+            .build_trace_beans(&[message("TopicA", 2, "RegionA", None)])
             .unwrap();
-        assert_eq!(legacy[0].msg_id, "legacy-physical-id");
+        assert_eq!(legacy[0].msg_id, "7F00000100002A9F0000000000000002");
     }
 
     #[test]
@@ -366,9 +359,9 @@ mod tests {
         let dispatcher = Arc::new(CapturingTraceDispatcher::new());
         let hook = ConsumeMessageTraceHookImpl::new(dispatcher.clone());
         let messages = vec![
-            message("ns%TopicA", "msg-a", "RegionA", None),
-            message("ns%TopicB", "msg-b", "RegionDisabled", Some("false")),
-            message("ns%TopicC", "msg-c", "RegionC", None),
+            message("ns%TopicA", 1, "RegionA", None),
+            message("ns%TopicB", 2, "RegionDisabled", Some("false")),
+            message("ns%TopicC", 3, "RegionC", None),
         ];
         let mut context = ConsumeMessageContext::new(CheetahString::from_static_str("ns%ConsumerGroup"), &messages)
             .with_access_channel(AccessChannel::Cloud)
@@ -394,7 +387,7 @@ mod tests {
     fn consume_trace_after_handles_future_timestamp_without_underflow() {
         let dispatcher = Arc::new(CapturingTraceDispatcher::new());
         let hook = ConsumeMessageTraceHookImpl::new(dispatcher.clone());
-        let messages = vec![message("TopicA", "msg-a", "RegionA", None)];
+        let messages = vec![message("TopicA", 1, "RegionA", None)];
         let future_before_context = TraceContext {
             trace_type: Some(TraceType::SubBefore),
             time_stamp: current_millis().saturating_add(60_000),

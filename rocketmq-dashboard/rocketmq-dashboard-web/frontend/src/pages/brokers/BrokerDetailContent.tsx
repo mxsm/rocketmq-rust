@@ -1,4 +1,5 @@
-import { AlertTriangle, CheckCircle2, Pencil, Save, X } from 'lucide-react';
+import { t, useFeedback } from '../../i18n';
+import { AlertTriangle, ArrowDown, ArrowUpRight, CheckCircle2, Gauge, Pencil, Save, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { brokerApi } from '../../api/broker_api';
 import { userErrorMessage } from '../../api/client';
@@ -37,18 +38,18 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
   const [activeTab, setActiveTab] = useState<BrokerDetailTab>(initialTab);
   const [runtime, setRuntime] = useState<BrokerRuntimeStats | null>(null);
   const [runtimeLoading, setRuntimeLoading] = useState(false);
-  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [runtimeError, setRuntimeError] = useFeedback<string | null>(null);
   const [config, setConfig] = useState<BrokerConfigView | null>(null);
   const [configLoading, setConfigLoading] = useState(false);
-  const [configError, setConfigError] = useState<string | null>(null);
+  const [configError, setConfigError] = useFeedback<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [configDraft, setConfigDraft] = useState('{}');
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useFeedback<string | null>(null);
   const [pendingEntries, setPendingEntries] = useState<Record<string, string> | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [saveMessage, setSaveMessage] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useFeedback<string | null>(null);
+  const [saveError, setSaveError] = useFeedback<string | null>(null);
   const brokerNameRef = useRef(brokerName);
   const runtimeRequestRef = useRef(0);
   const configRequestRef = useRef(0);
@@ -87,7 +88,7 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
       setRuntime(nextRuntime);
     } catch (requestError) {
       if (requestId !== runtimeRequestRef.current || brokerNameRef.current !== requestBroker) return;
-      setRuntimeError(userErrorMessage(requestError, 'Unable to load broker runtime data.'));
+      setRuntimeError(() => userErrorMessage(requestError, t('Unable to load broker runtime data.')));
     } finally {
       if (requestId === runtimeRequestRef.current && brokerNameRef.current === requestBroker) setRuntimeLoading(false);
     }
@@ -105,7 +106,7 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
       setConfigDraft(JSON.stringify(nextConfig.entries, null, 2));
     } catch (requestError) {
       if (requestId !== configRequestRef.current || brokerNameRef.current !== requestBroker) return;
-      setConfigError(userErrorMessage(requestError, 'Unable to load broker configuration.'));
+      setConfigError(() => userErrorMessage(requestError, t('Unable to load broker configuration.')));
     } finally {
       if (requestId === configRequestRef.current && brokerNameRef.current === requestBroker) setConfigLoading(false);
     }
@@ -125,18 +126,18 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
     try {
       parsed = JSON.parse(configDraft);
     } catch {
-      setValidationError('Broker config must be a JSON object.');
+      setValidationError(() => t('Broker config must be a JSON object.'));
       return;
     }
 
     if (parsed === null || Array.isArray(parsed) || typeof parsed !== 'object') {
-      setValidationError('Broker config must be a JSON object.');
+      setValidationError(() => t('Broker config must be a JSON object.'));
       return;
     }
 
     const parsedEntries = Object.entries(parsed);
     if (parsedEntries.some(([, value]) => typeof value !== 'string')) {
-      setValidationError('Broker config values must be strings.');
+      setValidationError(() => t('Broker config values must be strings.'));
       return;
     }
 
@@ -164,10 +165,10 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
       setEditing(false);
       setConfirmOpen(false);
       setPendingEntries(null);
-      setSaveMessage('Configuration updated.');
+      setSaveMessage(() => t('Configuration updated.'));
     } catch (requestError) {
       if (requestId !== saveRequestRef.current || brokerNameRef.current !== requestBroker) return;
-      setSaveError(userErrorMessage(requestError, 'Unable to update broker configuration.'));
+      setSaveError(() => userErrorMessage(requestError, t('Unable to update broker configuration.')));
       setConfirmOpen(false);
     } finally {
       if (requestId === saveRequestRef.current && brokerNameRef.current === requestBroker) setSaving(false);
@@ -177,26 +178,26 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
   return (
     <div className="broker-detail-content">
       <Tabs className="broker-detail-tabs" value={activeTab} onValueChange={(value) => setActiveTab(value as BrokerDetailTab)}>
-        <TabsList aria-label="Broker detail sections">
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="runtime">Runtime</TabsTrigger>
-          <TabsTrigger value="configuration">Configuration</TabsTrigger>
+        <TabsList aria-label={t('Broker detail sections')}>
+          <TabsTrigger value="overview">{t('Overview')}</TabsTrigger>
+          <TabsTrigger value="runtime">{t('Runtime')}</TabsTrigger>
+          <TabsTrigger value="configuration">{t('Configuration')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
-          <div className="broker-identity-grid">
+          <div className="broker-identity-grid" data-surface="panel">
             <IdentityItem label="Broker" value={brokerName} mono />
-            <IdentityItem label="Cluster" value={broker?.clusterName ?? 'Available from cluster inventory'} />
-            <IdentityItem label="Address" value={broker?.address ?? 'Available in runtime data'} mono />
-            <IdentityItem label="Version" value={broker?.version || 'Available from cluster inventory'} />
-            <IdentityItem label="Broker ID" value={broker ? String(broker.brokerId) : '—'} />
-            <IdentityItem label="Role" value={broker?.role ?? 'Unknown'} status />
+            <IdentityItem label={t('Cluster')} value={broker?.clusterName ?? t('Available from cluster inventory')} />
+            <IdentityItem label={t('Address')} value={broker?.address ?? t('Available in runtime data')} mono />
+            <IdentityItem label={t('Version')} value={broker?.version || t('Available from cluster inventory')} />
+            <IdentityItem label={t('Broker ID')} value={broker ? String(broker.brokerId) : '—'} />
+            <IdentityItem label={t('Role')} value={broker?.role ?? t('Unknown')} status />
           </div>
           {broker ? (
             <div className="broker-throughput-grid">
-              <MetricCard label="Produce TPS" value={formatTps(broker.produceTps)} detail="Current reported ingress" />
-              <MetricCard label="Consume TPS" value={formatTps(broker.consumeTps)} detail="Current reported egress" />
-              <MetricCard label="Combined TPS" value={formatTps(broker.produceTps + broker.consumeTps)} detail="Produce plus consume" />
+              <MetricCard label={t('Produce TPS')} value={formatTps(broker.produceTps)} detail={t('Current reported ingress')} icon={<ArrowUpRight size={18} />} />
+              <MetricCard label={t('Consume TPS')} value={formatTps(broker.consumeTps)} detail={t('Current reported egress')} icon={<ArrowDown size={18} />} accent="blue" />
+              <MetricCard label={t('Combined TPS')} value={formatTps(broker.produceTps + broker.consumeTps)} detail={t('Produce plus consume')} icon={<Gauge size={18} />} accent="cyan" />
             </div>
           ) : null}
         </TabsContent>
@@ -205,14 +206,14 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
           <section className="broker-detail-section">
             <div className="broker-detail-section-heading">
               <div>
-                <h3>Runtime snapshot</h3>
-                <p>Live broker counters and process-level values.</p>
+                <h3>{t('Runtime snapshot')}</h3>
+                <p>{t('Live broker counters and process-level values.')}</p>
               </div>
-              {runtime ? <Button type="button" variant="outline" size="sm" onClick={() => void loadRuntime()}>Refresh</Button> : null}
+              {runtime ? <Button type="button" variant="outline" size="sm" onClick={() => void loadRuntime()}>{t('Refresh')}</Button> : null}
             </div>
-            {runtimeLoading ? <LoadingState label="Loading broker runtime" /> : null}
+            {runtimeLoading ? <LoadingState label={t('Loading broker runtime')} /> : null}
             {!runtimeLoading && runtimeError ? <ErrorState message={runtimeError} onRetry={() => void loadRuntime()} /> : null}
-            {!runtimeLoading && !runtimeError && runtime ? <KeyValueTable rows={runtimeRows} emptyTitle="No runtime stats" /> : null}
+            {!runtimeLoading && !runtimeError && runtime ? <KeyValueTable rows={runtimeRows} emptyTitle={t('No runtime stats')} /> : null}
           </section>
         </TabsContent>
 
@@ -220,24 +221,23 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
           <section className="broker-detail-section">
             <div className="broker-detail-section-heading">
               <div>
-                <h3>Broker configuration</h3>
-                <p>Review the active key/value configuration before applying changes.</p>
+                <h3>{t('Broker configuration')}</h3>
+                <p>{t('Review the active key/value configuration before applying changes.')}</p>
               </div>
               {config && !editing ? (
                 <Button type="button" variant="outline" size="sm" onClick={() => { setEditing(true); setValidationError(null); setSaveMessage(null); setSaveError(null); }}>
-                  <Pencil size={14} aria-hidden="true" /> Edit configuration
-                </Button>
+                  <Pencil size={14} aria-hidden="true" /> {t('Edit configuration')}</Button>
               ) : null}
             </div>
-            {configLoading ? <LoadingState label="Loading broker configuration" /> : null}
+            {configLoading ? <LoadingState label={t('Loading broker configuration')} /> : null}
             {!configLoading && configError ? <ErrorState message={configError} onRetry={() => void loadConfig()} /> : null}
-            {!configLoading && !configError && config && !editing ? <KeyValueTable rows={configRows} emptyTitle="No broker configuration" /> : null}
+            {!configLoading && !configError && config && !editing ? <KeyValueTable rows={configRows} emptyTitle={t('No broker configuration')} /> : null}
             {!configLoading && !configError && config && editing ? (
               <div className="broker-config-editor">
-                <label htmlFor="broker-config-json">Broker configuration JSON</label>
+                <label htmlFor="broker-config-json">{t('Broker configuration JSON')}</label>
                 <textarea
                   id="broker-config-json"
-                  aria-label="Broker configuration JSON"
+                  aria-label={t('Broker configuration JSON')}
                   value={configDraft}
                   onChange={(event) => setConfigDraft(event.target.value)}
                   spellCheck={false}
@@ -246,11 +246,9 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
                 {saveError ? <div className="inline-validation" role="alert"><AlertTriangle size={15} aria-hidden="true" />{saveError}</div> : null}
                 <div className="broker-config-actions">
                   <Button type="button" variant="ghost" onClick={() => { setEditing(false); setConfigDraft(JSON.stringify(config.entries, null, 2)); setValidationError(null); setSaveError(null); }}>
-                    <X size={14} aria-hidden="true" /> Cancel
-                  </Button>
+                    <X size={14} aria-hidden="true" /> {t('Cancel')}</Button>
                   <Button type="button" onClick={reviewChanges}>
-                    <Save size={14} aria-hidden="true" /> Review changes
-                  </Button>
+                    <Save size={14} aria-hidden="true" /> {t('Review changes')}</Button>
                 </div>
               </div>
             ) : null}
@@ -261,15 +259,12 @@ export default function BrokerDetailContent({ brokerName, broker, initialTab = '
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
-          <AlertDialogTitle>Apply broker configuration?</AlertDialogTitle>
-          <AlertDialogDescription>
-            This writes {pendingEntries ? Object.keys(pendingEntries).length : 0} configuration entries to {brokerName}.
+          <AlertDialogTitle>{t('Apply broker configuration?')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('This writes {count} configuration entries to {broker}.', { count: pendingEntries ? Object.keys(pendingEntries).length : 0, broker: brokerName })}
           </AlertDialogDescription>
           <div className="dialog-actions">
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction disabled={saving} onClick={() => void saveConfiguration()}>
-              Apply configuration
-            </AlertDialogAction>
+            <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
+            <AlertDialogAction disabled={saving} onClick={() => void saveConfiguration()}>{t('Apply configuration')}</AlertDialogAction>
           </div>
         </AlertDialogContent>
       </AlertDialog>

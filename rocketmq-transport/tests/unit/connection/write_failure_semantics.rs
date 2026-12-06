@@ -52,8 +52,8 @@ use crate::admission::ResourceLimit;
 use crate::deadline::RequestDeadline;
 use crate::dispatch::RequestControlView;
 use crate::dispatch::RequestMeta;
-use crate::dispatch::ResponseCompletionOutcome;
-use crate::dispatch::ResponseSendOutcome;
+use crate::dispatch::ResponseCompletionResult;
+use crate::dispatch::ResponseSendResult;
 use crate::dispatch::WriteProgress;
 use crate::file_region::FileRegion;
 use crate::file_region::FileRegionSequence;
@@ -65,14 +65,14 @@ use crate::write_strategy::QueuedWrite;
 use crate::write_strategy::QueuedWriteProgress;
 use crate::writer_runtime::run_session_writer;
 use crate::writer_runtime::writer_lanes;
-use crate::writer_runtime::WriterEnqueueOutcome;
+use crate::writer_runtime::WriterEnqueueResult;
 use crate::writer_runtime::WriterLanes;
 use crate::writer_runtime::WriterQueueConfig;
 
-fn expect_writer_enqueued(outcome: WriterEnqueueOutcome) {
+fn expect_writer_enqueued(outcome: WriterEnqueueResult) {
     match outcome {
-        WriterEnqueueOutcome::Enqueued => {}
-        WriterEnqueueOutcome::Full(write) | WriterEnqueueOutcome::Closed(write) => {
+        WriterEnqueueResult::Enqueued => {}
+        WriterEnqueueResult::Full(write) | WriterEnqueueResult::Closed(write) => {
             drop(write);
             panic!("writer lane accepts the blocker")
         }
@@ -83,7 +83,7 @@ fn enqueue_raw_write(
     lanes: &WriterLanes,
     admission: &AdmissionScopeHandle,
     deadline: Option<RequestDeadline>,
-    target: &'static str,
+    _target: &'static str,
 ) -> tokio::sync::oneshot::Receiver<crate::write_result::WriterResult> {
     let permit = admission
         .try_acquire(AdmissionResource::Queued, 1, AdmissionClass::Data)
@@ -93,10 +93,9 @@ fn enqueue_raw_write(
         AdmissionClass::Data,
         QueuedWrite::data(
             OutboundPayload::Contiguous(Bytes::from_static(b"typed")),
-            completion,
+            crate::write_strategy::WriteCompletion::Caller(completion),
             permit,
             deadline,
-            target.to_string(),
             Arc::new(QueuedWriteProgress::waiting()),
             std::time::Instant::now(),
         ),
@@ -104,9 +103,9 @@ fn enqueue_raw_write(
     result
 }
 
-fn assert_operational_failure(outcome: ResponseSendOutcome, expected: WriteProgress, operation: &'static str) {
+fn assert_operational_failure(outcome: ResponseSendResult, expected: WriteProgress, operation: &'static str) {
     match outcome {
-        ResponseSendOutcome::OperationalFailure(error) => {
+        ResponseSendResult::OperationalFailure(error) => {
             assert_eq!(error.operation(), operation);
             assert_eq!(error.write_progress(), expected);
             let source = Error::source(&error).expect("operational response failure source");
@@ -116,23 +115,23 @@ fn assert_operational_failure(outcome: ResponseSendOutcome, expected: WriteProgr
                 other => panic!("unexpected response operation {other}"),
             }
         }
-        ResponseSendOutcome::Written => panic!("{operation} unexpectedly completed"),
-        ResponseSendOutcome::Rejected(completion) => {
+        ResponseSendResult::Written => panic!("{operation} unexpectedly completed"),
+        ResponseSendResult::Rejected(completion) => {
             panic!("{operation} unexpectedly returned normal completion {:?}", completion)
         }
     }
 }
 
-fn assert_normal_rejection(outcome: ResponseSendOutcome, expected: ResponseCompletionOutcome) {
+fn assert_normal_rejection(outcome: ResponseSendResult, expected: ResponseCompletionResult) {
     match outcome {
-        ResponseSendOutcome::Rejected(actual) => assert_eq!(actual, expected),
-        ResponseSendOutcome::Written => panic!("response unexpectedly completed"),
-        ResponseSendOutcome::OperationalFailure(_) => panic!("response unexpectedly failed operationally"),
+        ResponseSendResult::Rejected(actual) => assert_eq!(actual, expected),
+        ResponseSendResult::Written => panic!("response unexpectedly completed"),
+        ResponseSendResult::OperationalFailure(_) => panic!("response unexpectedly failed operationally"),
     }
 }
 
-fn assert_not_started_prewrite_operational(outcome: ResponseSendOutcome) {
-    let ResponseSendOutcome::OperationalFailure(error) = outcome else {
+fn assert_not_started_prewrite_operational(outcome: ResponseSendResult) {
+    let ResponseSendResult::OperationalFailure(error) = outcome else {
         panic!("pre-write failure must remain operational")
     };
     assert_eq!(error.operation(), "transport");
@@ -337,7 +336,7 @@ async fn typed_response_encode_failure_is_not_started_and_keeps_direct_writer_he
         connection
             .send_response(RemotingCommand::create_remoting_command(2))
             .await,
-        ResponseSendOutcome::Written
+        ResponseSendResult::Written
     ));
     let mut peer = Connection::new_with_plaintext_stream_and_limits(peer_transport, limits);
     let response = peer
@@ -367,10 +366,9 @@ async fn typed_response_queue_saturation_is_not_started() {
         AdmissionClass::Data,
         QueuedWrite::data(
             OutboundPayload::Contiguous(Bytes::from_static(b"x")),
-            completion,
+            crate::write_strategy::WriteCompletion::Caller(completion),
             permit,
             None,
-            "queued-blocker".to_string(),
             Arc::new(QueuedWriteProgress::waiting()),
             std::time::Instant::now(),
         ),
@@ -378,22 +376,24 @@ async fn typed_response_queue_saturation_is_not_started() {
     let diagnostics = Arc::new(super::SessionWriterDiagnostics::new(config.total_capacity()));
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let mut connection = Connection::new_queued(
-        lanes.clone(),
-        diagnostics,
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes.clone(),
+            diagnostics,
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx,
         state_rx,
         CheetahString::from_string("typed-response-queue-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     assert_normal_rejection(
         connection
             .send_response(RemotingCommand::create_remoting_command(7))
             .await,
-        ResponseCompletionOutcome::QueueSaturated,
+        ResponseCompletionResult::QueueSaturated,
     );
     drop(connection);
     drop(lanes);
@@ -419,15 +419,17 @@ async fn typed_response_admission_saturation_is_not_started_before_lane_enqueue(
     let diagnostics = Arc::new(super::SessionWriterDiagnostics::new(config.total_capacity()));
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let mut connection = Connection::new_queued(
-        lanes.clone(),
-        diagnostics,
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes.clone(),
+            diagnostics,
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx,
         state_rx,
         CheetahString::from_string("typed-response-admission-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
 
@@ -435,7 +437,7 @@ async fn typed_response_admission_saturation_is_not_started_before_lane_enqueue(
         connection
             .send_response(RemotingCommand::create_remoting_command(7))
             .await,
-        ResponseCompletionOutcome::QueueSaturated,
+        ResponseCompletionResult::QueueSaturated,
     );
     drop(connection);
     drop(lanes);
@@ -461,15 +463,17 @@ async fn queued_response_api_records_queue_wait_but_generic_commands_do_not() {
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let (telemetry, capture) = TransportTelemetry::with_boundary_metric_capture();
     let mut connection = Connection::new_queued(
-        lanes,
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes,
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("queued-response-observation-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         telemetry.clone(),
     );
     let writer = tokio::spawn(run_session_writer(
@@ -479,6 +483,7 @@ async fn queued_response_api_records_queue_wait_but_generic_commands_do_not() {
         state_tx,
         CancellationToken::new(),
         telemetry,
+        None,
     ));
 
     connection
@@ -489,7 +494,7 @@ async fn queued_response_api_records_queue_wait_but_generic_commands_do_not() {
         connection
             .send_response(RemotingCommand::create_response_command_with_code(0))
             .await,
-        ResponseSendOutcome::Written
+        ResponseSendResult::Written
     ));
 
     assert_eq!(capture.response_queue_waits(), 1);
@@ -508,15 +513,17 @@ async fn actual_dropped_queued_completion_before_start_maps_to_typed_not_started
     let (lanes, mut receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let connection = Connection::new_queued(
-        lanes.clone(),
-        diagnostics,
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes.clone(),
+            diagnostics,
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx,
         state_rx,
         CheetahString::from_string("dropped-before-start-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let send = tokio::spawn(async move {
@@ -530,7 +537,7 @@ async fn actual_dropped_queued_completion_before_start_maps_to_typed_not_started
                 None,
                 RequestStopPolicy::All,
                 None,
-                "dropped-before-start-target".to_string(),
+                "dropped-before-start-target".into(),
             )
             .await;
         (connection, outcome)
@@ -565,15 +572,17 @@ async fn actual_dropped_active_completion_maps_to_typed_possibly_partial() {
     let (lanes, receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let connection = Connection::new_queued(
-        lanes,
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes,
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("dropped-active-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let writer = tokio::spawn(run_session_writer(
@@ -583,6 +592,7 @@ async fn actual_dropped_active_completion_maps_to_typed_possibly_partial() {
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
     let send = tokio::spawn(async move {
         let mut connection = connection;
@@ -595,7 +605,7 @@ async fn actual_dropped_active_completion_maps_to_typed_possibly_partial() {
                 None,
                 RequestStopPolicy::All,
                 None,
-                "dropped-active-target".to_string(),
+                "dropped-active-target".into(),
             )
             .await;
         (connection, outcome)
@@ -662,7 +672,7 @@ async fn explicit_sendfile_tls_preflight_preserves_legacy_reason_without_poisoni
             None,
             RequestStopPolicy::All,
             None,
-            "typed-sendfile-target".to_string(),
+            "typed-sendfile-target".into(),
         )
         .await
         .expect_err("TLS sendfile preflight must fail");
@@ -685,7 +695,7 @@ async fn explicit_sendfile_tls_preflight_preserves_legacy_reason_without_poisoni
             None,
             RequestStopPolicy::All,
             None,
-            "legacy-sendfile-target".to_string(),
+            "legacy-sendfile-target".into(),
         )
         .await
         .expect_err("TLS sendfile preflight must fail")
@@ -722,7 +732,7 @@ async fn direct_preflight_deadline_is_not_started_and_keeps_the_writer_healthy()
                 None,
                 RequestStopPolicy::All,
                 None,
-                "typed-direct-target".to_string(),
+                "typed-direct-target".into(),
             )
             .await;
         (connection, outcome)
@@ -734,7 +744,7 @@ async fn direct_preflight_deadline_is_not_started_and_keeps_the_writer_healthy()
     resume.notify_one();
     let (mut connection, outcome) = send.await.expect("direct send task");
     let response = outcome.expect_err("preflight deadline must fail").into_response();
-    assert_normal_rejection(response, ResponseCompletionOutcome::DeadlineExpired);
+    assert_normal_rejection(response, ResponseCompletionResult::DeadlineExpired);
     assert_eq!(writes.load(Ordering::Acquire), 0);
     assert_eq!(flushes.load(Ordering::Acquire), 0);
     assert_eq!(connection.state(), ConnectionState::Healthy);
@@ -815,15 +825,17 @@ async fn queued_preflight_deadline_matches_direct_not_started_classification_wit
     let (lanes, receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let queued_connection = Connection::new_queued(
-        lanes,
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes,
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("queued-preflight-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let writer = tokio::spawn(run_session_writer(
@@ -833,6 +845,7 @@ async fn queued_preflight_deadline_matches_direct_not_started_classification_wit
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
     let send = tokio::spawn(async move {
         let mut connection = queued_connection;
@@ -847,7 +860,7 @@ async fn queued_preflight_deadline_matches_direct_not_started_classification_wit
                 None,
                 RequestStopPolicy::All,
                 None,
-                "typed-queued-target".to_string(),
+                "typed-queued-target".into(),
             )
             .await;
         (connection, outcome)
@@ -861,7 +874,7 @@ async fn queued_preflight_deadline_matches_direct_not_started_classification_wit
     let response = outcome
         .expect_err("queued preflight deadline must fail")
         .into_response();
-    assert_normal_rejection(response, ResponseCompletionOutcome::DeadlineExpired);
+    assert_normal_rejection(response, ResponseCompletionResult::DeadlineExpired);
     assert_eq!(writes.load(Ordering::Acquire), 0);
     assert_eq!(flushes.load(Ordering::Acquire), 0);
     assert_eq!(queued_connection.state(), ConnectionState::Healthy);
@@ -913,6 +926,7 @@ async fn micro_batch_preflight_deadline_only_rejects_the_member_that_caused_the_
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
 
     checked.notified().await;
@@ -941,15 +955,11 @@ async fn micro_batch_preflight_deadline_only_rejects_the_member_that_caused_the_
 
     tokio::time::advance(std::time::Duration::from_millis(80)).await;
     assert_normal_rejection(
-        classify_writer_failure("short-member".to_string(), short_failure, Some(short_deadline)).into_response(),
-        ResponseCompletionOutcome::DeadlineExpired,
+        classify_writer_failure(short_failure, Some(short_deadline)).into_response(),
+        ResponseCompletionResult::DeadlineExpired,
     );
-    assert_not_started_prewrite_operational(
-        classify_writer_failure("late-member".to_string(), late_failure, Some(late_deadline)).into_response(),
-    );
-    assert_not_started_prewrite_operational(
-        classify_writer_failure("undeadlined-member".to_string(), no_deadline_failure, None).into_response(),
-    );
+    assert_not_started_prewrite_operational(classify_writer_failure(late_failure, Some(late_deadline)).into_response());
+    assert_not_started_prewrite_operational(classify_writer_failure(no_deadline_failure, None).into_response());
     assert_eq!(writes.load(Ordering::Acquire), 0);
     assert_eq!(flushes.load(Ordering::Acquire), 0);
     assert_eq!(*state_rx.borrow(), ConnectionState::Healthy);
@@ -1001,6 +1011,7 @@ async fn prewrite_stall_without_an_owner_deadline_remains_a_typed_failure() {
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
 
     checked.notified().await;
@@ -1011,9 +1022,7 @@ async fn prewrite_stall_without_an_owner_deadline_remains_a_typed_failure() {
         .expect("stalled member completion")
         .expect_err("writer stall must fail before socket I/O");
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
-    assert_not_started_prewrite_operational(
-        classify_writer_failure("stalled-member".to_string(), failure, None).into_response(),
-    );
+    assert_not_started_prewrite_operational(classify_writer_failure(failure, None).into_response());
     assert_eq!(writes.load(Ordering::Acquire), 0);
     assert_eq!(flushes.load(Ordering::Acquire), 0);
     assert_eq!(*state_rx.borrow(), ConnectionState::Healthy);
@@ -1063,15 +1072,17 @@ async fn queued_control_does_not_reclassify_a_completed_stall_after_its_later_de
     let (lanes, receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let mut connection = Connection::new_queued(
-        lanes.clone(),
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes.clone(),
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("queued-completion-cause-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let writer = tokio::spawn(run_session_writer(
@@ -1081,6 +1092,7 @@ async fn queued_control_does_not_reclassify_a_completed_stall_after_its_later_de
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
     let owner_deadline = RequestDeadline::after(std::time::Duration::from_millis(80));
     let (control_state_tx, control_state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
@@ -1098,7 +1110,7 @@ async fn queued_control_does_not_reclassify_a_completed_stall_after_its_later_de
         Some(&control),
         RequestStopPolicy::All,
         None,
-        "delayed-observer".to_string(),
+        "delayed-observer".into(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
 
@@ -1159,15 +1171,17 @@ async fn queued_control_does_not_reclassify_a_dropped_completion_after_its_later
     let (lanes, mut receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let mut connection = Connection::new_queued(
-        lanes.clone(),
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes.clone(),
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("queued-dropped-completion-cause-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let owner_deadline = RequestDeadline::after(std::time::Duration::from_millis(80));
@@ -1186,7 +1200,7 @@ async fn queued_control_does_not_reclassify_a_dropped_completion_after_its_later
         Some(&control),
         RequestStopPolicy::All,
         None,
-        "dropped-observer".to_string(),
+        "dropped-observer".into(),
     ));
     assert!(futures_util::poll!(&mut send).is_pending());
 
@@ -1197,7 +1211,7 @@ async fn queued_control_does_not_reclassify_a_dropped_completion_after_its_later
         .await
         .expect_err("a dropped writer completion must remain a typed failure")
         .into_response();
-    let ResponseSendOutcome::OperationalFailure(error) = response else {
+    let ResponseSendResult::OperationalFailure(error) = response else {
         panic!("a dropped writer completion must remain operational")
     };
     assert_eq!(error.operation(), "transport");
@@ -1219,6 +1233,7 @@ async fn queued_control_does_not_reclassify_a_dropped_completion_after_its_later
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
     connection
         .send_command(RemotingCommand::create_remoting_command(14))
@@ -1278,15 +1293,17 @@ async fn queued_typed_transport_failure_matches_direct_possibly_partial_classifi
     let (lanes, receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let mut connection = Connection::new_queued(
-        lanes,
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes,
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("queued-typed-failure-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let writer = tokio::spawn(run_session_writer(
@@ -1296,6 +1313,7 @@ async fn queued_typed_transport_failure_matches_direct_possibly_partial_classifi
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
 
     let response = connection
@@ -1307,7 +1325,7 @@ async fn queued_typed_transport_failure_matches_direct_possibly_partial_classifi
             None,
             RequestStopPolicy::All,
             None,
-            "typed-queued-target".to_string(),
+            "typed-queued-target".into(),
         )
         .await
         .expect_err("partial queued write must fail")
@@ -1335,15 +1353,17 @@ async fn queued_facade_preserves_the_shared_canonical_writer_source() {
     let (lanes, receivers) = writer_lanes(config);
     let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
     let mut queued_connection = Connection::new_queued(
-        lanes,
-        Arc::clone(&diagnostics),
-        admission,
+        crate::connection::QueuedWriterParts::new(
+            lanes,
+            Arc::clone(&diagnostics),
+            admission,
+            Arc::new(SessionLifecycle::new()),
+        ),
         state_tx.clone(),
         state_rx,
         CheetahString::from_string("queued-legacy-test".to_string()),
         FrameLimits::default(),
         Some(AdmissionClass::Data),
-        Arc::new(SessionLifecycle::new()),
         TransportTelemetry::noop(),
     );
     let writer = tokio::spawn(run_session_writer(
@@ -1353,6 +1373,7 @@ async fn queued_facade_preserves_the_shared_canonical_writer_source() {
         state_tx,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
 
     let error = queued_connection
@@ -1371,4 +1392,137 @@ async fn queued_facade_preserves_the_shared_canonical_writer_source() {
         .source()
         .and_then(|source| source.downcast_ref::<io::Error>())
         .is_some());
+}
+
+/// A queued connection whose writer the test drives, sharing `lifecycle` with the test.
+fn request_test_connection(
+    lifecycle: Arc<SessionLifecycle>,
+) -> (
+    AdmissionController,
+    Connection,
+    WriterLanes,
+    crate::writer_runtime::WriterReceivers,
+) {
+    let controller = AdmissionController::new(AdmissionLimits::default());
+    let admission = controller
+        .prepare_scope(AdmissionScope::new("127.0.0.1".parse().expect("loopback")))
+        .expect("prepare scope");
+    let config = WriterQueueConfig::default();
+    let diagnostics = Arc::new(super::SessionWriterDiagnostics::new(config.total_capacity()));
+    let (lanes, receivers) = writer_lanes(config);
+    let (state_tx, state_rx) = tokio::sync::watch::channel(ConnectionState::Healthy);
+    let connection = Connection::new_queued(
+        crate::connection::QueuedWriterParts::new(lanes.clone(), diagnostics, admission, lifecycle),
+        state_tx,
+        state_rx,
+        CheetahString::from_static_str("queued-request-test"),
+        FrameLimits::default(),
+        None,
+        TransportTelemetry::noop(),
+    );
+    (controller, connection, lanes, receivers)
+}
+
+/// Enqueues one request and returns its pending guard, response receiver and write progress.
+async fn enqueue_test_request(
+    connection: &mut Connection,
+    table: &crate::base::pending_request_table::PendingRequestTable,
+    owner: &crate::base::pending_request_table::PendingRequestOwner,
+    deadline: RequestDeadline,
+) -> (
+    crate::base::pending_request_table::PendingRequestGuard,
+    tokio::sync::oneshot::Receiver<crate::base::pending_request_table::PendingRequestCompletion>,
+    Arc<QueuedWriteProgress>,
+) {
+    use crate::base::pending_request_table::PendingRequestRegistrationResult;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let PendingRequestRegistrationResult::Registered(guard) =
+        table.register_for_owner_with_bytes(owner, 7, deadline, 64, tx)
+    else {
+        panic!("request registers");
+    };
+    let super::RequestEnqueueResult::Queued(progress) = connection
+        .enqueue_request_with_deadline(RemotingCommand::create_remoting_command(10), deadline, &guard)
+        .await
+    else {
+        panic!("request is queued");
+    };
+    (guard, rx, progress)
+}
+
+#[tokio::test]
+async fn queued_request_write_failure_fails_its_pending_request_and_holds_retirement() {
+    use crate::base::pending_request_table::PendingRequestCompletion;
+    use crate::base::pending_request_table::PendingRequestTable;
+
+    let lifecycle = Arc::new(SessionLifecycle::new());
+    let (controller, mut connection, lanes, mut receivers) = request_test_connection(Arc::clone(&lifecycle));
+    let table = PendingRequestTable::new();
+    let owner = table.new_owner();
+    let deadline = RequestDeadline::after(std::time::Duration::from_secs(30));
+    let (guard, mut rx, progress) = enqueue_test_request(&mut connection, &table, &owner, deadline).await;
+
+    assert!(rx.try_recv().is_err(), "a queued write reports nothing yet");
+    assert!(!progress.write_started());
+    let retirement = {
+        let lifecycle = Arc::clone(&lifecycle);
+        tokio::spawn(async move { lifecycle.begin_retirement().await })
+    };
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !retirement.is_finished(),
+        "retirement waits until the queued request write is reported"
+    );
+
+    receivers
+        .complete_next_write_for_test(Err(crate::write_result::WriterFailure::from_io(
+            WriteProgress::NotStarted,
+            io::Error::other("injected request write failure"),
+        )))
+        .await;
+
+    let Ok(PendingRequestCompletion::WriteFailed(failure)) = rx.await else {
+        panic!("the writer fails the pending request");
+    };
+    assert!(matches!(
+        super::request_write_failure(failure, deadline),
+        super::CommandWriteResult::OperationalFailure {
+            progress: WriteProgress::NotStarted,
+            ..
+        }
+    ));
+    retirement
+        .await
+        .expect("retirement finishes once the write is reported");
+    drop(guard);
+    drop(connection);
+    drop(lanes);
+    assert_eq!(controller.snapshot().queued.current_count, 0);
+}
+
+#[tokio::test]
+async fn queued_request_success_reports_nothing_and_ends_the_send_lease() {
+    use crate::base::pending_request_table::PendingRequestTable;
+
+    let lifecycle = Arc::new(SessionLifecycle::new());
+    let (controller, mut connection, lanes, mut receivers) = request_test_connection(Arc::clone(&lifecycle));
+    let table = PendingRequestTable::new();
+    let owner = table.new_owner();
+    let deadline = RequestDeadline::after(std::time::Duration::from_secs(30));
+    let (guard, mut rx, _progress) = enqueue_test_request(&mut connection, &table, &owner, deadline).await;
+
+    receivers.complete_next_write_for_test(Ok(())).await;
+
+    assert!(
+        matches!(rx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)),
+        "a successful write leaves the request waiting for its response"
+    );
+    lifecycle.begin_retirement().await;
+    drop(guard);
+    drop(connection);
+    drop(lanes);
+    assert_eq!(controller.snapshot().queued.current_count, 0);
 }

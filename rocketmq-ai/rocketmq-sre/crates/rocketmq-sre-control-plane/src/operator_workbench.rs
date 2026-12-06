@@ -13,12 +13,16 @@
 // limitations under the License.
 
 mod api;
+mod handoff_incidents;
+mod handoff_records;
 mod model;
 mod report_repository;
 mod report_support;
 mod repository;
 mod service;
 
+#[cfg(test)]
+mod handoff_records_tests;
 #[cfg(test)]
 mod report_repository_tests;
 #[cfg(test)]

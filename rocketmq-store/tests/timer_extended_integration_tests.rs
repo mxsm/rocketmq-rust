@@ -23,13 +23,12 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_store::BrokerWriteStore;
@@ -82,6 +81,10 @@ fn service_context() -> ChildServiceContext {
 }
 
 fn new_store(root: &TempDir) -> LocalFileMessageStore {
+    new_store_with_scheduler_interval(root, 10)
+}
+
+fn new_store_with_scheduler_interval(root: &TempDir, scheduler_interval_ms: u64) -> LocalFileMessageStore {
     let mut config = MessageStoreConfig {
         store_path_root_dir: root.path().to_string_lossy().into_owned().into(),
         read_uncommitted: true,
@@ -92,7 +95,7 @@ fn new_store(root: &TempDir) -> LocalFileMessageStore {
         mapped_file_size_consume_queue: 200,
         ..MessageStoreConfig::default()
     };
-    config.timer_store_config.scheduler_interval_ms = 10;
+    config.timer_store_config.scheduler_interval_ms = scheduler_interval_ms;
     config.timer_store_config.materialize_batch_messages = 4;
 
     let topics = Arc::new(DashMap::new());
@@ -120,45 +123,34 @@ fn new_store(root: &TempDir) -> LocalFileMessageStore {
     store
 }
 
-fn timer_message(deliver_at_ms: i64) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn timer_message(deliver_at_ms: i64) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"one-year-payload"));
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-        CheetahString::from_static_str(REAL_TOPIC),
-    );
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-        CheetahString::from_static_str("3"),
-    );
-    message.put_property(
-        CheetahString::from_static_str(TIMER_OUT_MS),
-        CheetahString::from_string(deliver_at_ms.to_string()),
-    );
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_GENERATION),
-        CheetahString::from_static_str("7"),
-    );
-    message.properties_string = message_properties_to_string(message.get_properties());
+    message.set_body(Some(Bytes::from_static(b"one-year-payload")));
     message
+        .put_property(MessageConst::PROPERTY_REAL_TOPIC, REAL_TOPIC)
+        .unwrap();
+    message.put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, "3").unwrap();
+    message.put_property(TIMER_OUT_MS, deliver_at_ms.to_string()).unwrap();
+    message
+        .put_property(MessageConst::PROPERTY_TIMER_GENERATION, "7")
+        .unwrap();
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
-fn invalid_timer_message(deliver_at_ms: i64) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
+fn invalid_timer_message(deliver_at_ms: i64) -> AppendMessage {
+    let mut message = Message::default();
     message.set_topic(CheetahString::from_static_str(TIMER_TOPIC));
-    message.message_ext_inner.queue_id = 0;
-    message.set_body(Bytes::from_static(b"invalid-timer-source"));
-    message.put_property(
-        CheetahString::from_static_str(TIMER_OUT_MS),
-        CheetahString::from_string(deliver_at_ms.to_string()),
-    );
-    message.properties_string = message_properties_to_string(message.get_properties());
-    message
+    message.set_body(Some(Bytes::from_static(b"invalid-timer-source")));
+    message.put_property(TIMER_OUT_MS, deliver_at_ms.to_string()).unwrap();
+    AppendMessage::from_request(message, Default::default()).unwrap()
 }
 
-async fn wait_for_materialized(store: &LocalFileMessageStore) {
+async fn wait_for_materialized(
+    store: &LocalFileMessageStore,
+    expected_records: u64,
+) -> std::collections::HashMap<String, String> {
+    let expected_records = expected_records.to_string();
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let runtime = store.get_runtime_info();
@@ -167,13 +159,9 @@ async fn wait_for_materialized(store: &LocalFileMessageStore) {
             .is_some_and(|lag| lag == "0")
             && runtime
                 .get("timerExtendedMaterializedRecords")
-                .is_some_and(|records| records == "1")
+                .is_some_and(|records| records == &expected_records)
         {
-            assert_eq!(
-                runtime.get("timerExtendedShadowDifferences").map(String::as_str),
-                Some("0")
-            );
-            return;
+            return runtime;
         }
         tokio::task::yield_now().await;
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -205,9 +193,13 @@ async fn materializer_payload_first_shadow_restart_keeps_one_year_payload_idempo
     store.init().await.expect("init");
     assert!(store.load().await, "load");
     store.start().await.expect("start");
-    assert!(store.put_message(timer_message(deliver_at_ms)).await.is_ok());
+    assert!(store.append_message(timer_message(deliver_at_ms)).await.is_ok());
     store.reput_once().await;
-    wait_for_materialized(&store).await;
+    let runtime = wait_for_materialized(&store, 1).await;
+    assert_eq!(
+        runtime.get("timerExtendedShadowDifferences").map(String::as_str),
+        Some("0")
+    );
     store.shutdown().await;
     drop(store);
 
@@ -278,6 +270,27 @@ async fn materializer_payload_first_shadow_restart_keeps_one_year_payload_idempo
 }
 
 #[tokio::test]
+async fn materializer_drains_a_backlog_larger_than_one_batch_in_a_single_run() {
+    let root = TempDir::new().expect("tempdir");
+    // With a one-minute interval only the run at start-up happens before the wait below ends.
+    let mut store = new_store_with_scheduler_interval(&root, 60_000);
+    store.init().await.expect("init");
+    assert!(store.load().await, "load");
+    for _ in 0..10 {
+        assert!(store.append_message(timer_message(1_800_000_000_000)).await.is_ok());
+    }
+    store.reput_once().await;
+
+    store.start().await.expect("start");
+    let runtime = wait_for_materialized(&store, 10).await;
+    assert_eq!(
+        runtime.get("timerExtendedMaterializedRecords").map(String::as_str),
+        Some("10")
+    );
+    store.shutdown().await;
+}
+
+#[tokio::test]
 async fn materializer_gap_keeps_checkpoint_and_cleanup_fence_at_first_failed_source() {
     let root = TempDir::new().expect("tempdir");
     let mut store = new_store(&root);
@@ -285,10 +298,10 @@ async fn materializer_gap_keeps_checkpoint_and_cleanup_fence_at_first_failed_sou
     assert!(store.load().await, "load");
     store.start().await.expect("start");
     assert!(store
-        .put_message(invalid_timer_message(1_800_000_000_000))
+        .append_message(invalid_timer_message(1_800_000_000_000))
         .await
         .is_ok());
-    assert!(store.put_message(timer_message(1_800_000_100_000)).await.is_ok());
+    assert!(store.append_message(timer_message(1_800_000_100_000)).await.is_ok());
     store.reput_once().await;
 
     let deadline = Instant::now() + Duration::from_secs(5);

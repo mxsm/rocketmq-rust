@@ -7,6 +7,45 @@ import {
 } from "./enterprise";
 
 describe("enterprise operation read model", () => {
+  const auth = { tenantId: "visible-tenant", clusterIds: ["east", "west"], subject: "reader", roles: ["diagnose"], token: "fixture" };
+
+  it("loads just the selected HTTP section when other enterprise endpoints deny access", async () => {
+    const fixture = enterpriseDemoSnapshot(auth);
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (path) => {
+      if (String(path).startsWith("/v1/fleet/overview")) return Response.json(fixture.fleet);
+      return Response.json({ code: "unauthorized_scope" }, { status: 403 });
+    });
+    try {
+      const signal = new AbortController().signal;
+      const section = await loadEnterpriseSnapshot(auth, {}, false, signal, ["fleet"]);
+      expect(Object.keys(section)).toEqual(["fleet"]);
+      expect(section.fleet.tenant.id).toBe(auth.tenantId);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0][1]).toMatchObject({ method: "GET", signal });
+      await expect(loadEnterpriseSnapshot(auth, {}, false, signal, ["drPlans"])).rejects.toMatchObject({ status: 403 });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("binds demo registrations, artifacts and costs to the session including an empty fleet", async () => {
+    const signal = new AbortController().signal;
+    for (const clusters of [[], ["east"], ["west", "east"]]) {
+      const owner = { ...auth, clusterIds: clusters };
+      const page = await loadEnterpriseSnapshot(owner, {}, true, signal);
+      expect(page.fleet.tenant.id).toBe(owner.tenantId);
+      expect(page.fleet.registrations.map((r) => r.cluster_id)).toEqual(clusters);
+      expect(page.finops.rows.every((r) => clusters.includes(r.dimensions.cluster_id))).toBe(true);
+      expect(page.drPlans.items.every((r) => clusters.includes(r.cluster_id!))).toBe(true);
+      const versions = await loadGovernanceVersions(page.governanceArtifacts.items[0].id, owner, true, signal);
+      expect(versions.items.every((v) => v.tenant_id === owner.tenantId)).toBe(true);
+    }
+    const finance = { ...auth, roles: ["finops"] };
+    await expect(loadEnterpriseSnapshot(finance, {}, true, signal, ["finops"])).resolves.toHaveProperty("finops");
+    await expect(loadEnterpriseSnapshot(finance, {}, true, signal, ["fleet"])).rejects.toMatchObject({ status: 403 });
+    await expect(loadEnterpriseSnapshot({ ...auth, roles: ["model-governance"] }, {}, true, signal, ["drPlans"])).rejects.toMatchObject({ status: 403 });
+  });
+
   it("renders a bounded 100-cluster Fleet without issuing network requests", async () => {
     const fetch = vi.spyOn(globalThis, "fetch");
     const snapshot = await loadEnterpriseSnapshot(

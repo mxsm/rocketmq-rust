@@ -28,8 +28,8 @@ use rocketmq_runtime::DynamicKeyAdmissionRejection;
 use rocketmq_runtime::DynamicKeyRegistrationFailure;
 use rocketmq_runtime::FullPolicy;
 use rocketmq_runtime::MonotonicClock;
-use rocketmq_runtime::PermitRebindOutcome;
-use rocketmq_runtime::QueuePushOutcome;
+use rocketmq_runtime::PermitBudgetTransferStatus;
+use rocketmq_runtime::QueueEnqueueStatus;
 use rocketmq_runtime::QueuePushRejection;
 use rocketmq_runtime::RateLimit;
 use rocketmq_runtime::ResourceBudgetTree;
@@ -59,17 +59,95 @@ fn limit(count: usize, bytes: usize, policy: FullPolicy) -> BudgetLimit {
     BudgetLimit::new(count, bytes, policy)
 }
 
-fn accepted<T>(outcome: QueuePushOutcome<T>) -> QueuePushOutcome<T> {
+#[test]
+fn resizing_a_permit_reserves_only_bytes_and_rolls_back_a_child_rejection() {
+    let root = ResourceBudgetTree::new(
+        "resize",
+        limit(1, 100, FullPolicy::Reject).with_rate(RateLimit::new(1, 1)),
+    )
+    .unwrap()
+    .root();
+    let child = root
+        .child(
+            "child",
+            limit(1, 60, FullPolicy::Reject).with_rate(RateLimit::new(1, 1)),
+        )
+        .unwrap();
+    let mut permit = child.try_acquire_data(40).unwrap();
+    permit.try_resize(60).unwrap();
+    assert_eq!(root.snapshot().current_count, 1);
+    assert_eq!(root.snapshot().admitted_count, 1);
+    assert_eq!(root.snapshot().current_bytes, 60);
+    let rejection = permit.try_resize(70).unwrap_err();
+    assert_eq!(rejection.exhausted_path(), child.path());
+    assert_eq!(permit.bytes(), 60);
+    assert_eq!(root.snapshot().current_bytes, 60);
+    assert_eq!(child.snapshot().current_bytes, 60);
+    permit.try_resize(0).unwrap();
+    assert_eq!(root.snapshot().current_bytes, 0);
+    assert_eq!(root.snapshot().current_count, 1);
+    drop(permit);
+    assert_eq!(root.snapshot().current_count, 0);
+    assert_eq!(root.snapshot().released_count, 1);
+}
+
+#[test]
+fn resizing_preserves_control_reserves_and_supports_growth_after_rebind() {
+    let root = ResourceBudgetTree::new(
+        "resize",
+        limit(4, 100, FullPolicy::Reject).with_control_reserve(BudgetCapacity::new(1, 20)),
+    )
+    .unwrap()
+    .root();
+    let key = root
+        .register_dynamic_child("old", limit(2, 80, FullPolicy::Reject))
+        .unwrap();
+    let mut permit = key.budget().try_acquire_data(40).unwrap();
+    key.close();
+    assert!(permit.try_resize(50).unwrap_err().is_closed());
+    permit.try_resize(20).unwrap();
+    assert_eq!(permit.try_rebind(&root).unwrap(), PermitBudgetTransferStatus::Rebound);
+    permit.try_resize(80).unwrap();
+    assert!(permit.try_resize(81).is_err());
+    assert_eq!(root.snapshot().current_bytes, 80);
+    let control = root.try_acquire_control(20).unwrap();
+    assert_eq!(root.snapshot().current_bytes, 100);
+    drop((permit, control));
+    assert_eq!(root.snapshot().current_bytes, 0);
+}
+
+#[test]
+fn resizing_a_rebound_permit_observes_the_new_dynamic_gate() {
+    let root = ResourceBudgetTree::new("resize", limit(4, 100, FullPolicy::Reject))
+        .unwrap()
+        .root();
+    let key = root
+        .register_dynamic_child("new", limit(2, 80, FullPolicy::Reject))
+        .unwrap();
+    let mut permit = root.try_acquire_data(20).unwrap();
+    assert_eq!(
+        permit.try_rebind(&key.budget()).unwrap(),
+        PermitBudgetTransferStatus::Rebound
+    );
+    key.close();
+    assert!(permit.try_resize(21).unwrap_err().is_closed());
+    permit.try_resize(10).unwrap();
+    assert_eq!(root.snapshot().current_bytes, 10);
+    drop(permit);
+    assert_eq!(root.snapshot().current_bytes, 0);
+}
+
+fn accepted<T>(outcome: QueueEnqueueStatus<T>) -> QueueEnqueueStatus<T> {
     assert!(
-        !matches!(&outcome, QueuePushOutcome::Rejected { .. }),
+        !matches!(&outcome, QueueEnqueueStatus::Rejected { .. }),
         "queue item should be admitted"
     );
     outcome
 }
 
-fn rejected<T>(outcome: QueuePushOutcome<T>) -> (T, QueuePushRejection) {
+fn rejected<T>(outcome: QueueEnqueueStatus<T>) -> (T, QueuePushRejection) {
     match outcome {
-        QueuePushOutcome::Rejected { item, rejection } => (item, rejection),
+        QueueEnqueueStatus::Rejected { item, rejection } => (item, rejection),
         _ => panic!("queue item should be rejected"),
     }
 }
@@ -100,7 +178,8 @@ fn child_permit_reserves_every_ancestor_and_releases_on_drop() {
 fn deep_child_permit_preserves_ancestors_beyond_inline_storage() {
     let tree = ResourceBudgetTree::new("process", limit(8, 800, FullPolicy::Reject)).expect("root budget");
     let mut levels = vec![tree.root()];
-    for index in 0..6 {
+    // Deeper than the levels a permit holds inline.
+    for index in 0..10 {
         let child = levels
             .last()
             .expect("parent budget")
@@ -165,7 +244,7 @@ fn rebind_between_siblings_preserves_common_ancestor_accounting() {
 
     assert_eq!(
         permit.try_rebind(&target).expect("same-tree rebind"),
-        PermitRebindOutcome::Rebound
+        PermitBudgetTransferStatus::Rebound
     );
 
     assert_eq!(tree.root().snapshot().current_count, 1);
@@ -220,7 +299,7 @@ fn failed_rebind_keeps_the_source_permit_valid() {
         .expect("same-tree rebind must return an outcome");
     assert!(matches!(
         outcome,
-        PermitRebindOutcome::Rejected(ref error) if error.dimension() == Some(BudgetDimension::Count)
+        PermitBudgetTransferStatus::Rejected(ref error) if error.dimension() == Some(BudgetDimension::Count)
     ));
     assert_eq!(source.snapshot().current_count, 1);
     assert_eq!(source.snapshot().current_bytes, 8);
@@ -269,28 +348,73 @@ fn control_reserve_survives_data_plane_overload() {
 
 #[test]
 fn rate_limit_uses_injected_monotonic_time_and_preserves_control_tokens() {
-    let clock = Arc::new(ManualClock::default());
-    let limit = limit(8, 800, FullPolicy::Reject)
-        .with_rate(RateLimit::new(4, 4))
-        .with_control_reserve(BudgetCapacity::new(1, 100).with_rate(RateLimit::new(1, 1)));
-    let tree = ResourceBudgetTree::with_clock("process", limit, clock.clone()).expect("root budget");
-    let root = tree.root();
+    for reserve in [BudgetCapacity::new(1, 100), BudgetCapacity::new(0, 0)] {
+        let clock = Arc::new(ManualClock::default());
+        let limit = limit(8, 800, FullPolicy::Reject)
+            .with_rate(RateLimit::new(4, 4))
+            .with_control_reserve(reserve.with_rate(RateLimit::new(1, 1)));
+        let tree = ResourceBudgetTree::with_clock("process", limit, clock.clone()).expect("root budget");
+        let root = tree.root();
 
-    let data = (0..3)
-        .map(|_| root.try_acquire_data(1).expect("data burst permit"))
-        .collect::<Vec<_>>();
+        let data = (0..3)
+            .map(|_| root.try_acquire_data(1).expect("data burst permit"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            root.try_acquire_data(1)
+                .expect_err("data burst must retain one control token")
+                .dimension(),
+            Some(BudgetDimension::Rate)
+        );
+        let control = root.try_acquire_control(1).expect("control rate reserve");
+        assert!(root.try_acquire_control(1).is_err());
+
+        clock.advance(Duration::from_secs(1));
+        assert!(root.try_acquire_control(1).is_ok());
+        drop((data, control));
+    }
+}
+
+#[test]
+fn a_rejected_acquisition_returns_the_rate_tokens_it_took() {
+    let clock = Arc::new(ManualClock::default());
+    let tree = ResourceBudgetTree::with_clock(
+        "process",
+        limit(8, 800, FullPolicy::Reject).with_rate(RateLimit::new(2, 2)),
+        clock,
+    )
+    .expect("root budget");
+    let root = tree.root();
+    let child = root
+        .child(
+            "one-slot",
+            limit(1, 800, FullPolicy::Reject).with_rate(RateLimit::new(2, 2)),
+        )
+        .expect("child budget");
+
+    let held = child.try_acquire_data(1).expect("first child permit");
+    assert_eq!(
+        child
+            .try_acquire_data(1)
+            .expect_err("the child has one slot")
+            .dimension(),
+        Some(BudgetDimension::Count)
+    );
+    let snapshot = root.snapshot();
+    assert_eq!((snapshot.current_count, snapshot.admitted_count), (1, 1));
+
+    // The rejected attempt took the root's second token and must have returned it.
+    let direct = root.try_acquire_data(1).expect("the root token was returned");
     assert_eq!(
         root.try_acquire_data(1)
-            .expect_err("data burst must retain one control token")
+            .expect_err("both root tokens are now spent")
             .dimension(),
         Some(BudgetDimension::Rate)
     );
-    let control = root.try_acquire_control(1).expect("control rate reserve");
-    assert!(root.try_acquire_control(1).is_err());
 
-    clock.advance(Duration::from_secs(1));
-    assert!(root.try_acquire_control(1).is_ok());
-    drop((data, control));
+    drop((held, direct));
+    let snapshot = root.snapshot();
+    assert_eq!(snapshot.current_count, 0);
+    assert_eq!((snapshot.admitted_count, snapshot.released_count), (2, 2));
 }
 
 #[test]
@@ -335,7 +459,7 @@ fn reject_policy_keeps_depth_and_bytes_bounded_at_two_times_overload() {
     let mut rejected = Vec::new();
 
     for item in 0..8 {
-        if let QueuePushOutcome::Rejected { item, .. } = queue.try_push_data(item, 10) {
+        if let QueueEnqueueStatus::Rejected { item, .. } = queue.try_push_data(item, 10) {
             rejected.push(item);
         }
     }
@@ -354,11 +478,11 @@ fn coalesce_latest_replaces_pending_state_and_releases_old_permits() {
 
     assert!(matches!(
         accepted(queue.try_push_data("old", 8)),
-        QueuePushOutcome::Enqueued
+        QueueEnqueueStatus::Enqueued
     ));
     assert!(matches!(
         accepted(queue.try_push_data("new", 8)),
-        QueuePushOutcome::Coalesced { replaced: 1 }
+        QueueEnqueueStatus::Coalesced { replaced: 1 }
     ));
     assert_eq!(queue.try_pop(), Some("new"));
     assert_eq!(queue.snapshot().coalesced_count, 1);
@@ -429,7 +553,7 @@ fn drop_stale_policy_uses_virtual_time_and_reports_oldest_age() {
     clock.advance(Duration::from_secs(6));
     assert!(matches!(
         accepted(queue.try_push_data("fresh", 8)),
-        QueuePushOutcome::DroppedStale { dropped: 1 }
+        QueueEnqueueStatus::DroppedStale { dropped: 1 }
     ));
     assert_eq!(queue.try_pop(), Some("fresh"));
     assert_eq!(queue.snapshot().dropped_count, 1);
@@ -535,7 +659,7 @@ async fn wait_until_deadline_observes_item_capacity_release() {
     assert_eq!(queue.try_pop(), Some("held"));
     assert!(matches!(
         accepted(waiter.await.expect("join waiter")),
-        QueuePushOutcome::Enqueued
+        QueueEnqueueStatus::Enqueued
     ));
     assert_eq!(queue.try_pop(), Some("waiting"));
     assert_eq!(queue.snapshot().reserved_count, 0);
@@ -775,6 +899,67 @@ async fn cancelled_waiter_and_panicking_owner_restore_metrics_and_permits() {
 }
 
 #[tokio::test]
+async fn receiver_on_a_dynamic_budget_wakes_when_the_budget_closes() {
+    let tree = ResourceBudgetTree::new("process", limit(4, 64, FullPolicy::Reject)).expect("root budget");
+    let key = tree
+        .root()
+        .register_dynamic_child("session", limit(2, 32, FullPolicy::Reject))
+        .expect("dynamic key");
+    let queue = BudgetedQueue::<&str>::new(key.budget());
+    let receiving_queue = queue.clone();
+    let receiver = tokio::spawn(async move { receiving_queue.recv().await });
+    tokio::task::yield_now().await;
+    assert!(
+        !receiver.is_finished(),
+        "an empty open queue keeps its receiver waiting"
+    );
+
+    // Unrelated capacity changes in the tree do not end the wait.
+    drop(tree.root().try_acquire_data(8).expect("root permit"));
+    tokio::task::yield_now().await;
+    assert!(!receiver.is_finished());
+
+    key.close();
+    let received = tokio::time::timeout(Duration::from_secs(10), receiver)
+        .await
+        .expect("closing the budget wakes the receiver")
+        .expect("receiver task");
+    assert_eq!(received, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_push_never_misses_a_release_from_another_thread() {
+    let tree = ResourceBudgetTree::new("handoff", limit(1, 8, FullPolicy::WaitUntilDeadline)).expect("budget tree");
+    let queue = BudgetedQueue::new(tree.root());
+    for round in 0..2_000 {
+        accepted(queue.try_push_data(round, 1));
+        let waiting_queue = queue.clone();
+        let waiter = tokio::spawn(async move {
+            waiting_queue
+                .push_until(
+                    round + 1_000_000,
+                    1,
+                    BudgetClass::Data,
+                    tokio::time::Instant::now() + Duration::from_secs(10),
+                )
+                .await
+        });
+        // The release races the waiter's registration on another thread. A lost wakeup leaves
+        // the waiter parked until its deadline.
+        let releasing_queue = queue.clone();
+        std::thread::spawn(move || assert_eq!(releasing_queue.try_pop(), Some(round)))
+            .join()
+            .expect("release thread");
+        assert!(
+            matches!(waiter.await.expect("join waiter"), QueueEnqueueStatus::Enqueued),
+            "round {round}: the waiter must take the released capacity"
+        );
+        assert_eq!(queue.try_pop(), Some(round + 1_000_000));
+    }
+    assert_eq!(queue.snapshot().reserved_count, 0);
+}
+
+#[tokio::test]
 async fn retiring_a_dynamic_key_waits_for_the_real_reservation() {
     let tree = ResourceBudgetTree::new("process", limit(4, 64, FullPolicy::Reject)).expect("root budget");
     let key = tree
@@ -912,7 +1097,7 @@ async fn retired_generation_closes_escaped_budgets_descendants_and_rebinds() {
         }
     }
     for result in [same.try_rebind(&old).unwrap(), sibling.try_rebind(&right).unwrap()] {
-        assert!(matches!(result, PermitRebindOutcome::Rejected(error) if error.is_closed()));
+        assert!(matches!(result, PermitBudgetTransferStatus::Rejected(error) if error.is_closed()));
     }
     assert_eq!(root.snapshot().current_count, 2);
     assert_eq!(old.snapshot().current_bytes, 16);
@@ -928,7 +1113,7 @@ async fn retired_generation_closes_escaped_budgets_descendants_and_rebinds() {
         .is_closed());
     assert!(!key.retire_until(tokio::time::Instant::now()).await.released);
     // Migration out preserves the root reservation while draining the old key.
-    assert_eq!(same.try_rebind(&root).unwrap(), PermitRebindOutcome::Rebound);
+    assert_eq!(same.try_rebind(&root).unwrap(), PermitBudgetTransferStatus::Rebound);
     drop(sibling);
     assert!(key.retire_until(tokio::time::Instant::now()).await.released);
     let next = root
@@ -1081,7 +1266,7 @@ fn coalesced_item_destructors_can_close_the_dynamic_key_after_admission_unlocks(
         accepted(queue.try_push_data(CloseOnDrop(Some(key.clone())), 8));
         assert!(matches!(
             queue.try_push_data(CloseOnDrop(None), 8),
-            QueuePushOutcome::Coalesced { replaced: 1 }
+            QueueEnqueueStatus::Coalesced { replaced: 1 }
         ));
         assert!(key.is_closed());
         assert_eq!(queue.len(), 1);
@@ -1201,4 +1386,233 @@ fn budgeted_push_reports_a_rejection_without_retaining_a_charge() {
     assert_eq!(tree.root().snapshot().current_bytes, 8);
     drop(held);
     assert_eq!(tree.root().snapshot().current_bytes, 0);
+}
+
+#[test]
+fn a_level_holds_bytes_up_to_the_packed_maximum_of_one_tebibyte() {
+    const PACKED_MAX_BYTES: usize = (1 << 40) - 1;
+    let tree = ResourceBudgetTree::new("process", limit(usize::MAX, 1 << 41, FullPolicy::Reject)).expect("root budget");
+    let root = tree.root();
+
+    let mut held = root
+        .try_acquire_data(PACKED_MAX_BYTES)
+        .expect("the packed maximum fits");
+    let rejection = root
+        .try_acquire_data(1)
+        .expect_err("no byte is left above the packed maximum");
+    assert_eq!(rejection.dimension(), Some(BudgetDimension::Bytes));
+    assert!(held.try_resize(PACKED_MAX_BYTES + 1).is_err());
+    assert_eq!(root.snapshot().current_bytes, PACKED_MAX_BYTES);
+
+    held.try_resize(1).expect("shrinking always succeeds");
+    let second = root
+        .try_acquire_data(PACKED_MAX_BYTES - 1)
+        .expect("the shrunk bytes are free again");
+    assert_eq!(root.snapshot().current_bytes, PACKED_MAX_BYTES);
+    drop((held, second));
+    let snapshot = root.snapshot();
+    assert_eq!((snapshot.current_count, snapshot.current_bytes), (0, 0));
+    assert_eq!(snapshot.admitted_count, snapshot.released_count);
+}
+
+#[test]
+fn a_group_whose_children_fit_keeps_every_child_limit_and_rebinds_between_them() {
+    let tree = ResourceBudgetTree::new("process", limit(64, 1024, FullPolicy::Reject)).expect("root budget");
+    let [first, second] = tree
+        .root()
+        .child_group(
+            "transport",
+            limit(4, 64, FullPolicy::Reject),
+            [
+                ("first", limit(2, 32, FullPolicy::Reject)),
+                ("second", limit(2, 32, FullPolicy::Reject)),
+            ],
+        )
+        .expect("group budgets");
+    assert_eq!(first.path(), "process/transport/first");
+    assert_eq!(second.path(), "process/transport/second");
+
+    let mut held = vec![
+        first.try_acquire_data(16).expect("first permit"),
+        first.try_acquire_data(16).expect("second permit"),
+    ];
+    let rejection = first.try_acquire_data(1).expect_err("the child is full");
+    assert_eq!(rejection.exhausted_path(), "process/transport/first");
+    held.push(second.try_acquire_data(8).expect("the sibling still has room"));
+    assert_eq!(tree.root().snapshot().current_count, 3);
+    assert_eq!(tree.root().snapshot().current_bytes, 40);
+
+    let mut moved = held.remove(0);
+    assert_eq!(
+        moved.try_rebind(&second).expect("same tree"),
+        PermitBudgetTransferStatus::Rebound
+    );
+    assert_eq!(first.snapshot().current_count, 1);
+    assert_eq!(second.snapshot().current_count, 2);
+    assert_eq!(tree.root().snapshot().current_count, 3);
+
+    drop((held, moved));
+    for budget in [tree.root(), first, second] {
+        let snapshot = budget.snapshot();
+        assert_eq!((snapshot.current_count, snapshot.current_bytes), (0, 0));
+        assert_eq!(snapshot.admitted_count, snapshot.released_count);
+    }
+}
+
+#[test]
+fn a_group_whose_children_do_not_fit_enforces_its_own_limit() {
+    let tree = ResourceBudgetTree::new("process", limit(64, 1024, FullPolicy::Reject)).expect("root budget");
+    let [first, second] = tree
+        .root()
+        .child_group(
+            "transport",
+            limit(3, 64, FullPolicy::Reject),
+            [
+                ("first", limit(2, 32, FullPolicy::Reject)),
+                ("second", limit(2, 32, FullPolicy::Reject)),
+            ],
+        )
+        .expect("group budgets");
+
+    let held = [
+        first.try_acquire_data(1).expect("first permit"),
+        first.try_acquire_data(1).expect("second permit"),
+        second.try_acquire_data(1).expect("third permit"),
+    ];
+    let rejection = second.try_acquire_data(1).expect_err("the group is full");
+    assert_eq!(rejection.exhausted_path(), "process/transport");
+    assert_eq!(rejection.dimension(), Some(BudgetDimension::Count));
+    drop(held);
+    assert!(second.try_acquire_data(1).is_ok());
+}
+
+#[test]
+fn a_rate_limited_group_still_takes_its_tokens() {
+    let clock = Arc::new(ManualClock::default());
+    let tree = ResourceBudgetTree::with_clock("process", limit(64, 1024, FullPolicy::Reject), clock.clone())
+        .expect("root budget");
+    let rated = |count, bytes| BudgetLimit {
+        capacity: BudgetCapacity::new(count, bytes).with_rate(RateLimit::new(1, 1)),
+        ..limit(count, bytes, FullPolicy::Reject)
+    };
+    // The children's capacities fit within the group, but a rate is never derived from them.
+    let [first, _second] = tree
+        .root()
+        .child_group(
+            "transport",
+            rated(4, 64),
+            [("first", rated(2, 32)), ("second", rated(2, 32))],
+        )
+        .expect("group budgets");
+
+    let _held = first.try_acquire_data(1).expect("the burst token");
+    let rejection = first.try_acquire_data(1).expect_err("the group rate is spent");
+    assert_eq!(rejection.dimension(), Some(BudgetDimension::Rate));
+    assert_eq!(rejection.exhausted_path(), "process/transport");
+    clock.advance(Duration::from_secs(1));
+    assert!(first.try_acquire_data(1).is_ok());
+}
+
+#[test]
+fn concurrent_permit_operations_keep_every_level_within_its_limits_and_return_to_zero() {
+    const THREADS: u64 = 8;
+    const ROUNDS: usize = 20_000;
+    let root_limit = limit(48, 48 * 1024, FullPolicy::Reject).with_control_reserve(BudgetCapacity::new(4, 4 * 1024));
+    let tree = ResourceBudgetTree::new("process", root_limit).expect("root budget");
+    let leaf_limit = limit(32, 32 * 1024, FullPolicy::Reject).with_control_reserve(BudgetCapacity::new(2, 2 * 1024));
+    let [left, right] = tree
+        .root()
+        .child_group(
+            "group",
+            limit(48, 48 * 1024, FullPolicy::Reject).with_control_reserve(BudgetCapacity::new(4, 4 * 1024)),
+            [("left", leaf_limit), ("right", leaf_limit)],
+        )
+        .expect("group budgets");
+    let leaves = [
+        left.child("leaf", limit(24, 24 * 1024, FullPolicy::Reject))
+            .expect("left leaf"),
+        right
+            .child("leaf", limit(24, 24 * 1024, FullPolicy::Reject))
+            .expect("right leaf"),
+    ];
+    let levels = [
+        tree.root(),
+        left.clone(),
+        right.clone(),
+        leaves[0].clone(),
+        leaves[1].clone(),
+    ];
+
+    std::thread::scope(|scope| {
+        for seed in 0..THREADS {
+            let leaves = &leaves;
+            let levels = &levels;
+            scope.spawn(move || {
+                let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+                let mut next = move |bound: u64| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    state % bound
+                };
+                let mut held = Vec::new();
+                for _ in 0..ROUNDS {
+                    match next(6) {
+                        0 | 1 => {
+                            let leaf = &leaves[next(2) as usize];
+                            let bytes = next(2048) as usize;
+                            let acquired = if next(4) == 0 {
+                                leaf.try_acquire_control(bytes)
+                            } else {
+                                leaf.try_acquire_data(bytes)
+                            };
+                            if let Ok(permit) = acquired {
+                                held.push(permit);
+                            }
+                        }
+                        2 if !held.is_empty() => {
+                            let index = next(held.len() as u64) as usize;
+                            let _ = held[index].try_resize(next(4096) as usize);
+                        }
+                        3 if !held.is_empty() => {
+                            let index = next(held.len() as u64) as usize;
+                            held[index].promote_to_control();
+                        }
+                        4 if !held.is_empty() => {
+                            let index = next(held.len() as u64) as usize;
+                            let target = &leaves[next(2) as usize];
+                            let _ = held[index].try_rebind(target).expect("same tree");
+                        }
+                        _ if !held.is_empty() => {
+                            let index = next(held.len() as u64) as usize;
+                            held.swap_remove(index);
+                        }
+                        _ => {}
+                    }
+                    for level in levels {
+                        let snapshot = level.snapshot();
+                        let capacity = level.limit().capacity;
+                        assert!(snapshot.current_count <= capacity.count, "{} count", snapshot.path);
+                        assert!(snapshot.current_bytes <= capacity.bytes, "{} bytes", snapshot.path);
+                    }
+                }
+            });
+        }
+    });
+
+    for level in &levels {
+        let snapshot = level.snapshot();
+        assert_eq!(
+            (snapshot.current_count, snapshot.current_bytes),
+            (0, 0),
+            "{}",
+            snapshot.path
+        );
+        assert_eq!(snapshot.admitted_count, snapshot.released_count, "{}", snapshot.path);
+    }
+    // Every level returned its data-class capacity too: a full data load fits again.
+    let refill: Vec<_> = (0..22)
+        .map(|_| leaves[0].try_acquire_data(1024).expect("data capacity was returned"))
+        .collect();
+    drop(refill);
 }

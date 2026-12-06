@@ -1,10 +1,4 @@
-import {
-  Boxes,
-  FileWarning,
-  Fingerprint,
-  ScanSearch,
-  ShieldCheck,
-} from "lucide-react";
+import { ScanSearch, ShieldCheck } from "lucide-react";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 
@@ -19,10 +13,13 @@ import { PageHeader } from "@/components/PageHeader";
 import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { exportCsv, useEnterpriseData } from "@/hooks/useEnterpriseData";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise, includesRecord } from "@/features/reliability/enterpriseScope";
+
 const PAGE_SIZE = 25;
 
 export function FleetCompliancePage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("compliance");
   const snapshot = resource.data;
   const owners = useMemo(
     () =>
@@ -69,6 +66,19 @@ export function FleetCompliancePage() {
     (finding) => finding.severity === "critical",
   );
 
+  const session = usePageToolSession();
+  const visibleAssets = pageAssets.filter((asset) => includesRecord(session, asset));
+  const findings = openFindings.filter((finding) => includesRecord(session, finding) &&
+    (!resource.filters.region || finding.region_id === resource.filters.region));
+  usePageSnapshot("get_compliance_summary", "Read visible authorized asset counts and recorded compliance findings in the selected region.",
+    JSON.stringify([resource.filters, currentPage]), session && canReadEnterprise(session) && !resource.loading &&
+    snapshot && snapshot.fleet.tenant.id === session.tenantId ? {
+      page: currentPage, assets_on_page: visibleAssets.length, actionable_count: findings.length,
+      critical_count: findings.filter((f) => f.severity === "critical").length,
+      findings: findings.slice(0, 12).map(({ severity, state, observed_at }) => ({ severity, state, observed_at })),
+      has_more: currentPage < pageCount || findings.length > 12 || snapshot.compliance.total > snapshot.compliance.items.length,
+      partial: visibleAssets.length !== pageAssets.length || openFindings.some((f) => !includesRecord(session, f)),
+    } : undefined);
   const download = () => {
     exportCsv(
       `rocketmq-compliance-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -107,7 +117,6 @@ export function FleetCompliancePage() {
           </EnterpriseBoundary>
         }
         description="把组件版本、Feature/Config digest、健康状态与模板偏差放在同一只读视图，明确 missing、exception 与待处置项。"
-        eyebrow="FLEET / ASSET & COMPLIANCE"
         title="资产与合规"
       />
 
@@ -123,27 +132,23 @@ export function FleetCompliancePage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${snapshot.assets.total} total server-side`}
-              icon={<Boxes size={18} />}
               label="资产索引"
               value={assets.length}
             />
             <EnterpriseMetric
               detail="当前查询范围"
-              icon={<ShieldCheck size={18} />}
               label="Healthy"
               tone="success"
               value={assets.filter((asset) => asset.health === "healthy").length}
             />
             <EnterpriseMetric
               detail={`${criticalFindings.length} critical`}
-              icon={<FileWarning size={18} />}
               label="Open findings"
               tone={openFindings.length > 0 ? "warning" : "success"}
               value={openFindings.length}
             />
             <EnterpriseMetric
               detail="Expected vs live digest"
-              icon={<Fingerprint size={18} />}
               label="模板覆盖"
               tone={snapshot.compliance.total > 0 ? "warning" : "success"}
               value={`${Math.max(
@@ -157,6 +162,7 @@ export function FleetCompliancePage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="compliance"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

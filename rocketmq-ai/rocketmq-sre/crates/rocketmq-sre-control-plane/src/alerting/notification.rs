@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use reqwest::StatusCode;
 use rocketmq_sre_contracts::NotificationChannel;
 use serde::Serialize;
 use sha2::Digest;
@@ -26,28 +27,9 @@ use crate::PostgresRepository;
 const MAX_NOTIFICATION_BODY_BYTES: usize = 8 * 1024;
 
 #[derive(Debug)]
-enum NotificationDeliveryFailure {
-    Rejected(&'static str),
-    Operational(ControlPlaneError),
-}
-
-impl NotificationDeliveryFailure {
-    const fn rejected(code: &'static str) -> Self {
-        Self::Rejected(code)
-    }
-
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Rejected(code) => code,
-            Self::Operational(error) => error.code(),
-        }
-    }
-}
-
-impl From<ControlPlaneError> for NotificationDeliveryFailure {
-    fn from(error: ControlPlaneError) -> Self {
-        Self::Operational(error)
-    }
+pub(super) enum NotificationDeliveryFailure {
+    Permanent(&'static str),
+    Retryable(&'static str),
 }
 
 /// Bounded transactional-outbox worker. It owns no detached tasks and is
@@ -79,11 +61,7 @@ impl NotificationOutboxWorker {
         };
         for claim in claims {
             let result = self.deliver(&claim).await;
-            if let Err(_error) = self
-                .repository
-                .finish_notification(&claim, result.map_err(|failure| failure.code()))
-                .await
-            {
+            if let Err(_error) = self.repository.finish_notification(&claim, result).await {
                 tracing::warn!(
                     delivery_id = %claim.delivery_id,
                     error_class = "source_unavailable",
@@ -93,23 +71,28 @@ impl NotificationOutboxWorker {
         }
     }
 
-    async fn deliver(&self, claim: &NotificationClaim) -> Result<(), NotificationDeliveryFailure> {
+    async fn deliver(&self, claim: &NotificationClaim) -> Result<StatusCode, NotificationDeliveryFailure> {
         match claim.channel {
             NotificationChannel::SignedWebhook => self.deliver_signed_webhook(claim).await,
-            NotificationChannel::Email | NotificationChannel::Pager => Ok(()),
+            NotificationChannel::Email | NotificationChannel::Pager => {
+                Err(NotificationDeliveryFailure::Permanent("channel_transport_unavailable"))
+            }
         }
     }
 
-    async fn deliver_signed_webhook(&self, claim: &NotificationClaim) -> Result<(), NotificationDeliveryFailure> {
+    async fn deliver_signed_webhook(
+        &self,
+        claim: &NotificationClaim,
+    ) -> Result<StatusCode, NotificationDeliveryFailure> {
         let endpoint =
-            url::Url::parse(&claim.endpoint).map_err(|_| NotificationDeliveryFailure::rejected("invalid_endpoint"))?;
+            url::Url::parse(&claim.endpoint).map_err(|_| NotificationDeliveryFailure::Permanent("invalid_endpoint"))?;
         if !allowed_webhook_endpoint(&endpoint) {
-            return Err(NotificationDeliveryFailure::rejected("endpoint_not_allowed"));
+            return Err(NotificationDeliveryFailure::Permanent("endpoint_not_allowed"));
         }
         let secret_reference = claim
             .secret_reference
             .as_deref()
-            .ok_or_else(|| NotificationDeliveryFailure::rejected("secret_reference_missing"))?;
+            .ok_or(NotificationDeliveryFailure::Permanent("secret_reference_missing"))?;
         let secret = resolve_secret_reference(secret_reference)?;
         let payload = NotificationPayload {
             schema_version: "rocketmq-sre.notification.v1",
@@ -119,12 +102,13 @@ impl NotificationOutboxWorker {
             deep_link: &claim.deep_link,
         };
         let body = serde_json::to_vec(&payload)
-            .map_err(|source| ControlPlaneError::validation_source("payload_encoding_failed", source))?;
+            .map_err(|_| NotificationDeliveryFailure::Permanent("payload_encoding_failed"))?;
         if body.len() > MAX_NOTIFICATION_BODY_BYTES {
-            return Err(NotificationDeliveryFailure::rejected("payload_too_large"));
+            return Err(NotificationDeliveryFailure::Permanent("payload_too_large"));
         }
         let signature = hmac_sha256(secret.as_bytes(), &body);
-        self.client
+        let status = self
+            .client
             .post(endpoint)
             .header("content-type", "application/json")
             .header("x-rocketmq-sre-delivery", claim.delivery_id.to_string())
@@ -132,10 +116,22 @@ impl NotificationOutboxWorker {
             .body(body)
             .send()
             .await
-            .map_err(|source| ControlPlaneError::validation_source("transport_unavailable", source))?
-            .error_for_status()
-            .map_err(|source| ControlPlaneError::validation_source("remote_rejected", source))?;
-        Ok(())
+            .map_err(|_| NotificationDeliveryFailure::Retryable("transport_unavailable"))?
+            .status();
+        if status.is_success() {
+            Ok(status)
+        } else if status.is_redirection() {
+            Err(NotificationDeliveryFailure::Permanent("remote_redirect"))
+        } else if status.is_server_error()
+            || matches!(
+                status,
+                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS
+            )
+        {
+            Err(NotificationDeliveryFailure::Retryable("remote_unavailable"))
+        } else {
+            Err(NotificationDeliveryFailure::Permanent("remote_rejected"))
+        }
     }
 }
 
@@ -161,23 +157,22 @@ fn allowed_webhook_endpoint(endpoint: &url::Url) -> bool {
             .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1"))
 }
 
-fn resolve_secret_reference(reference: &str) -> Result<String, NotificationDeliveryFailure> {
+pub(super) fn resolve_secret_reference(reference: &str) -> Result<String, NotificationDeliveryFailure> {
     let name = reference
         .strip_prefix("env:")
-        .ok_or_else(|| NotificationDeliveryFailure::rejected("unsupported_secret_reference"))?;
+        .ok_or(NotificationDeliveryFailure::Permanent("unsupported_secret_reference"))?;
     if name.is_empty()
         || name.len() > 128
         || !name
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
     {
-        return Err(NotificationDeliveryFailure::rejected("invalid_secret_reference"));
+        return Err(NotificationDeliveryFailure::Permanent("invalid_secret_reference"));
     }
     std::env::var(name)
-        .map_err(|source| ControlPlaneError::validation_source("secret_unavailable", source))
-        .map(Some)?
+        .ok()
         .filter(|secret| !secret.is_empty() && secret.len() <= 4_096)
-        .ok_or_else(|| NotificationDeliveryFailure::rejected("secret_unavailable"))
+        .ok_or(NotificationDeliveryFailure::Retryable("secret_unavailable"))
 }
 
 fn hmac_sha256(key: &[u8], message: &[u8]) -> String {

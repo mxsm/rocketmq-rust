@@ -14,16 +14,14 @@
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
-use rocketmq_model::result::PullOutcome;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_model::result::PullResponse;
 use rocketmq_model::result::PullStatus;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::{decode_batch_with_policy, ReadPolicy};
 use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::TopicRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_response_header::PullMessageResponseHeader;
@@ -99,51 +97,49 @@ pub(super) fn process_pull_response(
 }
 
 pub(super) fn decode_pull_response(
-    mut response: BrokerPullResponse,
-    broker_name: &CheetahString,
+    response: BrokerPullResponse,
     queue_id: i32,
-) -> PullOutcome<MessageExt> {
+    decompress_body: bool,
+) -> crate::broker_error::BrokerResult<PullResponse<StoredMessage>> {
     let mut messages = Vec::new();
     if response.status == PullStatus::Found {
-        let mut bytes = response.message_binary.take().unwrap_or_default();
-        messages = MessageDecoder::decodes_batch(&mut bytes, true, true);
+        let bytes = response.message_binary.unwrap_or_default();
+        messages = decode_batch_with_policy(
+            &bytes,
+            ReadPolicy {
+                decompress_body,
+                ..ReadPolicy::default()
+            },
+        )
+        .map_err(crate::broker_error::invalid_argument_source)?;
+        let min_offset = response.min_offset.to_string();
+        let max_offset = response.max_offset.to_string();
         for message in &mut messages {
-            if message
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_TRANSACTION_PREPARED,
-                ))
-                .is_some_and(|value| value == "true")
-            {
-                if let Some(id) = message.property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                )) {
-                    message.set_transaction_id(id);
-                }
-            }
-            MessageAccessor::put_property(
-                message,
-                CheetahString::from_static_str(MessageConst::PROPERTY_MIN_OFFSET),
-                response.min_offset.to_string().into(),
-            );
-            MessageAccessor::put_property(
-                message,
-                CheetahString::from_static_str(MessageConst::PROPERTY_MAX_OFFSET),
-                response.max_offset.to_string().into(),
-            );
-            message.set_broker_name(broker_name.clone());
-            message.set_queue_id(queue_id);
-            if let Some(offset_delta) = response.offset_delta {
-                message.set_queue_offset(message.queue_offset + offset_delta);
+            message
+                .properties
+                .set(MessageConst::PROPERTY_MIN_OFFSET, &min_offset)
+                .map_err(crate::broker_error::invalid_argument_source)?;
+            message
+                .properties
+                .set(MessageConst::PROPERTY_MAX_OFFSET, &max_offset)
+                .map_err(crate::broker_error::invalid_argument_source)?;
+            message.meta.queue_id = queue_id;
+            if let Some(delta) = response.offset_delta {
+                message.meta.queue_offset = message
+                    .meta
+                    .queue_offset
+                    .checked_add(delta)
+                    .ok_or_else(|| crate::broker_error::invalid_argument("pull queue offset overflow"))?;
             }
         }
     }
-    PullOutcome::new(
+    Ok(PullResponse::new(
         response.status,
         response.next_begin_offset,
         response.min_offset,
         response.max_offset,
         Some(messages),
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -186,10 +182,10 @@ mod tests {
         command.make_custom_header_to_net();
 
         let response = process_pull_response(command, &"127.0.0.1:10911".into()).expect("pull response should map");
-        let outcome = decode_pull_response(response, &"broker-a".into(), 2);
+        let response = decode_pull_response(response, 2, true).unwrap();
 
-        assert_eq!(PullStatus::NoNewMsg, outcome.pull_status());
-        assert_eq!(8, outcome.next_begin_offset());
-        assert!(outcome.messages().is_some_and(<[MessageExt]>::is_empty));
+        assert_eq!(PullStatus::NoNewMsg, response.pull_status());
+        assert_eq!(8, response.next_begin_offset());
+        assert!(response.messages().is_some_and(<[StoredMessage]>::is_empty));
     }
 }

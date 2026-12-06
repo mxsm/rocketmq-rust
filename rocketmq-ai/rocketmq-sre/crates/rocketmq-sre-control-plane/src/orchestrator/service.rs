@@ -31,7 +31,7 @@ use rocketmq_sre_core::diagnostics::DiagnosticEngine;
 use rocketmq_sre_core::diagnostics::DiagnosticReport;
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
 use rocketmq_sre_core::diagnostics::EvidenceRequirement;
-use rocketmq_sre_core::diagnostics::FindingOutcome;
+use rocketmq_sre_core::diagnostics::FindingVerdict;
 use rocketmq_sre_core::diagnostics::Severity;
 use rocketmq_sre_core::diagnostics::full_registry;
 use serde::Serialize;
@@ -54,7 +54,7 @@ use crate::models::ModelGatewayService;
 use crate::observability::CorrelationContext;
 use crate::observability::DiagnosticPackLabel;
 use crate::observability::EvidenceSourceLabel;
-use crate::observability::IncidentOutcome;
+use crate::observability::IncidentMetricEvent;
 use crate::observability::ResultClass;
 use crate::observability::SreObservability;
 use crate::workflow::IncidentView;
@@ -129,14 +129,14 @@ impl OrchestratorService {
         correlation_id: CorrelationId,
     ) -> Result<DiagnosisResponse, ControlPlaneRequestFailure> {
         let correlation = CorrelationContext::from_id(correlation_id);
-        self.observability.record_incident(IncidentOutcome::Started);
+        self.observability.record_incident(IncidentMetricEvent::Started);
         let result = self
             .diagnose_inner(auth, incident_id, correlation_id)
             .instrument(self.observability.incident_run_span(correlation))
             .await;
         self.observability.record_incident(match &result {
             Ok(response) => successful_incident_outcome(response.mode),
-            Err(_) => IncidentOutcome::Failed,
+            Err(_) => IncidentMetricEvent::Failed,
         });
         result
     }
@@ -278,6 +278,7 @@ impl OrchestratorService {
         correlation: CorrelationContext,
     ) -> Result<(crate::evidence::EvidencePage, u8, u8), ControlPlaneRequestFailure> {
         let query = EvidenceListQuery {
+            target: Default::default(),
             cluster_id: incident.incident.cluster_id,
             incident_id: Some(incident.incident.id),
             source: None,
@@ -491,7 +492,7 @@ fn select_pack(incident: &IncidentView) -> &'static str {
     } else if symptom.contains("consumer-runtime") || symptom.contains("rebalance") {
         "consumer-runtime.v1"
     } else if symptom.contains("send-latency") || symptom.contains("latency") {
-        "send-latency.v1"
+        "send-latency.v3"
     } else if symptom.contains("producer") || symptom.contains("send") {
         "producer-connectivity.v1"
     } else if symptom.contains("rocksdb") {
@@ -503,7 +504,7 @@ fn select_pack(incident: &IncidentView) -> &'static str {
     } else if symptom.contains("store-integrity") || symptom.contains("recovery") {
         "store-integrity.v1"
     } else if symptom.contains("store-pressure") || symptom.contains("disk") {
-        "store-pressure.v1"
+        "store-pressure.v3"
     } else if symptom.contains("broker-ha") || symptom.contains("replica") {
         "broker-ha.v1"
     } else if symptom.contains("controller") || symptom.contains("quorum") {
@@ -513,7 +514,7 @@ fn select_pack(incident: &IncidentView) -> &'static str {
     } else if symptom.contains("subscription-config") || symptom.contains("filter-drift") {
         "topic-subscription-config.v1"
     } else if symptom.contains("namesrv") || symptom.contains("route") {
-        "namesrv-route.v1"
+        "namesrv-route.v2"
     } else if symptom.contains("proxy") || symptom.contains("grpc") {
         "proxy-connectivity.v1"
     } else if symptom.contains("auth") || symptom.contains("certificate") {
@@ -658,9 +659,9 @@ fn hypotheses_json(report: &DiagnosticReport) -> Value {
                     "id": format!("{}-{}", finding.reason_code, index + 1),
                     "statement": finding.root_cause,
                     "status": match finding.outcome {
-                        FindingOutcome::Fault => HypothesisStatus::Supported,
-                        FindingOutcome::Healthy => HypothesisStatus::Rejected,
-                        FindingOutcome::Inconclusive => HypothesisStatus::Inconclusive,
+                        FindingVerdict::Fault => HypothesisStatus::Supported,
+                        FindingVerdict::Healthy => HypothesisStatus::Rejected,
+                        FindingVerdict::Inconclusive => HypothesisStatus::Inconclusive,
                     },
                     "evidence": evidence,
                     "missing_evidence": finding.missing_evidence,
@@ -713,19 +714,19 @@ const fn diagnostic_status_name(status: DiagnosticStatus) -> &'static str {
     }
 }
 
-fn successful_incident_outcome(mode: &str) -> IncidentOutcome {
+fn successful_incident_outcome(mode: &str) -> IncidentMetricEvent {
     if mode == "rules_only" {
-        IncidentOutcome::RulesOnly
+        IncidentMetricEvent::RulesOnly
     } else {
-        IncidentOutcome::Completed
+        IncidentMetricEvent::Completed
     }
 }
 
-const fn finding_outcome_name(outcome: FindingOutcome) -> &'static str {
+const fn finding_outcome_name(outcome: FindingVerdict) -> &'static str {
     match outcome {
-        FindingOutcome::Healthy => "healthy",
-        FindingOutcome::Fault => "fault",
-        FindingOutcome::Inconclusive => "inconclusive",
+        FindingVerdict::Healthy => "healthy",
+        FindingVerdict::Fault => "fault",
+        FindingVerdict::Inconclusive => "inconclusive",
     }
 }
 
@@ -797,6 +798,8 @@ mod tests {
     fn pack_selection_is_deterministic_and_read_only() {
         for (symptom, expected) in [
             ("consumer lag is rising", "consumer-lag.v2"),
+            ("store pressure", "store-pressure.v3"),
+            ("disk pressure", "store-pressure.v3"),
             ("rocksdb read amplification", "rocksdb-health.v1"),
             ("controller quorum lost", "controller-ha.v1"),
             ("POP revive delay", "pop-revive.v1"),
@@ -893,10 +896,13 @@ mod tests {
 
     #[test]
     fn snake_case_rules_only_mode_is_recorded_as_rules_only() {
-        assert_eq!(successful_incident_outcome("rules_only"), IncidentOutcome::RulesOnly);
+        assert_eq!(
+            successful_incident_outcome("rules_only"),
+            IncidentMetricEvent::RulesOnly
+        );
         assert_eq!(
             successful_incident_outcome("model_assisted"),
-            IncidentOutcome::Completed
+            IncidentMetricEvent::Completed
         );
     }
 }

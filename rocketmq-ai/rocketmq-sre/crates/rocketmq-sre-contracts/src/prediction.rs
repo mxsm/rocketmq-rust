@@ -26,6 +26,61 @@ use crate::ForecastId;
 use crate::ResourceRef;
 use crate::TenantId;
 
+/// A historical operating regime declared by the metric source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, JsonSchema, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastRegime {
+    OffPeak,
+    Peak,
+    PostScale,
+    Unknown,
+}
+
+/// Rolling out-of-sample results. All comparable strategies use identical forecast origins.
+#[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
+pub struct ForecastRegimeScore {
+    pub regime: ForecastRegime,
+    pub attempted: u32,
+    pub evaluated: u32,
+    pub abstained: u32,
+    pub model_mae: Option<f64>,
+    pub current_rate_mae: Option<f64>,
+    pub previous_week_mae: Option<f64>,
+    pub interval_coverage: Option<f64>,
+    pub abstention_rate: Option<f64>,
+    pub false_alarm_ratio: Option<f64>,
+    pub warnings: u32,
+    pub false_alarms: u32,
+    pub realized_events: u32,
+    pub actionable_events: u32,
+    pub actionable_share: Option<f64>,
+    pub mean_lead_seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
+pub struct WorkloadForecastGate {
+    pub workload: String,
+    pub generation: Option<String>,
+    pub current_regime: ForecastRegime,
+    pub eligible: bool,
+    pub warning: bool,
+    pub reasons: Vec<String>,
+    pub regimes: Vec<ForecastRegimeScore>,
+}
+
+#[derive(Clone, Debug, PartialEq, JsonSchema, Serialize, Deserialize)]
+pub struct ForecastWarningGate {
+    pub eligible: bool,
+    pub warning: bool,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub reasons: Vec<String>,
+    pub minimum_lead_seconds: u64,
+    pub horizon_seconds: u64,
+    pub workloads: Vec<WorkloadForecastGate>,
+    pub truncated: bool,
+}
+
 /// Historical window used to build a forecast.
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,9 +149,39 @@ pub struct ForecastAccuracy {
     pub observed_at: DateTime<Utc>,
 }
 
+/// Origin of a value displayed alongside a saved forecast.
+#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastInputOrigin {
+    Measured,
+    Derived,
+    Unknown,
+}
+
+/// Coverage of one contiguous series and source generation used in this forecast.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+pub struct ForecastInput {
+    pub role: String,
+    pub metric: Option<String>,
+    pub unit: String,
+    pub origin: ForecastInputOrigin,
+    pub value: Option<f64>,
+    pub generation: Option<String>,
+    pub workload: Option<String>,
+    pub sample_count: u32,
+    pub sample_start: Option<DateTime<Utc>>,
+    pub sample_end: Option<DateTime<Utc>>,
+    pub coverage_ratio: f64,
+    pub evidence_id: Option<EvidenceId>,
+}
+
 /// Capacity trend for one resource and metric.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct CapacityForecast {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ForecastInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning_gate: Option<ForecastWarningGate>,
     pub id: ForecastId,
     pub tenant_id: TenantId,
     pub cluster_id: ClusterId,
@@ -126,6 +211,10 @@ pub struct CapacityForecast {
 /// Estimated drain time for a lag, retry, DLQ, POP, or timer backlog.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 pub struct BacklogEta {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<ForecastInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning_gate: Option<ForecastWarningGate>,
     pub id: ForecastId,
     pub tenant_id: TenantId,
     pub cluster_id: ClusterId,

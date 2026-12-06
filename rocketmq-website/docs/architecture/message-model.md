@@ -11,14 +11,16 @@ Read [basic concepts](../getting-started/basic-concepts.md) first. This chapter 
 | Object | Responsibility | What it does not establish |
 | --- | --- | --- |
 | `Message` | Topic, body, flags, and properties supplied by a producer | Broker acceptance, queue assignment, or durability |
-| `MessageBody` and `MessageProperties` | Body representation and property operations used by the message | Application schema validity or authorization |
-| `MessageExt` | Message plus delivery/storage metadata, including queue and physical offsets, timestamps, hosts, and reconsume count | Successful business processing |
-| `MessageEnvelope` | Composed representation separating message, routing, and storage information | A different wire protocol or a universal replacement for every existing API |
+| `Properties` | The message's properties in encoded form; a setter rejects an invalid name or value, or an oversized total, when it is called | Application schema validity or authorization |
+| `StoredMessage` | Message plus delivery/storage metadata, including queue and physical offsets, timestamps, hosts, and reconsume count | Successful business processing |
+| `Outgoing` | Distinguishes a single producer message from a batch | A send receipt |
+| `AppendMessage` and `AppendBatch` | Describe individual and batch writes submitted to the Store | Completion of the append |
+| `FrameView` | Borrows a validated CommitLog frame for access to headers, properties and body | Consumer acknowledgement |
 | `MessageQueue` | The tuple of Topic, Broker name, and queue ID | A socket address, consumer assignment, or an offset |
 
 The canonical queue identity lives in `rocketmq_model::message::MessageQueue`. The compatibility path under `common::message::message_queue` re-exports that same type. Equality and hashing include all three fields: queue 0 on Broker A and queue 0 on Broker B are different queues. Broker addresses can change while the logical Broker name remains part of queue identity.
 
-Public message APIs expose constructors and accessors; do not reproduce an approximate `struct Message { topic: String, body: Vec<u8> }` in application documentation. The current implementation uses dedicated body/property types and compact strings. Creating a model value does not replace producer, Broker, or storage validation.
+Public message APIs expose constructors and accessors; do not reproduce an approximate `struct Message { topic: String, body: Vec<u8> }` in application documentation. The current implementation keeps the body as shared bytes, the properties in one encoded `Properties` value, and strings in compact form. Creating a model value does not replace producer, Broker, or storage validation.
 
 ## Body and properties
 
@@ -28,7 +30,7 @@ Tags, keys, retry metadata, transaction markers, and timer metadata travel throu
 
 SQL filtering evaluates message properties; a JSON field inside the body does not automatically become a SQL property. See [message filtering](../consumer/message-filtering.md). Keys help lookup and correlation; assigning the same key to two sends does not make the Broker deduplicate them.
 
-Shared byte buffers and `Arc<MessageExt>` can reduce copies. They also retain memory while references survive. A zero-copy polling API changes ownership and allocation behavior, not the consumer's obligation to finish processing and record progress.
+Shared byte buffers and `Arc<StoredMessage>` can reduce copies. They also retain memory while references survive. A zero-copy polling API changes ownership and allocation behavior, not the consumer's obligation to finish processing and record progress.
 
 ## Four positions that must stay distinct
 

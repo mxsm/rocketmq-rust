@@ -26,6 +26,7 @@ use sqlx::PgPool;
 use sqlx::Row;
 use uuid::Uuid;
 
+use super::handoff_incidents::handoff_incidents;
 use super::report_support::FETCH_LIMIT;
 use super::report_support::MAX_SECTION_ITEMS;
 use super::report_support::ReportSection;
@@ -59,18 +60,8 @@ impl OperationsReportRepository {
         let clusters = scoped_clusters(auth, cluster_id)?;
         let generated_at = Utc::now();
         let window_start = generated_at - Duration::hours(12);
-        let incidents = self
-            .active_incidents(auth, &clusters, window_start, generated_at)
-            .await?;
-        let new_incidents = ReportSection {
-            items: incidents
-                .items
-                .iter()
-                .filter(|item| item.observed_at >= window_start)
-                .cloned()
-                .collect(),
-            truncated: incidents.truncated,
-        };
+        let incidents = handoff_incidents(&self.pool, auth.tenant_id, &clusters, window_start, generated_at).await?;
+        let assigned = super::handoff_records::assigned_transfers(&self.pool, auth, &clusters).await?;
         let risk_trends = self
             .risk_trends(auth, &clusters, generated_at - Duration::hours(24), generated_at)
             .await?;
@@ -80,8 +71,6 @@ impl OperationsReportRepository {
         let overdue_action_items = self.overdue_action_items(auth, &clusters, generated_at).await?;
         let source_gaps = self.source_gaps(auth, &clusters).await?;
         let sections = [
-            &new_incidents,
-            &incidents,
             &risk_trends,
             &recent_changes,
             &expiring_certificates,
@@ -89,14 +78,19 @@ impl OperationsReportRepository {
             &overdue_action_items,
             &source_gaps,
         ];
-        let partial = sections.iter().any(|section| section.truncated);
+        let partial = assigned.truncated
+            || !incidents.activity.truncated_groups.is_empty()
+            || sections.iter().any(|section| section.truncated);
         Ok(ShiftHandoffSummary {
             schema_version: HANDOFF_SCHEMA.to_owned(),
             tenant_id: auth.tenant_id,
             window_start,
             generated_at,
-            new_incidents: new_incidents.items,
-            unresolved_incidents: incidents.items,
+            new_incidents: incidents.new,
+            unresolved_incidents: incidents.unresolved,
+            incident_activity: Some(incidents.activity),
+            assigned_transfers: Some(assigned.items),
+            assigned_transfers_truncated: Some(assigned.truncated),
             risk_trends: risk_trends.items,
             recent_changes: recent_changes.items,
             expiring_certificates: expiring_certificates.items,
@@ -162,62 +156,6 @@ impl OperationsReportRepository {
                 .into_iter()
                 .collect(),
             cluster_mutation_count: 0,
-        })
-    }
-
-    async fn active_incidents(
-        &self,
-        auth: &AuthContext,
-        clusters: &[Uuid],
-        _window_start: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> Result<ReportSection, ControlPlaneRequestFailure> {
-        let rows = sqlx::query(
-            "SELECT id, cluster_id, title, resource, severity, owner_name,
-                    status, created_at, sla_ack_due_at, sla_resolve_due_at
-             FROM sre_incidents
-             WHERE tenant_id = $1 AND cluster_id = ANY($2)
-               AND status NOT IN ('resolved', 'escalated')
-               AND merged_into_incident_id IS NULL
-               AND (suppressed_until IS NULL OR suppressed_until <= $3)
-             ORDER BY
-               CASE severity
-                   WHEN 'critical' THEN 0 WHEN 'error' THEN 1
-                   WHEN 'warning' THEN 2 ELSE 3
-               END,
-               created_at DESC, id DESC
-             LIMIT $4",
-        )
-        .bind(auth.tenant_id.as_uuid())
-        .bind(clusters)
-        .bind(now)
-        .bind(FETCH_LIMIT)
-        .fetch_all(&self.pool)
-        .await?;
-        bounded_rows(rows, "active_incidents", |row| {
-            let incident_id = IncidentId::from_uuid(row.try_get("id")?);
-            let cluster_id = ClusterId::from_uuid(row.try_get("cluster_id")?);
-            let status: String = row.try_get("status")?;
-            let ack_due: DateTime<Utc> = row.try_get("sla_ack_due_at")?;
-            let resolve_due: DateTime<Utc> = row.try_get("sla_resolve_due_at")?;
-            Ok(OperationsFinding {
-                category: "incident".to_owned(),
-                severity: row
-                    .try_get::<Option<String>, _>("severity")?
-                    .unwrap_or_else(|| "info".to_owned()),
-                title: row.try_get("title")?,
-                cluster_id,
-                incident_id: Some(incident_id),
-                resource: row.try_get("resource")?,
-                detail: format!(
-                    "status={status}; ack_due={}; resolve_due={}",
-                    ack_due.to_rfc3339(),
-                    resolve_due.to_rfc3339()
-                ),
-                suggested_owner: normalized_owner(row.try_get("owner_name")?),
-                observed_at: row.try_get("created_at")?,
-                deep_link: incident_link(incident_id),
-            })
         })
     }
 
@@ -320,23 +258,27 @@ impl OperationsReportRepository {
         expiry_only: bool,
     ) -> Result<ReportSection, ControlPlaneRequestFailure> {
         let rows = sqlx::query(
-            "SELECT f.cluster_id, f.metric, f.status, f.exhaustion_at,
-                    f.coverage_ratio, f.observed_at, c.owner_name
-             FROM capacity_forecasts f
+            "WITH candidates AS (
+                SELECT DISTINCT ON (cluster_id, metric, resource, (report->>'window'))
+                    cluster_id, metric, status, exhaustion_at, coverage_ratio, observed_at, report, false AS backlog
+                FROM capacity_forecasts WHERE tenant_id = $1 AND cluster_id = ANY($2)
+                ORDER BY cluster_id, metric, resource, (report->>'window'), observed_at DESC, id DESC
+             ), backlog_candidates AS (
+                SELECT DISTINCT ON (cluster_id, backlog_kind, resource, (report->>'window'))
+                    cluster_id, backlog_kind AS metric, status,
+                    (report #>> '{warning_gate,window_end}')::timestamptz AS exhaustion_at,
+                    coverage_ratio, observed_at, report, true AS backlog
+                FROM backlog_eta_forecasts WHERE NOT $3 AND tenant_id = $1 AND cluster_id = ANY($2)
+                ORDER BY cluster_id, backlog_kind, resource, (report->>'window'), observed_at DESC, id DESC
+             )
+             SELECT f.cluster_id, f.metric, f.status, f.exhaustion_at, f.coverage_ratio, f.observed_at, f.backlog, c.owner_name
+             FROM (SELECT * FROM candidates UNION ALL SELECT * FROM backlog_candidates) f
              JOIN clusters c ON c.id = f.cluster_id
-             WHERE f.tenant_id = $1 AND f.cluster_id = ANY($2)
-               AND (
-                   ($3 AND f.metric IN (
-                       'certificate_expiry', 'secret_expiry', 'jwks_expiry'
-                   ) AND f.exhaustion_at <= $4 + INTERVAL '30 days')
-                   OR
-                   (NOT $3 AND f.metric NOT IN (
-                       'certificate_expiry', 'secret_expiry', 'jwks_expiry'
-                   ) AND (
-                       f.exhaustion_at <= $4 + INTERVAL '30 days'
-                       OR f.status IN ('stale', 'unstable_trend')
-                   ))
-               )
+             WHERE ($3 = (f.metric IN ('rocketmq_certificate_seconds_until_expiry','rocketmq_secret_seconds_until_expiry',
+                    'rocketmq_jwks_seconds_until_expiry','certificate_expiry','secret_expiry','jwks_expiry')))
+               AND ((f.report #>> '{warning_gate,warning}' = 'true' AND f.exhaustion_at > $4
+                     AND (f.report #>> '{warning_gate,window_end}')::timestamptz > $4)
+                     OR (NOT $3 AND NOT f.backlog AND f.status IN ('stale','unstable_trend')))
              ORDER BY f.exhaustion_at NULLS LAST, f.observed_at DESC
              LIMIT $5",
         )
@@ -358,19 +300,30 @@ impl OperationsReportRepository {
                 let metric: String = row.try_get("metric")?;
                 let status: String = row.try_get("status")?;
                 let exhaustion: Option<DateTime<Utc>> = row.try_get("exhaustion_at")?;
+                let backlog: bool = row.try_get("backlog")?;
+                let quality_gap = matches!(status.as_str(), "stale" | "unstable_trend");
                 Ok(OperationsFinding {
-                    category: if expiry_only {
+                    category: if quality_gap {
+                        "forecast_quality".to_owned()
+                    } else if expiry_only {
                         "expiring_certificate".to_owned()
+                    } else if backlog {
+                        "backlog_risk".to_owned()
                     } else {
                         "capacity_risk".to_owned()
                     },
-                    severity: if exhaustion.is_some_and(|at| at <= now + Duration::days(7)) {
+                    severity: if !backlog && !quality_gap && exhaustion.is_some_and(|at| at <= now + Duration::days(7))
+                    {
                         "critical".to_owned()
                     } else {
                         "warning".to_owned()
                     },
-                    title: if expiry_only {
+                    title: if quality_gap {
+                        format!("{metric} forecast quality requires review")
+                    } else if expiry_only {
                         format!("{metric} requires rotation review")
+                    } else if backlog {
+                        format!("{metric} is projected to persist through the action window")
                     } else {
                         format!("{metric} capacity runway is constrained")
                     },
@@ -378,7 +331,8 @@ impl OperationsReportRepository {
                     incident_id: None,
                     resource: Some(metric),
                     detail: format!(
-                        "status={status}; exhaustion={}; coverage={:.0}%",
+                        "status={status}; {}={}; coverage={:.0}%",
+                        if backlog { "window_end" } else { "exhaustion" },
                         exhaustion.map_or_else(|| "unknown".to_owned(), |value| value.to_rfc3339()),
                         row.try_get::<f64, _>("coverage_ratio")? * 100.0
                     ),
@@ -454,7 +408,7 @@ impl OperationsReportRepository {
                AND c.onboarding_state <> 'offboarded'
              ORDER BY c.id",
         )
-        .bind(auth.tenant_id.as_uuid())
+        .bind(auth.tenant_id.to_string())
         .bind(clusters)
         .fetch_all(&self.pool)
         .await?;

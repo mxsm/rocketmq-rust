@@ -22,13 +22,13 @@ use rocketmq_store::AppendMessageStatus;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_store::MessageReadRequest;
 use rocketmq_store::MessageReadResult;
+use rocketmq_store::MessageStore;
 use rocketmq_store::MessageStoreHealthCapability;
 use rocketmq_store::MessageStoreReadCapability;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_store::StoreComponent;
 use rocketmq_store::StoreHealthSnapshot;
-use rocketmq_store::StorePorts;
 use rocketmq_store_api::AppendStatus;
 use rocketmq_store_api::Durability;
 use rocketmq_store_api::GetStatus;
@@ -37,11 +37,11 @@ use rocketmq_store_api::StoreContractViolation;
 use rocketmq_store_api::StoreHealth;
 use rocketmq_store_api::StoreLifecycle;
 use rocketmq_store_api::TimerStoreMode;
-use rocketmq_store_local::config::backend::LocalBackendConfig;
-use rocketmq_store_local::config::backend::LocalCleanupConfig;
-use rocketmq_store_local::config::backend::LocalQueryConfig;
-use rocketmq_store_local::config::backend::LocalRecoveryConfig;
-use rocketmq_store_local::config::backend::LocalReputConfig;
+use rocketmq_store_local::config::local_store::LocalCleanupConfig;
+use rocketmq_store_local::config::local_store::LocalQueryConfig;
+use rocketmq_store_local::config::local_store::LocalRecoveryConfig;
+use rocketmq_store_local::config::local_store::LocalReputConfig;
+use rocketmq_store_local::config::local_store::LocalStoreConfig;
 use rocketmq_store_local::message_store::lifecycle::LocalStoreState;
 use rocketmq_store_local::message_store::LocalStoreComposition;
 
@@ -51,7 +51,7 @@ fn append_result() -> AppendMessageResult {
         wrote_offset: 40,
         wrote_bytes: 20,
         msg_id: Some("message-id".to_string()),
-        msg_id_supplier: None,
+        msg_id_source: None,
         store_timestamp: 1234,
         logics_offset: 7,
         page_cache_rt: 0,
@@ -209,7 +209,7 @@ fn every_backend_append_status_maps_exhaustively_without_collapsing() {
 fn canonical_store_descriptors_have_unique_codes() {
     let descriptors = [
         &rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED,
-        &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+        &rocketmq_error::STORAGE_UNAVAILABLE,
         &rocketmq_error::STORAGE_REQUEST_INVALID,
         &rocketmq_error::STORAGE_MAPPED_FILE_NOT_FOUND,
         &rocketmq_error::STORAGE_CAPACITY_EXHAUSTED,
@@ -265,19 +265,19 @@ fn store_health_error_preserves_canonical_code_and_component() {
             "storage.read.failed",
         ),
         (
-            &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+            &rocketmq_error::STORAGE_UNAVAILABLE,
             StoreComponent::TieredStore,
-            "storage.backend.unavailable",
+            "storage.unavailable",
         ),
         (
-            &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+            &rocketmq_error::STORAGE_UNAVAILABLE,
             StoreComponent::HighAvailability,
-            "storage.backend.unavailable",
+            "storage.unavailable",
         ),
         (
-            &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+            &rocketmq_error::STORAGE_UNAVAILABLE,
             StoreComponent::DLedger,
-            "storage.backend.unavailable",
+            "storage.unavailable",
         ),
         (
             &rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED,
@@ -306,17 +306,14 @@ fn store_health_error_preserves_canonical_code_and_component() {
 fn store_health_exposes_a_backend_neutral_canonical_projection() {
     let snapshot = StoreHealthSnapshot {
         writable: false,
-        last_error: Some(&rocketmq_error::STORAGE_BACKEND_UNAVAILABLE),
+        last_error: Some(&rocketmq_error::STORAGE_UNAVAILABLE),
         appended_watermark: 80,
         durable_watermark: 48,
         ..StoreHealthSnapshot::default()
     };
 
     assert!(!snapshot.writable());
-    assert_eq!(
-        Some(&rocketmq_error::STORAGE_BACKEND_UNAVAILABLE),
-        snapshot.last_error()
-    );
+    assert_eq!(Some(&rocketmq_error::STORAGE_UNAVAILABLE), snapshot.last_error());
     assert_eq!(80, snapshot.appended_watermark());
     assert_eq!(48, snapshot.durable_watermark());
 }
@@ -333,13 +330,13 @@ where
 
 #[test]
 fn canonical_capability_compile_fixture_is_monomorphized() {
-    assert_capability_contract::<StorePorts>();
+    assert_capability_contract::<MessageStore>();
 }
 
 #[tokio::test]
 async fn local_backend_conforms_to_the_canonical_lifecycle() {
     let root = tempfile::tempdir().expect("temporary local-store root");
-    let mut store = LocalStoreComposition::new(LocalBackendConfig {
+    let mut store = LocalStoreComposition::new(LocalStoreConfig {
         store_path_root_dir: root.path().to_path_buf(),
         commit_log_paths: vec![root.path().join("commitlog")],
         store_io_hint_enabled: false,

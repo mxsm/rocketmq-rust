@@ -17,8 +17,8 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_runtime::common::util_all::time_millis_to_human_string2;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_runtime::common::time_utils::time_millis_to_human_string2;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::DirectConsumeMessageResult;
@@ -65,15 +65,15 @@ impl QueryMsgByUniqueKeySubCommand {
         let msg = &entry.message;
         let body_tmp_file_path = Self::create_body_file(msg, index)?;
         println!("{:<20} {}", "Topic:", msg.topic());
-        println!("{:<20} [{}]", "Tags:", msg.get_tags().unwrap_or_default());
-        if let Some(keys) = msg.message_inner().keys() {
-            println!("{:<20} [{}]", "Keys:", keys.join(" "));
+        println!("{:<20} [{}]", "Tags:", msg.tags().unwrap_or_default());
+        if let Some(keys) = msg.keys() {
+            println!("{:<20} [{}]", "Keys:", keys);
         } else {
             println!("{:<20} []", "Keys:");
         }
         println!("{:<20} {}", "Queue ID:", msg.queue_id());
         println!("{:<20} {}", "Queue Offset:", msg.queue_offset());
-        println!("{:<20} {}", "CommitLog Offset:", msg.commit_log_offset());
+        println!("{:<20} {}", "CommitLog Offset:", msg.meta.commit_log_offset);
         println!("{:<20} {}", "Reconsume Times:", msg.reconsume_times());
         println!(
             "{:<20} {}",
@@ -85,10 +85,22 @@ impl QueryMsgByUniqueKeySubCommand {
             "Store Timestamp:",
             time_millis_to_human_string2(msg.store_timestamp())
         );
-        println!("{:<20} {}", "Born Host:", msg.born_host());
-        println!("{:<20} {}", "Store Host:", msg.store_host());
-        println!("{:<20} {}", "System Flag:", msg.sys_flag());
-        println!("{:<20} {:?}", "Properties:", msg.properties());
+        println!(
+            "{:<20} {}",
+            "Born Host:",
+            std::net::SocketAddr::from(msg.meta.born_host)
+        );
+        println!(
+            "{:<20} {}",
+            "Store Host:",
+            std::net::SocketAddr::from(msg.meta.store_host)
+        );
+        println!("{:<20} {}", "System Flag:", msg.meta.sys_flag.bits());
+        println!(
+            "{:<20} {:?}",
+            "Properties:",
+            msg.properties().iter().collect::<std::collections::BTreeMap<_, _>>()
+        );
         println!("{:<20} {}", "Message Body Path:", body_tmp_file_path.display());
 
         if entry.tracks.is_empty() {
@@ -112,12 +124,12 @@ impl QueryMsgByUniqueKeySubCommand {
         Ok(())
     }
 
-    fn create_body_file(msg: &MessageExt, index: usize) -> CanonicalResult<PathBuf> {
+    fn create_body_file(msg: &StoredMessage, index: usize) -> CanonicalResult<PathBuf> {
         let mut body_tmp_file_path = Self::body_directory();
         fs::create_dir_all(&body_tmp_file_path)
             .map_err(|source| crate::errors::io_failed_by("create_message_body_directory", source))?;
 
-        let mut filename = msg.msg_id().to_string();
+        let mut filename = msg.offset_msg_id().to_string();
         if index > 0 {
             filename.push_str(&format!("_{}", index));
         }

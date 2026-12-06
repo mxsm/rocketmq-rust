@@ -161,7 +161,7 @@ pub(crate) struct SlaveSynchronizeContext<MS: BrokerReplicationStore> {
     timer_store: SlaveTimerStoreCapability<MS>,
     message_request_mode: SlaveMessageRequestModeCapability,
     metadata_io: Option<MetadataIoActor>,
-    blocking: Option<BlockingExecutor>,
+    blocking: BlockingExecutor,
 }
 
 impl<MS: BrokerReplicationStore> SlaveSynchronizeContext<MS> {
@@ -179,7 +179,7 @@ impl<MS: BrokerReplicationStore> SlaveSynchronizeContext<MS> {
         subscription_group_manager: SubscriptionGroupManager,
         timer_store: SlaveTimerStoreCapability<MS>,
         metadata_io: Option<MetadataIoActor>,
-        blocking: Option<BlockingExecutor>,
+        blocking: BlockingExecutor,
     ) -> Self {
         Self {
             policy,
@@ -214,16 +214,13 @@ impl<MS: BrokerReplicationStore> SlaveSynchronizeContext<MS> {
             crate::require_metadata_conclusion(resource, observation)?;
             return Ok(());
         }
-        if let Some(blocking) = self.blocking.as_ref() {
-            return blocking
-                .spawn_io(resource, move || {
-                    file_utils::string_to_file(content.as_str(), path.as_str())
-                })
-                .await
-                .map_err(crate::runtime_to_rocketmq_error)?
-                .map_err(crate::runtime_to_rocketmq_error);
-        }
-        file_utils::string_to_file(content.as_str(), path.as_str()).map_err(crate::runtime_to_rocketmq_error)
+        self.blocking
+            .spawn_io(resource, move || {
+                file_utils::string_to_file(content.as_str(), path.as_str())
+            })
+            .await
+            .map_err(crate::runtime_to_rocketmq_error)?
+            .map_err(crate::runtime_to_rocketmq_error)
     }
 
     async fn persist_config_manager<T>(&self, resource: &'static str, manager: Arc<T>) -> Result<()>
@@ -239,13 +236,10 @@ impl<MS: BrokerReplicationStore> SlaveSynchronizeContext<MS> {
                 )
                 .await;
         }
-        if let Some(blocking) = self.blocking.as_ref() {
-            return blocking
-                .spawn_io(resource, move || manager.persist())
-                .await
-                .map_err(|error| crate::broker_error::io(std::io::Error::other(error)))?;
-        }
-        manager.persist()
+        self.blocking
+            .spawn_io(resource, move || manager.persist())
+            .await
+            .map_err(|error| crate::broker_error::io(std::io::Error::other(error)))?
     }
 }
 
@@ -259,7 +253,10 @@ impl SlaveMasterAddress {
         self.current.load_full()
     }
 
+    /// An empty address, which name server registration returns while the group has no master
+    /// (Java's `null`), is stored as absent.
     pub(crate) fn store(&self, addr: Option<&CheetahString>) {
+        let addr = addr.filter(|addr| !addr.is_empty());
         let current = self.load();
         if current.as_deref() == addr {
             return;
@@ -680,8 +677,8 @@ mod tests {
 
     use crate::config::broker_config::BrokerConfig;
     use cheetah_string::CheetahString;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
-    use rocketmq_store::StorePorts;
 
     use super::SlaveMasterAddress;
     use super::SlaveMessageRequestModeCapability;
@@ -704,6 +701,20 @@ mod tests {
         assert_eq!(first_generation.as_str(), first.as_str());
         assert_eq!(address.load().as_deref(), Some(&second));
         address.store(None);
+        assert!(address.load().is_none());
+    }
+
+    #[test]
+    fn slave_master_address_treats_empty_address_as_absent() {
+        let address = SlaveMasterAddress::default();
+        let empty = CheetahString::from_static_str("");
+
+        // A slave registering before its master gets an empty master address.
+        address.store(Some(&empty));
+        assert!(address.load().is_none());
+
+        address.store(Some(&CheetahString::from_static_str("127.0.0.1:10911")));
+        address.store(Some(&empty));
         assert!(address.load().is_none());
     }
 
@@ -752,7 +763,7 @@ mod tests {
     fn slave_synchronize_weak_providers_do_not_keep_owners_alive() {
         let broker_config = Arc::new(BrokerConfig::default());
         let message_store_config = Arc::new(MessageStoreConfig::default());
-        let offset_manager = Arc::new(ConsumerOffsetManager::<StorePorts>::new(
+        let offset_manager = Arc::new(ConsumerOffsetManager::<MessageStore>::new(
             Arc::clone(&broker_config),
             Arc::clone(&message_store_config),
         ));

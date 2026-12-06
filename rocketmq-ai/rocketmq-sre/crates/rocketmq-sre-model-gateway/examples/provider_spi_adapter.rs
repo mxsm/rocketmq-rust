@@ -35,9 +35,9 @@ use rocketmq_sre_model_gateway::ModelRole;
 use rocketmq_sre_model_gateway::ModelStreamEvent;
 use rocketmq_sre_model_gateway::ProviderCapabilities;
 use rocketmq_sre_model_gateway::ProviderHealth;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderSpi;
 use rocketmq_sre_model_gateway::ProviderSpiClient;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::SpiCancelRequest;
 use rocketmq_sre_model_gateway::SpiClientConfig;
 use rocketmq_sre_model_gateway::SpiHandshakeRequest;
@@ -49,7 +49,7 @@ use rocketmq_sre_model_gateway::SpiStreamRequest;
 struct ExampleAdapter;
 
 impl ProviderSpi for ExampleAdapter {
-    fn handshake(&self, request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderStatusOutcome> {
+    fn handshake(&self, request: &SpiHandshakeRequest) -> Result<SpiHandshakeResponse, ProviderOperationFailure> {
         Ok(SpiHandshakeResponse {
             wire_version: request.wire_version.clone(),
             adapter_identity: "spiffe://sre/provider/example".to_owned(),
@@ -59,7 +59,7 @@ impl ProviderSpi for ExampleAdapter {
         })
     }
 
-    fn invoke(&self, _request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    fn invoke(&self, _request: &SpiInvokeRequest) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         Ok(CanonicalModelResponse::text(
             "example-spi",
             "example-model",
@@ -68,7 +68,7 @@ impl ProviderSpi for ExampleAdapter {
         ))
     }
 
-    fn invoke_stream(&self, request: &SpiStreamRequest) -> Result<BoundedModelStream, ProviderStatusOutcome> {
+    fn invoke_stream(&self, request: &SpiStreamRequest) -> Result<BoundedModelStream, ProviderOperationFailure> {
         let (sink, stream) = BoundedModelStream::channel(request.bounds, CancellationToken::default())?;
         let outcome = sink.try_send(ModelStreamEvent::Finish {
             reason: FinishReason::Stop,
@@ -77,11 +77,11 @@ impl ProviderSpi for ExampleAdapter {
         Ok(stream)
     }
 
-    fn cancel(&self, _request: &SpiCancelRequest) -> Result<(), ProviderStatusOutcome> {
+    fn cancel(&self, _request: &SpiCancelRequest) -> Result<(), ProviderOperationFailure> {
         Ok(())
     }
 
-    fn health(&self) -> Result<SpiHealth, ProviderStatusOutcome> {
+    fn health(&self) -> Result<SpiHealth, ProviderOperationFailure> {
         Ok(SpiHealth {
             status: ProviderHealth::Healthy,
             credential_version_fingerprint: Some("version:example-v1".to_owned()),
@@ -99,7 +99,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), ProviderStatusOutcome> {
+fn run() -> Result<(), ProviderOperationFailure> {
     let client = ProviderSpiClient::connect(
         Arc::new(ExampleAdapter),
         SpiClientConfig::mutual_tls("spiffe://sre/gateway", "spiffe://sre/provider/example"),

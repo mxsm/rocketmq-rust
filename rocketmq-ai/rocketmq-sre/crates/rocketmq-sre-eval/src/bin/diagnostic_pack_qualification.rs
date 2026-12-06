@@ -18,8 +18,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rocketmq_sre_eval::EvalCompletion;
 use rocketmq_sre_eval::EvalError;
-use rocketmq_sre_eval::EvalOutcome;
 use rocketmq_sre_eval::EvalRejection;
 use rocketmq_sre_eval::diagnostic_qualification::LiveQualificationConfig;
 use rocketmq_sre_eval::diagnostic_qualification::run_live_qualification;
@@ -91,8 +91,8 @@ async fn run() -> Result<(), QualificationCommandError> {
                 return Err(QualificationCommandError::InvalidArguments);
             }
             match write_generated_manifest(Path::new(&path))? {
-                EvalOutcome::Completed(()) => {}
-                EvalOutcome::Rejected(rejection) => {
+                EvalCompletion::Completed(()) => {}
+                EvalCompletion::Rejected(rejection) => {
                     return Err(QualificationCommandError::Rejected(rejection));
                 }
             }
@@ -106,8 +106,8 @@ async fn run() -> Result<(), QualificationCommandError> {
             }
             let config = config_from_env()?;
             let report = match run_live_qualification(&config).await? {
-                EvalOutcome::Completed(report) => report,
-                EvalOutcome::Rejected(rejection) => {
+                EvalCompletion::Completed(report) => report,
+                EvalCompletion::Rejected(rejection) => {
                     return Err(QualificationCommandError::Rejected(rejection));
                 }
             };

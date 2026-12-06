@@ -12,15 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 pub(crate) use rocketmq_observability::trace::client::record_process_event;
 
 pub(crate) fn consumer_process_span<'a>(
     telemetry: &rocketmq_observability::TelemetryHandle,
-    messages: impl IntoIterator<Item = &'a MessageExt>,
+    messages: impl IntoIterator<Item = &'a StoredMessage>,
     message_count: usize,
     consumer_group: &str,
     message_queue: &MessageQueue,
@@ -28,8 +27,8 @@ pub(crate) fn consumer_process_span<'a>(
 ) -> tracing::Span {
     let messages = messages.into_iter().map(|message| {
         rocketmq_observability::trace::client::MessageSpanContext::new(
-            message.get_properties(),
-            message.get_body().map(|body| body.len()),
+            &message.properties,
+            message.body.as_ref().map(|body| body.len()),
         )
     });
     rocketmq_observability::trace::client::consumer_process_span(

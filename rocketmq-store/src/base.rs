@@ -12,12 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use memmap2::MmapMut;
-
 pub mod allocate_mapped_file_service;
+pub mod append_hold;
 pub mod append_message_callback;
-pub(crate) mod backend_ops;
-pub(crate) mod backend_read_ops;
 pub mod commit_log_dispatcher;
 pub mod compaction_append_msg_callback;
 pub mod dispatch_request;
@@ -28,6 +25,8 @@ pub mod message_arriving_listener;
 pub mod message_encoder_pool;
 pub mod message_result;
 pub mod message_status_enum;
+pub(crate) mod message_store_engine;
+pub(crate) mod message_store_reader;
 pub mod put_message_context;
 pub mod query_message_request;
 pub mod query_message_result;
@@ -36,28 +35,4 @@ pub mod store_checkpoint;
 pub mod store_enum;
 pub mod store_stats_service;
 pub mod swappable;
-pub mod topic_queue_lock;
 pub mod transient_store_pool;
-
-pub struct ByteBuffer<'a> {
-    data: &'a mut MmapMut,
-    position: i64,
-}
-
-impl<'a> ByteBuffer<'a> {
-    pub fn new(data: &'a mut MmapMut, position: i64) -> ByteBuffer<'a> {
-        ByteBuffer { data, position }
-    }
-
-    pub fn get_position(&self) -> i64 {
-        self.position
-    }
-
-    pub fn set_position(&mut self, position: i64) {
-        self.position = position;
-    }
-
-    pub fn get_data_mut(&mut self) -> &mut [u8] {
-        self.data
-    }
-}

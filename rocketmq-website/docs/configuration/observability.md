@@ -98,7 +98,7 @@ path = "/metrics"
 
 ## Configuration file formats
 
-The 1.0.0 Broker executable accepts canonical TOML or Java properties through `--config-format toml|properties`; it does not load YAML. Use the TOML section above with [Broker configuration](./broker-config.md). A YAML representation of the shared Rust data structure, including the older `broker_observability.yaml` example, is not a file that can be passed to the current Broker launcher.
+The 1.2.0 Broker executable accepts canonical TOML or Java properties through `--config-format toml|properties`; it does not load YAML. Use the TOML section above with [Broker configuration](./broker-config.md). A YAML representation of the shared Rust data structure, including the older `broker_observability.yaml` example, is not a file that can be passed to the current Broker launcher.
 
 Kubernetes values and collector/Prometheus configuration use their own YAML formats. They configure those tools; they are not interchangeable with the Broker service file. See [monitoring](../operations/monitoring.md) for a complete local integration procedure.
 

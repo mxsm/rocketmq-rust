@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod cited_answer;
+
+pub use cited_answer::{CitedModelAnswer, contains_sensitive_model_output};
+
 use chrono::DateTime;
 use chrono::Utc;
 use schemars::JsonSchema;
@@ -91,6 +95,7 @@ pub enum ConversationQueryKind {
     TopicDescribe,
     ConsumerLag,
     BrokerRuntime,
+    ComponentCounters,
     MetricInstant,
     MetricRange,
 }
@@ -261,6 +266,12 @@ pub struct InvestigationDiagnosisRevision {
 ///
 /// The original Phase 1 variants remain wire-compatible. Phase 2 adds
 /// domain-complete templates used by preventive operations.
+/// `StorePressureLegacyV1` explicitly pins the original Boolean Store pack;
+/// ordinary Store inspections select the active numeric observation version.
+/// `SendLatencyLegacyV1` likewise preserves saved Boolean latency fixtures;
+/// ordinary latency inspections use the active window-distribution version.
+/// `NamesrvRouteLegacyV1` preserves the historical Boolean route contract;
+/// ordinary route inspections use the active current-context comparison version.
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectionTemplate {
@@ -275,6 +286,9 @@ pub enum InspectionTemplate {
     Security,
     Upgrade,
     DisasterRecovery,
+    StorePressureLegacyV1,
+    SendLatencyLegacyV1,
+    NamesrvRouteLegacyV1,
 }
 
 /// Inspection lifecycle.
@@ -492,6 +506,36 @@ pub struct ModelInvocationRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_pressure_compatibility_template_is_explicit_without_changing_old_wire_values() {
+        assert_eq!(serde_json::to_value(InspectionTemplate::Broker).unwrap(), "broker");
+        assert_eq!(
+            serde_json::to_value(InspectionTemplate::StorePressureLegacyV1).unwrap(),
+            "store_pressure_legacy_v1"
+        );
+        assert_eq!(
+            serde_json::from_value::<InspectionTemplate>(serde_json::json!("store_pressure_legacy_v1")).unwrap(),
+            InspectionTemplate::StorePressureLegacyV1
+        );
+        assert_eq!(
+            serde_json::to_value(InspectionTemplate::SendLatencyLegacyV1).unwrap(),
+            "send_latency_legacy_v1"
+        );
+        assert_eq!(
+            serde_json::from_value::<InspectionTemplate>(serde_json::json!("send_latency_legacy_v1")).unwrap(),
+            InspectionTemplate::SendLatencyLegacyV1
+        );
+        assert!(serde_json::from_value::<InspectionTemplate>(serde_json::json!("arbitrary_pack")).is_err());
+        assert_eq!(
+            serde_json::to_value(InspectionTemplate::NamesrvRouteLegacyV1).unwrap(),
+            "namesrv_route_legacy_v1"
+        );
+        assert_eq!(
+            serde_json::from_value::<InspectionTemplate>(serde_json::json!("namesrv_route_legacy_v1")).unwrap(),
+            InspectionTemplate::NamesrvRouteLegacyV1
+        );
+    }
 
     #[test]
     fn rules_only_revision_has_no_primary_model() {

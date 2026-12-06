@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fmt::Write;
 use std::sync::Arc;
 
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use cheetah_string::CheetahString;
 use dashmap::DashMap;
-use parking_lot::Mutex;
 use rocketmq_model::common::topic::TopicValidator;
 use rocketmq_observability::statistics::state_getter::StateGetter;
 use rocketmq_observability::statistics::statistics_item::StatisticsItem;
@@ -28,21 +28,36 @@ use rocketmq_observability::statistics::statistics_item_state_getter::Statistics
 use rocketmq_observability::statistics::statistics_kind_meta::StatisticsKindMeta;
 use rocketmq_observability::statistics::statistics_manager::StatisticsManager;
 use rocketmq_observability::stats::moment_stats_item_set::MomentStatsItemSet;
+use rocketmq_observability::stats::push_topic_group_key;
 use rocketmq_observability::stats::stats_item::StatsItem;
 use rocketmq_observability::stats::stats_item_set::StatsItemSet;
+use rocketmq_observability::stats::with_stats_key;
 use rocketmq_observability::stats::Stats;
-use rocketmq_runtime::schedule::simple_scheduler::ScheduledTaskManager;
+use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::RuntimeResult;
+use rocketmq_runtime::ScheduledExecutionPolicy;
+use rocketmq_runtime::ScheduledTaskConfig;
+use rocketmq_runtime::ScheduledTaskGroup;
+use rocketmq_runtime::ScheduledTaskRegistrationStatus;
 use rocketmq_runtime::TaskGroup;
 use tokio::time::Duration;
 use tracing::info;
 use tracing::warn;
-type TaskId = u64;
+
+mod hot_path;
+
+use hot_path::add_kept;
+use hot_path::ClusterStatsItems;
+use hot_path::HotStatsSets;
 
 const SCHEDULED_TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct BrokerStatsManager {
     stats_table: Arc<DashMap<String, StatsItemSet>>,
+    /// Sets of `stats_table` used per message, resolved by [`Self::init`].
+    hot_sets: HotStatsSets,
+    cluster_items: ClusterStatsItems,
+    manager_id: u64,
     cluster_name: String,
     enable_queue_stat: bool,
     moment_stats_item_set_fall_size: Option<Arc<MomentStatsItemSet>>,
@@ -51,8 +66,7 @@ pub struct BrokerStatsManager {
     producer_state_getter: Option<Arc<dyn StateGetter>>,
     consumer_state_getter: Option<Arc<dyn StateGetter>>,
     broker_config: Option<Arc<StoreRuntimeConfig>>,
-    scheduler: Option<Arc<ScheduledTaskManager>>,
-    task_ids: Arc<Mutex<Vec<TaskId>>>,
+    sampling: Option<ScheduledTaskGroup>,
     parent_task_group: TaskGroup,
 }
 
@@ -87,13 +101,6 @@ impl BrokerStatsManager {
     pub const FAILURE_REQ_NUM: &'static str = "FAILURE_REQ_NUM";
     pub const GROUP_ACK_NUMS: &'static str = "GROUP_ACK_NUMS";
     pub const GROUP_CK_NUMS: &'static str = "GROUP_CK_NUMS";
-    #[deprecated]
-    pub const GROUP_GET_FALL_SIZE: &'static str = "GROUP_GET_FALL_SIZE";
-    #[deprecated]
-    pub const GROUP_GET_FALL_TIME: &'static str = "GROUP_GET_FALL_TIME";
-    // Pull Message Latency
-    #[deprecated]
-    pub const GROUP_GET_LATENCY: &'static str = "GROUP_GET_LATENCY";
     pub const INNER_RT: &'static str = "INNER_RT";
     pub const MSG_NUM: &'static str = "MSG_NUM";
     pub const MSG_SIZE: &'static str = "MSG_SIZE";
@@ -110,72 +117,86 @@ impl BrokerStatsManager {
 impl BrokerStatsManager {
     #[inline]
     pub fn start(&self) {
-        if let Some(scheduler) = &self.scheduler {
-            self.start_sampling_tasks(scheduler);
+        if let Some(sampling) = &self.sampling {
+            self.start_sampling_tasks(sampling);
             info!("BrokerStatsManager started with scheduled tasks");
         } else {
-            warn!("ScheduledTaskManager not provided, sampling tasks not started");
+            warn!("Statistics sampling is not enabled, sampling tasks not started");
         }
     }
 
     /// Start all periodic sampling tasks
-    fn start_sampling_tasks(&self, scheduler: &Arc<ScheduledTaskManager>) {
+    fn start_sampling_tasks(&self, sampling: &ScheduledTaskGroup) {
         // Task 1: Sample every 10 seconds for minute-level statistics
         let stats_table = Arc::clone(&self.stats_table);
-        let task_id = scheduler.add_fixed_rate_task(Duration::ZERO, Duration::from_secs(10), move |_cancel| {
-            let stats_table = Arc::clone(&stats_table);
-            async move {
-                Self::sample_stats_table_in_seconds(&stats_table);
-                Ok(())
-            }
-        });
-        self.track_sampling_task(task_id, "sample_stats_table_in_seconds");
+        let registration = sampling.schedule(
+            ScheduledTaskConfig::fixed_rate_no_overlap("broker.stats.sample-seconds", Duration::from_secs(10)),
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let stats_table = Arc::clone(&stats_table);
+                async move {
+                    Self::sample_stats_table_in_seconds(&stats_table);
+                }
+            },
+        );
+        Self::track_sampling_task(registration, "sample_stats_table_in_seconds");
 
         // Task 2: Sample every 10 minutes for hour-level statistics
         let stats_table = Arc::clone(&self.stats_table);
-        let task_id = scheduler.add_fixed_rate_task(Duration::ZERO, Duration::from_secs(600), move |_cancel| {
-            let stats_table = Arc::clone(&stats_table);
-            async move {
-                Self::sample_stats_table_in_minutes(&stats_table);
-                Ok(())
-            }
-        });
-        self.track_sampling_task(task_id, "sample_stats_table_in_minutes");
+        let registration = sampling.schedule(
+            ScheduledTaskConfig::fixed_rate_no_overlap("broker.stats.sample-minutes", Duration::from_secs(600)),
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let stats_table = Arc::clone(&stats_table);
+                async move {
+                    Self::sample_stats_table_in_minutes(&stats_table);
+                }
+            },
+        );
+        Self::track_sampling_task(registration, "sample_stats_table_in_minutes");
 
         // Task 3: Sample every hour for day-level statistics
         let stats_table = Arc::clone(&self.stats_table);
-        let task_id = scheduler.add_fixed_rate_task(Duration::ZERO, Duration::from_secs(3600), move |_cancel| {
-            let stats_table = Arc::clone(&stats_table);
-            async move {
-                Self::sample_stats_table_in_hours(&stats_table);
-                Ok(())
-            }
-        });
-        self.track_sampling_task(task_id, "sample_stats_table_in_hours");
+        let registration = sampling.schedule(
+            ScheduledTaskConfig::fixed_rate_no_overlap("broker.stats.sample-hours", Duration::from_secs(3600)),
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let stats_table = Arc::clone(&stats_table);
+                async move {
+                    Self::sample_stats_table_in_hours(&stats_table);
+                }
+            },
+        );
+        Self::track_sampling_task(registration, "sample_stats_table_in_hours");
 
         // Task 4: Clean up expired stats every 10 minutes
         let stats_table = Arc::clone(&self.stats_table);
-        let task_id =
-            scheduler.add_fixed_rate_task(Duration::from_secs(600), Duration::from_secs(600), move |_cancel| {
+        let max_stats_idle_time_in_minutes = self
+            .broker_config
+            .as_ref()
+            .map_or(-1, |config| config.max_stats_idle_time_in_minutes);
+        let registration = sampling.schedule(
+            ScheduledTaskConfig::fixed_rate_no_overlap("broker.stats.cleanup-expired", Duration::from_secs(600))
+                .with_initial_delay(Duration::from_secs(600)),
+            ScheduledExecutionPolicy::default(),
+            move || {
                 let stats_table = Arc::clone(&stats_table);
                 async move {
-                    info!("Cleaning expired statistics items");
-                    // TODO: Implement cleanup logic based on last access time
-                    Ok(())
+                    Self::clean_all_resource(&stats_table, max_stats_idle_time_in_minutes, current_millis());
                 }
-            });
-        self.track_sampling_task(task_id, "cleanup_expired_stats");
+            },
+        );
+        Self::track_sampling_task(registration, "cleanup_expired_stats");
 
         info!(
             "Started {} scheduled tasks for BrokerStatsManager",
-            self.task_ids.lock().len()
+            sampling.snapshot().len()
         );
     }
 
-    fn track_sampling_task(&self, task_id: RuntimeResult<TaskId>, task_name: &str) {
-        match task_id {
-            Ok(task_id) => self.task_ids.lock().push(task_id),
-            Err(error) => warn!("Failed to start BrokerStatsManager scheduled task {task_name}: {error}"),
+    fn track_sampling_task(registration: RuntimeResult<ScheduledTaskRegistrationStatus>, task_name: &str) {
+        if let Err(error) = registration {
+            warn!("Failed to start BrokerStatsManager scheduled task {task_name}: {error}");
         }
     }
 
@@ -191,6 +212,52 @@ impl BrokerStatsManager {
         }
     }
 
+    /// Stats sets whose items are keyed by topic or group, so they keep growing as topics
+    /// and groups come and go unless idle items are evicted.
+    const NEED_CLEAN_STATS_SET: [&'static str; 6] = [
+        Stats::TOPIC_PUT_NUMS,
+        Stats::TOPIC_PUT_SIZE,
+        Stats::GROUP_GET_NUMS,
+        Stats::GROUP_GET_SIZE,
+        Stats::SNDBCK_PUT_NUMS,
+        Stats::GROUP_GET_LATENCY,
+    ];
+
+    /// Negative values disable eviction. Values from 0 through 10 select 30 minutes.
+    /// Larger values are used as configured.
+    fn effective_max_stats_idle_minutes(max_stats_idle_time_in_minutes: i32) -> Option<u64> {
+        match max_stats_idle_time_in_minutes {
+            minutes if minutes < 0 => None,
+            0..=10 => Some(30),
+            minutes => Some(minutes as u64),
+        }
+    }
+
+    /// Whether the cleanup task evicts idle items, which the put path has to coordinate with.
+    fn idle_eviction_enabled(&self) -> bool {
+        self.broker_config
+            .as_ref()
+            .is_some_and(|config| config.max_stats_idle_time_in_minutes >= 0)
+    }
+
+    /// Evicts the items of [`Self::NEED_CLEAN_STATS_SET`] that, at `now_ms`, have been idle for
+    /// longer than the limit `maxStatsIdleTimeInMinutes` maps to.
+    fn clean_all_resource(
+        stats_table: &DashMap<String, StatsItemSet>,
+        max_stats_idle_time_in_minutes: i32,
+        now_ms: u64,
+    ) {
+        let Some(max_idle_minutes) = Self::effective_max_stats_idle_minutes(max_stats_idle_time_in_minutes) else {
+            return;
+        };
+        info!("Cleaning statistics items idle for more than {max_idle_minutes} minutes");
+        for stats_name in Self::NEED_CLEAN_STATS_SET {
+            if let Some(stats_item_set) = stats_table.get(stats_name) {
+                stats_item_set.clean_resource_at(now_ms, max_idle_minutes);
+            }
+        }
+    }
+
     fn sample_stats_table_in_hours(stats_table: &DashMap<String, StatsItemSet>) {
         for entry in stats_table.iter() {
             entry.value().sampling_in_hours();
@@ -199,13 +266,29 @@ impl BrokerStatsManager {
 
     #[inline]
     pub fn new(broker_config: Arc<StoreRuntimeConfig>, parent_task_group: TaskGroup) -> Self {
-        Self::new_with_scheduler(broker_config, None, parent_task_group)
+        Self::build(broker_config, None, parent_task_group)
     }
 
+    /// Creates a manager whose [`Self::start`] also runs the periodic sampling
+    /// schedules, in their own child of `parent_task_group`.
+    ///
+    /// Sampling stays off, with a warning, if `parent_task_group` no longer
+    /// accepts children.
     #[inline]
-    pub fn new_with_scheduler(
+    pub fn new_with_sampling(broker_config: Arc<StoreRuntimeConfig>, parent_task_group: TaskGroup) -> Self {
+        let sampling = match parent_task_group.try_child("broker.statistics.sampling") {
+            Ok(group) => Some(ScheduledTaskGroup::new(group)),
+            Err(error) => {
+                warn!("Statistics sampling is disabled: {error}");
+                None
+            }
+        };
+        Self::build(broker_config, sampling, parent_task_group)
+    }
+
+    fn build(
         broker_config: Arc<StoreRuntimeConfig>,
-        scheduler: Option<Arc<ScheduledTaskManager>>,
+        sampling: Option<ScheduledTaskGroup>,
         parent_task_group: TaskGroup,
     ) -> Self {
         let stats_table = Arc::new(DashMap::new());
@@ -213,6 +296,9 @@ impl BrokerStatsManager {
         let cluster_name = broker_config.broker_identity.broker_cluster_name.to_string();
         let mut broker_stats_manager = BrokerStatsManager {
             stats_table,
+            hot_sets: HotStatsSets::default(),
+            cluster_items: ClusterStatsItems::default(),
+            manager_id: hot_path::next_manager_id(),
             cluster_name,
             enable_queue_stat,
             moment_stats_item_set_fall_size: None,
@@ -221,8 +307,7 @@ impl BrokerStatsManager {
             producer_state_getter: None,
             consumer_state_getter: None,
             broker_config: Some(broker_config),
-            scheduler,
-            task_ids: Arc::new(Mutex::new(Vec::new())),
+            sampling,
             parent_task_group,
         };
         broker_stats_manager.init();
@@ -239,6 +324,9 @@ impl BrokerStatsManager {
         let stats_table = Arc::new(DashMap::new());
         let mut broker_stats_manager = BrokerStatsManager {
             stats_table,
+            hot_sets: HotStatsSets::default(),
+            cluster_items: ClusterStatsItems::default(),
+            manager_id: hot_path::next_manager_id(),
             cluster_name,
             enable_queue_stat,
             moment_stats_item_set_fall_size: None,
@@ -247,8 +335,7 @@ impl BrokerStatsManager {
             producer_state_getter: None,
             consumer_state_getter: None,
             broker_config: Some(broker_config),
-            scheduler: None,
-            task_ids: Arc::new(Mutex::new(Vec::new())),
+            sampling: None,
             parent_task_group,
         };
         broker_stats_manager.init();
@@ -412,6 +499,8 @@ impl BrokerStatsManager {
             Self::CHANNEL_ACTIVITY.to_string(),
             StatsItemSet::new(Self::CHANNEL_ACTIVITY.to_string()),
         );
+        self.hot_sets = HotStatsSets::resolve(&self.stats_table);
+        self.cluster_items = ClusterStatsItems::resolve(&self.hot_sets, &self.cluster_name);
 
         let formatter = StatisticsItemFormatter;
 
@@ -538,6 +627,10 @@ impl BrokerStatsManager {
         self.consumer_state_getter = Some(state_getter);
     }
 
+    /// Returns the table of item sets by statistics name.
+    ///
+    /// The sets are fixed by [`Self::init`]: the per-message updates write through sets resolved
+    /// then, so a set inserted into the table later is not updated by them.
     #[inline]
     pub fn get_stats_table(&self) -> Arc<DashMap<String, StatsItemSet>> {
         Arc::clone(&self.stats_table)
@@ -602,8 +695,15 @@ impl BrokerStatsManager {
     #[inline]
     pub fn record_disk_fall_behind_size(&self, group: &str, topic: &str, queue_id: i32, fall_behind: i64) {
         if let Some(fall_size_set) = &self.moment_stats_item_set_fall_size {
-            let stats_key = format!("{}@{}@{}", queue_id, topic, group);
-            let item = fall_size_set.get_and_create_stats_item(stats_key);
+            let item = with_stats_key(
+                |key| {
+                    let _ = write!(key, "{queue_id}@{topic}@{group}");
+                },
+                |key| match fall_size_set.get_stats_item_table().get(key) {
+                    Some(item) => item.clone(),
+                    None => fall_size_set.get_and_create_stats_item(key.to_owned()),
+                },
+            );
             item.get_value()
                 .store(fall_behind, std::sync::atomic::Ordering::Relaxed);
         }
@@ -611,89 +711,111 @@ impl BrokerStatsManager {
 
     #[inline]
     pub fn inc_topic_put_nums(&self, topic: &str, num: i32, times: i32) {
-        if let Some(stats) = self.stats_table.get(Stats::TOPIC_PUT_NUMS) {
+        if let Some(stats) = &self.hot_sets.topic_put_nums {
             stats.add_value(topic, num, times);
         }
     }
 
     #[inline]
     pub fn inc_topic_put_size(&self, topic: &str, size: i32) {
-        if let Some(stats) = self.stats_table.get(Stats::TOPIC_PUT_SIZE) {
+        if let Some(stats) = &self.hot_sets.topic_put_size {
             stats.add_value(topic, size, 1);
         }
     }
 
     #[inline]
     pub fn inc_group_get_nums(&self, group: &str, topic: &str, inc_value: i32) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
-        if let Some(stats) = self.stats_table.get(Stats::GROUP_GET_NUMS) {
-            stats.add_value(&stats_key, inc_value, 1);
+        if let Some(stats) = &self.hot_sets.group_get_nums {
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_group_get_size(&self, group: &str, topic: &str, inc_value: i32) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
-        if let Some(stats) = self.stats_table.get(Stats::GROUP_GET_SIZE) {
-            stats.add_value(&stats_key, inc_value, 1);
+        if let Some(stats) = &self.hot_sets.group_get_size {
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_group_ck_nums(&self, group: &str, topic: &str, inc_value: i32) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
         if let Some(stats) = self.stats_table.get(Self::GROUP_CK_NUMS) {
-            stats.add_value(&stats_key, inc_value, 1);
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_group_ack_nums(&self, group: &str, topic: &str, inc_value: i32) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
         if let Some(stats) = self.stats_table.get(Self::GROUP_ACK_NUMS) {
-            stats.add_value(&stats_key, inc_value, 1);
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_group_get_from_disk_nums(&self, group: &str, topic: &str, inc_value: i32) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
         if let Some(stats) = self.stats_table.get(Stats::GROUP_GET_FROM_DISK_NUMS) {
-            stats.add_value(&stats_key, inc_value, 1);
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_group_get_from_disk_size(&self, group: &str, topic: &str, inc_value: i32) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
         if let Some(stats) = self.stats_table.get(Stats::GROUP_GET_FROM_DISK_SIZE) {
-            stats.add_value(&stats_key, inc_value, 1);
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_broker_get_nums(&self, topic: &str, inc_value: i32) {
-        if let Some(stats) = self.stats_table.get(Stats::BROKER_GET_NUMS) {
-            stats.add_value(&self.cluster_name, inc_value, 1);
-        }
-
+        add_kept(
+            self.cluster_items.get_nums.as_ref(),
+            self.hot_sets.broker_get_nums.as_ref(),
+            &self.cluster_name,
+            inc_value,
+        );
         if !TopicValidator::is_system_topic(topic) {
-            if let Some(stats) = self.stats_table.get(Self::BROKER_GET_NUMS_WITHOUT_SYSTEM_TOPIC) {
-                stats.add_value(&self.cluster_name, inc_value, 1);
-            }
+            add_kept(
+                self.cluster_items.get_nums_without_system_topic.as_ref(),
+                self.hot_sets.broker_get_nums_without_system_topic.as_ref(),
+                &self.cluster_name,
+                inc_value,
+            );
         }
     }
 
     #[inline]
     pub fn inc_broker_put_nums(&self, topic: &str, inc_value: i32) {
-        if let Some(stats) = self.stats_table.get(Stats::BROKER_PUT_NUMS) {
-            stats.add_value(&self.cluster_name, inc_value, 1);
-        }
-
+        add_kept(
+            self.cluster_items.put_nums.as_ref(),
+            self.hot_sets.broker_put_nums.as_ref(),
+            &self.cluster_name,
+            inc_value,
+        );
         if !TopicValidator::is_system_topic(topic) {
-            if let Some(stats) = self.stats_table.get(Self::BROKER_PUT_NUMS_WITHOUT_SYSTEM_TOPIC) {
-                stats.add_value(&self.cluster_name, inc_value, 1);
-            }
+            add_kept(
+                self.cluster_items.put_nums_without_system_topic.as_ref(),
+                self.hot_sets.broker_put_nums_without_system_topic.as_ref(),
+                &self.cluster_name,
+                inc_value,
+            );
         }
     }
 
@@ -791,9 +913,13 @@ impl BrokerStatsManager {
     #[inline]
     pub fn inc_queue_put_nums(&self, topic: &str, queue_id: i32, num: i32, times: i32) {
         if self.enable_queue_stat {
-            let stats_key = format!("{}@{}", topic, queue_id);
-            if let Some(stats) = self.stats_table.get(Stats::QUEUE_PUT_NUMS) {
-                stats.add_value(&stats_key, num, times);
+            if let Some(stats) = &self.hot_sets.queue_put_nums {
+                with_stats_key(
+                    |key| {
+                        let _ = write!(key, "{topic}@{queue_id}");
+                    },
+                    |key| stats.add_value(key, num, times),
+                );
             }
         }
     }
@@ -801,9 +927,13 @@ impl BrokerStatsManager {
     #[inline]
     pub fn inc_queue_put_size(&self, topic: &str, queue_id: i32, size: i32) {
         if self.enable_queue_stat {
-            let stats_key = format!("{}@{}", topic, queue_id);
-            if let Some(stats) = self.stats_table.get(Stats::QUEUE_PUT_SIZE) {
-                stats.add_value(&stats_key, size, 1);
+            if let Some(stats) = &self.hot_sets.queue_put_size {
+                with_stats_key(
+                    |key| {
+                        let _ = write!(key, "{topic}@{queue_id}");
+                    },
+                    |key| stats.add_value(key, size, 1),
+                );
             }
         }
     }
@@ -811,9 +941,13 @@ impl BrokerStatsManager {
     #[inline]
     pub fn inc_queue_get_nums(&self, topic: &str, queue_id: i32, num: i32, times: i32) {
         if self.enable_queue_stat {
-            let stats_key = format!("{}@{}", topic, queue_id);
-            if let Some(stats) = self.stats_table.get(Stats::QUEUE_GET_NUMS) {
-                stats.add_value(&stats_key, num, times);
+            if let Some(stats) = &self.hot_sets.queue_get_nums {
+                with_stats_key(
+                    |key| {
+                        let _ = write!(key, "{topic}@{queue_id}");
+                    },
+                    |key| stats.add_value(key, num, times),
+                );
             }
         }
     }
@@ -821,34 +955,53 @@ impl BrokerStatsManager {
     #[inline]
     pub fn inc_queue_get_size(&self, topic: &str, queue_id: i32, size: i32) {
         if self.enable_queue_stat {
-            let stats_key = format!("{}@{}", topic, queue_id);
-            if let Some(stats) = self.stats_table.get(Stats::QUEUE_GET_SIZE) {
-                stats.add_value(&stats_key, size, 1);
+            if let Some(stats) = &self.hot_sets.queue_get_size {
+                with_stats_key(
+                    |key| {
+                        let _ = write!(key, "{topic}@{queue_id}");
+                    },
+                    |key| stats.add_value(key, size, 1),
+                );
             }
         }
     }
 
     #[inline]
     pub fn inc_topic_put_latency(&self, topic: &str, queue_id: i32, inc_value: i32) {
-        let stats_key = format!("{}@{}", queue_id, topic);
-        if let Some(stats) = self.stats_table.get(Self::TOPIC_PUT_LATENCY) {
-            stats.add_value(&stats_key, inc_value, 1);
+        if let Some(stats) = &self.hot_sets.topic_put_latency {
+            with_stats_key(
+                |key| {
+                    let _ = write!(key, "{queue_id}@{topic}");
+                },
+                |key| stats.add_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn inc_group_get_latency(&self, group: &str, topic: &str, queue_id: i32, inc_value: i32) {
-        let stats_key = format!("{}@{}@{}", queue_id, topic, group);
-        if let Some(stats) = self.stats_table.get(Stats::GROUP_GET_LATENCY) {
-            stats.add_rt_value(&stats_key, inc_value, 1);
+        if let Some(stats) = &self.hot_sets.group_get_latency {
+            with_stats_key(
+                |key| {
+                    let _ = write!(key, "{queue_id}@{topic}@{group}");
+                },
+                |key| stats.add_rt_value(key, inc_value, 1),
+            );
         }
     }
 
     #[inline]
     pub fn record_disk_fall_behind_time(&self, group: &str, topic: &str, queue_id: i32, fall_behind: i64) {
         if let Some(fall_time_set) = &self.moment_stats_item_set_fall_time {
-            let stats_key = format!("{}@{}@{}", queue_id, topic, group);
-            let item = fall_time_set.get_and_create_stats_item(stats_key);
+            let item = with_stats_key(
+                |key| {
+                    let _ = write!(key, "{queue_id}@{topic}@{group}");
+                },
+                |key| match fall_time_set.get_stats_item_table().get(key) {
+                    Some(item) => item.clone(),
+                    None => fall_time_set.get_and_create_stats_item(key.to_owned()),
+                },
+            );
             item.get_value()
                 .store(fall_behind, std::sync::atomic::Ordering::Relaxed);
         }
@@ -886,9 +1039,11 @@ impl BrokerStatsManager {
 
     #[inline]
     pub fn inc_send_back_nums(&self, group: &str, topic: &str) {
-        let stats_key = build_stats_key(Some(topic), Some(group));
         if let Some(stats) = self.stats_table.get(Stats::SNDBCK_PUT_NUMS) {
-            stats.add_value(&stats_key, 1, 1);
+            with_stats_key(
+                |key| push_topic_group_key(key, topic, group),
+                |key| stats.add_value(key, 1, 1),
+            );
         }
     }
 
@@ -971,15 +1126,15 @@ impl BrokerStatsManager {
     pub async fn shutdown(&self) {
         info!("Shutting down BrokerStatsManager...");
 
-        if let Some(scheduler) = &self.scheduler {
-            let task_ids = self.task_ids.lock().drain(..).collect::<Vec<_>>();
-            let report = scheduler
-                .shutdown_tasks(task_ids, SCHEDULED_TASK_SHUTDOWN_TIMEOUT)
-                .await;
+        if let Some(sampling) = &self.sampling {
+            let report = sampling.shutdown(SCHEDULED_TASK_SHUTDOWN_TIMEOUT).await;
             if report.is_healthy() {
-                info!("BrokerStatsManager scheduled tasks stopped: {:?}", report);
+                info!("BrokerStatsManager scheduled tasks stopped");
             } else {
-                warn!("BrokerStatsManager scheduled task shutdown unhealthy: {:?}", report);
+                warn!(
+                    report = %report.to_json(),
+                    "BrokerStatsManager scheduled task shutdown unhealthy"
+                );
             }
         }
 
@@ -1167,6 +1322,174 @@ mod tests {
     }
 
     #[test]
+    fn max_stats_idle_time_follows_the_java_broker_rules() {
+        // A negative value disables eviction, values from 0 to 10 are raised to 30, and larger
+        // values are used as is.
+        for (configured, effective) in [
+            (-1, None),
+            (-30, None),
+            (0, Some(30)),
+            (10, Some(30)),
+            (11, Some(11)),
+            (120, Some(120)),
+        ] {
+            assert_eq!(
+                BrokerStatsManager::effective_max_stats_idle_minutes(configured),
+                effective,
+                "maxStatsIdleTimeInMinutes={configured}"
+            );
+        }
+    }
+
+    /// Waits until the millisecond clock moves past `after_ms`, so items updated next have a
+    /// later timestamp than items updated before.
+    fn tick_past(after_ms: u64) {
+        while current_millis() <= after_ms {
+            std::thread::yield_now();
+        }
+    }
+
+    const MINUTE_MS: u64 = 60 * 1000;
+
+    #[test]
+    fn clean_all_resource_evicts_only_stale_items_of_the_cleaned_sets() {
+        // Two sets that are not cleaned: the queue-level put count and the Broker-wide put count.
+        let excluded = [Stats::QUEUE_PUT_NUMS, Stats::BROKER_PUT_NUMS];
+        let stats_table = DashMap::new();
+        for stats_name in BrokerStatsManager::NEED_CLEAN_STATS_SET.iter().chain(&excluded) {
+            let set = StatsItemSet::new(stats_name.to_string());
+            set.add_value("Stale", 1, 1);
+            stats_table.insert(stats_name.to_string(), set);
+        }
+        let stale_ms = stats_table
+            .get(Stats::TOPIC_PUT_NUMS)
+            .and_then(|set| set.get_stats_item("Stale"))
+            .map(|item| item.get_last_update_timestamp())
+            .expect("stale item");
+        tick_past(
+            stats_table
+                .iter()
+                .filter_map(|set| set.get_stats_item("Stale"))
+                .map(|item| item.get_last_update_timestamp())
+                .max()
+                .unwrap_or(stale_ms),
+        );
+        for set in stats_table.iter() {
+            set.add_value("Fresh", 1, 1);
+        }
+        let fresh_ms = stats_table
+            .iter()
+            .filter_map(|set| set.get_stats_item("Fresh"))
+            .map(|item| item.get_last_update_timestamp())
+            .min()
+            .expect("fresh items");
+        // At this time the fresh items have been idle exactly 30 minutes, which is kept, and the
+        // stale items longer.
+        let sweep_ms = fresh_ms + 30 * MINUTE_MS;
+        let keys = |stats_name: &str| {
+            let set = stats_table.get(stats_name).expect("stats set");
+            ["Stale", "Fresh"].map(|key| set.get_stats_item(key).is_some())
+        };
+
+        // A negative limit disables eviction.
+        BrokerStatsManager::clean_all_resource(&stats_table, -1, sweep_ms);
+        for stats_name in BrokerStatsManager::NEED_CLEAN_STATS_SET {
+            assert_eq!([true, true], keys(stats_name), "{stats_name} with eviction disabled");
+        }
+
+        // 0 is raised to 30 minutes.
+        BrokerStatsManager::clean_all_resource(&stats_table, 0, sweep_ms);
+        for stats_name in BrokerStatsManager::NEED_CLEAN_STATS_SET {
+            assert_eq!([false, true], keys(stats_name), "{stats_name}");
+        }
+        for stats_name in excluded {
+            assert_eq!([true, true], keys(stats_name), "{stats_name} is not cleaned");
+        }
+    }
+
+    fn evicting_manager() -> BrokerStatsManager {
+        static OWNER: OnceLock<RuntimeOwner> = OnceLock::new();
+        let task_group = OWNER
+            .get_or_init(|| RuntimeOwner::new().expect("test runtime owner should start"))
+            .root_context()
+            .component("broker-stats-idle-eviction-test")
+            .task_group()
+            .clone();
+        let config = StoreRuntimeConfig {
+            max_stats_idle_time_in_minutes: 30,
+            ..StoreRuntimeConfig::default()
+        };
+        BrokerStatsManager::new(Arc::new(config), task_group)
+    }
+
+    fn put_totals(manager: &BrokerStatsManager, topic: &str) -> [Option<(u64, u64)>; 2] {
+        [Stats::TOPIC_PUT_NUMS, Stats::TOPIC_PUT_SIZE].map(|stats_name| {
+            manager
+                .get_stats_item(stats_name, topic)
+                .map(|item| (item.get_value(), item.get_times()))
+        })
+    }
+
+    #[tokio::test]
+    async fn first_put_after_an_idle_eviction_is_reported() {
+        let manager = evicting_manager();
+        manager.record_put_success("TopicA", 0, 1, 10, 1);
+        manager.record_put_success("TopicA", 0, 1, 10, 1);
+        assert_eq!([Some((2, 2)), Some((20, 2))], put_totals(&manager, "TopicA"));
+
+        let last_put_ms = manager
+            .get_stats_item(Stats::TOPIC_PUT_NUMS, "TopicA")
+            .map(|item| item.get_last_update_timestamp())
+            .expect("put item");
+        BrokerStatsManager::clean_all_resource(&manager.stats_table, 30, last_put_ms + 31 * MINUTE_MS);
+        assert_eq!([None, None], put_totals(&manager, "TopicA"), "idle topic evicted");
+
+        manager.record_put_success("TopicA", 0, 1, 10, 1);
+        assert_eq!([Some((1, 1)), Some((10, 1))], put_totals(&manager, "TopicA"));
+    }
+
+    #[test]
+    fn puts_racing_an_idle_eviction_are_never_lost() {
+        // Each round, one thread puts while another evicts everything the put has not refreshed:
+        // the put has to end up either in the kept item or in a new one, never in an evicted
+        // item that is no longer reported.
+        let manager = Arc::new(evicting_manager());
+        for round in 0..200 {
+            let topic = format!("Topic{round}");
+            manager.record_put_success(&topic, 0, 2, 20, 1);
+            let idle_ms = manager
+                .get_stats_item(Stats::TOPIC_PUT_NUMS, &topic)
+                .map(|item| item.get_last_update_timestamp())
+                .expect("put item");
+            tick_past(idle_ms);
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let put = {
+                let (manager, barrier, topic) = (Arc::clone(&manager), Arc::clone(&barrier), topic.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    manager.record_put_success(&topic, 0, 1, 10, 1);
+                })
+            };
+            barrier.wait();
+            // A zero idle limit just after the first put: only an item the racing put has
+            // refreshed survives. `effective_max_stats_idle_minutes` never maps to zero, so the
+            // set is swept directly.
+            for stats_name in [Stats::TOPIC_PUT_NUMS, Stats::TOPIC_PUT_SIZE] {
+                manager
+                    .stats_table
+                    .get(stats_name)
+                    .expect("stats set")
+                    .clean_resource_at(idle_ms + 1, 0);
+            }
+            put.join().expect("put thread");
+
+            let [nums, size] = put_totals(&manager, &topic);
+            assert!(matches!(nums, Some((3, 2)) | Some((1, 1))), "round {round}: {nums:?}");
+            assert!(matches!(size, Some((30, 2)) | Some((10, 1))), "round {round}: {size:?}");
+        }
+    }
+
+    #[test]
     fn split_account_stat_key_splits_correctly() {
         let parts = split_account_stat_key("part1|part2|part3|part4|part5");
         assert_eq!(parts, vec!["part1", "part2", "part3", "part4", "part5"]);
@@ -1217,6 +1540,41 @@ mod tests {
         assert_eq!(group_stats.get_stats_data_in_minute(&group_stats_key).get_sum(), 40);
         assert_eq!(group_stats.get_stats_data_in_hour(&group_stats_key).get_sum(), 40);
         assert_eq!(group_item.get_stats_data_in_day().get_sum(), 40);
+    }
+
+    /// Admin commands and the Dashboard read these exact key strings, so building them in a
+    /// reused buffer must not change them.
+    #[tokio::test]
+    async fn per_message_stats_keep_their_composite_keys() {
+        let broker_config = Arc::new(StoreRuntimeConfig::default());
+        let manager = BrokerStatsManager::new(broker_config, test_task_group("broker-stats-manager-test"));
+
+        manager.inc_queue_put_nums("TopicA", 3, 2, 1);
+        manager.inc_queue_put_size("TopicA", 3, 64);
+        manager.inc_topic_put_latency("TopicA", 3, 5);
+        manager.inc_group_get_nums("GroupA", "TopicA", 4);
+        manager.inc_group_get_latency("GroupA", "TopicA", 3, 7);
+        manager.record_disk_fall_behind_time("GroupA", "TopicA", 3, 900);
+        manager.record_disk_fall_behind_size("GroupA", "TopicA", 3, 1_024);
+
+        let value = |name: &str, key: &str| manager.get_stats_item(name, key).map(|item| item.get_value());
+        assert_eq!(value(Stats::QUEUE_PUT_NUMS, "TopicA@3"), Some(2));
+        assert_eq!(value(Stats::QUEUE_PUT_SIZE, "TopicA@3"), Some(64));
+        assert_eq!(value(BrokerStatsManager::TOPIC_PUT_LATENCY, "3@TopicA"), Some(5));
+        assert_eq!(value(Stats::GROUP_GET_NUMS, "TopicA@GroupA"), Some(4));
+        assert_eq!(value(Stats::GROUP_GET_LATENCY, "3@TopicA@GroupA"), Some(7));
+
+        let moment = |set: &Option<Arc<MomentStatsItemSet>>| {
+            set.as_ref()
+                .and_then(|set| {
+                    set.get_stats_item_table()
+                        .get("3@TopicA@GroupA")
+                        .map(|item| item.clone())
+                })
+                .map(|item| item.get_value().load(std::sync::atomic::Ordering::Relaxed))
+        };
+        assert_eq!(moment(&manager.moment_stats_item_set_fall_time), Some(900));
+        assert_eq!(moment(&manager.moment_stats_item_set_fall_size), Some(1_024));
     }
 
     #[tokio::test]
@@ -1478,38 +1836,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_start_with_scheduler() {
+    async fn test_start_with_sampling() {
         let broker_config = Arc::new(StoreRuntimeConfig::default());
-        let scheduler = Arc::new(ScheduledTaskManager::new_legacy_compatibility());
-        let manager = BrokerStatsManager::new_with_scheduler(
-            broker_config,
-            Some(scheduler.clone()),
-            test_task_group("broker-stats-manager-test"),
-        );
+        let manager =
+            BrokerStatsManager::new_with_sampling(broker_config, test_task_group("broker-stats-manager-test"));
 
         manager.start();
 
-        assert_eq!(manager.task_ids.lock().len(), 4);
+        let sampling = manager.sampling.as_ref().expect("sampling is enabled");
+        assert_eq!(sampling.snapshot().len(), 4);
+        manager.shutdown().await;
     }
 
     #[tokio::test]
     async fn test_shutdown_cancels_tasks() {
         let broker_config = Arc::new(StoreRuntimeConfig::default());
-        let scheduler = Arc::new(ScheduledTaskManager::new_legacy_compatibility());
-        let manager = BrokerStatsManager::new_with_scheduler(
-            broker_config,
-            Some(scheduler.clone()),
-            test_task_group("broker-stats-manager-test"),
-        );
+        let manager =
+            BrokerStatsManager::new_with_sampling(broker_config, test_task_group("broker-stats-manager-test"));
 
         manager.start();
-        let task_count_before = manager.task_ids.lock().len();
-        assert_eq!(task_count_before, 4);
+        let sampling = manager.sampling.as_ref().expect("sampling is enabled");
+        assert_eq!(sampling.group().task_count(), 4, "one driver per schedule");
 
         manager.shutdown().await;
-        let task_count_after = manager.task_ids.lock().len();
-        assert_eq!(task_count_after, 0);
-        assert_eq!(scheduler.task_count(), 0);
+        assert_eq!(sampling.group().task_count(), 0);
     }
 
     #[tokio::test]

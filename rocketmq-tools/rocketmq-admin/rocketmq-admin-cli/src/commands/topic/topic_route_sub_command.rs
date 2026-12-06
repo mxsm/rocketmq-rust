@@ -61,8 +61,7 @@ impl TopicRouteSubCommand {
         let mut queue_data_list = topic_route_data.queue_datas.clone();
         let mut map = HashMap::new();
         for queue_data in &queue_data_list {
-            map.insert(queue_data.broker_name().clone(), queue_data.clone())
-                .unwrap();
+            map.insert(queue_data.broker_name().clone(), queue_data.clone());
         }
         queue_data_list.sort_by(|a, b| TopicRouteSubCommand::broker_name_compare(a.broker_name(), b.broker_name()));
 
@@ -106,7 +105,7 @@ impl CommandExecute for TopicRouteSubCommand {
             TopicService::query_topic_route_by_request_with_credentials(request, credentials, client_runtime)
                 .await?
                 .ok_or_else(|| crate::errors::topic_not_found(self.topic.trim()))?;
-        self.print_data(&topic_route_data, self.list_format.is_some())?;
+        self.print_data(&topic_route_data, self.list_format.unwrap_or(false))?;
         Ok(())
     }
 }
@@ -137,5 +136,30 @@ mod tests {
             .unwrap();
 
         assert_eq!(cmd.list_format, Some(true));
+    }
+
+    #[test]
+    fn list_format_accepts_a_route_with_queue_data() {
+        use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
+        use rocketmq_protocol::protocol::route::route_data_view::QueueData;
+
+        let cmd = TopicRouteSubCommand::try_parse_from(["topicRoute", "-t", "orders", "-l", "true"]).unwrap();
+        let route = TopicRouteData {
+            queue_datas: vec![QueueData {
+                broker_name: "broker-a".into(),
+                read_queue_nums: 2,
+                write_queue_nums: 3,
+                perm: 6,
+                ..Default::default()
+            }],
+            broker_datas: vec![BrokerData::new(
+                "cluster".into(),
+                "broker-a".into(),
+                HashMap::from([(0, "127.0.0.1:10911".into())]),
+                None,
+            )],
+            ..Default::default()
+        };
+        cmd.print_data(&route, true).unwrap();
     }
 }

@@ -43,16 +43,16 @@ use rocketmq_admin_core::client_adapter::services::export_data::ExportMetricsRes
 use rocketmq_admin_core::client_adapter::services::export_data::ExportPopRecordResult;
 use rocketmq_admin_core::client_adapter::services::export_data::ExportRocksDbConfigRpcResult;
 use rocketmq_admin_core::client_adapter::services::lite::TriggerLiteDispatchResult;
-use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdOutcome;
 use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdResult;
 use rocketmq_admin_core::client_adapter::services::message::DirectConsumeMessageResult;
 use rocketmq_admin_core::client_adapter::services::message::DirectConsumeMessageStatus;
 use rocketmq_admin_core::client_adapter::services::message::DumpCompactionLogResult;
+use rocketmq_admin_core::client_adapter::services::message::MessageIdDecodeStatus;
+use rocketmq_admin_core::client_adapter::services::message::MessageIdLookupStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use rocketmq_admin_core::client_adapter::services::message::MessageTraceView;
-use rocketmq_admin_core::client_adapter::services::message::MessageTrackOutcome;
+use rocketmq_admin_core::client_adapter::services::message::MessageTrackLookupStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessageTrackResult;
-use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdOutcome;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdResult;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByKeyResult;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByOffsetResult;
@@ -65,8 +65,8 @@ use rocketmq_admin_core::client_adapter::services::producer::SendMessageStatusRe
 use rocketmq_admin_core::client_adapter::services::queue::CheckRocksdbCqWriteProgressResult;
 use rocketmq_admin_core::client_adapter::services::queue::QueryConsumeQueueResult;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllQueryResult;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::MessageConst;
+use rocketmq_model::message::StoredMessage;
 use serde::Serialize;
 
 use super::CommandResultViewModel;
@@ -599,7 +599,14 @@ impl CommandResultViewModel {
         let rows = result
             .message
             .as_ref()
-            .map(|message| vec![message_detail_row(&status, message, "")])
+            .map(|message| {
+                vec![message_detail_row(
+                    &status,
+                    message,
+                    Some(result.queue.broker_name().as_str()),
+                    "",
+                )]
+            })
             .unwrap_or_else(|| vec![empty_message_detail_row("", &status, "no message returned")]);
 
         Self::table(title, &MESSAGE_DETAIL_HEADERS, rows)
@@ -613,26 +620,27 @@ impl CommandResultViewModel {
                 .entries
                 .iter()
                 .map(|entry| match &entry.outcome {
-                    QueryMessageByIdOutcome::Found {
+                    MessageIdLookupStatus::Found {
                         message,
                         broker_addr,
                         query_time_ms,
                     } => message_detail_row(
                         "found",
                         message,
+                        Some(broker_addr),
                         &format!("broker_addr={broker_addr}; query_time_ms={query_time_ms}"),
                     ),
-                    QueryMessageByIdOutcome::NotFound { reason, query_time_ms } => empty_message_detail_row(
+                    MessageIdLookupStatus::NotFound { reason, query_time_ms } => empty_message_detail_row(
                         entry.message_id.as_str(),
                         "not-found",
                         &format!("reason={}; query_time_ms={query_time_ms}", sanitize_cell(reason)),
                     ),
-                    QueryMessageByIdOutcome::Failed { error, query_time_ms } => empty_message_detail_row(
+                    MessageIdLookupStatus::Failed { error, query_time_ms } => empty_message_detail_row(
                         entry.message_id.as_str(),
                         "failed",
                         &format!("error={}; query_time_ms={query_time_ms}", sanitize_cell(error)),
                     ),
-                    QueryMessageByIdOutcome::TimedOut => {
+                    MessageIdLookupStatus::TimedOut => {
                         empty_message_detail_row(entry.message_id.as_str(), "timed-out", "query timed out")
                     }
                 })
@@ -646,7 +654,7 @@ impl CommandResultViewModel {
                 .iter()
                 .map(|entry| {
                     let note = unique_key_track_note(entry);
-                    message_detail_row("found", &entry.message, &note)
+                    message_detail_row("found", &entry.message, None, &note)
                 })
                 .collect(),
             QueryMessageByUniqueKeyResult::Direct(result) => vec![empty_message_detail_row(
@@ -732,7 +740,7 @@ impl CommandResultViewModel {
         let mut rows = Vec::new();
         for entry in &result.entries {
             match &entry.outcome {
-                MessageTrackOutcome::Found {
+                MessageTrackLookupStatus::Found {
                     broker_addr,
                     query_time_ms,
                     tracks,
@@ -746,7 +754,7 @@ impl CommandResultViewModel {
                     query_time_ms.to_string(),
                     "no consumer".to_string(),
                 ]),
-                MessageTrackOutcome::Found {
+                MessageTrackLookupStatus::Found {
                     broker_addr,
                     query_time_ms,
                     tracks,
@@ -764,7 +772,7 @@ impl CommandResultViewModel {
                         ]
                     }));
                 }
-                MessageTrackOutcome::NotFound { reason, query_time_ms } => rows.push(vec![
+                MessageTrackLookupStatus::NotFound { reason, query_time_ms } => rows.push(vec![
                     entry.message_id.to_string(),
                     "not-found".to_string(),
                     String::new(),
@@ -774,7 +782,7 @@ impl CommandResultViewModel {
                     query_time_ms.to_string(),
                     sanitize_cell(reason),
                 ]),
-                MessageTrackOutcome::Failed { error, query_time_ms } => rows.push(vec![
+                MessageTrackLookupStatus::Failed { error, query_time_ms } => rows.push(vec![
                     entry.message_id.to_string(),
                     "failed".to_string(),
                     String::new(),
@@ -784,7 +792,7 @@ impl CommandResultViewModel {
                     query_time_ms.to_string(),
                     sanitize_cell(error),
                 ]),
-                MessageTrackOutcome::TimedOut => rows.push(vec![
+                MessageTrackLookupStatus::TimedOut => rows.push(vec![
                     entry.message_id.to_string(),
                     "timed-out".to_string(),
                     String::new(),
@@ -828,7 +836,7 @@ impl CommandResultViewModel {
                 .entries
                 .iter()
                 .map(|entry| match &entry.outcome {
-                    DecodeMessageIdOutcome::Decoded {
+                    MessageIdDecodeStatus::Decoded {
                         broker_ip,
                         broker_port,
                         commit_log_offset,
@@ -841,7 +849,7 @@ impl CommandResultViewModel {
                         offset_hex.to_string(),
                         String::new(),
                     ],
-                    DecodeMessageIdOutcome::Invalid { error } => vec![
+                    MessageIdDecodeStatus::Invalid { error } => vec![
                         entry.message_id.to_string(),
                         "invalid".to_string(),
                         String::new(),
@@ -967,7 +975,7 @@ impl CommandResultViewModel {
             result
                 .messages
                 .iter()
-                .map(|message| message_detail_row("decoded", message, "compaction log"))
+                .map(|message| message_detail_row("decoded", message, None, "compaction log"))
                 .collect(),
         )
     }
@@ -1540,39 +1548,6 @@ impl CommandResultViewModel {
             Self::OperationSummary(value) => &value.title,
         }
     }
-
-    pub fn text_body(&self) -> String {
-        match self {
-            Self::Table(table) => {
-                let mut lines = Vec::new();
-                lines.push(table.headers.join(" | "));
-                lines.extend(table.rows.iter().map(|row| row.join(" | ")));
-                lines.join("\n")
-            }
-            Self::KeyValue(key_values) => key_values
-                .rows
-                .iter()
-                .map(|(key, value)| format!("{key}: {value}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Self::Json { body, .. } | Self::Text { body, .. } => body.clone(),
-            Self::OperationSummary(summary) => {
-                let mut lines = vec![
-                    format!("success: {}", summary.success_count),
-                    format!("failed: {}", summary.failure_count),
-                ];
-                if !summary.targets.is_empty() {
-                    lines.push("targets:".to_string());
-                    lines.extend(summary.targets.iter().map(|target| format!("  {target}")));
-                }
-                if !summary.errors.is_empty() {
-                    lines.push("errors:".to_string());
-                    lines.extend(summary.errors.iter().map(|error| format!("  {error}")));
-                }
-                lines.join("\n")
-            }
-        }
-    }
 }
 
 fn unique_key_track_note(entry: &QueryMessageByUniqueKeyEntry) -> String {
@@ -1657,21 +1632,24 @@ const MESSAGE_DETAIL_HEADERS: [&str; 17] = [
     "Note",
 ];
 
-fn message_detail_row(status: &str, message: &MessageExt, note: &str) -> Vec<String> {
+fn message_detail_row(status: &str, message: &StoredMessage, broker: Option<&str>, note: &str) -> Vec<String> {
     let body = message.body();
     vec![
-        message.msg_id().to_string(),
+        message.offset_msg_id().to_string(),
         status.to_string(),
         message.topic().to_string(),
-        message.broker_name().to_string(),
+        broker.map_or_else(
+            || std::net::SocketAddr::from(message.meta.store_host).to_string(),
+            str::to_owned,
+        ),
         message.queue_id().to_string(),
         message.queue_offset().to_string(),
-        message.commit_log_offset().to_string(),
-        optional_text(&message.get_tags()),
+        message.meta.commit_log_offset.to_string(),
+        optional_text(&message.tags()),
         message_property(message, MessageConst::PROPERTY_KEYS),
-        message.born_host().to_string(),
+        std::net::SocketAddr::from(message.meta.born_host).to_string(),
         message.born_timestamp().to_string(),
-        message.store_host().to_string(),
+        std::net::SocketAddr::from(message.meta.store_host).to_string(),
         message.store_timestamp().to_string(),
         body.as_ref().map(|body| body.len().to_string()).unwrap_or_default(),
         body.as_ref()
@@ -1798,25 +1776,16 @@ fn message_pull_event_row(event: &MessagePullEvent) -> Vec<String> {
             String::new(),
             String::new(),
         ],
-        MessagePullEvent::Messages { messages } => {
+        MessagePullEvent::Messages { mq, messages } => {
             let first_message_id = messages
                 .first()
-                .map(|message| message.msg_id().to_string())
+                .map(|message| message.offset_msg_id().to_string())
                 .unwrap_or_default();
             vec![
                 "messages".to_string(),
-                messages
-                    .first()
-                    .map(|message| message.topic().to_string())
-                    .unwrap_or_default(),
-                messages
-                    .first()
-                    .map(|message| message.broker_name().to_string())
-                    .unwrap_or_default(),
-                messages
-                    .first()
-                    .map(|message| message.queue_id().to_string())
-                    .unwrap_or_default(),
+                mq.topic().to_string(),
+                mq.broker_name().to_string(),
+                mq.queue_id().to_string(),
                 String::new(),
                 messages.len().to_string(),
                 first_message_id,
@@ -1904,20 +1873,16 @@ fn export_rocksdb_config_type_name(config_type: ExportMetadataInRocksDbConfigTyp
     }
 }
 
-fn message_property(message: &MessageExt, key: &str) -> String {
-    message
-        .properties()
-        .iter()
-        .find_map(|(property_key, value)| (property_key.as_str() == key).then(|| value.to_string()))
-        .unwrap_or_default()
+fn message_property(message: &StoredMessage, key: &str) -> String {
+    message.property(key).unwrap_or_default().to_owned()
 }
 
-fn message_properties_summary(message: &MessageExt) -> String {
+fn message_properties_summary(message: &StoredMessage) -> String {
     let mut properties = message
         .properties()
         .iter()
-        .filter(|(key, _)| key.as_str() != MessageConst::PROPERTY_WAIT_STORE_MSG_OK)
-        .map(|(key, value)| format!("{}={}", key.as_str(), sanitize_cell(value.as_str())))
+        .filter(|(key, _)| *key != MessageConst::PROPERTY_WAIT_STORE_MSG_OK)
+        .map(|(key, value)| format!("{key}={}", sanitize_cell(value)))
         .collect::<Vec<_>>();
     properties.sort();
     properties.join("; ")

@@ -12,7 +12,10 @@
     "consumer",
     "broker",
     "telemetry",
-    "producer_consumer"
+    "producer_consumer",
+    "store_pressure_legacy_v1",
+    "send_latency_legacy_v1",
+    "namesrv_route_legacy_v1"
   ],
   "fixture_assets": [
     "tests/fixtures/diagnostics/cluster-topology.v1/normal.json",
@@ -381,7 +384,7 @@
     },
     {
       "id": "store-pressure.v1",
-      "inspection_template": "broker",
+      "inspection_template": "store_pressure_legacy_v1",
       "required_evidence": [
         {
           "key": "store-pressure",
@@ -609,7 +612,7 @@
     },
     {
       "id": "namesrv-route.v1",
-      "inspection_template": "cluster_health",
+      "inspection_template": "namesrv_route_legacy_v1",
       "required_evidence": [
         {
           "key": "namesrv-route",
@@ -647,7 +650,7 @@
     },
     {
       "id": "send-latency.v1",
-      "inspection_template": "telemetry",
+      "inspection_template": "send_latency_legacy_v1",
       "required_evidence": [
         {
           "key": "send-latency",

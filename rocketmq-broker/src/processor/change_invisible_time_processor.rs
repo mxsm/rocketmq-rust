@@ -22,14 +22,10 @@ use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_model::common::lite::to_lmq_name;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::FAQUrl;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::change_invisible_time_request_header::ChangeInvisibleTimeRequestHeader;
 use rocketmq_protocol::protocol::header::change_invisible_time_response_header::ChangeInvisibleTimeResponseHeader;
 use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
@@ -38,6 +34,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::AckMsg;
 use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::BrokerStatsManager;
@@ -45,11 +42,11 @@ use rocketmq_store::PopCheckPoint;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -103,7 +100,7 @@ impl<MS: BrokerReadWriteStore> ChangeInvisibleTimeStoreCapability<MS> {
         ))
     }
 
-    async fn put_message(&self, message: MessageExtBrokerInner) -> Result<PutMessageResult, MessageStoreUnavailable> {
+    async fn put_message(&self, message: AppendMessage) -> Result<PutMessageResult, MessageStoreUnavailable> {
         Ok(self
             .escape_bridge
             .upgrade()
@@ -257,7 +254,7 @@ impl<MS> RequestProcessor for ChangeInvisibleTimeProcessor<MS>
 where
     MS: BrokerReadWriteStore + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 }
@@ -266,7 +263,7 @@ impl<MS: BrokerReadWriteStore> ChangeInvisibleTimeProcessor<MS> {
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original_opaque = request.original_identity().original_opaque();
         let command_factory = self.context.command_factory;
         let request_source = request_origin_label(request.origin());
@@ -493,21 +490,15 @@ where
         if self.context.pop_buffer.add_ack(rq_id, &ack_msg) {
             return Ok(());
         }
-        let mut inner = MessageExtBrokerInner::default();
-        inner.set_topic(self.context.policy.revive_topic.clone());
-        inner.set_body(Bytes::from(ack_msg.encode()?));
-        inner.message_ext_inner.queue_id = rq_id;
-        inner.set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-        inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        inner.message_ext_inner.born_host = self.context.policy.store_host;
-        inner.message_ext_inner.store_host = self.context.policy.store_host;
-        let deliver_time_ms = ExtraInfoUtil::get_pop_time(extra_info)? + ExtraInfoUtil::get_invisible_time(extra_info)?;
-        inner.set_delay_time_ms(deliver_time_ms as u64);
-        inner.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from(PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg)),
-        );
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
+        let inner = super::pop_message_processor::revive_append(
+            self.context.policy.revive_topic.clone(),
+            rq_id,
+            self.context.policy.store_host,
+            Bytes::from(ack_msg.encode()?),
+            PopAckConstants::ACK_TAG,
+            (ExtraInfoUtil::get_pop_time(extra_info)? + ExtraInfoUtil::get_invisible_time(extra_info)?) as u64,
+            PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg),
+        )?;
         let result = match self.context.message_store.put_message(inner).await {
             Ok(result) => result,
             Err(MessageStoreUnavailable) => return Ok(()),
@@ -551,22 +542,15 @@ where
 
         ck.add_diff(0);
 
-        let mut inner = MessageExtBrokerInner::default();
-        inner.set_topic(self.context.policy.revive_topic.clone());
-        inner.set_body(Bytes::from(ck.encode()?));
-        inner.message_ext_inner.queue_id = revive_qid;
-        inner.set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-        inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        inner.message_ext_inner.born_host = self.context.policy.store_host;
-        inner.message_ext_inner.store_host = self.context.policy.store_host;
-        let deliver_time_ms = ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL;
-        let deliver_time_ms = if deliver_time_ms > 0 { deliver_time_ms as u64 } else { 0 };
-        inner.set_delay_time_ms(deliver_time_ms);
-        inner.message_ext_inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from(PopMessageProcessor::<MS>::gen_ck_unique_id(&ck)),
-        );
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
+        let inner = super::pop_message_processor::revive_append(
+            self.context.policy.revive_topic.clone(),
+            revive_qid,
+            self.context.policy.store_host,
+            Bytes::from(ck.encode()?),
+            PopAckConstants::CK_TAG,
+            (ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL).max(0) as u64,
+            PopMessageProcessor::<MS>::gen_ck_unique_id(&ck),
+        )?;
         let Ok(put_message_result) = self.context.message_store.put_message(inner).await else {
             return Ok(None);
         };
@@ -745,6 +729,9 @@ where
 }
 
 #[cfg(test)]
+mod timer_deadline_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -758,13 +745,13 @@ mod tests {
     use rocketmq_security_api::AuthorizationDecision;
     use rocketmq_security_api::Principal;
     use rocketmq_security_api::RequestPolicy;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
-    use rocketmq_store::StorePorts;
     use rocketmq_store::StoreRuntimeConfig;
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
-    use rocketmq_transport::api::EmbeddedDispatchOutcome;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::ResponseBodyKind;
     use rocketmq_transport::api::TransportError;
     use rocketmq_transport::api::TransportSecurity;
@@ -796,7 +783,7 @@ mod tests {
     where
         P: RequestProcessor + Send,
     {
-        async fn process(&mut self, request: &mut RemotingRequest) -> Result<HandlerOutcome> {
+        async fn process(&mut self, request: &mut RemotingRequest) -> Result<ResponseAction> {
             self.processor.lock().await.process(request).await
         }
     }
@@ -812,7 +799,7 @@ mod tests {
     async fn dispatch_embedded<P>(
         processor: P,
         command: RemotingCommand,
-    ) -> std::result::Result<EmbeddedDispatchOutcome, TransportError>
+    ) -> std::result::Result<EmbeddedDispatchResult, TransportError>
     where
         P: RequestProcessor + Send + 'static,
     {
@@ -844,7 +831,7 @@ mod tests {
         outcome
     }
 
-    fn test_processor() -> ChangeInvisibleTimeProcessor<StorePorts> {
+    fn test_processor() -> ChangeInvisibleTimeProcessor<MessageStore> {
         let broker_config = Arc::new(BrokerConfig::default());
         let message_store_config = Arc::new(MessageStoreConfig::default());
         let topic_config_manager = Arc::new(TopicConfigManager::new(
@@ -900,10 +887,10 @@ mod tests {
 
     #[tokio::test]
     async fn change_invisible_time_weak_capabilities_fail_closed_after_provider_shutdown() {
-        let store = ChangeInvisibleTimeStoreCapability::<StorePorts> {
+        let store = ChangeInvisibleTimeStoreCapability::<MessageStore> {
             escape_bridge: Weak::new(),
         };
-        let pop_buffer = ChangeInvisibleTimePopCapability::<StorePorts> {
+        let pop_buffer = ChangeInvisibleTimePopCapability::<MessageStore> {
             merge_service: Weak::new(),
         };
         let order = ChangeInvisibleTimeOrderCapability { manager: Weak::new() };
@@ -911,7 +898,13 @@ mod tests {
         let group = CheetahString::from_static_str("group-a");
 
         assert!(store.queue_offsets(&topic, 0).is_err());
-        assert!(store.put_message(MessageExtBrokerInner::default()).await.is_err());
+        assert!(store
+            .put_message(crate::test_support::append_message(
+                "revive".into(),
+                bytes::Bytes::new()
+            ))
+            .await
+            .is_err());
         assert!(!pop_buffer.add_ack(0, &AckMsg::default()));
         assert!(!order.update_next_visible_time(&topic, &group, 0, 0, 0, 1));
     }
@@ -938,7 +931,7 @@ mod tests {
         )
         .await
         .expect("embedded ChangeInvisibleTime response");
-        let EmbeddedDispatchOutcome::Reply(response) = outcome else {
+        let EmbeddedDispatchResult::Reply(response) = outcome else {
             panic!("ChangeInvisibleTime unknown request must return a reply response");
         };
 

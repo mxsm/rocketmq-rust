@@ -1,3 +1,4 @@
+import { t, useFeedback, type Message } from '../i18n';
 import { Download, RotateCcw, Search, ShieldAlert } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { consumerApi } from '../api/consumer_api';
@@ -41,17 +42,17 @@ export default function DlqMessagePage() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<MessageView | null>(null);
   const [loading, setLoading] = useState(false);
-  const [queryError, setQueryError] = useState<string | null>(null);
-  const [validation, setValidation] = useState<string | null>(null);
+  const [queryError, setQueryError] = useFeedback<string | null>(null);
+  const [validation, setValidation] = useState<Message | null>(null);
   const [resending, setResending] = useState(false);
   const [resendResults, setResendResults] = useState<DlqMessageResendResult[]>([]);
-  const [resendError, setResendError] = useState<string | null>(null);
+  const [resendError, setResendError] = useFeedback<string | null>(null);
   const [resendTerminal, setResendTerminal] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useFeedback<string | null>(null);
   const [exportTerminal, setExportTerminal] = useState(false);
   const [groupsLoading, setGroupsLoading] = useState(false);
-  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [groupsError, setGroupsError] = useFeedback<string | null>(null);
   const requestRef = useRef(0);
   const retryPageRef = useRef(1);
   const groupRequestRef = useRef(0);
@@ -74,7 +75,7 @@ export default function DlqMessagePage() {
     } catch (requestError) {
       if (groupRequestRef.current === requestId) {
         setGroups([]);
-        setGroupsError(`Consumer-group discovery failed: ${userErrorMessage(requestError, 'Unable to load consumer groups.')}`);
+        setGroupsError(() => t('Consumer-group discovery failed: {value}', { value: userErrorMessage(requestError, t('Unable to load consumer groups.')) }));
       }
     } finally {
       if (groupRequestRef.current === requestId) setGroupsLoading(false);
@@ -150,7 +151,7 @@ export default function DlqMessagePage() {
         setRows([]);
         setTotal(0);
         setSelectedIds(new Set());
-        setQueryError(userErrorMessage(requestError, 'Unable to query DLQ messages.'));
+        setQueryError(() => userErrorMessage(requestError, t('Unable to query DLQ messages.')));
       }
     } finally {
       if (requestRef.current === requestId) setLoading(false);
@@ -206,7 +207,7 @@ export default function DlqMessagePage() {
       if (resendRequestRef.current === requestId) setResendResults(results);
     } catch (requestError) {
       if (resendRequestRef.current === requestId) {
-        setResendError(userErrorMessage(requestError, 'Unable to resend the selected DLQ messages.'));
+        setResendError(() => userErrorMessage(requestError, t('Unable to resend the selected DLQ messages.')));
       }
     } finally {
       resendPendingRef.current = false;
@@ -236,7 +237,7 @@ export default function DlqMessagePage() {
     } catch (requestError) {
       if (exportRequestRef.current !== requestId) return;
       if (exportRequestRef.current === requestId) {
-        setExportError(userErrorMessage(requestError, 'Unable to export the current DLQ query.'));
+        setExportError(() => userErrorMessage(requestError, t('Unable to export the current DLQ query.')));
       }
     } finally {
       if (exportRequestRef.current === requestId) setExporting(false);
@@ -245,14 +246,14 @@ export default function DlqMessagePage() {
 
   const columns: AppDataTableColumn<MessageView>[] = [
     {
-      id: 'select', header: <span className="sr-only">Select</span>, width: '44px', align: 'center',
+      id: 'select', header: <span className="sr-only">{t('Select')}</span>, width: '44px', align: 'center',
       cell: (row) => {
         const rowId = messageRowId(row);
         return (
           <input
-          type="checkbox" aria-label={`Select ${row.messageId}`} checked={selectedIds.has(rowId)}
+          type="checkbox" aria-label={t('Select {messageId}', { messageId: row.messageId })} checked={selectedIds.has(rowId)}
           disabled={dlqResendTarget(row) === null}
-          title={dlqResendTarget(row) === null ? 'Missing RETRY_TOPIC or origin message ID; resend is disabled.' : undefined}
+          title={dlqResendTarget(row) === null ? t('Missing RETRY_TOPIC or origin message ID; resend is disabled.') : undefined}
           onChange={(event) => {
             resendRequestRef.current += 1;
             setResendResults([]);
@@ -264,74 +265,74 @@ export default function DlqMessagePage() {
         );
       }
     },
-    { id: 'message-id', header: 'Message ID', width: '31%', cell: (row) => <span className="mono message-id-value" title={row.messageId}>{truncateIdentifier(row.messageId, 34)}</span> },
-    { id: 'topic', header: 'Original topic', cell: (row) => {
+    { id: 'message-id', header: t('Message ID'), width: '31%', cell: (row) => <span className="mono message-id-value" title={row.messageId}>{truncateIdentifier(row.messageId, 34)}</span> },
+    { id: 'topic', header: t('Original topic'), cell: (row) => {
       const target = dlqResendTarget(row);
-      return target ? <span className="mono">{target.topicName}</span> : <StatusBadge status="Unsafe metadata" tone="danger" />;
+      return target ? <span className="mono">{target.topicName}</span> : <StatusBadge status={t('Unsafe metadata')} tone="danger" />;
     } },
-    { id: 'tags', header: 'Tags', cell: (row) => <StatusBadge status={messageTags(row)} tone={messageTags(row) === '-' ? 'neutral' : 'warning'} /> },
-    { id: 'keys', header: 'Keys', cell: (row) => <span className="mono message-muted-value">{messageKeys(row)}</span> },
-    { id: 'reconsume', header: 'Retries', align: 'right', cell: (row) => row.reconsumeTimes },
-    { id: 'stored', header: 'Stored', cell: (row) => formatMessageTimestamp(row.storeTimestamp) }
+    { id: 'tags', header: t('Tags'), cell: (row) => <StatusBadge status={messageTags(row)} tone={messageTags(row) === '-' ? 'neutral' : 'warning'} /> },
+    { id: 'keys', header: t('Keys'), cell: (row) => <span className="mono message-muted-value">{messageKeys(row)}</span> },
+    { id: 'reconsume', header: t('Retries'), align: 'right', cell: (row) => row.reconsumeTimes },
+    { id: 'stored', header: t('Stored'), cell: (row) => formatMessageTimestamp(row.storeTimestamp) }
   ];
 
   return (
     <div className="message-ops-workspace">
       <PageHeader
-        title="Dead-letter messages"
-        description="Inspect failed deliveries, preserve server pagination, and explicitly confirm every resend batch."
+        title={t('Dead-letter messages')}
+        description={t('Inspect failed deliveries, preserve server pagination, and explicitly confirm every resend batch.')}
         actions={<RefreshButton refreshing={loading} onRefresh={() => void query(page)} />}
       />
 
       <Card className="message-query-card">
-        <CardHeader><div><CardTitle>Query dead-letter queue</CardTitle><CardDescription>Results are scoped to one consumer group and time window.</CardDescription></div></CardHeader>
+        <CardHeader><div><CardTitle>{t('Query dead-letter queue')}</CardTitle><CardDescription>{t('Results are scoped to one consumer group and time window.')}</CardDescription></div></CardHeader>
         <CardContent>
           <div className="dlq-query-grid">
-            <div className="message-query-field"><Label htmlFor="dlq-group">Consumer group</Label><select id="dlq-group" value={consumerGroup} onChange={(event) => changeConsumerGroup(event.target.value)}>{groups.length === 0 ? <option value="">Select a group</option> : null}{groups.map((group) => <option key={group}>{group}</option>)}</select></div>
-            <div className="message-query-field"><Label htmlFor="dlq-begin">Begin time</Label><Input id="dlq-begin" type="datetime-local" value={begin} onChange={(event) => { setBegin(event.target.value); invalidateQueryResults(); }} /></div>
-            <div className="message-query-field"><Label htmlFor="dlq-end">End time</Label><Input id="dlq-end" type="datetime-local" value={end} onChange={(event) => { setEnd(event.target.value); invalidateQueryResults(); }} /></div>
-            <div className="message-query-field"><Label htmlFor="dlq-message-id">Message ID optional</Label><Input id="dlq-message-id" value={messageId} onChange={(event) => { setMessageId(event.target.value); invalidateQueryResults(); }} /></div>
-            <Button type="button" className="message-query-submit" loading={loading} aria-label="Search DLQ messages" onClick={() => void query(1)}><Search size={15} aria-hidden="true" /> Search DLQ messages</Button>
+            <div className="message-query-field"><Label htmlFor="dlq-group">{t('Consumer group')}</Label><select id="dlq-group" value={consumerGroup} onChange={(event) => changeConsumerGroup(event.target.value)}>{groups.length === 0 ? <option value="">{t('Select a group')}</option> : null}{groups.map((group) => <option key={group}>{group}</option>)}</select></div>
+            <div className="message-query-field"><Label htmlFor="dlq-begin">{t('Begin time')}</Label><Input id="dlq-begin" type="datetime-local" value={begin} onChange={(event) => { setBegin(event.target.value); invalidateQueryResults(); }} /></div>
+            <div className="message-query-field"><Label htmlFor="dlq-end">{t('End time')}</Label><Input id="dlq-end" type="datetime-local" value={end} onChange={(event) => { setEnd(event.target.value); invalidateQueryResults(); }} /></div>
+            <div className="message-query-field"><Label htmlFor="dlq-message-id">{t('Message ID optional')}</Label><Input id="dlq-message-id" value={messageId} onChange={(event) => { setMessageId(event.target.value); invalidateQueryResults(); }} /></div>
+            <Button type="button" className="message-query-submit" loading={loading} aria-label={t('Search DLQ messages')} onClick={() => void query(1)}><Search size={15} aria-hidden="true" /> {t('Search DLQ messages')}</Button>
           </div>
-          {validation ? <div className="notice notice-warning" role="alert">{validation}</div> : null}
+          {validation ? <div className="notice notice-warning" role="alert">{t(validation)}</div> : null}
           {groupsError ? (
             <div className="notice notice-danger message-discovery-notice" role="alert">
               <span>{groupsError}</span>
-              <Button type="button" variant="outline" size="sm" loading={groupsLoading} aria-label="Retry consumer groups" onClick={() => void loadGroups()}>Retry consumer groups</Button>
+              <Button type="button" variant="outline" size="sm" loading={groupsLoading} aria-label={t('Retry consumer groups')} onClick={() => void loadGroups()}>{t('Retry consumer groups')}</Button>
             </div>
           ) : null}
         </CardContent>
       </Card>
 
       <div className="metric-grid message-metric-grid">
-        <MetricCard label="Scanned through" value={total} detail="Rows visited by DLQ API" icon={<ShieldAlert size={18} />} />
-        <MetricCard label="Page" value={page} detail={exactIdMode ? `${rows.length} exact matches` : `${pageSize} rows per request`} icon={<Search size={18} />} />
-        <MetricCard label="Selected" value={selectedTargets.length} detail="Unique original messages" icon={<RotateCcw size={18} />} />
-        <MetricCard label="Consumer group" value={consumerGroup || '-'} detail="Current DLQ scope" />
+        <MetricCard label={t('Scanned through')} value={total} detail={t('Rows visited by DLQ API')} icon={<ShieldAlert size={18} />} />
+        <MetricCard label={t('Page')} value={page} detail={exactIdMode ? t('{length} exact matches', { length: rows.length }) : t('{pageSize} rows per request', { pageSize })} icon={<Search size={18} />} accent="blue" />
+        <MetricCard label={t('Selected')} value={selectedTargets.length} detail={t('Unique original messages')} icon={<RotateCcw size={18} />} accent="amber" />
+        <MetricCard label={t('Consumer group')} value={consumerGroup || '-'} detail={t('Current DLQ scope')} accent="pink" />
       </div>
 
       <Card className="message-results-card">
         <CardHeader>
-          <div><CardTitle>Dead-letter queue</CardTitle><CardDescription>Message bodies are available only from the detail sheet.</CardDescription></div>
+          <div><CardTitle>{t('Dead-letter queue')}</CardTitle><CardDescription>{t('Message bodies are available only from the detail sheet.')}</CardDescription></div>
           <div className="dlq-action-bar">
-            <span>{selectedTargets.length} selected</span>
-            <Button type="button" variant="outline" disabled={exportTerminal} loading={exporting} onClick={() => void exportCurrentQuery()}><Download size={15} aria-hidden="true" /> Export current query</Button>
+            <span>{selectedTargets.length} {t('selected')}</span>
+            <Button type="button" variant="outline" disabled={exportTerminal} loading={exporting} onClick={() => void exportCurrentQuery()}><Download size={15} aria-hidden="true" /> {t('Export current query')}</Button>
             <AlertDialog>
-              <AlertDialogTrigger asChild><Button type="button" variant="destructive" disabled={selectedTargets.length === 0 || resending}><RotateCcw size={15} aria-hidden="true" /> Review selected resend</Button></AlertDialogTrigger>
+              <AlertDialogTrigger asChild><Button type="button" variant="destructive" disabled={selectedTargets.length === 0 || resending}><RotateCcw size={15} aria-hidden="true" /> {t('Review selected resend')}</Button></AlertDialogTrigger>
               <AlertDialogContent>
-                <AlertDialogTitle>Resend selected DLQ messages?</AlertDialogTitle>
-                <AlertDialogDescription>Resend {selectedTargets.length} selected message(s) to their original topics for {consumerGroup}. Results are reported per message.</AlertDialogDescription>
-                <div className="ui-alert-dialog-actions"><AlertDialogCancel>Cancel</AlertDialogCancel><AlertDialogAction onClick={() => void resendSelected()}>Confirm resend</AlertDialogAction></div>
+                <AlertDialogTitle>{t('Resend selected DLQ messages?')}</AlertDialogTitle>
+                <AlertDialogDescription>{t('Resend {count} selected message(s) to their original topics for {group}. Results are reported per message.', { count: selectedTargets.length, group: consumerGroup })}</AlertDialogDescription>
+                <div className="ui-alert-dialog-actions"><AlertDialogCancel>{t('Cancel')}</AlertDialogCancel><AlertDialogAction onClick={() => void resendSelected()}>{t('Confirm resend')}</AlertDialogAction></div>
               </AlertDialogContent>
             </AlertDialog>
           </div>
         </CardHeader>
         <CardContent>
-          {resendError ? <div className={`notice ${resendTerminal ? 'notice-warning' : 'notice-danger'}`} role="alert">{resendError}{resendTerminal ? '' : '. Review the selected batch again to retry.'}</div> : null}
+          {resendError ? <div className={`notice ${resendTerminal ? 'notice-warning' : 'notice-danger'}`} role="alert">{resendError}{resendTerminal ? '' : t('. Review the selected batch again to retry.')}</div> : null}
           {exportError ? (
             <div className={`notice ${exportTerminal ? 'notice-warning' : 'notice-danger'} message-discovery-notice`} role="alert">
               <span>{exportError}</span>
-              {!exportTerminal ? <Button type="button" variant="outline" size="sm" onClick={() => void exportCurrentQuery()}>Retry export</Button> : null}
+              {!exportTerminal ? <Button type="button" variant="outline" size="sm" onClick={() => void exportCurrentQuery()}>{t('Retry export')}</Button> : null}
             </div>
           ) : null}
           {resendResults.length > 0 ? (
@@ -348,18 +349,18 @@ export default function DlqMessagePage() {
             </ul>
           ) : null}
           <AppDataTable
-            ariaLabel="Dead-letter messages" rows={rows} columns={columns} getRowId={messageRowId}
+            ariaLabel={t('Dead-letter messages')} rows={rows} columns={columns} getRowId={messageRowId}
             page={page} pageSize={tablePageSize} total={total} onPageChange={(nextPage) => void query(nextPage)}
             hasNextPage={exactIdMode ? false : rows.length === pageSize && exhaustedAfterPage !== page}
             onRowActivate={(row, origin) => { restoreFocusRef.current = origin; setSelected(row); }}
-            loading={loading} error={queryError} onRetry={() => void query(retryPageRef.current)} emptyTitle="No dead-letter messages"
-            emptyDetail="Run a query to inspect failed deliveries."
+            loading={loading} error={queryError} onRetry={() => void query(retryPageRef.current)} emptyTitle={t('No dead-letter messages')}
+            emptyDetail={t('Run a query to inspect failed deliveries.')}
           />
         </CardContent>
       </Card>
 
       <EntitySheet
-        open={selected !== null} title="Dead-letter message detail"
+        open={selected !== null} title={t('Dead-letter message detail')}
         description={selected ? `${consumerGroup} · ${truncateIdentifier(selected.messageId, 40)}` : undefined}
         onOpenChange={(open) => { if (!open) setSelected(null); }} restoreFocusRef={restoreFocusRef}
       >
@@ -369,7 +370,7 @@ export default function DlqMessagePage() {
   );
 }
 
-function validateQuery(consumerGroup: string, begin: string, end: string) {
+function validateQuery(consumerGroup: string, begin: string, end: string): Message | null {
   if (!consumerGroup.trim()) return 'Consumer group is required.';
   if (!begin || !end) return 'Begin time and end time are required.';
   if (toTimestamp(end) <= toTimestamp(begin)) return 'End time must be after begin time.';

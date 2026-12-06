@@ -31,9 +31,9 @@ use tokio::sync::watch;
 
 use crate::error::ProviderError;
 use crate::error::ProviderFailure;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::ModelStreamEvent;
 
 #[derive(Debug)]
@@ -118,9 +118,9 @@ pub struct StreamSink {
     cancellation: CancellationToken,
 }
 
-/// Closed result of a bounded stream send that was not an operational failure.
+/// Result of attempting to enqueue an event in the bounded stream channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StreamSendOutcome {
+pub enum StreamEnqueueResult {
     Sent,
     Rejected(StreamSendRejection),
 }
@@ -152,9 +152,9 @@ impl StreamSink {
     ///
     /// Returns an operational failure only when encoding or stream accounting
     /// fails. Cancellation, bounds, and channel pressure are closed outcomes.
-    pub fn try_send(&self, event: ModelStreamEvent) -> Result<StreamSendOutcome, ProviderError> {
+    pub fn try_send(&self, event: ModelStreamEvent) -> Result<StreamEnqueueResult, ProviderError> {
         if self.cancellation.is_cancelled() {
-            return Ok(StreamSendOutcome::Rejected(StreamSendRejection::Cancelled));
+            return Ok(StreamEnqueueResult::Rejected(StreamSendRejection::Cancelled));
         }
         let event_bytes = serde_json::to_vec(&event)
             .map_err(|source| ProviderError::from_source(ProviderOperationalFailure::ProtocolError, source))?;
@@ -169,15 +169,15 @@ impl StreamSink {
                 || usage.bytes.saturating_add(event_bytes.len()) > self.bounds.max_bytes
             {
                 self.cancellation.cancel();
-                return Ok(StreamSendOutcome::Rejected(StreamSendRejection::OutputTooLarge));
+                return Ok(StreamEnqueueResult::Rejected(StreamSendRejection::OutputTooLarge));
             }
             usage.events += 1;
             usage.bytes += event_bytes.len();
         }
         match self.sender.try_send(event) {
-            Ok(()) => Ok(StreamSendOutcome::Sent),
-            Err(TrySendError::Full(_)) => Ok(StreamSendOutcome::Rejected(StreamSendRejection::Backpressure)),
-            Err(TrySendError::Disconnected(_)) => Ok(StreamSendOutcome::Rejected(StreamSendRejection::Disconnected)),
+            Ok(()) => Ok(StreamEnqueueResult::Sent),
+            Err(TrySendError::Full(_)) => Ok(StreamEnqueueResult::Rejected(StreamSendRejection::Backpressure)),
+            Err(TrySendError::Disconnected(_)) => Ok(StreamEnqueueResult::Rejected(StreamSendRejection::Disconnected)),
         }
     }
 }
@@ -213,7 +213,7 @@ impl AsyncBoundedModelStream {
         source: Box<dyn AsyncModelStreamSource>,
         bounds: StreamBounds,
         cancellation: CancellationToken,
-    ) -> Result<Self, ProviderStatusOutcome> {
+    ) -> Result<Self, ProviderOperationFailure> {
         validate_bounds(bounds)?;
         Ok(Self {
             source,
@@ -233,16 +233,16 @@ impl AsyncBoundedModelStream {
     ///
     /// Returns a stable cancellation, protocol, transport, or output-bound
     /// error without retaining the rejected event.
-    pub async fn recv(&mut self) -> Result<Option<ModelStreamEvent>, ProviderStatusOutcome> {
+    pub async fn recv(&mut self) -> Result<Option<ModelStreamEvent>, ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
-            return Err(cancelled_outcome());
+            return Err(stream_cancellation_failure());
         }
         if self.terminated {
             return Ok(None);
         }
         let cancellation = self.cancellation.clone();
         let event = tokio::select! {
-            () = cancellation.cancelled() => return Err(cancelled_outcome()),
+            () = cancellation.cancelled() => return Err(stream_cancellation_failure()),
             event = self.source.next_event() => event?,
         };
         let Some(event) = event else {
@@ -300,7 +300,7 @@ impl BoundedModelStream {
     pub fn channel(
         bounds: StreamBounds,
         cancellation: CancellationToken,
-    ) -> Result<(StreamSink, Self), ProviderStatusOutcome> {
+    ) -> Result<(StreamSink, Self), ProviderOperationFailure> {
         validate_bounds(bounds)?;
         let (sender, receiver) = sync_channel(bounds.channel_capacity);
         Ok((
@@ -320,9 +320,9 @@ impl BoundedModelStream {
     ///
     /// Returns timeout, cancellation, or service-unavailable when the stream
     /// cannot yield an event.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<ModelStreamEvent, ProviderStatusOutcome> {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<ModelStreamEvent, ProviderOperationFailure> {
         if self.cancellation.is_cancelled() {
-            return Err(cancelled_outcome());
+            return Err(stream_cancellation_failure());
         }
         self.receiver.recv_timeout(timeout).map_err(|error| match error {
             RecvTimeoutError::Timeout => ProviderError::timeout("timed out waiting for a model stream event").into(),
@@ -340,15 +340,15 @@ impl BoundedModelStream {
     }
 }
 
-fn validate_bounds(bounds: StreamBounds) -> Result<(), ProviderStatusOutcome> {
+fn validate_bounds(bounds: StreamBounds) -> Result<(), ProviderOperationFailure> {
     if bounds.channel_capacity == 0 || bounds.max_events == 0 || bounds.max_bytes == 0 {
-        return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+        return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
     }
     Ok(())
 }
 
-fn cancelled_outcome() -> ProviderStatusOutcome {
-    ProviderStatusOutcome::rejected(ProviderRejection::Cancelled)
+fn stream_cancellation_failure() -> ProviderOperationFailure {
+    ProviderOperationFailure::rejected(ProviderRejection::Cancelled)
 }
 
 #[cfg(test)]
@@ -372,14 +372,17 @@ mod tests {
                 delta: "first".to_owned(),
             })
             .expect("first event"),
-            StreamSendOutcome::Sent
+            StreamEnqueueResult::Sent
         );
         let outcome = sink
             .try_send(ModelStreamEvent::TextDelta {
                 delta: "second".to_owned(),
             })
             .expect("backpressure is an expected outcome");
-        assert_eq!(outcome, StreamSendOutcome::Rejected(StreamSendRejection::Backpressure));
+        assert_eq!(
+            outcome,
+            StreamEnqueueResult::Rejected(StreamSendRejection::Backpressure)
+        );
         let first = stream
             .recv_timeout(Duration::from_millis(10))
             .expect("first event remains");
@@ -403,14 +406,14 @@ mod tests {
                 reason: crate::ir::FinishReason::Stop,
             })
             .expect("first event"),
-            StreamSendOutcome::Sent
+            StreamEnqueueResult::Sent
         );
         assert_eq!(
             sink.try_send(ModelStreamEvent::Finish {
                 reason: crate::ir::FinishReason::Stop,
             })
             .expect("event bound is an expected outcome"),
-            StreamSendOutcome::Rejected(StreamSendRejection::OutputTooLarge)
+            StreamEnqueueResult::Rejected(StreamSendRejection::OutputTooLarge)
         );
         assert_eq!(
             stream

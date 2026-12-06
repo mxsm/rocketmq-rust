@@ -111,9 +111,9 @@ dependencies = [
 
 [[package]]
 name = "cheetah-string"
-version = "3.1.0"
+version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b57c1a05a24835a7eb67f14f7aade9e6d2bb683ccce58cd0ab0ce16224881fa"
+checksum = "424261314daf0b425f599f9620573af7ebe25f8ecf6aaddac58c85fec6c63e67"
 dependencies = [
  "bytes",
  "memchr",
@@ -153,21 +153,6 @@ checksum = "8b2a41393f66f16b0823bb79094d54ac5fbd34ab292ddafb9a0456ac9f87d201"
 dependencies = [
  "libc",
 ]
-
-[[package]]
-name = "crc"
-version = "3.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
-dependencies = [
- "crc-catalog",
-]
-
-[[package]]
-name = "crc-catalog"
-version = "2.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc32fast"
@@ -510,10 +495,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
-name = "lz4_flex"
-version = "0.14.0"
+name = "lz4rip"
+version = "0.12.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
+checksum = "f5171a47617c570b915a34594a8a5a9d5a22728b9736bf26b17c3856cdf43502"
+dependencies = [
+ "lz4rip-core",
+ "lz4rip-decode",
+ "lz4rip-encode",
+ "twox-hash",
+]
+
+[[package]]
+name = "lz4rip-core"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bdf793dbc6411593ff9ee1213413edcbf6c7e838eb56b3410645c248ed7f15b"
+
+[[package]]
+name = "lz4rip-decode"
+version = "0.11.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37ef7230f21f333e1e2818aa3839b84582ad2a79473d18e5c9b2148e84e937f9"
+dependencies = [
+ "lz4rip-core",
+]
+
+[[package]]
+name = "lz4rip-encode"
+version = "0.10.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71f71e99a1578e7d8a2688b9bc67b039c5a74947eaeca04621b4232b3dd75094"
+dependencies = [
+ "lz4rip-core",
+]
 
 [[package]]
 name = "md-5"
@@ -695,14 +710,11 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-error"
-version = "1.0.0"
-dependencies = [
- "thiserror",
-]
+version = "1.2.0"
 
 [[package]]
 name = "rocketmq-macros"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -712,18 +724,19 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-model"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "base64",
  "byteorder",
  "bytes",
  "cheetah-string",
  "chrono",
- "crc",
+ "crc32fast",
  "dashmap",
  "flate2",
+ "itoa",
  "local-ip-address",
- "lz4_flex",
+ "lz4rip",
  "md-5",
  "rocketmq-error",
  "serde",
@@ -737,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "rocketmq-protocol"
-version = "1.0.0"
+version = "1.2.0"
 dependencies = [
  "bitvec",
  "bytemuck",
@@ -747,7 +760,6 @@ dependencies = [
  "chrono",
  "flate2",
  "itoa",
- "lz4_flex",
  "memchr",
  "rand",
  "rocketmq-error",
@@ -984,6 +996,12 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typenum"

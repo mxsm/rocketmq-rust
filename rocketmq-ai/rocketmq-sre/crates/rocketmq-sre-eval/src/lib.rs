@@ -16,6 +16,7 @@
 
 pub mod assertions;
 pub mod diagnostic_qualification;
+pub mod investigation_replay;
 pub mod phase1_shadow;
 pub mod phase2;
 pub mod replay;
@@ -90,9 +91,13 @@ use rocketmq_sre_contracts::GovernanceImpact;
 use rocketmq_sre_contracts::GovernanceVersion;
 use rocketmq_sre_contracts::GrantVerification;
 use rocketmq_sre_contracts::Incident;
+use rocketmq_sre_contracts::IncidentHandoffCommand;
+use rocketmq_sre_contracts::IncidentHandoffPage;
+use rocketmq_sre_contracts::IncidentHandoffVersion;
 use rocketmq_sre_contracts::IncidentOperationRequest;
 use rocketmq_sre_contracts::IncidentOperationResult;
 use rocketmq_sre_contracts::IncidentOperationsState;
+use rocketmq_sre_contracts::InspectionTemplate;
 use rocketmq_sre_contracts::IntegrationDelivery;
 use rocketmq_sre_contracts::IntegrationTarget;
 use rocketmq_sre_contracts::IssueFenceGrantRequest;
@@ -255,12 +260,12 @@ impl EvalRejection {
 /// Evaluation completion that separates expected rejections from operational
 /// [`EvalError`] failures.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EvalOutcome<T> {
+pub enum EvalCompletion<T> {
     Completed(T),
     Rejected(EvalRejection),
 }
 
-impl<T> EvalOutcome<T> {
+impl<T> EvalCompletion<T> {
     /// Returns the completed value, if the evaluation was accepted.
     #[must_use]
     pub fn completed(self) -> Option<T> {
@@ -386,9 +391,9 @@ pub enum RequiredSignalRejection {
     DuplicateRequirement,
 }
 
-/// Deterministic result of parsing a required-signal manifest.
+/// Validation result for a required-signal manifest.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RequiredSignalParseOutcome {
+pub enum RequiredSignalManifestValidation {
     Accepted(RequiredSignalManifest),
     Rejected(RequiredSignalRejection),
 }
@@ -398,8 +403,8 @@ pub enum RequiredSignalParseOutcome {
 /// # Errors
 ///
 /// Returns an error only when the manifest cannot be read. Invalid manifest
-/// content is returned as a closed [`RequiredSignalParseOutcome`].
-pub fn load_required_signals(path: &Path) -> Result<RequiredSignalParseOutcome, EvalError> {
+/// content is returned as a closed [`RequiredSignalManifestValidation`].
+pub fn load_required_signals(path: &Path) -> Result<RequiredSignalManifestValidation, EvalError> {
     let yaml = fs::read_to_string(path).map_err(|source| EvalError::Io(path.display().to_string(), source))?;
     Ok(parse_required_signals(&yaml))
 }
@@ -409,20 +414,20 @@ pub fn load_required_signals(path: &Path) -> Result<RequiredSignalParseOutcome, 
 /// Invalid YAML, unsupported schema versions, and duplicate identifiers are
 /// deterministic input rejections, not operational failures.
 #[must_use]
-pub fn parse_required_signals(yaml: &str) -> RequiredSignalParseOutcome {
+pub fn parse_required_signals(yaml: &str) -> RequiredSignalManifestValidation {
     let Ok(manifest) = serde_yaml::from_str::<RequiredSignalManifest>(yaml) else {
-        return RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::InvalidYaml);
+        return RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::InvalidYaml);
     };
     if manifest.schema_version != REQUIRED_SIGNALS_SCHEMA_VERSION {
-        return RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::UnsupportedSchema);
+        return RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::UnsupportedSchema);
     }
     let mut seen = BTreeSet::new();
     for signal in &manifest.signals {
         if !seen.insert(&signal.requirement_id) {
-            return RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::DuplicateRequirement);
+            return RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::DuplicateRequirement);
         }
     }
-    RequiredSignalParseOutcome::Accepted(manifest)
+    RequiredSignalManifestValidation::Accepted(manifest)
 }
 
 /// Writes stable, pretty JSON schemas for Phase 00 public contracts.
@@ -712,6 +717,138 @@ pub fn phase3_generated_schemas() -> Result<Vec<(&'static str, serde_json::Value
 fn generated_schemas() -> Result<Vec<(&'static str, serde_json::Value)>, EvalError> {
     Ok(vec![
         (
+            "knowledge-item.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeItem))?,
+        ),
+        (
+            "knowledge-review-status.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeReviewStatus))?,
+        ),
+        (
+            "knowledge-page.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgePage))?,
+        ),
+        (
+            "knowledge-chunk-view.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeChunkView))?,
+        ),
+        (
+            "knowledge-search-page.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeSearchPage))?,
+        ),
+        (
+            "knowledge-history-page.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeHistoryPage))?,
+        ),
+        (
+            "import-knowledge-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ImportKnowledgeRequest))?,
+        ),
+        (
+            "knowledge-import-result.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeImportResult))?,
+        ),
+        (
+            "knowledge-review-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeReviewRequest))?,
+        ),
+        (
+            "knowledge-feedback-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::KnowledgeFeedbackRequest))?,
+        ),
+        (
+            "execution-observation-view.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ExecutionObservationView))?,
+        ),
+        (
+            "execution-lookup-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ExecutionLookupRequest))?,
+        ),
+        (
+            "execution-lookup-view.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ExecutionLookupView))?,
+        ),
+        (
+            "plan-execution-page.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::PlanExecutionPage))?,
+        ),
+        (
+            "action-readiness-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ActionReadinessRequest))?,
+        ),
+        (
+            "action-readiness-view.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ActionReadinessView))?,
+        ),
+        (
+            "action-preparation-evidence.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::ActionPreparationEvidence))?,
+        ),
+        (
+            "investigation-run-list-page.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationRunListPage))?,
+        ),
+        (
+            "investigation-run-controls.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationRunControls))?,
+        ),
+        (
+            "saved-investigation-run-revision.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::SavedInvestigationRunRevision))?,
+        ),
+        (
+            "investigation-pack-result.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationPackResult))?,
+        ),
+        (
+            "investigation-run.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationRun))?,
+        ),
+        (
+            "create-investigation-run-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::CreateInvestigationRunRequest))?,
+        ),
+        (
+            "create-investigation-run-response.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::CreateInvestigationRunResponse))?,
+        ),
+        (
+            "investigation-command-request.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationCommandRequest))?,
+        ),
+        (
+            "investigation-command-receipt.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationCommandReceipt))?,
+        ),
+        (
+            "investigation-step.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationStep))?,
+        ),
+        (
+            "investigation-step-result.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationStepResult))?,
+        ),
+        (
+            "hypothesis-assessment.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::HypothesisAssessment))?,
+        ),
+        (
+            "investigation-run-failure.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationRunFailure))?,
+        ),
+        (
+            "investigation-run-event.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationRunEvent))?,
+        ),
+        (
+            "investigation-run-event-page.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::InvestigationRunEventPage))?,
+        ),
+        (
+            "capability-quality-projection.schema.json",
+            serde_json::to_value(schema_for!(rocketmq_sre_contracts::CapabilityQualityProjection))?,
+        ),
+        (
             "evidence-query.schema.json",
             serde_json::to_value(schema_for!(EvidenceQuery))?,
         ),
@@ -872,6 +1009,18 @@ fn generated_schemas() -> Result<Vec<(&'static str, serde_json::Value)>, EvalErr
             serde_json::to_value(schema_for!(Phase2ContractManifest))?,
         ),
         (
+            "incident-handoff-command.schema.json",
+            serde_json::to_value(schema_for!(IncidentHandoffCommand))?,
+        ),
+        (
+            "incident-handoff-page.schema.json",
+            serde_json::to_value(schema_for!(IncidentHandoffPage))?,
+        ),
+        (
+            "incident-handoff-version.schema.json",
+            serde_json::to_value(schema_for!(IncidentHandoffVersion))?,
+        ),
+        (
             "incident-operation-request.schema.json",
             serde_json::to_value(schema_for!(IncidentOperationRequest))?,
         ),
@@ -890,6 +1039,10 @@ fn generated_schemas() -> Result<Vec<(&'static str, serde_json::Value)>, EvalErr
         (
             "operations-report.schema.json",
             serde_json::to_value(schema_for!(OperationsReport))?,
+        ),
+        (
+            "inspection-template.schema.json",
+            serde_json::to_value(schema_for!(InspectionTemplate))?,
         ),
     ])
 }
@@ -1029,7 +1182,7 @@ signals:
 
         assert_eq!(
             parse_required_signals(yaml),
-            RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::DuplicateRequirement)
+            RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::DuplicateRequirement)
         );
     }
 
@@ -1054,7 +1207,7 @@ signals:
     evidence_field: routing.freshness
 "#;
 
-        let RequiredSignalParseOutcome::Accepted(manifest) = parse_required_signals(yaml) else {
+        let RequiredSignalManifestValidation::Accepted(manifest) = parse_required_signals(yaml) else {
             panic!("fixture should parse")
         };
         assert_eq!(
@@ -1086,13 +1239,145 @@ signals:
 
         assert_eq!(
             parse_required_signals(yaml),
-            RequiredSignalParseOutcome::Rejected(RequiredSignalRejection::UnsupportedSchema)
+            RequiredSignalManifestValidation::Rejected(RequiredSignalRejection::UnsupportedSchema)
         );
     }
 
     #[test]
     fn committed_schema_fixtures_match_public_contracts() {
         let committed = [
+            (
+                "knowledge-item.schema.json",
+                include_str!("../../../schemas/knowledge-item.schema.json"),
+            ),
+            (
+                "knowledge-review-status.schema.json",
+                include_str!("../../../schemas/knowledge-review-status.schema.json"),
+            ),
+            (
+                "knowledge-page.schema.json",
+                include_str!("../../../schemas/knowledge-page.schema.json"),
+            ),
+            (
+                "knowledge-chunk-view.schema.json",
+                include_str!("../../../schemas/knowledge-chunk-view.schema.json"),
+            ),
+            (
+                "knowledge-search-page.schema.json",
+                include_str!("../../../schemas/knowledge-search-page.schema.json"),
+            ),
+            (
+                "knowledge-history-page.schema.json",
+                include_str!("../../../schemas/knowledge-history-page.schema.json"),
+            ),
+            (
+                "import-knowledge-request.schema.json",
+                include_str!("../../../schemas/import-knowledge-request.schema.json"),
+            ),
+            (
+                "knowledge-import-result.schema.json",
+                include_str!("../../../schemas/knowledge-import-result.schema.json"),
+            ),
+            (
+                "knowledge-review-request.schema.json",
+                include_str!("../../../schemas/knowledge-review-request.schema.json"),
+            ),
+            (
+                "knowledge-feedback-request.schema.json",
+                include_str!("../../../schemas/knowledge-feedback-request.schema.json"),
+            ),
+            (
+                "execution-observation-view.schema.json",
+                include_str!("../../../schemas/execution-observation-view.schema.json"),
+            ),
+            (
+                "execution-lookup-request.schema.json",
+                include_str!("../../../schemas/execution-lookup-request.schema.json"),
+            ),
+            (
+                "execution-lookup-view.schema.json",
+                include_str!("../../../schemas/execution-lookup-view.schema.json"),
+            ),
+            (
+                "plan-execution-page.schema.json",
+                include_str!("../../../schemas/plan-execution-page.schema.json"),
+            ),
+            (
+                "action-readiness-request.schema.json",
+                include_str!("../../../schemas/action-readiness-request.schema.json"),
+            ),
+            (
+                "action-readiness-view.schema.json",
+                include_str!("../../../schemas/action-readiness-view.schema.json"),
+            ),
+            (
+                "action-preparation-evidence.schema.json",
+                include_str!("../../../schemas/action-preparation-evidence.schema.json"),
+            ),
+            (
+                "investigation-run-list-page.schema.json",
+                include_str!("../../../schemas/investigation-run-list-page.schema.json"),
+            ),
+            (
+                "investigation-run-controls.schema.json",
+                include_str!("../../../schemas/investigation-run-controls.schema.json"),
+            ),
+            (
+                "saved-investigation-run-revision.schema.json",
+                include_str!("../../../schemas/saved-investigation-run-revision.schema.json"),
+            ),
+            (
+                "investigation-pack-result.schema.json",
+                include_str!("../../../schemas/investigation-pack-result.schema.json"),
+            ),
+            (
+                "investigation-run.schema.json",
+                include_str!("../../../schemas/investigation-run.schema.json"),
+            ),
+            (
+                "create-investigation-run-request.schema.json",
+                include_str!("../../../schemas/create-investigation-run-request.schema.json"),
+            ),
+            (
+                "create-investigation-run-response.schema.json",
+                include_str!("../../../schemas/create-investigation-run-response.schema.json"),
+            ),
+            (
+                "investigation-command-request.schema.json",
+                include_str!("../../../schemas/investigation-command-request.schema.json"),
+            ),
+            (
+                "investigation-command-receipt.schema.json",
+                include_str!("../../../schemas/investigation-command-receipt.schema.json"),
+            ),
+            (
+                "investigation-step.schema.json",
+                include_str!("../../../schemas/investigation-step.schema.json"),
+            ),
+            (
+                "investigation-step-result.schema.json",
+                include_str!("../../../schemas/investigation-step-result.schema.json"),
+            ),
+            (
+                "hypothesis-assessment.schema.json",
+                include_str!("../../../schemas/hypothesis-assessment.schema.json"),
+            ),
+            (
+                "investigation-run-failure.schema.json",
+                include_str!("../../../schemas/investigation-run-failure.schema.json"),
+            ),
+            (
+                "investigation-run-event.schema.json",
+                include_str!("../../../schemas/investigation-run-event.schema.json"),
+            ),
+            (
+                "investigation-run-event-page.schema.json",
+                include_str!("../../../schemas/investigation-run-event-page.schema.json"),
+            ),
+            (
+                "capability-quality-projection.schema.json",
+                include_str!("../../../schemas/capability-quality-projection.schema.json"),
+            ),
             (
                 "evidence-query.schema.json",
                 include_str!("../../../schemas/evidence-query.schema.json"),
@@ -1265,8 +1550,49 @@ signals:
                 "phase2-contract-manifest.schema.json",
                 include_str!("../../../schemas/phase2-contract-manifest.schema.json"),
             ),
+            (
+                "incident-handoff-command.schema.json",
+                include_str!("../../../schemas/incident-handoff-command.schema.json"),
+            ),
+            (
+                "incident-handoff-page.schema.json",
+                include_str!("../../../schemas/incident-handoff-page.schema.json"),
+            ),
+            (
+                "incident-handoff-version.schema.json",
+                include_str!("../../../schemas/incident-handoff-version.schema.json"),
+            ),
+            (
+                "incident-operation-request.schema.json",
+                include_str!("../../../schemas/incident-operation-request.schema.json"),
+            ),
+            (
+                "incident-operation-result.schema.json",
+                include_str!("../../../schemas/incident-operation-result.schema.json"),
+            ),
+            (
+                "incident-operations-state.schema.json",
+                include_str!("../../../schemas/incident-operations-state.schema.json"),
+            ),
+            (
+                "shift-handoff-summary.schema.json",
+                include_str!("../../../schemas/shift-handoff-summary.schema.json"),
+            ),
+            (
+                "operations-report.schema.json",
+                include_str!("../../../schemas/operations-report.schema.json"),
+            ),
+            (
+                "inspection-template.schema.json",
+                include_str!("../../../schemas/inspection-template.schema.json"),
+            ),
         ];
         let generated = generated_schemas().expect("schemas should encode");
+        assert_eq!(
+            generated.len(),
+            committed.len(),
+            "every exported schema needs a fixture"
+        );
 
         for ((generated_name, generated_schema), (committed_name, committed_schema)) in
             generated.into_iter().zip(committed)

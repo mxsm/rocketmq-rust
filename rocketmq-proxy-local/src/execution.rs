@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::hash::Hash;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -89,8 +88,9 @@ impl LocalExecutionPolicy {
     }
 }
 
-pub(crate) trait LocalCommandHandler: Send + Sync + 'static {
-    fn handle(&self, command: LocalBrokerCommand, control: RequestControl) -> impl Future<Output = ()> + Send;
+#[trait_variant::make(Send)]
+pub(crate) trait LocalCommandHandler: Sync + 'static {
+    async fn handle(&self, command: LocalBrokerCommand, control: RequestControl);
 }
 
 struct LocalExecutionLimits {
@@ -708,6 +708,7 @@ mod tests {
         LocalBrokerCommand::ProcessRemoting {
             request,
             timeout: Duration::from_millis(15_500),
+            client_addr: None,
             reply,
         }
     }
@@ -746,6 +747,7 @@ mod tests {
         let pop = LocalBrokerCommand::ProcessRemoting {
             request: pop,
             timeout: Duration::from_millis(15_500),
+            client_addr: None,
             reply: pop_reply,
         };
         let (route_reply, _route_receiver) = oneshot::channel();

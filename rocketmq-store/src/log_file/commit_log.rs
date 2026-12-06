@@ -23,7 +23,6 @@ pub(crate) use handles::CommitLogReadHandle;
 pub(crate) use handles::CommitLogReplicaHandle;
 
 use std::collections::BTreeMap;
-use std::collections::HashMap;
 use std::ops::Deref;
 use std::ops::DerefMut;
 use std::sync::atomic::AtomicBool;
@@ -33,6 +32,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use crate::config::store_runtime_config::StoreRuntimeConfig;
 use crate::StoreResult;
 use bytes::Buf;
@@ -44,21 +45,15 @@ use parking_lot::Mutex as ParkingMutex;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::message_single::tags_string2tags_code;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
-use rocketmq_model::common::message::MessageVersion;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::Properties;
 use rocketmq_model::utils::crc32_utils::crc32;
 use rocketmq_model::utils::crc32_utils::crc32_bytes;
 use rocketmq_model::utils::queue_type_utils::QueueTypeUtils;
 use rocketmq_protocol::common::message::message_decoder::cheetah_from_utf8_lossy;
-use rocketmq_protocol::common::message::message_decoder::string_to_message_properties;
-use rocketmq_runtime::common::system_clock::SystemClock;
 use rocketmq_runtime::resource_budget::QueueSnapshot;
 use rocketmq_store_api::WriteLeaseToken;
 use tracing::error;
@@ -68,7 +63,6 @@ use tracing::Instrument;
 
 use crate::base::allocate_mapped_file_service::AllocateMappedFileService;
 use crate::base::append_message_callback::DefaultAppendMessageCallback;
-use crate::base::backend_ops::StoreHealthRecorder;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
 use crate::base::flush_manager::FlushManager;
@@ -78,6 +72,7 @@ use crate::base::message_encoder_pool;
 use crate::base::message_result::AppendMessageResult;
 use crate::base::message_result::PutMessageResult;
 use crate::base::message_status_enum::PutMessageStatus;
+use crate::base::message_store_engine::StoreHealthRecorder;
 use crate::base::put_message_context::PutMessageContext;
 use crate::base::select_result::SelectMappedBufferResult;
 use crate::base::store_checkpoint::StoreCheckpoint;
@@ -99,6 +94,7 @@ use crate::log_file::commit_log_path_set::CommitLogPathSet;
 use rocketmq_store_local::mapped_file::queue_state::MappedFileQueueRuntimeState;
 use rocketmq_store_local::mapped_file::ManagedLifecycleRuntime;
 use rocketmq_store_local::mapped_file::ManagedMappedFileQueueGeneration;
+use rocketmq_store_local::mapped_file::ResidencyCheck;
 // Import the optimized loader module
 use crate::base::flush_manager::SyncFlushRuntimeInfo;
 use crate::log_file::commit_log_loader::CommitLogLoader;
@@ -123,7 +119,7 @@ use crate::utils::ffi::MemoryAdvice;
 
 use rocketmq_store_local::commit_log::abnormal_recovery::AbnormalRecoveryObservation;
 use rocketmq_store_local::commit_log::abnormal_recovery::AbnormalRecoveryRecord;
-use rocketmq_store_local::commit_log::abnormal_recovery::AbnormalRecoverySegmentOutcome;
+use rocketmq_store_local::commit_log::abnormal_recovery::AbnormalRecoverySegmentResult;
 use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
 use rocketmq_store_local::commit_log::append::sequencer::AppendSequencerConfig;
 use rocketmq_store_local::commit_log::append_attempt::CommitLogAppendStatus;
@@ -137,12 +133,12 @@ use rocketmq_store_local::commit_log::memory_lock::CommitLogMemoryLockMode;
 use rocketmq_store_local::commit_log::memory_lock::CommitLogMemoryLockTarget;
 use rocketmq_store_local::commit_log::normal_recovery::NormalRecoveryObservation;
 use rocketmq_store_local::commit_log::normal_recovery::NormalRecoveryRecord;
-use rocketmq_store_local::commit_log::normal_recovery::NormalRecoverySegmentOutcome;
+use rocketmq_store_local::commit_log::normal_recovery::NormalRecoverySegmentResult;
 use rocketmq_store_local::commit_log::record::read_declared_frame;
 use rocketmq_store_local::commit_log::record_parser::inspect_commit_log_record;
 use rocketmq_store_local::commit_log::record_parser::CommitLogRecordBodyMode;
 use rocketmq_store_local::commit_log::record_parser::CommitLogRecordChecksum;
-use rocketmq_store_local::commit_log::record_parser::CommitLogRecordOutcome;
+use rocketmq_store_local::commit_log::record_parser::CommitLogRecordDecodeResult;
 use rocketmq_store_local::commit_log::recovery::abnormal_confirm_candidate_end;
 use rocketmq_store_local::commit_log::recovery::plan_normal_recovery_file_window;
 use rocketmq_store_local::commit_log::recovery::AbnormalRecoveryDispatchGate;
@@ -310,14 +306,14 @@ macro_rules! apply_recovery_completion {
 
 // This reduces heap allocations by ~50% by reusing encoder instances
 fn encode_message_ext(
-    message_ext: &MessageExtBrokerInner,
+    message_ext: &AppendMessage,
     message_store_config: &Arc<MessageStoreConfig>,
 ) -> (Option<PutMessageResult>, BytesMut) {
     message_encoder_pool::encode_message_with_pool(message_ext, message_store_config)
 }
 
-fn parse_property_crc(properties_map: &HashMap<CheetahString, CheetahString>) -> Result<Option<u32>, ()> {
-    let Some(crc_32) = properties_map.get(MessageConst::PROPERTY_CRC32) else {
+fn parse_property_crc(properties: &StoredProperties) -> Result<Option<u32>, ()> {
+    let Some(crc_32) = properties.get(MessageConst::PROPERTY_CRC32) else {
         return Ok(None);
     };
 
@@ -338,7 +334,7 @@ fn parse_property_crc(properties_map: &HashMap<CheetahString, CheetahString>) ->
 
 pub fn get_cq_type(
     topic_config_table: &Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
-    msg_inner: &MessageExtBrokerInner,
+    msg_inner: &AppendMessage,
 ) -> CQType {
     let binding = topic_config_table.get(msg_inner.topic());
     QueueTypeUtils::get_cq_type_arc_mut(binding.as_deref())
@@ -346,21 +342,18 @@ pub fn get_cq_type(
 
 pub fn get_message_num(
     topic_config_table: &Arc<DashMap<CheetahString, Arc<TopicConfig>>>,
-    msg_inner: &MessageExtBrokerInner,
+    msg_inner: &AppendMessage,
 ) -> i16 {
-    let mut message_num = 1i16;
-    let cq_type = get_cq_type(topic_config_table, msg_inner);
-    if MessageSysFlag::check(msg_inner.sys_flag(), MessageSysFlag::INNER_BATCH_FLAG) || cq_type == CQType::BatchCQ {
-        if let Some(num) = msg_inner
-            .message_ext_inner
-            .message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM))
-        {
-            message_num = num.parse().unwrap_or(1i16);
-        }
+    let Some(num) = msg_inner.message().property(MessageConst::PROPERTY_INNER_NUM) else {
+        return 1;
+    };
+    if MessageSysFlag::check(msg_inner.sys_flag().bits(), MessageSysFlag::INNER_BATCH_FLAG)
+        || get_cq_type(topic_config_table, msg_inner) == CQType::BatchCQ
+    {
+        num.parse().unwrap_or(1)
+    } else {
+        1
     }
-    // message_num
-    message_num
 }
 
 macro_rules! lock_active_mapped_file_parts {
@@ -509,10 +502,7 @@ impl CommitLog {
             message_store_config.linux_memory_lock_warn_only,
             memory_lock_budget_bytes,
         ));
-        let append_message_callback = Arc::new(DefaultAppendMessageCallback::new(
-            message_store_config.clone(),
-            topic_config_table.clone(),
-        ));
+        let append_message_callback = Arc::new(DefaultAppendMessageCallback::new(topic_config_table.clone()));
         let put_message_lock = Arc::new(tokio::sync::Mutex::new(()));
         let flush_manager = DefaultFlushManager::new(
             runtime_scope.clone(),
@@ -541,7 +531,7 @@ impl CommitLog {
             append_processor,
         )
         .map_err(|error| {
-            StoreError::new(&rocketmq_error::STORAGE_BACKEND_UNAVAILABLE, StoreOperation::Start)
+            StoreError::new(&rocketmq_error::STORAGE_UNAVAILABLE, StoreOperation::Start)
                 .in_component(StoreComponent::CommitLog)
                 .with_detail("failed to initialize CommitLog append sequencer")
                 .with_source(error)
@@ -604,7 +594,7 @@ impl CommitLog {
             message_store_config: Arc::clone(&self.message_store_config),
             store_runtime_state: Arc::clone(&self.store_runtime_state),
             enabled_append_prop_crc: self.enabled_append_prop_crc,
-            append_port: self.append_runtime.port(),
+            append_port: self.append_runtime.port().clone(),
             telemetry_handle: self.telemetry_handle.clone(),
             store_context: self.store_context.clone(),
         }
@@ -673,19 +663,6 @@ impl CommitLog {
             message_store_config.linux_memory_lock_active_window_bytes,
             wrote_position,
             file_size,
-        )
-    }
-
-    fn ensure_active_mapped_file_locked(&self, mapped_file: &DefaultMappedFile) -> StoreResult<()> {
-        let target = self.active_memory_lock_target(mapped_file);
-        let (active_memory_lock, active_memory_lock_present) = self.runtime_state.active_memory_lock_parts();
-        Self::ensure_active_mapped_file_locked_parts(
-            active_memory_lock,
-            active_memory_lock_present,
-            target,
-            mapped_file.get_file_from_offset(),
-            |manager, target| mapped_file.lock_region(manager, target.category, target.offset, target.len),
-            MemoryLockManager::unlock_region,
         )
     }
 
@@ -758,10 +735,6 @@ impl CommitLog {
             active_memory_lock_present,
             |manager, handle| manager.unlock_owned_region_with(handle, &mut unlocker),
         )
-    }
-
-    fn release_active_memory_lock(&self) -> StoreResult<()> {
-        self.release_active_memory_lock_with(MemoryLockManager::unlock_region)
     }
 
     fn release_active_memory_lock_with<U>(&self, unlock_region: U) -> StoreResult<()>
@@ -1056,23 +1029,33 @@ impl CommitLog {
     }
 
     pub fn get_message(&self, offset: i64, size: i32) -> Option<SelectMappedBufferResult> {
+        self.get_message_with(offset, size, ResidencyCheck::Probe)
+    }
+
+    pub(crate) fn get_message_with(
+        &self,
+        offset: i64,
+        size: i32,
+        residency: ResidencyCheck,
+    ) -> Option<SelectMappedBufferResult> {
         let mapped_file_size = self.message_store_config.mapped_file_size_commit_log;
         let mapped_file = self.mapped_file_queue.find_mapped_file_by_offset(offset, offset == 0);
         match mapped_file {
             None => None,
             Some(mmap_file) => {
                 let pos = offset % mapped_file_size as i64;
-                let mut select_mapped_buffer_result = mmap_file.select_mapped_buffer(pos as i32, size);
+                // CommitLog segments are append-only, so reads borrow committed bytes of the active
+                // segment instead of copying them under its writer lock.
+                let mut select_mapped_buffer_result = mmap_file
+                    .try_select_committed_range(pos as i32, size, residency)
+                    .ok()
+                    .flatten();
                 if let Some(ref mut result) = select_mapped_buffer_result {
                     result.try_attach_mapped_file(mmap_file);
                 }
                 select_mapped_buffer_result
             }
         }
-    }
-
-    pub(crate) fn get_message_for_transfer(&self, offset: i64, size: i32) -> Option<SelectMappedBufferResult> {
-        self.read_handle().get_message_for_transfer(offset, size)
     }
 
     pub fn set_confirm_offset(&mut self, phy_offset: i64) {
@@ -1154,7 +1137,7 @@ impl CommitLog {
         }
     }
 
-    pub async fn put_messages(&self, mut msg_batch: MessageExtBatch) -> PutMessageResult {
+    pub async fn put_messages(&self, msg_batch: AppendBatch) -> PutMessageResult {
         let append_span = rocketmq_observability::trace::store::append_span(&self.telemetry_handle);
         let requested_lease = match self.store_context.controller_write_lease.capture() {
             Ok(lease) => lease,
@@ -1164,45 +1147,23 @@ impl CommitLog {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg_batch.message_ext_broker_inner.get_properties(),
-            msg_batch.message_ext_broker_inner.get_body().map(|body| body.len()),
+            msg_batch.message().message().properties(),
+            msg_batch.message().message().get_body().map(|body| body.len()),
         );
-        let tran_type = MessageSysFlag::get_transaction_value(msg_batch.message_ext_broker_inner.sys_flag());
+        let tran_type = MessageSysFlag::get_transaction_value(msg_batch.message().sys_flag().bits());
         if MessageSysFlag::TRANSACTION_NOT_TYPE != tran_type {
             return PutMessageResult::rejected_before_append(PutMessageStatus::MessageIllegal);
         }
-        if msg_batch
-            .message_ext_broker_inner
-            .message_ext_inner
-            .message
-            .delay_time_level()
-            > 0
-        {
+        if msg_batch.message().message().delay_time_level() > 0 {
             return PutMessageResult::rejected_before_append(PutMessageStatus::MessageIllegal);
         }
 
-        //setting ip type:IPV4 OR IPV6, default is ipv4
-        let born_host = msg_batch.message_ext_broker_inner.born_host();
-        if born_host.is_ipv6() {
-            msg_batch.message_ext_broker_inner.with_born_host_v6_flag();
-        }
-
-        let store_host = msg_batch.message_ext_broker_inner.store_host();
-        if store_host.is_ipv6() {
-            msg_batch.message_ext_broker_inner.with_store_host_v6_flag();
-        }
-
-        let curr_offset = self.mapped_file_queue.append_handle().current_append_offset();
-        let need_handle_ha = self.need_handle_ha(&msg_batch.message_ext_broker_inner);
+        let curr_offset = self.mapped_file_queue.current_append_offset();
+        let need_handle_ha = self.need_handle_ha(msg_batch.message());
         let need_ack_nums = match self.handle_ha_service(curr_offset, need_handle_ha) {
             Ok(ack_nums) => ack_nums,
             Err(status) => return PutMessageResult::rejected_before_append(status),
         };
-        msg_batch.message_ext_broker_inner.version = MessageVersion::V1;
-        let auto_message_version_on_topic_len = self.message_store_config.auto_message_version_on_topic_len;
-        if auto_message_version_on_topic_len && msg_batch.message_ext_broker_inner.topic().len() > i8::MAX as usize {
-            msg_batch.message_ext_broker_inner.version = MessageVersion::V2;
-        }
         let mut put_message_context = PutMessageContext::default();
         let prepared = match message_encoder_pool::prepare_message_batch_with_pool(
             &msg_batch,
@@ -1212,18 +1173,22 @@ impl CommitLog {
             Ok(prepared) => prepared,
             Err(status) => return PutMessageResult::rejected_before_append(status),
         };
-        let sequenced = self
+        let sequenced = match self
             .append_runtime
             .port()
             .append_batch(msg_batch, prepared, put_message_context)
             .instrument(append_span)
-            .await;
+            .await
+        {
+            Ok(sequenced) => sequenced,
+            Err(result) => return result,
+        };
         if sequenced.result.put_message_status() != PutMessageStatus::PutOk {
             return sequenced.result;
         }
         self.handle_disk_flush_and_ha(
             sequenced.result,
-            sequenced.batch.message_ext_broker_inner,
+            sequenced.batch.into_message(),
             need_ack_nums,
             need_handle_ha,
             requested_lease,
@@ -1231,7 +1196,7 @@ impl CommitLog {
         .await
     }
 
-    pub async fn put_message(&self, mut msg: MessageExtBrokerInner) -> PutMessageResult {
+    pub async fn put_message(&self, mut msg: AppendMessage) -> PutMessageResult {
         let append_span = rocketmq_observability::trace::store::append_span(&self.telemetry_handle);
         let requested_lease = match self.store_context.controller_write_lease.capture() {
             Ok(lease) => lease,
@@ -1241,38 +1206,19 @@ impl CommitLog {
         rocketmq_observability::trace::record_message_properties_with_handle(
             &self.telemetry_handle,
             &append_span,
-            msg.get_properties(),
-            msg.get_body().map(|body| body.len()),
+            msg.message().properties(),
+            msg.message().get_body().map(|body| body.len()),
         );
         // Set the message body CRC (consider the most appropriate setting on the client)
-        msg.message_ext_inner.body_crc = crc32_bytes(msg.message_ext_inner.message.get_body());
+        msg.set_body_crc(crc32_bytes(msg.message().get_body()));
         if self.enabled_append_prop_crc {
             // delete crc32 properties if exist
-            msg.delete_property(MessageConst::PROPERTY_CRC32);
-        }
-
-        //setting message version
-        msg.with_version(MessageVersion::V1);
-        let topic = msg.topic();
-        // setting auto message on topic length
-        if self.message_store_config.auto_message_version_on_topic_len && topic.len() > i8::MAX as usize {
-            msg.with_version(MessageVersion::V2);
-        }
-
-        //setting ip type:IPV4 OR IPV6, default is ipv4
-        let born_host = msg.born_host();
-        if born_host.is_ipv6() {
-            msg.with_born_host_v6_flag();
-        }
-
-        let store_host = msg.store_host();
-        if store_host.is_ipv6() {
-            msg.with_store_host_v6_flag();
+            msg.message_mut().clear_property(MessageConst::PROPERTY_CRC32);
         }
 
         //get last mapped file from mapped file queue
         // current offset is physical offset
-        let curr_offset = self.mapped_file_queue.append_handle().current_append_offset();
+        let curr_offset = self.mapped_file_queue.current_append_offset();
         let need_handle_ha = self.need_handle_ha(&msg);
         let need_ack_nums = match self.handle_ha_service(curr_offset, need_handle_ha) {
             Ok(ack_nums) => ack_nums,
@@ -1282,16 +1228,16 @@ impl CommitLog {
         let need_assign_offset = !(self.message_store_config.duplication_enable
             && self.store_runtime_state.broker_role() != BrokerRole::Slave);
 
-        let prepared = match message_encoder_pool::prepare_message_with_pool(&msg, &self.message_store_config) {
-            Ok(prepared) => prepared,
-            Err(status) => return PutMessageResult::rejected_before_append(status),
-        };
-        let sequenced = self
+        let sequenced = match self
             .append_runtime
             .port()
-            .append_message(msg, prepared, need_assign_offset)
+            .append_message(msg, need_assign_offset)
             .instrument(append_span)
-            .await;
+            .await
+        {
+            Ok(sequenced) => sequenced,
+            Err(result) => return result,
+        };
         if sequenced.result.put_message_status() != PutMessageStatus::PutOk {
             return sequenced.result;
         }
@@ -1335,11 +1281,13 @@ impl CommitLog {
     async fn handle_disk_flush_and_ha(
         &self,
         mut put_message_result: PutMessageResult,
-        msg: MessageExtBrokerInner,
+        msg: AppendMessage,
         need_ack_nums: i32,
         need_handle_ha: bool,
         requested_lease: Option<WriteLeaseToken>,
     ) -> PutMessageResult {
+        // The message is in the CommitLog; what remains is waiting for flush and replicas.
+        crate::base::append_hold::release_held_until_appended();
         #[cfg(test)]
         {
             let after_append = self.after_append.lock().take();
@@ -1389,7 +1337,9 @@ impl CommitLog {
     }
 
     async fn handle_ha(&self, put_message_result: &AppendMessageResult, need_ack_nums: i32) -> PutMessageStatus {
-        if need_ack_nums <= 1 {
+        // As in Java, only 0 and 1 skip the wait: `ALL_ACK_IN_SYNC_STATE_SET` (-1) waits for every
+        // member of the sync state set.
+        if (0..=1).contains(&need_ack_nums) {
             return PutMessageStatus::PutOk;
         }
         let next_offset = put_message_result.wrote_offset + put_message_result.wrote_bytes as i64;
@@ -1421,13 +1371,13 @@ impl CommitLog {
     async fn handle_disk_flush(
         &self,
         put_message_result: &AppendMessageResult,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
     ) -> PutMessageStatus {
         let start_time = Instant::now();
 
         let status = self
             .flush_manager
-            .handle_disk_flush_shared(put_message_result, msg)
+            .handle_disk_flush(put_message_result, msg)
             .instrument(rocketmq_observability::trace::store::flush_span(&self.telemetry_handle))
             .await;
 
@@ -1443,8 +1393,8 @@ impl CommitLog {
         status
     }
 
-    fn need_handle_ha(&self, msg_inner: &MessageExtBrokerInner) -> bool {
-        if !msg_inner.is_wait_store_msg_ok() {
+    fn need_handle_ha(&self, msg_inner: &AppendMessage) -> bool {
+        if !msg_inner.waits_for_store() {
             /*
              No need to sync messages that special config to extra broker slaves.
              @see MessageConst.PROPERTY_WAIT_STORE_MSG_OK
@@ -1476,13 +1426,6 @@ impl CommitLog {
             self.store_metrics
                 .record_dispatch_latency(start_time.elapsed().as_millis() as u64);
         }
-    }
-
-    pub fn is_multi_dispatch_msg(msg_inner: &MessageExtBrokerInner) -> bool {
-        msg_inner
-            .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
-            .is_some_and(|s| !s.is_empty())
-            && msg_inner.topic().starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX)
     }
 
     /// Optimized normal recovery with batched I/O
@@ -1622,14 +1565,14 @@ impl CommitLog {
                 },
             );
             match outcome {
-                NormalRecoverySegmentOutcome::ContinueNextSegment => {
+                NormalRecoverySegmentResult::ContinueNextSegment => {
                     if file_processed {
                         recovery_ctx.stats.files_processed += 1;
                     }
                     index += 1;
                 }
-                NormalRecoverySegmentOutcome::StopRecovery => break 'segments,
-                NormalRecoverySegmentOutcome::AdapterFailed(
+                NormalRecoverySegmentResult::StopRecovery => break 'segments,
+                NormalRecoverySegmentResult::AdapterFailed(
                     NormalRecoveryAdapterViolation::RelativeOffsetConversion(error),
                 ) => {
                     warn!("normal optimized recovery relative offset conversion failed: {error}");
@@ -1637,7 +1580,7 @@ impl CommitLog {
                         commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                     );
                 }
-                NormalRecoverySegmentOutcome::AdapterFailed(NormalRecoveryAdapterViolation::MessageSizeConversion(
+                NormalRecoverySegmentResult::AdapterFailed(NormalRecoveryAdapterViolation::MessageSizeConversion(
                     error,
                 )) => {
                     warn!("normal optimized recovery message size conversion failed: {error}");
@@ -1645,13 +1588,14 @@ impl CommitLog {
                         commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                     );
                 }
-                NormalRecoverySegmentOutcome::AdapterFailed(
-                    NormalRecoveryAdapterViolation::FramePositionOverflow { position, size },
-                ) => {
+                NormalRecoverySegmentResult::AdapterFailed(NormalRecoveryAdapterViolation::FramePositionOverflow {
+                    position,
+                    size,
+                }) => {
                     warn!("normal optimized recovery frame position overflow at {position} with size {size}");
                     return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                 }
-                NormalRecoverySegmentOutcome::StateFailed => {
+                NormalRecoverySegmentResult::StateFailed => {
                     warn!("normal optimized recovery offset state failed");
                     return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                 }
@@ -1800,7 +1744,7 @@ impl CommitLog {
                     },
                 );
                 match outcome {
-                    NormalRecoverySegmentOutcome::ContinueNextSegment => {
+                    NormalRecoverySegmentResult::ContinueNextSegment => {
                         index += 1;
                         if index < mapped_files_inner.len() {
                             if let Some(next_file) = mapped_files_inner.get(index) {
@@ -1814,14 +1758,14 @@ impl CommitLog {
                             );
                         }
                     }
-                    NormalRecoverySegmentOutcome::StopRecovery => break 'segments,
-                    NormalRecoverySegmentOutcome::AdapterFailed(
+                    NormalRecoverySegmentResult::StopRecovery => break 'segments,
+                    NormalRecoverySegmentResult::AdapterFailed(
                         NormalRecoveryAdapterViolation::FramePositionOverflow { position, size },
                     ) => {
                         warn!("normal recovery frame position overflow at {position} with size {size}");
                         return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                     }
-                    NormalRecoverySegmentOutcome::AdapterFailed(
+                    NormalRecoverySegmentResult::AdapterFailed(
                         NormalRecoveryAdapterViolation::RelativeOffsetConversion(error),
                     ) => {
                         warn!("normal recovery relative offset conversion failed: {error}");
@@ -1829,7 +1773,7 @@ impl CommitLog {
                             commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                         );
                     }
-                    NormalRecoverySegmentOutcome::AdapterFailed(
+                    NormalRecoverySegmentResult::AdapterFailed(
                         NormalRecoveryAdapterViolation::MessageSizeConversion(error),
                     ) => {
                         warn!("normal recovery message size conversion failed: {error}");
@@ -1837,7 +1781,7 @@ impl CommitLog {
                             commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                         );
                     }
-                    NormalRecoverySegmentOutcome::StateFailed => {
+                    NormalRecoverySegmentResult::StateFailed => {
                         warn!("normal recovery offset state failed");
                         return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                     }
@@ -2070,18 +2014,18 @@ impl CommitLog {
                 },
             );
             match outcome {
-                AbnormalRecoverySegmentOutcome::ContinueNextSegment => {
+                AbnormalRecoverySegmentResult::ContinueNextSegment => {
                     if file_processed {
                         recovery_ctx.stats.files_processed += 1;
                     }
                     index += 1;
                 }
-                AbnormalRecoverySegmentOutcome::StopRecovery => break 'segments,
-                AbnormalRecoverySegmentOutcome::AdapterFailed(AbnormalRecoveryAdapterViolation::ConfirmCandidate) => {
+                AbnormalRecoverySegmentResult::StopRecovery => break 'segments,
+                AbnormalRecoverySegmentResult::AdapterFailed(AbnormalRecoveryAdapterViolation::ConfirmCandidate) => {
                     warn!("optimized abnormal recovery confirm candidate failed");
                     return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                 }
-                AbnormalRecoverySegmentOutcome::AdapterFailed(
+                AbnormalRecoverySegmentResult::AdapterFailed(
                     AbnormalRecoveryAdapterViolation::ConfirmLimitConversion(error),
                 ) => {
                     warn!("optimized abnormal recovery confirm limit conversion failed: {error}");
@@ -2089,7 +2033,7 @@ impl CommitLog {
                         commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                     );
                 }
-                AbnormalRecoverySegmentOutcome::AdapterFailed(
+                AbnormalRecoverySegmentResult::AdapterFailed(
                     AbnormalRecoveryAdapterViolation::RelativeOffsetConversion(error),
                 ) => {
                     warn!("optimized abnormal recovery relative offset conversion failed: {error}");
@@ -2097,7 +2041,7 @@ impl CommitLog {
                         commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                     );
                 }
-                AbnormalRecoverySegmentOutcome::AdapterFailed(
+                AbnormalRecoverySegmentResult::AdapterFailed(
                     AbnormalRecoveryAdapterViolation::ValidatedSizeConversion(error),
                 ) => {
                     warn!("optimized abnormal recovery validated size conversion failed: {error}");
@@ -2105,17 +2049,17 @@ impl CommitLog {
                         commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                     );
                 }
-                AbnormalRecoverySegmentOutcome::AdapterFailed(
+                AbnormalRecoverySegmentResult::AdapterFailed(
                     AbnormalRecoveryAdapterViolation::FramePositionOverflow { position, size },
                 ) => {
                     warn!("optimized abnormal recovery frame position overflow at {position} with size {size}");
                     return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                 }
-                AbnormalRecoverySegmentOutcome::StateFailed => {
+                AbnormalRecoverySegmentResult::StateFailed => {
                     warn!("optimized abnormal recovery offset state failed");
                     return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                 }
-                AbnormalRecoverySegmentOutcome::UnexpectedAction(action) => {
+                AbnormalRecoverySegmentResult::UnexpectedAction(action) => {
                     warn!("optimized abnormal recovery unexpected action: {action:?}");
                     return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                 }
@@ -2281,7 +2225,7 @@ impl CommitLog {
                     },
                 );
                 match outcome {
-                    AbnormalRecoverySegmentOutcome::ContinueNextSegment => {
+                    AbnormalRecoverySegmentResult::ContinueNextSegment => {
                         index += 1;
                         if index < mapped_files_inner.len() {
                             if let Some(next_file) = mapped_files_inner.get(index) {
@@ -2294,14 +2238,14 @@ impl CommitLog {
                             );
                         }
                     }
-                    AbnormalRecoverySegmentOutcome::StopRecovery => break 'segments,
-                    AbnormalRecoverySegmentOutcome::AdapterFailed(
+                    AbnormalRecoverySegmentResult::StopRecovery => break 'segments,
+                    AbnormalRecoverySegmentResult::AdapterFailed(
                         AbnormalRecoveryAdapterViolation::ConfirmCandidate,
                     ) => {
                         warn!("standard abnormal recovery confirm candidate failed");
                         return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                     }
-                    AbnormalRecoverySegmentOutcome::AdapterFailed(
+                    AbnormalRecoverySegmentResult::AdapterFailed(
                         AbnormalRecoveryAdapterViolation::ConfirmLimitConversion(error),
                     ) => {
                         warn!("standard abnormal recovery confirm limit conversion failed: {error}");
@@ -2309,13 +2253,13 @@ impl CommitLog {
                             commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                         );
                     }
-                    AbnormalRecoverySegmentOutcome::AdapterFailed(
+                    AbnormalRecoverySegmentResult::AdapterFailed(
                         AbnormalRecoveryAdapterViolation::FramePositionOverflow { position, size },
                     ) => {
                         warn!("standard abnormal recovery frame position overflow at {position} with size {size}");
                         return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                     }
-                    AbnormalRecoverySegmentOutcome::AdapterFailed(
+                    AbnormalRecoverySegmentResult::AdapterFailed(
                         AbnormalRecoveryAdapterViolation::RelativeOffsetConversion(error),
                     ) => {
                         warn!("standard abnormal recovery relative offset conversion failed: {error}");
@@ -2323,7 +2267,7 @@ impl CommitLog {
                             commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                         );
                     }
-                    AbnormalRecoverySegmentOutcome::AdapterFailed(
+                    AbnormalRecoverySegmentResult::AdapterFailed(
                         AbnormalRecoveryAdapterViolation::ValidatedSizeConversion(error),
                     ) => {
                         warn!("standard abnormal recovery validated size conversion failed: {error}");
@@ -2331,11 +2275,11 @@ impl CommitLog {
                             commitlog_recovery_failure("recovery offset or adapter state failed").with_source(error)
                         );
                     }
-                    AbnormalRecoverySegmentOutcome::StateFailed => {
+                    AbnormalRecoverySegmentResult::StateFailed => {
                         warn!("standard abnormal recovery offset state failed");
                         return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                     }
-                    AbnormalRecoverySegmentOutcome::UnexpectedAction(action) => {
+                    AbnormalRecoverySegmentResult::UnexpectedAction(action) => {
                         warn!("standard abnormal recovery unexpected action: {action:?}");
                         return Err(commitlog_recovery_failure("recovery offset or adapter state failed"));
                     }
@@ -2601,7 +2545,8 @@ impl CommitLog {
             .begin_time_in_lock()
             .load(std::sync::atomic::Ordering::Acquire);
         if begin > 0 {
-            (SystemClock::now() - (begin as u128)) as i64
+            let elapsed = rocketmq_runtime::common::time_utils::current_millis().saturating_sub(begin);
+            i64::try_from(elapsed).unwrap_or(i64::MAX)
         } else {
             0
         }
@@ -2693,6 +2638,38 @@ impl CommitLog {
     }
 }
 
+// Reput may read only the eight-byte blank header from a bounded buffer, while
+// recovery and direct callers already hold the full declared frame.
+pub(crate) struct CommitLogRecordWindow<'a> {
+    pub bytes: &'a mut Bytes,
+    pub segment_remaining: usize,
+}
+
+/// Whether `bytes` starts with a whole record, or at least with one the parser can reject.
+pub(crate) fn reput_record_is_complete(bytes: &Bytes) -> bool {
+    let Some(total_size) = bytes
+        .get(..4)
+        .and_then(|value| <[u8; 4]>::try_from(value).ok())
+        .map(i32::from_be_bytes)
+    else {
+        return false;
+    };
+    if total_size < 8 {
+        return true;
+    }
+    let Some(magic_code) = bytes
+        .get(4..8)
+        .and_then(|value| <[u8; 4]>::try_from(value).ok())
+        .map(i32::from_be_bytes)
+    else {
+        return false;
+    };
+    if magic_code == BLANK_MAGIC_CODE {
+        return true;
+    }
+    usize::try_from(total_size).map_or(true, |total_size| total_size <= bytes.len())
+}
+
 pub fn check_message_and_return_size(
     bytes: &mut Bytes,
     check_crc: bool,
@@ -2702,6 +2679,34 @@ pub fn check_message_and_return_size(
     max_delay_level: i32,
     delay_level_table: &BTreeMap<i32 /* level */, i64 /* delay timeMillis */>,
 ) -> DispatchRequest {
+    let segment_remaining = bytes.len();
+    check_message_and_return_size_in_segment(
+        CommitLogRecordWindow {
+            bytes,
+            segment_remaining,
+        },
+        check_crc,
+        check_dup_info,
+        read_body,
+        message_store_config,
+        max_delay_level,
+        delay_level_table,
+    )
+}
+
+pub(crate) fn check_message_and_return_size_in_segment(
+    window: CommitLogRecordWindow<'_>,
+    check_crc: bool,
+    check_dup_info: bool,
+    read_body: bool,
+    message_store_config: &Arc<MessageStoreConfig>,
+    max_delay_level: i32,
+    delay_level_table: &BTreeMap<i32 /* level */, i64 /* delay timeMillis */>,
+) -> DispatchRequest {
+    let CommitLogRecordWindow {
+        bytes,
+        segment_remaining,
+    } = window;
     struct CommonCommitLogChecksum;
 
     impl CommitLogRecordChecksum for CommonCommitLogChecksum {
@@ -2719,7 +2724,14 @@ pub fn check_message_and_return_size(
         CommitLogRecordBodyMode::Read
     };
     let record = match inspect_commit_log_record(bytes, body_mode, &CommonCommitLogChecksum) {
-        CommitLogRecordOutcome::Blank { .. } => {
+        CommitLogRecordDecodeResult::Blank { declared_size } => {
+            if usize::try_from(declared_size).map_or(true, |size| size > segment_remaining) {
+                return DispatchRequest {
+                    msg_size: -1,
+                    success: false,
+                    ..Default::default()
+                };
+            }
             bytes.advance(8);
             return DispatchRequest {
                 msg_size: 0,
@@ -2727,8 +2739,8 @@ pub fn check_message_and_return_size(
                 ..Default::default()
             };
         }
-        CommitLogRecordOutcome::Message(record) => record,
-        CommitLogRecordOutcome::IllegalMagic { magic_code, .. } => {
+        CommitLogRecordDecodeResult::Message(record) => record,
+        CommitLogRecordDecodeResult::IllegalMagic { magic_code, .. } => {
             warn!("found a illegal magic code 0x{}", format!("{:X}", magic_code));
             return DispatchRequest {
                 msg_size: -1,
@@ -2736,7 +2748,7 @@ pub fn check_message_and_return_size(
                 ..Default::default()
             };
         }
-        CommitLogRecordOutcome::BodyCrcMismatch { computed, stored, .. } => {
+        CommitLogRecordDecodeResult::BodyCrcMismatch { computed, stored, .. } => {
             warn!("CRC check failed. bodyCRC={}, currentCRC={}", computed, stored);
             return DispatchRequest {
                 msg_size: -1,
@@ -2744,7 +2756,7 @@ pub fn check_message_and_return_size(
                 ..Default::default()
             };
         }
-        CommitLogRecordOutcome::Truncated {
+        CommitLogRecordDecodeResult::Truncated {
             field,
             needed,
             remaining,
@@ -2760,7 +2772,7 @@ pub fn check_message_and_return_size(
                 ..Default::default()
             };
         }
-        CommitLogRecordOutcome::NegativeLength { field, value, .. } => {
+        CommitLogRecordDecodeResult::NegativeLength { field, value, .. } => {
             warn!("negative commitlog record length at {:?}: value={}", field, value);
             return DispatchRequest {
                 msg_size: -1,
@@ -2775,18 +2787,19 @@ pub fn check_message_and_return_size(
     let topic_len = record.topic.len();
     let properties_length = record.properties_len;
     let topic = cheetah_from_utf8_lossy(record.topic.as_ref());
-    let (tags_code, keys, uniq_key, properties_map) = if properties_length > 0 {
-        let properties_content = cheetah_from_utf8_lossy(record.properties.as_ref());
-        let properties_map = string_to_message_properties(Some(&properties_content));
-        let keys = properties_map.get(MessageConst::PROPERTY_KEYS).cloned();
-        let uniq_key = properties_map
+    let (tags_code, keys, uniq_key, properties) = if properties_length > 0 {
+        // Kept as the stored text and looked up by key: dispatch reads a few properties, and only
+        // a reader that needs every property, such as an SQL filter, builds the map.
+        let properties = StoredProperties::decode(&record.properties);
+        let keys = properties
+            .get(MessageConst::PROPERTY_KEYS)
+            .map(CheetahString::from_slice);
+        let uniq_key = properties
             .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
-            .cloned();
+            .map(CheetahString::from_slice);
         if check_dup_info {
-            let dup_info = properties_map.get(MessageConst::DUP_INFO).cloned();
-            if let Some(content) = dup_info {
-                let vec = content.split_char('_').collect::<Vec<&str>>();
-                if vec.len() != 2 {
+            if let Some(content) = properties.get(MessageConst::DUP_INFO) {
+                if content.split('_').count() != 2 {
                     warn!("DupInfo in properties check failed. dupInfo={}", content);
                     return DispatchRequest {
                         msg_size: -1,
@@ -2803,12 +2816,12 @@ pub fn check_message_and_return_size(
                 };
             }
         }
-        let tags = properties_map.get(MessageConst::PROPERTY_TAGS);
-        let mut tags_code = tags_string2tags_code(tags);
+        let tags = properties.get(MessageConst::PROPERTY_TAGS).unwrap_or_default();
+        let mut tags_code = rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(tags) as i64;
 
         {
             // Timing message processing
-            let delay_time_level = properties_map.get(MessageConst::PROPERTY_DELAY_TIME_LEVEL);
+            let delay_time_level = properties.get(MessageConst::PROPERTY_DELAY_TIME_LEVEL);
             if let (Some(delay_time_level_str), true) =
                 (delay_time_level, TopicValidator::RMQ_SYS_SCHEDULE_TOPIC == topic)
             {
@@ -2826,13 +2839,18 @@ pub fn check_message_and_return_size(
                 }
             }
         }
-        (tags_code, keys.unwrap_or_default(), uniq_key, properties_map)
+        (tags_code, keys.unwrap_or_default(), uniq_key, properties)
     } else {
-        (0, CheetahString::new(), None, HashMap::new())
+        (
+            0,
+            CheetahString::new(),
+            None,
+            StoredProperties::Indexed(Properties::default()),
+        )
     };
 
     if force_verify_prop_crc {
-        match parse_property_crc(&properties_map) {
+        match parse_property_crc(&properties) {
             Ok(Some(expected_crc)) => {
                 if total_size < CRC32_RESERVED_LEN {
                     warn!(
@@ -2908,46 +2926,91 @@ pub fn check_message_and_return_size(
         tags_code,
         store_timestamp: record.store_timestamp,
         consume_queue_offset: record.queue_offset,
+        msg_base_offset: record.queue_offset,
         keys,
         uniq_key,
         sys_flag: record.sys_flag,
         prepared_transaction_offset: record.prepared_transaction_offset,
         ..DispatchRequest::default()
     };
-    if !set_batch_size_if_needed(&properties_map, &mut dispatch_request) {
+    if !set_batch_size_if_needed(&properties, &mut dispatch_request) {
         return DispatchRequest {
             msg_size: -1,
             success: false,
             ..Default::default()
         };
     }
-    dispatch_request.properties_map = Some(properties_map);
+    dispatch_request.properties_map = properties.into_map();
     bytes.advance(total_size as usize);
     dispatch_request
 }
 
-fn set_batch_size_if_needed(
-    properties_map: &HashMap<CheetahString, CheetahString>,
-    dispatch_request: &mut DispatchRequest,
-) -> bool {
-    let (Some(inner_base), Some(inner_num)) = (
-        properties_map.get(MessageConst::PROPERTY_INNER_BASE),
-        properties_map.get(MessageConst::PROPERTY_INNER_NUM),
-    ) else {
-        return true;
-    };
+/// Properties of a stored record as reput reads them.
+///
+/// A stored field holds at most 32,767 bytes, but replacing invalid UTF-8 can expand it past the
+/// 65,535 bytes an indexed [`Properties`] addresses. Such a record still dispatches, as in Java:
+/// lookups scan the decoded text, and the dispatchers receive no property map.
+enum StoredProperties {
+    Indexed(Properties),
+    Text(String),
+}
 
-    let msg_base_offset = match inner_base.parse::<i64>() {
-        Ok(value) => value,
-        Err(error) => {
-            warn!(
-                "malformed inner batch base offset. {}={}, error={}",
-                MessageConst::PROPERTY_INNER_BASE,
-                inner_base,
-                error
-            );
+impl StoredProperties {
+    fn decode(bytes: &Bytes) -> Self {
+        match Properties::from_bytes_lossy(bytes.clone()) {
+            Ok(properties) => Self::Indexed(properties),
+            Err(_) => Self::Text(String::from_utf8_lossy(bytes).into_owned()),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        match self {
+            Self::Indexed(properties) => properties.get(key),
+            Self::Text(text) => Properties::get_from_text(text, key),
+        }
+    }
+
+    fn into_map(self) -> Option<Properties> {
+        match self {
+            Self::Indexed(properties) => Some(properties),
+            Self::Text(text) => {
+                warn!(
+                    decoded_len = text.len(),
+                    "stored properties exceed 65,535 bytes after UTF-8 replacement; dispatching without a property map"
+                );
+                None
+            }
+        }
+    }
+}
+
+fn set_batch_size_if_needed(properties: &StoredProperties, dispatch_request: &mut DispatchRequest) -> bool {
+    let is_inner = MessageSysFlag::check(dispatch_request.sys_flag, MessageSysFlag::INNER_BATCH_FLAG);
+    let inner_base = properties.get(MessageConst::PROPERTY_INNER_BASE);
+    let inner_num = properties.get(MessageConst::PROPERTY_INNER_NUM);
+    if !is_inner && (inner_base.is_none() || inner_num.is_none()) {
+        return true;
+    }
+    // Java ignores an unpaired base and defaults a stored single child to the header offset.
+    // The default count of one must still fit within a nonnegative logical offset range.
+    let Some(inner_num) = inner_num else {
+        if dispatch_request.consume_queue_offset < 0 || dispatch_request.consume_queue_offset == i64::MAX {
+            warn!("invalid single-child inner batch logical offset");
             return false;
         }
+        return true;
+    };
+    // Older Rust brokers finalized the authoritative logical offset in the header but omitted
+    // INNER_BASE from the properties of flagged inner batches.
+    let msg_base_offset = match inner_base {
+        None => dispatch_request.consume_queue_offset,
+        Some(text) => match text.parse::<i64>() {
+            Ok(value) => value,
+            Err(error) => {
+                warn!(%error, "malformed INNER_BASE");
+                return false;
+            }
+        },
     };
 
     let batch_size = match inner_num.parse::<i16>() {
@@ -2971,6 +3034,13 @@ fn set_batch_size_if_needed(
         }
     };
 
+    if msg_base_offset < 0
+        || msg_base_offset.checked_add(i64::from(batch_size)).is_none()
+        || (is_inner && msg_base_offset != dispatch_request.consume_queue_offset)
+    {
+        warn!("invalid inner batch logical offset range");
+        return false;
+    }
     dispatch_request.msg_base_offset = msg_base_offset;
     dispatch_request.batch_size = batch_size;
     true
@@ -2998,14 +3068,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::base::backend_ops::BackendOps;
-    use crate::base::backend_read_ops::BackendReadOps;
     use crate::base::memory_lock_manager::MemoryLockCategory;
+    use crate::base::message_store_engine::MessageStoreEngine;
+    use crate::base::message_store_reader::MessageStoreReader;
     use crate::config::message_store_config::LinuxMemoryLockMode;
     use crate::config::message_store_config::LinuxStorageProfile;
     use crate::config::message_store_config::MessageStoreConfig;
     use crate::config::store_runtime_config::StoreRuntimeConfig;
-    use crate::message_encoder::message_ext_encoder::MessageExtEncoder;
     use crate::message_store::local_file_message_store::LocalFileMessageStore;
     use bytes::BufMut;
     use bytes::Bytes;
@@ -3013,7 +3082,8 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::MessageTrait;
+    use rocketmq_model::message::Properties;
+    use rocketmq_model::message::SysFlag;
     use rocketmq_model::utils::crc32_utils::crc32;
     use rocketmq_protocol::common::message::message_decoder::create_crc32;
     use rocketmq_runtime::common::time_utils::current_millis;
@@ -3022,6 +3092,29 @@ mod tests {
     use rocketmq_store_api::StoreError;
     use rocketmq_store_api::StoreOperation;
     use rocketmq_store_api::WriteAuthority;
+
+    #[test]
+    fn message_count_honors_inner_num_for_batch_queues_and_flagged_messages() {
+        let configs = Arc::new(DashMap::new());
+        let mut msg = crate::append::test_message();
+        assert_eq!(get_message_num(&configs, &msg), 1);
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_NUM, "7")
+            .unwrap();
+        assert_eq!(get_message_num(&configs, &msg), 1);
+
+        msg.metadata_mut().sys_flag = SysFlag::from_bits(MessageSysFlag::INNER_BATCH_FLAG);
+        assert_eq!(get_message_num(&configs, &msg), 7);
+        msg.metadata_mut().sys_flag = SysFlag::default();
+        let mut config = TopicConfig::with_queues(msg.topic().clone(), 1, 1);
+        config.attributes.insert("queue.type".into(), "BatchCQ".into());
+        configs.insert(msg.topic().clone(), Arc::new(config));
+        assert_eq!(get_message_num(&configs, &msg), 7);
+        msg.message_mut()
+            .put_property(MessageConst::PROPERTY_INNER_NUM, "invalid")
+            .unwrap();
+        assert_eq!(get_message_num(&configs, &msg), 1);
+    }
 
     #[test]
     fn put_message_lock_stats_records_totals_and_maxes() {
@@ -3036,6 +3129,27 @@ mod tests {
         assert_eq!(snapshot.wait_max_millis, 5);
         assert_eq!(snapshot.hold_total_millis, 9);
         assert_eq!(snapshot.hold_max_millis, 7);
+    }
+
+    #[tokio::test]
+    async fn lock_time_mills_saturates_on_clock_rollback() {
+        let root = tempfile::tempdir().unwrap();
+        let store = new_test_message_store(root.path(), BrokerRole::SyncMaster, false);
+        let commit_log = store.get_commit_log();
+
+        assert_eq!(commit_log.lock_time_mills(), 0);
+
+        let future = current_millis() + 60_000;
+        commit_log
+            .begin_time_in_lock()
+            .store(future, std::sync::atomic::Ordering::Release);
+        assert_eq!(commit_log.lock_time_mills(), 0);
+
+        commit_log
+            .begin_time_in_lock()
+            .store(current_millis() - 1_000, std::sync::atomic::Ordering::Release);
+        let elapsed = commit_log.lock_time_mills();
+        assert!((1_000..30_000).contains(&elapsed));
     }
 
     fn new_test_message_store(
@@ -3124,17 +3238,59 @@ mod tests {
         DefaultMappedFile::new(CheetahString::from(file_path.to_string_lossy().as_ref()), file_size)
     }
 
-    fn append_test_message(topic: &'static str, body: &'static [u8]) -> MessageExtBrokerInner {
-        let mut message = MessageExtBrokerInner::default();
-        message.set_topic(CheetahString::from_static_str(topic));
-        message.message_ext_inner.set_queue_id(0);
-        message.set_body(Bytes::from_static(body));
-        message.set_wait_store_msg_ok(false);
+    fn append_test_message(topic: &'static str, body: &'static [u8]) -> AppendMessage {
+        let mut message = crate::append::test_message();
+        message.message_mut().set_topic(CheetahString::from_static_str(topic));
+        message.metadata_mut().queue_id = 0;
+        message.message_mut().set_body(Some(Bytes::from_static(body)));
+        message.message_mut().set_wait_store_msg_ok(false).unwrap();
         message
     }
 
     fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         haystack.windows(needle.len()).position(|window| window == needle)
+    }
+
+    #[test]
+    fn dispatch_properties_read_like_the_decoded_property_map() {
+        // Reput used to decode the text lossily into a map; dispatch now keeps the stored bytes.
+        // A small alphabet makes separators, duplicates, empty parts and invalid UTF-8 frequent.
+        const ALPHABET: &[u8] = b"ab\x01\x02\xff";
+        let replacement = char::REPLACEMENT_CHARACTER.to_string();
+        let keys = [
+            "a".to_owned(),
+            "b".to_owned(),
+            "ab".to_owned(),
+            "ba".to_owned(),
+            "aa".to_owned(),
+            format!("a{replacement}"),
+            replacement.clone(),
+            String::new(),
+        ];
+        let mut state: u64 = 0x5851_f42d_4c95_7f2d;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..10_000 {
+            let len = (next() % 24) as usize;
+            let encoded: Vec<u8> = (0..len).map(|_| ALPHABET[(next() % 5) as usize]).collect();
+            let expected = Properties::decode_map(&String::from_utf8_lossy(&encoded), 0);
+            let properties = Properties::from_bytes_lossy(Bytes::from(encoded.clone())).unwrap();
+            for key in &keys {
+                assert_eq!(
+                    properties.get(key),
+                    expected.get(key.as_str()).map(CheetahString::as_str),
+                    "key {key:?} in {encoded:?}"
+                );
+            }
+            assert_eq!(properties.iter().count(), expected.len(), "properties of {encoded:?}");
+            for (key, value) in properties.iter() {
+                assert_eq!(expected.get(key).map(CheetahString::as_str), Some(value));
+            }
+        }
     }
 
     #[test]
@@ -3153,13 +3309,7 @@ mod tests {
     }
 
     fn build_message_with_property_crc(body: &[u8], topic: &str) -> Bytes {
-        let total_size = MessageExtEncoder::cal_msg_length(
-            MessageVersion::V1,
-            0,
-            body.len() as i32,
-            topic.len() as i32,
-            CRC32_RESERVED_LEN,
-        ) as usize;
+        let total_size = 88 + body.len() + 1 + topic.len() + 2 + CRC32_RESERVED_LEN as usize;
         let crc_start = total_size - CRC32_RESERVED_LEN as usize;
         let mut encoded = BytesMut::with_capacity(total_size);
         encoded.put_i32(total_size as i32);
@@ -3241,6 +3391,158 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn all_ack_write_waits_for_every_sync_state_set_member() {
+        use std::collections::HashSet;
+
+        use crate::ha::general_ha_service::GeneralHAService;
+
+        let root = tempfile::tempdir().unwrap();
+        let message_store_config = MessageStoreConfig {
+            slave_timeout: 50,
+            ..MessageStoreConfig::default()
+        };
+        let mut store =
+            new_test_message_store_with_config(root.path(), message_store_config, BrokerRole::SyncMaster, true);
+        store.init().await.expect("init message store");
+        let auto_switch = store
+            .get_ha_service()
+            .and_then(GeneralHAService::auto_switch_service)
+            .expect("controller mode uses the auto-switch HA service");
+        // Broker 1 is in the sync state set but never acknowledges.
+        auto_switch.sync_controller_sync_state_set(0, &HashSet::from([0, 1]));
+        assert!(auto_switch.change_to_master(1).await.expect("change to master"));
+        let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
+        let token = WriteLeaseToken::try_new(authority, 1).unwrap();
+        assert!(store
+            .get_commit_log()
+            .install_controller_write_lease(token, Duration::from_secs(5)));
+
+        let mut message = append_test_message("all-ack-topic", b"all-ack");
+        message.message_mut().set_wait_store_msg_ok(true).unwrap();
+        let result = store.get_commit_log().put_message(message).await;
+
+        assert_eq!(result.put_message_status(), PutMessageStatus::FlushSlaveTimeout);
+    }
+
+    #[tokio::test]
+    async fn appended_write_releases_its_hold_before_waiting_for_durability() {
+        for batch in [false, true] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let mut store = new_test_message_store_with_config(
+                directory.path(),
+                MessageStoreConfig {
+                    mapped_file_size_commit_log: 4096,
+                    ha_listen_port: 0,
+                    ..Default::default()
+                },
+                BrokerRole::AsyncMaster,
+                false,
+            );
+            store.init().await.unwrap();
+            let log = store.get_commit_log();
+            let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
+            let token = WriteLeaseToken::try_new(authority, 1).unwrap();
+            assert!(log.install_controller_write_lease(token, Duration::from_secs(60)));
+
+            let held = Arc::new(());
+            let held_probe = Arc::downgrade(&held);
+            let released_after_append = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let released = Arc::clone(&released_after_append);
+            *log.after_append.lock() = Some(Box::new(move || {
+                released.store(held_probe.strong_count() == 0, std::sync::atomic::Ordering::SeqCst);
+            }));
+            let write = async {
+                if batch {
+                    let mut item = rocketmq_model::common::message::message_single::Message::default();
+                    item.set_body(Some(Bytes::from_static(b"held")));
+                    let mut message = append_test_message("hold-topic", b"unused");
+                    message.message_mut().set_body(Some(
+                        rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
+                    ));
+                    log.put_messages(AppendBatch::new(message)).await
+                } else {
+                    log.put_message(append_test_message("hold-topic", b"held")).await
+                }
+            };
+            let result = crate::hold_until_appended(held, write).await;
+
+            assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+            assert!(released_after_append.load(std::sync::atomic::Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn walking_records_crosses_the_end_of_a_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let mut store = new_test_message_store_with_config(
+            directory.path(),
+            MessageStoreConfig {
+                mapped_file_size_commit_log: 4096,
+                ha_listen_port: 0,
+                ..Default::default()
+            },
+            BrokerRole::AsyncMaster,
+            false,
+        );
+        store.init().await.unwrap();
+        let log = store.get_commit_log();
+        let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
+        assert!(log
+            .install_controller_write_lease(WriteLeaseToken::try_new(authority, 1).unwrap(), Duration::from_secs(60)));
+        for _ in 0..40 {
+            let result = log.put_message(append_test_message("walk-topic", b"walked")).await;
+            assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        }
+        let end = log.get_max_offset();
+        assert!(end > 4096);
+
+        let mut seen = 0;
+        let stopped = log.read_handle().walk_records(0, end, 4096, |_| seen += 1);
+
+        assert_eq!((seen, stopped), (40, end));
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_lease_renewed_during_an_append_leaves_it_accepted() {
+        for batch in [false, true] {
+            let directory = tempfile::TempDir::new().unwrap();
+            let mut store = new_test_message_store_with_config(
+                directory.path(),
+                MessageStoreConfig {
+                    mapped_file_size_commit_log: 4096,
+                    ha_listen_port: 0,
+                    ..Default::default()
+                },
+                BrokerRole::AsyncMaster,
+                false,
+            );
+            store.init().await.unwrap();
+            let log = store.get_commit_log();
+            let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
+            let token = WriteLeaseToken::try_new(authority, 1).unwrap();
+            let renewed = WriteLeaseToken::try_new(authority, 2).unwrap();
+            assert!(log.install_controller_write_lease(token, Duration::from_secs(60)));
+            let lease = log.controller_write_lease_state();
+            *log.after_append.lock() = Some(Box::new(move || {
+                assert!(lease.install(renewed, Duration::from_secs(60)));
+            }));
+            let result = if batch {
+                let mut item = rocketmq_model::common::message::message_single::Message::default();
+                item.set_body(Some(Bytes::from_static(b"renewed")));
+                let mut message = append_test_message("renewal-topic", b"unused");
+                message.message_mut().set_body(Some(
+                    rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
+                ));
+                log.put_messages(AppendBatch::new(message)).await
+            } else {
+                log.put_message(append_test_message("renewal-topic", b"renewed")).await
+            };
+            assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+        }
+    }
+
+    #[tokio::test]
     async fn append_execution_evidence_survives_post_append_lease_fence_and_renewal() {
         for batch in [false, true] {
             for replace_lease in [false, true] {
@@ -3268,8 +3570,9 @@ mod tests {
                 assert!(!denied.canonical().unwrap().is_accepted());
 
                 let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
+                let next_authority = WriteAuthority::try_new(0, MasterEpoch::try_from(2).unwrap()).unwrap();
                 let token = WriteLeaseToken::try_new(authority, 1).unwrap();
-                let next_token = WriteLeaseToken::try_new(authority, 2).unwrap();
+                let next_token = WriteLeaseToken::try_new(next_authority, 2).unwrap();
                 assert!(log.install_controller_write_lease(token, Duration::from_secs(60)));
                 let lease = log.controller_write_lease_state();
                 *log.after_append.lock() = Some(Box::new(move || {
@@ -3283,14 +3586,10 @@ mod tests {
                     let mut item = rocketmq_model::common::message::message_single::Message::default();
                     item.set_body(Some(Bytes::from_static(b"evidence")));
                     let mut message = append_test_message("evidence-topic", b"unused");
-                    message.set_body(rocketmq_protocol::common::message::message_decoder::encode_messages(&[
-                        item,
-                    ]));
-                    log.put_messages(MessageExtBatch {
-                        message_ext_broker_inner: message,
-                        ..Default::default()
-                    })
-                    .await
+                    message.message_mut().set_body(Some(
+                        rocketmq_protocol::common::message::message_decoder::encode_messages(&[item]).unwrap(),
+                    ));
+                    log.put_messages(AppendBatch::new(message)).await
                 } else {
                     log.put_message(append_test_message("evidence-topic", b"evidence"))
                         .await
@@ -3309,9 +3608,9 @@ mod tests {
                 assert_eq!(range.start, before);
                 assert_eq!(range.end, *local_watermark);
                 assert_eq!(*local_watermark, log.get_max_offset());
-                let stored = store.look_message_by_offset(range.start).unwrap();
+                let stored = store.look_stored_message_by_offset(range.start).unwrap();
                 assert_eq!(stored.topic(), "evidence-topic");
-                assert_eq!(stored.commit_log_offset(), range.start);
+                assert_eq!(stored.meta.commit_log_offset, range.start);
                 assert_eq!(
                     receipt
                         .result()
@@ -3319,7 +3618,7 @@ mod tests {
                         .unwrap()
                         .get_message_id()
                         .as_deref(),
-                    Some(stored.msg_id().as_str())
+                    Some(stored.offset_msg_id().as_str())
                 );
 
                 if !replace_lease {
@@ -3335,8 +3634,8 @@ mod tests {
                     panic!("next generation append should be observable");
                 };
                 assert_eq!(next_range.start, range.end);
-                assert!(store.look_message_by_offset(range.start).is_some());
-                assert!(store.look_message_by_offset(next_range.start).is_some());
+                assert!(store.look_stored_message_by_offset(range.start).is_some());
+                assert!(store.look_stored_message_by_offset(next_range.start).is_some());
                 store.shutdown().await;
             }
         }
@@ -3364,7 +3663,7 @@ mod tests {
         assert!(log
             .install_controller_write_lease(WriteLeaseToken::try_new(authority, 1).unwrap(), Duration::from_secs(60)));
         let mut message = append_test_message("flush-evidence", b"stored-before-flush");
-        message.set_wait_store_msg_ok(true);
+        message.message_mut().set_wait_store_msg_ok(true).unwrap();
         let result = log.put_message(message).await;
         let receipt = crate::store_append_receipt(result, log.get_max_offset(), log.get_flushed_where());
         assert_eq!(
@@ -3374,7 +3673,7 @@ mod tests {
         let crate::AppendExecutionEvidence::Appended { range, .. } = receipt.execution_evidence() else {
             panic!("flush timeout must retain completed append evidence");
         };
-        assert!(store.look_message_by_offset(range.start).is_some());
+        assert!(store.look_stored_message_by_offset(range.start).is_some());
         assert_eq!(
             receipt.canonical().unwrap().status(),
             rocketmq_store_api::AppendStatus::FlushDiskTimeout
@@ -3681,13 +3980,13 @@ mod tests {
         let error = commit_log
             .release_active_memory_lock_if_present(|_, _| {
                 Err(
-                    StoreError::new(&rocketmq_error::STORAGE_BACKEND_UNAVAILABLE, StoreOperation::Admin)
+                    StoreError::new(&rocketmq_error::STORAGE_UNAVAILABLE, StoreOperation::Admin)
                         .in_component(StoreComponent::MappedFile)
                         .with_detail("retryable active unlock"),
                 )
             })
             .expect_err("warn-only unlock failure must be returned");
-        assert_eq!(error.code(), rocketmq_error::STORAGE_BACKEND_UNAVAILABLE.code());
+        assert_eq!(error.code(), rocketmq_error::STORAGE_UNAVAILABLE.code());
         assert_eq!(error.operation(), StoreOperation::Admin);
         assert_eq!(error.component(), StoreComponent::MappedFile);
         let (active_memory_lock, active_memory_lock_present) = commit_log.runtime_state.active_memory_lock_parts();
@@ -3729,7 +4028,7 @@ mod tests {
         commit_log
             .ensure_active_mapped_file_locked_with(&mapped_file, |_| Ok(()), |_, _| Ok(()))
             .expect("active file lock should succeed");
-        let append_port = commit_log.append_runtime.port();
+        let append_port = commit_log.append_runtime.port().clone();
         let mut unlock_calls = 0;
 
         let destroyed = commit_log.destroy_with(|manager, handle| {
@@ -3781,7 +4080,7 @@ mod tests {
         commit_log.release_active_memory_lock_for_drop_with(|manager, handle| {
             manager.unlock_owned_region_with(handle, |_, _| {
                 Err(
-                    StoreError::new(&rocketmq_error::STORAGE_BACKEND_UNAVAILABLE, StoreOperation::Admin)
+                    StoreError::new(&rocketmq_error::STORAGE_UNAVAILABLE, StoreOperation::Admin)
                         .in_component(StoreComponent::MappedFile)
                         .with_detail("drop retry"),
                 )
@@ -3893,7 +4192,7 @@ mod tests {
             .get_commit_log_mut()
             .ensure_active_mapped_file_locked_with(&mapped_file, |_| Ok(()), |_, _| Ok(()))
             .expect("active file lock should succeed");
-        let append_port = store.get_commit_log().append_runtime.port();
+        let append_port = store.get_commit_log().append_runtime.port().clone();
         let mut unlock_calls = 0;
 
         store
@@ -3945,10 +4244,19 @@ mod tests {
         let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
         assert!(commit_log
             .install_controller_write_lease(WriteLeaseToken::try_new(authority, 1).unwrap(), Duration::from_secs(60)));
-        let (first, second, third) = tokio::join!(
+        // Holding the writer lock makes all three appends queue, so the worker takes them as one
+        // micro-batch instead of letting them run in their callers.
+        let held = commit_log.release_checkpoint_write_lock().lock_owned().await;
+        let (first, second, third, ()) = tokio::join!(
             commit_log.put_message(append_test_message("append-sequencer-rollover", b"first-message-body")),
             commit_log.put_message(append_test_message("append-sequencer-rollover", b"second-message-body")),
             commit_log.put_message(append_test_message("append-sequencer-rollover", b"third-message-body")),
+            async {
+                while commit_log.append_sequencer_runtime_info().reserved_count < 3 {
+                    tokio::task::yield_now().await;
+                }
+                drop(held);
+            },
         );
         let results = [first, second, third];
         let statuses = results
@@ -3998,6 +4306,57 @@ mod tests {
         assert_eq!(queue.depth, 0);
         assert_eq!(queue.reserved_count, 0);
         assert_eq!(commit_log.put_message_lock_runtime_info().acquire_total, 1);
+
+        store.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn caller_append_does_not_overtake_a_queued_append() {
+        let temp_dir = tempfile::tempdir().expect("create append ordering temp dir");
+        let mut store = new_test_message_store_with_policy(
+            temp_dir.path(),
+            MessageStoreConfig {
+                flush_disk_type: FlushDiskType::AsyncFlush,
+                ha_listen_port: 0,
+                ..MessageStoreConfig::default()
+            },
+            BrokerRole::AsyncMaster,
+            false,
+            MicroBatchPolicy::try_new(8, 64 * 1024, Duration::from_secs(1)).expect("valid batching policy"),
+        );
+        store.init().await.expect("init append ordering store");
+        assert!(store.load().await, "load append ordering store");
+        store.start().await.expect("start append ordering store");
+
+        let commit_log = store.get_commit_log();
+        let authority = WriteAuthority::try_new(0, MasterEpoch::try_from(1).unwrap()).unwrap();
+        assert!(commit_log
+            .install_controller_write_lease(WriteLeaseToken::try_new(authority, 1).unwrap(), Duration::from_secs(60)));
+        let held = commit_log.release_checkpoint_write_lock().lock_owned().await;
+        let (queued, caller) = tokio::join!(
+            commit_log.put_message(append_test_message("append-order", b"queued-first")),
+            async {
+                // The first append found the writer lock held and waits in the worker queue.
+                while commit_log.append_sequencer_runtime_info().reserved_count == 0 {
+                    tokio::task::yield_now().await;
+                }
+                // Released without yielding: the worker has not taken the lock when the next
+                // append finds it free, and that append must still queue behind the first.
+                drop(held);
+                commit_log
+                    .put_message(append_test_message("append-order", b"caller-second"))
+                    .await
+            },
+        );
+
+        let appended = [&queued, &caller].map(|result| {
+            assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
+            let append = result.append_message_result().expect("successful append result");
+            (append.logics_offset, append.wrote_offset)
+        });
+        assert_eq!(appended[0].0, 0);
+        assert_eq!(appended[1].0, 1);
+        assert!(appended[0].1 < appended[1].1, "appends out of order: {appended:?}");
 
         store.shutdown().await;
     }
@@ -4268,19 +4627,18 @@ mod tests {
         let delay_level_table = BTreeMap::new();
 
         for (inner_base, inner_num) in [("not-a-number", "1"), ("0", "not-a-number"), ("0", "0")] {
-            let mut msg = MessageExtBrokerInner::default();
-            msg.with_version(MessageVersion::V1);
-            msg.set_topic(CheetahString::from_static_str("malformed-inner-batch-topic"));
-            msg.message_ext_inner.set_queue_id(0);
-            msg.set_body(Bytes::from_static(b"malformed-inner-batch-body"));
-            msg.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_BASE),
-                CheetahString::from_static_str(inner_base),
-            );
-            msg.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_INNER_NUM),
-                CheetahString::from_static_str(inner_num),
-            );
+            let mut msg = crate::append::test_message();
+            msg.message_mut()
+                .set_topic(CheetahString::from_static_str("malformed-inner-batch-topic"));
+            msg.metadata_mut().queue_id = 0;
+            msg.message_mut()
+                .set_body(Some(Bytes::from_static(b"malformed-inner-batch-body")));
+            msg.message_mut()
+                .put_property(MessageConst::PROPERTY_INNER_BASE, inner_base)
+                .unwrap();
+            msg.message_mut()
+                .put_property(MessageConst::PROPERTY_INNER_NUM, inner_num)
+                .unwrap();
 
             let (put_message_result, encoded) = encode_message_ext(&msg, &message_store_config);
             assert!(put_message_result.is_none());
@@ -4302,6 +4660,56 @@ mod tests {
             );
             assert_eq!(dispatch_request.msg_size, -1);
         }
+    }
+
+    #[test]
+    fn check_message_and_return_size_dispatches_properties_that_expand_past_the_index() {
+        // Each invalid byte decodes to a 3-byte U+FFFD, so 22,000 of them expand the stored field
+        // past the 65,535 bytes an indexed `Properties` addresses.
+        const FILLER_LEN: usize = 22_000;
+        let message_store_config = Arc::new(MessageStoreConfig::default());
+        let delay_level_table = BTreeMap::new();
+        let mut msg = crate::append::test_message();
+        msg.message_mut()
+            .set_topic(CheetahString::from_static_str("lossy-properties-topic"));
+        msg.message_mut()
+            .set_body(Some(Bytes::from_static(b"lossy-properties-body")));
+        let message = msg.message_mut();
+        message.put_property(MessageConst::PROPERTY_KEYS, "lossy-key").unwrap();
+        message.put_property(MessageConst::PROPERTY_TAGS, "lossy-tag").unwrap();
+        message
+            .put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "lossy-uniq")
+            .unwrap();
+        message.put_property("filler", "a".repeat(FILLER_LEN)).unwrap();
+
+        let (put_message_result, encoded) = encode_message_ext(&msg, &message_store_config);
+        assert!(put_message_result.is_none());
+        let mut encoded = encoded.to_vec();
+        let filler = find_subslice(&encoded, b"filler\x01").expect("filler property should be encoded") + 7;
+        encoded[filler..filler + FILLER_LEN].fill(0xff);
+
+        let mut encoded = Bytes::from(encoded);
+        let record_len = encoded.len();
+        let dispatch_request = check_message_and_return_size(
+            &mut encoded,
+            true,
+            false,
+            false,
+            &message_store_config,
+            0,
+            &delay_level_table,
+        );
+
+        assert!(dispatch_request.success);
+        assert_eq!(dispatch_request.msg_size as usize, record_len);
+        assert_eq!(dispatch_request.keys, "lossy-key");
+        assert_eq!(dispatch_request.uniq_key.as_deref(), Some("lossy-uniq"));
+        assert_eq!(
+            dispatch_request.tags_code,
+            rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str("lossy-tag") as i64
+        );
+        assert!(dispatch_request.properties_map.is_none());
+        assert!(encoded.is_empty());
     }
 
     #[tokio::test]

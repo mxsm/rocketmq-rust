@@ -14,6 +14,12 @@
 
 use std::collections::BTreeMap;
 
+#[path = "event_limit.rs"]
+mod event_limit;
+#[path = "pop_property_readback.rs"]
+mod pop_property_readback;
+#[path = "send_back_identity.rs"]
+mod send_back_identity;
 #[path = "send_policy.rs"]
 mod send_policy;
 #[path = "shutdown_events.rs"]
@@ -48,7 +54,7 @@ use rocketmq_controller::MembershipChange;
 use rocketmq_controller::MembershipChangeRequest;
 use rocketmq_controller::Node;
 use rocketmq_controller::RaftPeer;
-use rocketmq_controller::StorageBackendType;
+use rocketmq_controller::StorageEngineType;
 use rocketmq_model::common::attribute::subscription_group_attributes::LITE_BIND_TOPIC_ATTRIBUTE_NAME;
 use rocketmq_model::common::attribute::topic_attributes;
 use rocketmq_model::common::attribute::Attribute;
@@ -58,11 +64,8 @@ use rocketmq_model::common::constant::file_readahead_mode::READ_AHEAD_MODE;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::entity::ClientGroup;
 use rocketmq_model::common::lite::to_lmq_name;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::MASTER_ID;
 use rocketmq_model::common::topic::TopicValidator;
@@ -141,6 +144,8 @@ use rocketmq_security_api::MaintenanceResourceBudget;
 use rocketmq_security_api::MaintenanceRole;
 use rocketmq_security_api::MaintenanceRoleGrant;
 use rocketmq_security_api::MAINTENANCE_POLICY_SCHEMA_VERSION;
+use rocketmq_store::append::AppendBatch;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
@@ -158,7 +163,7 @@ use rocketmq_store_api::TimerStoreMode;
 use rocketmq_transport::api::AdmissionController;
 use rocketmq_transport::api::AdmissionLimits;
 use rocketmq_transport::api::DefaultRequestProcessor;
-use rocketmq_transport::api::OutboundRequestOutcome;
+use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::ServerConfig;
 use rocketmq_transport::api::TransportClient;
 use rocketmq_transport::api::TransportClientConfig;
@@ -172,7 +177,37 @@ use super::*;
 mod pop_lite_core_causality_tests;
 mod pop_lite_deferred_wire_tests;
 
+// Keep full-runtime fixtures within CI disk quotas when their stores coexist.
+const TEST_COMMIT_LOG_FILE_SIZE: usize = 50 * 1024 * 1024;
+
 impl BrokerRuntime {
+    pub(crate) async fn new_commit_log_readback_test(label: &str) -> Self {
+        new_phase3_test_runtime(label).await
+    }
+
+    pub(crate) async fn new_timer_commit_log_readback_test(label: &str) -> Self {
+        new_phase3_test_runtime_with_store(
+            label,
+            MessageStoreConfig {
+                timer_wheel_enable: true,
+                mapped_file_size_timer_log: 1024 * 1024,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    pub(crate) fn pop_revive_context_for_test(&self) -> Arc<PopReviveContext<BrokerMessageStore>> {
+        self.composition.state.build_pop_revive_context()
+    }
+
+    pub(crate) async fn finish_commit_log_readback_test(mut self) {
+        let root = self.message_store_config().store_path_root_dir.clone();
+        self.shutdown_message_store_for_test().await;
+        drop(self);
+        std::fs::remove_dir_all(root.as_str()).unwrap();
+    }
+
     pub(crate) fn pull_message_context_for_test(&self) -> Arc<PullMessageProcessorContext<BrokerMessageStore>> {
         self.composition.state.build_pull_message_context()
     }
@@ -292,15 +327,11 @@ const CONTROLLER_TEST_MAX_BASE_PORT: u16 = 60_000;
 const CONTROLLER_TEST_PORT_BLOCK_SIZE: u16 = 128;
 const CONTROLLER_TEST_FALLBACK_EPHEMERAL_PORT_RANGE: RangeInclusive<u16> = 32_768..=60_999;
 
-fn shared_append_test_message(topic: &CheetahString, body: Bytes) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(topic.clone());
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(body);
-    message
+fn shared_append_test_message(topic: &CheetahString, body: Bytes) -> AppendMessage {
+    crate::test_support::append_message(topic.clone(), body)
 }
 
-fn shared_append_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> MessageExtBatch {
+fn shared_append_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> AppendBatch {
     let mut batch_body = BytesMut::new();
     for body in bodies {
         let record_size = 4 + 4 + 4 + 4 + 4 + body.len() + 2;
@@ -313,11 +344,7 @@ fn shared_append_test_batch(topic: &CheetahString, bodies: &[Bytes]) -> MessageE
         batch_body.put_i16(0);
     }
 
-    MessageExtBatch {
-        message_ext_broker_inner: shared_append_test_message(topic, batch_body.freeze()),
-        is_inner_batch: false,
-        encoded_buff: None,
-    }
+    AppendBatch::new(shared_append_test_message(topic, batch_body.freeze()))
 }
 static NEXT_CONTROLLER_TEST_PORT_BLOCK: AtomicU16 = AtomicU16::new(0);
 static NEXT_CONTROLLER_TEST_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -744,31 +771,22 @@ async fn broker_runtime_service_context_parents_probe_task_groups() {
     assert!(report.timed_out_component_names().is_empty());
     assert!(report.component_names().contains(&"scheduled_tasks"));
 
-    let scheduled_task_group_report = runtime
-        .lifecycle
-        .scheduled_task_manager
-        .last_task_group_shutdown_report()
-        .expect("scheduled task group shutdown report should be retained by its owner");
-    assert!(
-        scheduled_task_group_report.is_healthy(),
-        "{}",
-        scheduled_task_group_report.to_json()
-    );
-    assert_eq!(
-        scheduled_task_group_report.name,
-        rocketmq_runtime::schedule::simple_scheduler::LEGACY_SCHEDULED_TASK_MANAGER_BOUNDARY
+    assert!(report.scheduled_tasks.present && report.scheduled_tasks.healthy);
+    let scheduled_group = runtime.lifecycle.scheduled_tasks.group().clone();
+    assert_eq!(scheduled_group.parent_id(), Some(service.task_group().id()));
+    assert_ne!(
+        scheduled_group.lifecycle_state(),
+        rocketmq_runtime::TaskGroupLifecycleState::Open
     );
 
+    // The owner's later shutdown reuses the report retained by the scheduled group.
     let service_report = service.task_group().shutdown(Duration::from_secs(1)).await;
-    assert!(
-        !service_report
-            .children
-            .iter()
-            .any(|child| child.name
-                == rocketmq_runtime::schedule::simple_scheduler::LEGACY_SCHEDULED_TASK_MANAGER_BOUNDARY),
-        "{}",
-        service_report.to_json()
-    );
+    let scheduled_report = service_report
+        .children
+        .iter()
+        .find(|child| child.name == scheduled_group.name())
+        .expect("the broker scheduled group should report under its owner");
+    assert!(scheduled_report.is_healthy(), "{}", service_report.to_json());
 }
 
 #[tokio::test]
@@ -1013,7 +1031,7 @@ fn broker_store_shutdown_failure_preserves_typed_cause_and_remains_unfinished() 
     record_message_store_shutdown_outcome(
         &mut report,
         &progress,
-        MessageStoreShutdownOutcome::Failed(error),
+        MessageStoreShutdownStatus::Failed(error),
         Duration::from_millis(3),
     );
 
@@ -1070,48 +1088,6 @@ async fn timed_out_shutdown_blocking_operation_remains_owned_until_completion() 
     })
     .await
     .expect("owned shutdown blocking task should finish after release");
-}
-
-#[tokio::test]
-async fn blocking_shutdown_hook_cannot_extend_the_absolute_deadline() {
-    struct BlockingHook {
-        release: Arc<(StdMutex<bool>, Condvar)>,
-    }
-
-    impl crate::broker::broker_hook::ShutdownHook for BlockingHook {
-        fn before_shutdown(&self) {
-            let (released, signal) = &*self.release;
-            let mut released = released.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            while !*released {
-                released = signal.wait(released).unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
-    }
-
-    let context = RuntimeContext::from_current("broker-blocking-hook-test");
-    let service = context.service_context("broker-blocking-hook-service");
-    let mut runtime = BrokerRuntime::new_with_service_context(
-        Arc::new(BrokerConfig::default()),
-        Arc::new(MessageStoreConfig::default()),
-        service,
-    );
-    let release = Arc::new((StdMutex::new(false), Condvar::new()));
-    runtime.lifecycle.shutdown_hook = Some(Arc::new(BlockingHook {
-        release: Arc::clone(&release),
-    }));
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        runtime.shutdown_basic_service_until(ShutdownDeadline::after(Duration::from_millis(20))),
-    )
-    .await;
-    let (released, signal) = &*release;
-    *released.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-    signal.notify_all();
-
-    let report = result.expect("shutdown must return while the hook remains blocked");
-    let _ = context.shutdown_tasks(Duration::from_secs(1)).await;
-    assert!(report.deadline.timed_out, "{report:?}");
-    assert!(!report.is_healthy(), "{report:?}");
 }
 
 #[test]
@@ -1178,6 +1154,44 @@ async fn initial_rpc_hooks_rejects_malformed_inner_client_credentials() {
 }
 
 #[tokio::test]
+async fn store_only_slave_role_takes_slave_replication_path() {
+    // Same layout as distribution/config/broker/1m-1s-async-one-machine/broker-slave.toml:
+    // `brokerRole` appears only under `[store]`.
+    let temp = tempfile::tempdir().expect("slave role test directory should be created");
+    let root = temp.path().to_string_lossy().into_owned();
+    let raw = crate::config::raw::RawBrokerConfig::from_serde_value(serde_json::json!({
+        "broker": {
+            "storePathRootDir": root,
+            "authConfigPath": temp.path().join("auth.json").to_string_lossy(),
+            "namesrvAddr": null,
+            "brokerIdentity": { "brokerId": 1 },
+        },
+        "store": {
+            "brokerRole": "SLAVE",
+            "storePathRootDir": root,
+        },
+    }))
+    .expect("store-only slave role config should deserialize");
+    let (broker_config, message_store_config, _, _) = raw.into_normalized_parts();
+    assert_eq!(message_store_config.broker_role, BrokerRole::Slave);
+    let mut runtime = BrokerRuntime::new(Arc::new(broker_config), Arc::new(message_store_config));
+    assert!(!runtime.composition.state.update_master_haserver_addr_periodically());
+
+    runtime.initialize_scheduled_tasks().await;
+
+    // Without `haMasterAddress`, only the slave path learns the HA master from name server
+    // registration; a master never sets this flag.
+    assert!(
+        runtime.composition.state.update_master_haserver_addr_periodically(),
+        "a slave configured only through [store].brokerRole must start replica synchronization"
+    );
+    let report = runtime
+        .shutdown_scheduled_tasks_with_timeout(Duration::from_secs(5))
+        .await;
+    assert!(report.is_healthy(), "{}", report.to_json());
+}
+
+#[tokio::test]
 async fn shutdown_scheduled_tasks_waits_for_running_task_drop() {
     struct DropMarker(Arc<AtomicBool>);
 
@@ -1187,45 +1201,146 @@ async fn shutdown_scheduled_tasks_waits_for_running_task_drop() {
         }
     }
 
+    let context = RuntimeContext::from_current("broker-scheduled-shutdown-test");
     let broker_config = Arc::new(BrokerConfig::default());
     let message_store_config = Arc::new(MessageStoreConfig::default());
-    let runtime = BrokerRuntime::new(broker_config, message_store_config);
-    let started = Arc::new(AtomicBool::new(false));
+    let runtime =
+        BrokerRuntime::new_with_service_context(broker_config, message_store_config, context.service_context("broker"));
+    let token = runtime.lifecycle.scheduled_tasks.group().cancellation_token();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (cleaning_tx, cleaning_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
     let dropped = Arc::new(AtomicBool::new(false));
     runtime
         .lifecycle
-        .scheduled_task_manager
-        .add_fixed_delay_task(Duration::ZERO, Duration::from_secs(60), {
-            let started = Arc::clone(&started);
-            let dropped = Arc::clone(&dropped);
-            move |_token| {
-                let started = Arc::clone(&started);
+        .scheduled_tasks
+        .schedule(
+            rocketmq_runtime::ScheduledTaskConfig::fixed_delay("broker.test.pending-run", Duration::from_secs(60)),
+            rocketmq_runtime::ScheduledExecutionPolicy::default(),
+            {
                 let dropped = Arc::clone(&dropped);
-                async move {
-                    let _marker = DropMarker(dropped);
-                    started.store(true, Ordering::Release);
-                    future::pending::<rocketmq_runtime::RuntimeResult<()>>().await
+                let mut signals = Some((started_tx, cleaning_tx, release_rx));
+                move || {
+                    let token = token.clone();
+                    let dropped = Arc::clone(&dropped);
+                    let (started, cleaning, release) = signals.take().expect("only one scheduled run");
+                    async move {
+                        let _marker = DropMarker(dropped);
+                        started.send(()).expect("start observer");
+                        token.cancelled().await;
+                        cleaning.send(()).expect("cleanup observer");
+                        release.await.expect("release scheduled cleanup");
+                    }
                 }
-            }
-        })
+            },
+        )
         .expect("scheduled shutdown test task should start");
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while !started.load(Ordering::Acquire) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("scheduled task should start");
+    tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .expect("scheduled task start deadline")
+        .expect("scheduled task should start");
 
-    runtime
-        .shutdown_scheduled_tasks_with_timeout(Duration::from_millis(10))
-        .await;
+    // A pending run must cooperate with cancellation to finish before the
+    // shared deadline. Hold its cleanup to prove shutdown actually awaits it.
+    let shutdown = runtime.shutdown_scheduled_tasks_with_timeout(Duration::from_secs(5));
+    tokio::pin!(shutdown);
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    tokio::time::timeout(Duration::from_secs(5), cleaning_rx)
+        .await
+        .expect("scheduled cleanup start deadline")
+        .expect("scheduled cleanup should start");
+    assert!(futures::poll!(&mut shutdown).is_pending());
+    assert_eq!(runtime.lifecycle.scheduled_tasks.group().task_count(), 1);
+    assert!(!dropped.load(Ordering::Acquire));
 
-    assert_eq!(runtime.lifecycle.scheduled_task_manager.task_count(), 0);
+    release_tx.send(()).expect("release scheduled cleanup");
+    let report = shutdown.await;
+    assert!(report.is_healthy(), "{}", report.to_json());
+    assert_eq!(report.cancelled, 1);
+    assert_eq!(report.timed_out, 0);
+    assert_eq!(report.aborted, 0);
+    assert_eq!(runtime.lifecycle.scheduled_tasks.group().task_count(), 0);
     assert!(
         dropped.load(Ordering::Acquire),
-        "broker scheduled shutdown should wait until aborted tasks release their running future"
+        "broker scheduled shutdown should wait until completed tasks release their running future"
     );
+}
+
+#[tokio::test]
+async fn shutdown_scheduled_tasks_reports_unconfirmed_drop_at_deadline() {
+    struct GatedDrop {
+        release: std::sync::mpsc::Receiver<()>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for GatedDrop {
+        fn drop(&mut self) {
+            // The test runs on a separate runtime from this scheduled task.
+            // Channel disconnection also releases the gate if an assertion fails.
+            let _ = self.release.recv();
+            self.dropped.store(true, Ordering::Release);
+        }
+    }
+
+    let runtime = BrokerRuntime::new(
+        Arc::new(BrokerConfig::default()),
+        Arc::new(MessageStoreConfig::default()),
+    );
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let task_dropped = Arc::clone(&dropped);
+    let mut run = Some((started_tx, release_rx));
+    runtime
+        .lifecycle
+        .scheduled_tasks
+        .schedule(
+            rocketmq_runtime::ScheduledTaskConfig::fixed_delay("broker.test.unconfirmed-drop", Duration::from_secs(60)),
+            rocketmq_runtime::ScheduledExecutionPolicy::default(),
+            move || {
+                let (started, release) = run.take().expect("only one scheduled run");
+                let dropped = Arc::clone(&task_dropped);
+                async move {
+                    let _marker = GatedDrop { release, dropped };
+                    started.send(()).expect("start observer");
+                    future::pending::<()>().await;
+                }
+            },
+        )
+        .expect("scheduled deadline test task should start");
+    tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .expect("scheduled task start deadline")
+        .expect("scheduled task should start");
+
+    // Keep destruction blocked past the deadline, independent of how quickly
+    // the worker observes abort. A bounded shutdown must report remaining work.
+    let report = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.shutdown_scheduled_tasks_with_timeout(Duration::ZERO),
+    )
+    .await
+    .expect("shutdown must not wait indefinitely for destruction");
+    assert!(!report.is_healthy(), "{}", report.to_json());
+    assert_eq!(report.timed_out, 1);
+    assert_eq!(report.leaked, 1);
+    assert_eq!(report.aborted, 0, "abort has not been confirmed");
+    assert_eq!(report.remaining_tasks.len(), 1);
+    assert_eq!(runtime.lifecycle.scheduled_tasks.group().task_count(), 1);
+    assert!(!dropped.load(Ordering::Acquire));
+
+    release_tx.send(()).expect("release scheduled task destruction");
+    assert!(
+        runtime
+            .lifecycle
+            .scheduled_tasks
+            .group()
+            .wait_task(report.remaining_tasks[0].id, Duration::from_secs(5))
+            .await,
+        "aborted task should finish destruction after release"
+    );
+    assert_eq!(runtime.lifecycle.scheduled_tasks.group().task_count(), 0);
+    assert!(dropped.load(Ordering::Acquire));
 }
 
 #[tokio::test]
@@ -1255,22 +1370,27 @@ async fn broker_shutdown_cancels_scheduled_store_lease_before_store_lock_release
 
     let store = runtime.composition.data_plane.escape_bridge_owner.store_capability();
     let lease_started = Arc::new(AtomicBool::new(false));
+    let token = runtime.lifecycle.scheduled_tasks.group().cancellation_token();
     runtime
         .lifecycle
-        .scheduled_task_manager
-        .add_fixed_delay_task(Duration::ZERO, Duration::from_secs(60), {
-            let lease_started = Arc::clone(&lease_started);
-            move |token| {
-                let store = store.clone();
+        .scheduled_tasks
+        .schedule(
+            rocketmq_runtime::ScheduledTaskConfig::fixed_delay("broker.test.store-lease", Duration::from_secs(60)),
+            rocketmq_runtime::ScheduledExecutionPolicy::default(),
+            {
                 let lease_started = Arc::clone(&lease_started);
-                async move {
-                    let _lease = store.read_lease().expect("scheduled task should acquire a Store lease");
-                    lease_started.store(true, Ordering::Release);
-                    token.cancelled().await;
-                    Ok(())
+                move || {
+                    let store = store.clone();
+                    let lease_started = Arc::clone(&lease_started);
+                    let token = token.clone();
+                    async move {
+                        let _lease = store.read_lease().expect("scheduled task should acquire a Store lease");
+                        lease_started.store(true, Ordering::Release);
+                        token.cancelled().await;
+                    }
                 }
-            }
-        })
+            },
+        )
         .expect("scheduled Store lease task should start");
     tokio::time::timeout(Duration::from_secs(1), async {
         while !lease_started.load(Ordering::Acquire) {
@@ -1702,6 +1822,7 @@ async fn new_lite_test_runtime(label: &str) -> BrokerRuntime {
         enable_multi_dispatch: true,
         max_lmq_consume_queue_num: 32,
         read_uncommitted: true,
+        mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
         ..MessageStoreConfig::default()
     });
     let mut runtime = BrokerRuntime::new_with_service_context(
@@ -1714,6 +1835,10 @@ async fn new_lite_test_runtime(label: &str) -> BrokerRuntime {
 }
 
 async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
+    new_phase3_test_runtime_with_store(label, MessageStoreConfig::default()).await
+}
+
+async fn new_phase3_test_runtime_with_store(label: &str, config: MessageStoreConfig) -> BrokerRuntime {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-{label}-{}", current_millis()));
     let broker_config = Arc::new(BrokerConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
@@ -1724,7 +1849,8 @@ async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         flush_disk_type: FlushDiskType::AsyncFlush,
         ha_listen_port: allocate_broker_runtime_test_port() as usize,
-        ..MessageStoreConfig::default()
+        mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
+        ..config
     });
     let mut runtime = BrokerRuntime::new(broker_config, message_store_config);
     assert!(runtime.initialize().await.is_ok());
@@ -1734,6 +1860,13 @@ async fn new_phase3_test_runtime(label: &str) -> BrokerRuntime {
 async fn new_phase3_lifecycle_test_runtime(label: &str) -> BrokerRuntime {
     let temp_root = std::env::temp_dir().join(format!("rocketmq-rust-{label}-{}", current_millis()));
     let listen_port = allocate_broker_runtime_test_port();
+    // Port probes release their listeners, so the next probe may reuse a remoting port.
+    let ha_listen_port = loop {
+        let port = allocate_broker_runtime_test_port();
+        if port != listen_port && port != listen_port - 2 {
+            break port;
+        }
+    };
     let broker_config = Arc::new(BrokerConfig {
         broker_server_config: ServerConfig {
             listen_port: listen_port as u32,
@@ -1749,7 +1882,8 @@ async fn new_phase3_lifecycle_test_runtime(label: &str) -> BrokerRuntime {
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
         flush_disk_type: FlushDiskType::AsyncFlush,
-        ha_listen_port: allocate_broker_runtime_test_port() as usize,
+        ha_listen_port: ha_listen_port as usize,
+        mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
         ..MessageStoreConfig::default()
     });
     let mut runtime = BrokerRuntime::new_with_service_context(
@@ -1850,19 +1984,27 @@ fn allocate_broker_runtime_test_port() -> u16 {
 fn tieredstore_message_store_config(root: &Path) -> MessageStoreConfig {
     serde_json::from_value(serde_json::json!({
         "storePathRootDir": root.to_string_lossy(),
+        "mappedFileSizeCommitLog": TEST_COMMIT_LOG_FILE_SIZE,
         "duplicationEnable": true,
         "flushDiskType": "ASYNC_FLUSH",
         "readUncommitted": true,
         "timerWheelEnable": false,
         "tieredStoreConfig": {
             "storageLevel": "force",
-            "backendProvider": "memory",
+            "storageProviderId": "memory",
             "metadataProvider": "json",
             "storePathRootDir": root.join("tieredstore").to_string_lossy(),
             "maxPendingTasks": 16
         }
     }))
     .expect("deserialize tieredstore-enabled message store config")
+}
+
+#[cfg(feature = "tieredstore")]
+#[test]
+fn tieredstore_storage_provider_id_deserializes() {
+    let config = tieredstore_message_store_config(Path::new("store"));
+    assert_eq!(config.tiered_store_config.unwrap().storage_provider_id, "memory");
 }
 
 #[cfg(feature = "tieredstore")]
@@ -2056,14 +2198,12 @@ fn seed_lmq_consumer_offset(runtime: &mut BrokerRuntime, group: &str, lite_topic
 
 async fn seed_lmq_message(runtime: &mut BrokerRuntime, lite_topic: &str, body: &'static [u8]) -> i64 {
     let lmq_name = CheetahString::from_string(to_lmq_name("parent-topic", lite_topic).expect("lmq name"));
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_static_str("parent-topic"));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(body));
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-        lmq_name,
-    );
+    let mut message =
+        crate::test_support::append_message(CheetahString::from_static_str("parent-topic"), Bytes::from_static(body));
+    message
+        .message_mut()
+        .put_property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, lmq_name)
+        .unwrap();
 
     let append = runtime
         .composition
@@ -2159,11 +2299,11 @@ async fn sync_namesrv_member_group(
     let request_header = GetBrokerMemberGroupRequestHeader::new(cluster_name.clone(), broker_name.clone());
     let request = RemotingCommand::create_request_command(RequestCode::GetBrokerMemberGroup, request_header);
     let mut response = match client.invoke_request(Some(namesrv_addr), request, 3000).await {
-        Ok(OutboundRequestOutcome::Response(response)) => response,
-        Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+        Ok(OutboundRequestResult::Response(response)) => response,
+        Ok(OutboundRequestResult::Rejected(rejection)) => {
             panic!("broker member-group request was rejected: {rejection:?}")
         }
-        Ok(OutboundRequestOutcome::Contract(contract)) => {
+        Ok(OutboundRequestResult::Contract(contract)) => {
             panic!("broker member-group request contract failed: {contract:?}")
         }
         Err(error) => panic!("broker member-group request failed: {error:?}"),
@@ -2226,31 +2366,71 @@ where
     }
 }
 
-async fn wait_for_controller_learner_to_reach_committed_frontier(
+async fn promote_controller_learner(
     manager: &TestControllerManager,
     node_id: u64,
+    membership_version: u64,
     timeout: Duration,
-) -> u64 {
-    let start = std::time::Instant::now();
-    loop {
-        let membership = manager
-            .raft()
-            .consensus_membership()
-            .await
-            .expect("read controller membership while waiting for learner replication");
-        if membership.caught_up().contains(&node_id) {
-            return membership.version();
+) {
+    let mut expected_version = Some(membership_version);
+    let mut last_membership = None;
+    let mut last_rejection = None;
+    let result = tokio::time::timeout(timeout, async {
+        loop {
+            let membership = manager
+                .raft()
+                .consensus_membership()
+                .await
+                .expect("read controller membership while waiting for learner replication");
+            last_membership = Some(membership.clone());
+            if membership.caught_up().contains(&node_id) {
+                let request = MembershipChangeRequest::new(
+                    format!("broker-runtime-promote-controller-voter-{node_id}"),
+                    expected_version.take().unwrap_or_else(|| membership.version()),
+                    MembershipChange::PromoteVoter { node_id },
+                    "form broker runtime Controller voting set",
+                )
+                .expect("valid promote-voter request");
+                match manager
+                    .raft()
+                    .apply_membership_change(&controller_membership_authorization(), request)
+                    .await
+                {
+                    Ok(_) => return,
+                    Err(error) => {
+                        // Readiness is a snapshot: membership commits can advance before admission.
+                        // Only retry pre-mutation rejections; uncertain outcomes must fail immediately.
+                        let precondition_changed = error.descriptor() == &rocketmq_error::CONTROLLER_REQUEST_INVALID
+                            && error.diagnostic_view().is_ok_and(|view| {
+                                view.fields().any(|field| {
+                                    field.name() == "operation"
+                                        && matches!(
+                                            field.value(),
+                                            rocketmq_error::ViewValueRef::Text(
+                                                "validate membership version"
+                                                    | "promote uncaught-up Controller learner"
+                                            )
+                                        )
+                                })
+                            });
+                        assert!(
+                            precondition_changed,
+                            "promote controller learner {node_id} to voter: {:?}",
+                            error.diagnostic_view()
+                        );
+                        last_rejection = Some(error);
+                    }
+                }
+            }
+            sleep(Duration::from_millis(50)).await;
         }
-        if start.elapsed() >= timeout {
-            panic!(
-                "Timed out waiting for controller learner {node_id} to reach the committed log frontier; \
-                 membership_version={}, caught_up={:?}",
-                membership.version(),
-                membership.caught_up()
-            );
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "Timed out promoting controller learner {node_id}; membership={last_membership:?}, last_rejection={:?}",
+        last_rejection.as_ref().map(|error| error.diagnostic_view())
+    );
 }
 
 async fn wait_for_tcp_listener(addr: std::net::SocketAddr, context: &str) {
@@ -2273,7 +2453,7 @@ async fn new_test_controller_manager(
         .with_node_info(node_id, controller_peer.addr)
         .with_controller_peers(controller_peers)
         .with_raft_peers(raft_peers)
-        .with_storage_backend(StorageBackendType::Memory)
+        .with_storage_engine_type(StorageEngineType::Memory)
         .with_storage_path(
             root.join(format!("controller-{node_id}"))
                 .to_string_lossy()
@@ -2342,7 +2522,7 @@ fn controller_membership_authorization() -> MaintenanceAuthorizationGrant {
         .expect("controller membership authorization")
 }
 
-async fn start_controller_cluster(base_port: u16, root: &Path) -> (Vec<Arc<TestControllerManager>>, Vec<RaftPeer>) {
+async fn start_controller_learners(base_port: u16, root: &Path) -> (Vec<Arc<TestControllerManager>>, Vec<RaftPeer>) {
     let controller_peers = vec![
         RaftPeer {
             id: 1,
@@ -2463,44 +2643,26 @@ async fn start_controller_cluster(base_port: u16, root: &Path) -> (Vec<Arc<TestC
             .expect("add controller learner");
     }
 
+    (managers, controller_peers)
+}
+
+async fn start_controller_cluster(base_port: u16, root: &Path) -> (Vec<Arc<TestControllerManager>>, Vec<RaftPeer>) {
+    let (managers, controller_peers) = start_controller_learners(base_port, root).await;
+    let bootstrap_manager = &managers[0];
     for controller_peer in controller_peers.iter().skip(1) {
-        let membership_version = wait_for_controller_learner_to_reach_committed_frontier(
+        let membership_version = bootstrap_manager
+            .raft()
+            .consensus_membership()
+            .await
+            .expect("read controller membership before promoting learner")
+            .version();
+        promote_controller_learner(
             bootstrap_manager.as_ref(),
             controller_peer.id,
+            membership_version,
             Duration::from_secs(20),
         )
         .await;
-        let request = MembershipChangeRequest::new(
-            format!("broker-runtime-promote-controller-voter-{}", controller_peer.id),
-            membership_version,
-            MembershipChange::PromoteVoter {
-                node_id: controller_peer.id,
-            },
-            "form broker runtime Controller voting set",
-        )
-        .expect("valid promote-voter request");
-        match tokio::time::timeout(
-            Duration::from_secs(20),
-            bootstrap_manager
-                .raft()
-                .apply_membership_change(&controller_membership_authorization(), request),
-        )
-        .await
-        {
-            Ok(result) => {
-                result.expect("promote controller learner to voter");
-            }
-            Err(_) => {
-                panic!(
-                    "Timed out promoting controller learner {}; states={:?}",
-                    controller_peer.id,
-                    managers
-                        .iter()
-                        .map(|manager| (manager.is_leader(), manager.raft().has_committed_log().unwrap_or(false)))
-                        .collect::<Vec<_>>()
-                );
-            }
-        }
     }
 
     wait_until(
@@ -2535,6 +2697,59 @@ async fn start_controller_cluster(base_port: u16, root: &Path) -> (Vec<Arc<TestC
     .await;
 
     (managers, controller_peers)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn controller_bootstrap_refreshes_stale_learner_promotion_version() {
+    let _controller_test_guard = CONTROLLER_INTEGRATION_TEST_LOCK.lock().await;
+    let base_port = allocate_controller_test_base_port();
+    let root = controller_cluster_root("controller-stale-promotion");
+    let (controllers, controller_peers) = start_controller_learners(base_port, &root).await;
+    let leader = &controllers[0];
+    let observed_version = leader
+        .raft()
+        .consensus_membership()
+        .await
+        .expect("observe membership before promotions")
+        .version();
+
+    promote_controller_learner(
+        leader,
+        controller_peers[1].id,
+        observed_version,
+        Duration::from_secs(20),
+    )
+    .await;
+    let membership = leader
+        .raft()
+        .consensus_membership()
+        .await
+        .expect("membership after first promotion");
+    assert!(membership.version() > observed_version);
+
+    // The first promotion invalidates the snapshot retained for the second learner.
+    promote_controller_learner(
+        leader,
+        controller_peers[2].id,
+        observed_version,
+        Duration::from_secs(20),
+    )
+    .await;
+    let membership = leader
+        .raft()
+        .consensus_membership()
+        .await
+        .expect("membership after both promotions");
+    assert_eq!(membership.voters(), &BTreeSet::from([1, 2, 3]));
+    assert!(membership.learners().is_empty());
+
+    for controller in &controllers {
+        controller
+            .shutdown()
+            .await
+            .expect("shutdown bootstrap regression controller");
+    }
+    let _ = std::fs::remove_dir_all(root);
 }
 
 fn new_controller_mode_runtime(
@@ -2584,6 +2799,7 @@ fn new_controller_mode_runtime_with_store_key(
         controller_addr: controller_addrs,
         sync_broker_metadata_period: 500,
         sync_controller_metadata_period: 500,
+        check_sync_state_set_period: 500,
         broker_heartbeat_interval: 500,
         send_heartbeat_timeout_millis: 1000,
         controller_heartbeat_timeout_mills: 2000,
@@ -2602,6 +2818,7 @@ fn new_controller_mode_runtime_with_store_key(
         min_in_sync_replicas: 1,
         all_ack_in_sync_state_set: true,
         enable_controller_mode: true,
+        mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
         ..MessageStoreConfig::default()
     });
 
@@ -2933,11 +3150,20 @@ async fn escape_bridge_provider_does_not_retain_message_store_root() {
         "the weak provider must fail closed after the lifecycle owner is released"
     );
     assert!(capability
-        .append_message(MessageExtBrokerInner::default())
+        .append_message(crate::test_support::append_message("test".into(), Bytes::new()))
         .await
         .is_err());
-    assert!(capability.append_batch(MessageExtBatch::default()).await.is_err());
-    assert!(capability.put_message(MessageExtBrokerInner::default()).await.is_err());
+    assert!(capability
+        .append_batch(AppendBatch::new(crate::test_support::append_message(
+            "test".into(),
+            Bytes::new()
+        )))
+        .await
+        .is_err());
+    assert!(capability
+        .put_message(crate::test_support::append_message("test".into(), Bytes::new()))
+        .await
+        .is_err());
     let _ = std::fs::remove_dir_all(temp_root);
 }
 
@@ -2991,6 +3217,7 @@ async fn shared_append_port_preserves_single_and_batch_receipts_without_retainin
     let broker_config = Arc::new(BrokerConfig::default());
     let message_store_config = Arc::new(MessageStoreConfig {
         store_path_root_dir: temp_root.to_string_lossy().into_owned().into(),
+        mapped_file_size_commit_log: TEST_COMMIT_LOG_FILE_SIZE,
         ..MessageStoreConfig::default()
     });
     let mut runtime = BrokerRuntime::new(broker_config, message_store_config);
@@ -3126,7 +3353,10 @@ async fn admin_runtime_does_not_retain_message_store_root() {
     drop(message_store);
 
     assert!(admin.message_store().is_none());
-    assert!(admin.put_message(MessageExtBrokerInner::default()).await.is_err());
+    assert!(admin
+        .put_message(crate::test_support::append_message("test".into(), Bytes::new()))
+        .await
+        .is_err());
     assert!(matches!(
         admin.set_commitlog_read_mode(CommitLogReadMode::Normal).await,
         Err(crate::broker::broker_admin_runtime::CommitLogReadModeUpdateError::Store(error))
@@ -3172,7 +3402,7 @@ async fn message_index_gap_rejects_reenable_and_remains_unsafe_after_store_resta
     let topic = CheetahString::from_static_str("IndexGapRestartTopic");
     let key = CheetahString::from_static_str("IndexGapRestartKey");
     let mut skipped = shared_append_test_message(&topic, Bytes::from_static(b"skipped"));
-    skipped.set_keys(key.clone());
+    skipped.message_mut().set_keys(key.clone()).unwrap();
     assert!(admin
         .put_message(skipped)
         .await
@@ -3878,16 +4108,7 @@ async fn broker_composition_owns_and_installs_one_deferred_lifecycle() {
         .expect("deferred producer task group should be retained by its lifecycle owner");
     assert_eq!(
         producer_task_group.parent_id(),
-        Some(
-            runtime
-                .composition
-                .state
-                .service_context
-                .as_ref()
-                .expect("phase3 runtime should retain a service context")
-                .task_group()
-                .id()
-        )
+        Some(runtime.composition.state.service_context.task_group().id())
     );
     assert!(
         producer_task_group.task_count() >= 2,
@@ -4072,7 +4293,6 @@ async fn broker_deferred_producer_install_is_exactly_once_and_transactional() {
             let hits = Arc::clone(&rejected_lite_hits);
             Arc::new(move |_client_id: &CheetahString| {
                 hits.fetch_add(1, Ordering::Relaxed);
-                true
             }) as Arc<crate::lite::lite_event_dispatcher::DeferredEventObserver>
         };
         assert!(installed_lite_dispatcher
@@ -4139,7 +4359,6 @@ async fn broker_deferred_producer_install_is_exactly_once_and_transactional() {
             let hits = Arc::clone(&late_lite_hits);
             Arc::new(move |_client_id: &CheetahString| {
                 hits.fetch_add(1, Ordering::Relaxed);
-                true
             }) as Arc<crate::lite::lite_event_dispatcher::DeferredEventObserver>
         };
         assert!(late_lite_dispatcher
@@ -4233,14 +4452,11 @@ async fn phase3_consumer_send_msg_back_writes_retry_delay_message() {
         .await
         .expect("message store should start");
 
-    let mut original = MessageExtBrokerInner::default();
-    original.set_topic(topic.clone());
-    original.message_ext_inner.set_queue_id(0);
-    original.set_body(Bytes::from_static(b"phase3-send-back-body"));
-    original.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_TAGS),
-        CheetahString::from_static_str("RetryTag"),
-    );
+    let mut original = crate::test_support::append_message(topic.clone(), Bytes::from_static(b"phase3-send-back-body"));
+    original
+        .message_mut()
+        .put_property(MessageConst::PROPERTY_TAGS, "RetryTag")
+        .unwrap();
 
     let append = runtime
         .composition
@@ -5869,23 +6085,15 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
         .state
         .message_store()
         .expect("message store should be initialized")
-        .look_message_by_offset(commit_log_offset)
+        .look_stored_message_by_offset(commit_log_offset)
         .expect("seeded parent message should be readable");
     assert_eq!(seeded.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
-        seeded
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH
-            ))
-            .as_deref(),
+        seeded.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(expected_lmq_name.as_str())
     );
     assert_eq!(
-        seeded
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET
-            ))
-            .as_deref(),
+        seeded.property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
         Some("0")
     );
     assert_eq!(
@@ -5947,19 +6155,16 @@ async fn pop_lite_message_returns_dispatched_lmq_payload_and_advances_offset() {
     let body = pop_response
         .take_body()
         .expect("pop lite success response should contain a body");
-    let mut bytes = body;
-    let message =
-        MessageDecoder::decode(&mut bytes, true, false, false, false, false).expect("decode pop lite response message");
+    let bytes = body;
+    let message = rocketmq_protocol::message::frame::FrameView::parse(&bytes)
+        .and_then(|view| view.materialize(Default::default()))
+        .expect("decode pop lite response message");
     assert_eq!(message.topic(), &CheetahString::from_static_str("parent-topic"));
     assert_eq!(
-        message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_INNER_MULTI_DISPATCH
-            ))
-            .as_deref(),
+        message.property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
         Some(lmq_name.as_str())
     );
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-body")));
+    assert_eq!(message.body, Some(Bytes::from_static(b"lite-body")));
     assert_eq!(
         runtime.composition.state.consumer_offset_manager().query_offset(
             &CheetahString::from_static_str("group-a"),
@@ -6404,7 +6609,7 @@ async fn apply_message_store_role_change_promotes_store_to_master() {
         .data_plane
         .escape_bridge_owner
         .store_capability()
-        .apply_controller_role(BrokerRole::Slave, BrokerReplicaRole::Master, 0, None, 2)
+        .apply_controller_role(BrokerRole::Slave, BrokerReplicaRole::Master, 0, None, 2, None)
         .await
         .expect("promote store to master");
     assert!(applied, "store promotion should pass every fail-closed preflight");
@@ -6452,6 +6657,7 @@ async fn apply_message_store_role_change_demotes_store_to_slave() {
             7,
             Some(&CheetahString::from_static_str("127.0.0.1:10911")),
             3,
+            None,
         )
         .await
         .expect("demote store to slave");
@@ -6603,6 +6809,51 @@ async fn rejected_controller_demotion_publishes_fenced_policy_without_starting_s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn controller_mode_broker_started_before_its_controllers_waits_isolated_and_joins_them() {
+    let _controller_test_guard = CONTROLLER_INTEGRATION_TEST_LOCK.lock().await;
+    let base_port = allocate_controller_test_base_port();
+    let root = controller_cluster_root("controller-mode-late-controllers");
+    // The addresses `start_controller_cluster` binds, before anything listens there.
+    let controller_addrs = CheetahString::from_string(
+        (1..=3)
+            .map(|index| format!("127.0.0.1:{}", base_port + index))
+            .collect::<Vec<_>>()
+            .join(";"),
+    );
+    let mut broker = new_controller_mode_runtime(
+        &root,
+        "controller-mode-late-broker",
+        base_port + 21,
+        base_port + 22,
+        controller_addrs,
+    );
+    initialize_controller_mode_broker(&mut broker, "broker").await;
+
+    let readiness = broker
+        .start()
+        .await
+        .expect("a Broker without a reachable Controller starts and waits");
+
+    assert_eq!(
+        readiness.registration(),
+        crate::lifecycle::BrokerRegistration::AwaitingController
+    );
+    assert!(broker.composition.state.online_role_state.is_isolated());
+
+    let (controllers, _) = start_controller_cluster(base_port, &root).await;
+    wait_until(
+        Duration::from_secs(60),
+        || !broker.composition.state.online_role_state.is_isolated(),
+        "the Broker to take the role a Controller assigns it",
+    )
+    .await;
+
+    broker.shutdown().await;
+    shutdown_controller_cluster(&controllers).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn three_controller_two_broker_controller_mode_bootstrap() {
     let _controller_test_guard = CONTROLLER_INTEGRATION_TEST_LOCK.lock().await;
     let base_port = allocate_controller_test_base_port();
@@ -6694,6 +6945,26 @@ async fn three_controller_two_broker_controller_mode_bootstrap() {
             }
         },
         "brokers to finish controller bootstrap",
+    )
+    .await;
+    // The caught-up slave joins the sync state set right after bootstrap; compare the broker and
+    // controller views only after that change has settled.
+    wait_until(
+        Duration::from_secs(30),
+        || match (
+            broker_a.composition.state.replicas_manager(),
+            broker_b.composition.state.replicas_manager(),
+        ) {
+            (Some(manager_a), Some(manager_b)) => {
+                let both_brokers = HashSet::from([
+                    manager_a.broker_controller_id() as i64,
+                    manager_b.broker_controller_id() as i64,
+                ]);
+                manager_a.sync_state_set() == &both_brokers && manager_b.sync_state_set() == &both_brokers
+            }
+            _ => false,
+        },
+        "both brokers to observe the caught-up slave in the sync state set",
     )
     .await;
 
@@ -6803,6 +7074,338 @@ async fn three_controller_two_broker_controller_mode_bootstrap() {
     }
 
     let ((), ()) = tokio::join!(broker_a.shutdown(), broker_b.shutdown());
+    shutdown_controller_cluster(&controllers).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn replicas_sync_state_view(runtime: &BrokerRuntime) -> Option<(HashSet<i64>, i32)> {
+    runtime
+        .composition
+        .state
+        .replicas_manager()
+        .map(|manager| (manager.sync_state_set().clone(), manager.sync_state_set_epoch()))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn three_controller_two_broker_controller_mode_sync_state_set_follows_replica_catch_up() {
+    let _controller_test_guard = CONTROLLER_INTEGRATION_TEST_LOCK.lock().await;
+    let base_port = allocate_controller_test_base_port();
+    let root = controller_cluster_root("controller-mode-sync-state-set");
+
+    let (controllers, controller_peers) = start_controller_cluster(base_port, &root).await;
+    let controller_addrs = controller_addr_list(&controller_peers);
+    let controller_leader_manager = controllers
+        .iter()
+        .find(|manager| manager.is_leader())
+        .expect("controller cluster should elect a leader")
+        .clone();
+
+    let mut broker_a = new_controller_mode_runtime(
+        &root,
+        "controller-mode-broker",
+        base_port + 21,
+        base_port + 22,
+        controller_addrs.clone(),
+    );
+    let mut broker_b = new_controller_mode_runtime(
+        &root,
+        "controller-mode-broker",
+        base_port + 31,
+        base_port + 32,
+        controller_addrs,
+    );
+
+    initialize_controller_mode_broker(&mut broker_a, "broker A").await;
+    initialize_controller_mode_broker(&mut broker_b, "broker B").await;
+    broker_a.start().await.expect("broker A should start");
+    broker_b.start().await.expect("broker B should start");
+    bootstrap_broker_against_controller(&mut broker_a, &controller_leader_manager).await;
+    broker_a
+        .composition
+        .state
+        .build_controller_runtime()
+        .send_heartbeat()
+        .await;
+    let broker_a_controller_id = broker_a
+        .composition
+        .state
+        .replicas_manager()
+        .expect("broker A replicas manager should exist after bootstrap")
+        .broker_controller_id();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            controller_leader_manager.heartbeat_manager().is_broker_active(
+                "controller-test-cluster",
+                "controller-mode-broker",
+                broker_a_controller_id as i64,
+            )
+        },
+        "controller leader to mark broker A active",
+    )
+    .await;
+    bootstrap_broker_against_controller(&mut broker_b, &controller_leader_manager).await;
+
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            let manager_a = broker_a.composition.state.replicas_manager();
+            let manager_b = broker_b.composition.state.replicas_manager();
+            match (manager_a, manager_b) {
+                (Some(manager_a), Some(manager_b)) => {
+                    manager_a.register_state() == RegisterState::Registered
+                        && manager_b.register_state() == RegisterState::Registered
+                        && manager_a.master_broker_id().is_some()
+                        && manager_a.master_broker_id() == manager_b.master_broker_id()
+                }
+                _ => false,
+            }
+        },
+        "brokers to finish controller bootstrap",
+    )
+    .await;
+
+    let manager_a = broker_a
+        .composition
+        .state
+        .replicas_manager()
+        .expect("broker A replicas manager should exist");
+    let manager_b = broker_b
+        .composition
+        .state
+        .replicas_manager()
+        .expect("broker B replicas manager should exist");
+    let master_broker_id = manager_a.master_broker_id().expect("controller should elect a master");
+    let broker_a_is_master = manager_a.broker_controller_id() == master_broker_id;
+    let slave_broker_id = if broker_a_is_master {
+        manager_b.broker_controller_id()
+    } else {
+        manager_a.broker_controller_id()
+    };
+    let master_only_sync_state_set = HashSet::from([master_broker_id as i64]);
+    let expanded_sync_state_set = HashSet::from([master_broker_id as i64, slave_broker_id as i64]);
+
+    // Election installs {master}; only the master's AlterSyncStateSet report can add the
+    // caught-up slave, and the Controller commits it under a new sync-state-set epoch.
+    wait_until(
+        Duration::from_secs(30),
+        || match (replicas_sync_state_view(&broker_a), replicas_sync_state_view(&broker_b)) {
+            (Some(view_a), Some(view_b)) => view_a.0 == expanded_sync_state_set && view_a == view_b,
+            _ => false,
+        },
+        "the master to report the caught-up slave into the controller sync state set",
+    )
+    .await;
+    let (_, expanded_epoch) = replicas_sync_state_view(&broker_a).expect("broker A sync state view");
+    assert!(
+        expanded_epoch >= 2,
+        "adding the slave must advance the sync-state-set epoch committed by the election, got {expanded_epoch}"
+    );
+
+    let master_broker = if broker_a_is_master { &broker_a } else { &broker_b };
+    let controller_leader = master_broker
+        .composition
+        .state
+        .replicas_manager()
+        .and_then(|manager| manager.controller_leader_address().cloned())
+        .expect("master should know the controller leader");
+    let (replica_header, replica_body) = master_broker
+        .composition
+        .state
+        .broker_outer_api
+        .get_replica_info(
+            &controller_leader,
+            CheetahString::from_static_str("controller-mode-broker"),
+        )
+        .await
+        .expect("query controller replica info after expansion");
+    assert_eq!(replica_header.master_broker_id, Some(master_broker_id as i64));
+    assert_eq!(
+        replica_body.get_sync_state_set().cloned().unwrap_or_default(),
+        expanded_sync_state_set,
+        "the controller should commit the caught-up slave"
+    );
+    assert_eq!(replica_body.get_sync_state_set_epoch(), expanded_epoch);
+    {
+        let master_store = master_broker
+            .composition
+            .state
+            .message_store()
+            .expect("master message store should exist");
+        let master_ha_info = master_store
+            .get_ha_service()
+            .expect("controller mode master should run an HA service")
+            .get_runtime_info(0);
+        assert!(master_ha_info.master);
+        assert_eq!(master_ha_info.in_sync_slave_nums, 1);
+        assert!(
+            master_ha_info
+                .ha_connection_info
+                .iter()
+                .any(|connection| connection.in_sync),
+            "the master HA view should mark the slave connection in sync: {master_ha_info:?}"
+        );
+    }
+
+    // A stopped slave no longer catches up; the master reports it out of the sync state set.
+    if broker_a_is_master {
+        shutdown_controller_mode_broker_for_rejoin(&mut broker_b, "slave broker B").await;
+    } else {
+        shutdown_controller_mode_broker_for_rejoin(&mut broker_a, "slave broker A").await;
+    }
+    let master_broker = if broker_a_is_master { &broker_a } else { &broker_b };
+    wait_until(
+        Duration::from_secs(45),
+        || {
+            replicas_sync_state_view(master_broker).is_some_and(|(sync_state_set, epoch)| {
+                sync_state_set == master_only_sync_state_set && epoch > expanded_epoch
+            })
+        },
+        "the master to report the stopped slave out of the controller sync state set",
+    )
+    .await;
+    let (_, shrunk_epoch) = replicas_sync_state_view(master_broker).expect("master sync state view");
+    let (_, replica_body) = master_broker
+        .composition
+        .state
+        .broker_outer_api
+        .get_replica_info(
+            &controller_leader,
+            CheetahString::from_static_str("controller-mode-broker"),
+        )
+        .await
+        .expect("query controller replica info after shrink");
+    assert_eq!(
+        replica_body.get_sync_state_set().cloned().unwrap_or_default(),
+        master_only_sync_state_set,
+        "the controller should drop the stopped slave"
+    );
+    assert_eq!(replica_body.get_sync_state_set_epoch(), shrunk_epoch);
+
+    if broker_a_is_master {
+        broker_a.shutdown().await;
+    } else {
+        broker_b.shutdown().await;
+    }
+    shutdown_controller_cluster(&controllers).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn three_controller_two_broker_controller_mode_slave_syncs_master_metadata() {
+    let _controller_test_guard = CONTROLLER_INTEGRATION_TEST_LOCK.lock().await;
+    let base_port = allocate_controller_test_base_port();
+    let root = controller_cluster_root("controller-mode-slave-metadata-sync");
+
+    let (controllers, controller_peers) = start_controller_cluster(base_port, &root).await;
+    let controller_addrs = controller_addr_list(&controller_peers);
+    let controller_leader_manager = controllers
+        .iter()
+        .find(|manager| manager.is_leader())
+        .expect("controller cluster should elect a leader")
+        .clone();
+
+    let mut broker_a = new_controller_mode_runtime(
+        &root,
+        "controller-mode-broker",
+        base_port + 21,
+        base_port + 22,
+        controller_addrs.clone(),
+    );
+    let mut broker_b = new_controller_mode_runtime(
+        &root,
+        "controller-mode-broker",
+        base_port + 31,
+        base_port + 32,
+        controller_addrs,
+    );
+
+    initialize_controller_mode_broker(&mut broker_a, "broker A").await;
+    initialize_controller_mode_broker(&mut broker_b, "broker B").await;
+    broker_a.start().await.expect("broker A should start");
+    broker_b.start().await.expect("broker B should start");
+    bootstrap_broker_against_controller(&mut broker_a, &controller_leader_manager).await;
+    broker_a
+        .composition
+        .state
+        .build_controller_runtime()
+        .send_heartbeat()
+        .await;
+    let broker_a_controller_id = broker_a
+        .composition
+        .state
+        .replicas_manager()
+        .expect("broker A replicas manager should exist after bootstrap")
+        .broker_controller_id();
+    wait_until(
+        Duration::from_secs(5),
+        || {
+            controller_leader_manager.heartbeat_manager().is_broker_active(
+                "controller-test-cluster",
+                "controller-mode-broker",
+                broker_a_controller_id as i64,
+            )
+        },
+        "controller leader to mark broker A active",
+    )
+    .await;
+    bootstrap_broker_against_controller(&mut broker_b, &controller_leader_manager).await;
+
+    wait_until(
+        Duration::from_secs(10),
+        || {
+            let manager_a = broker_a.composition.state.replicas_manager();
+            let manager_b = broker_b.composition.state.replicas_manager();
+            match (manager_a, manager_b) {
+                (Some(manager_a), Some(manager_b)) => {
+                    manager_a.register_state() == RegisterState::Registered
+                        && manager_b.register_state() == RegisterState::Registered
+                        && manager_a.master_broker_id().is_some()
+                        && manager_a.master_broker_id() == manager_b.master_broker_id()
+                }
+                _ => false,
+            }
+        },
+        "brokers to finish controller bootstrap",
+    )
+    .await;
+
+    let manager_a = broker_a
+        .composition
+        .state
+        .replicas_manager()
+        .expect("broker A replicas manager should exist");
+    let master_broker_id = manager_a.master_broker_id().expect("controller should elect a master");
+    let broker_a_is_master = manager_a.broker_controller_id() == master_broker_id;
+    let (master_broker, slave_broker) = if broker_a_is_master {
+        (&broker_a, &broker_b)
+    } else {
+        (&broker_b, &broker_a)
+    };
+
+    // A topic created on the master must reach the slave, so that a promoted slave can serve it.
+    let topic = CheetahString::from_static_str("controller-synced-topic");
+    master_broker
+        .composition
+        .state
+        .topic_config_manager()
+        .update_topic_config(TopicConfig::with_queues("controller-synced-topic", 4, 4), 0);
+    wait_until(
+        Duration::from_secs(30),
+        || {
+            slave_broker
+                .composition
+                .state
+                .topic_config_manager()
+                .select_topic_config(&topic)
+                .is_some()
+        },
+        "the slave to sync the new topic config from its master",
+    )
+    .await;
+
+    broker_a.shutdown().await;
+    broker_b.shutdown().await;
     shutdown_controller_cluster(&controllers).await;
     let _ = std::fs::remove_dir_all(root);
 }
@@ -7036,9 +7639,12 @@ async fn three_controller_two_broker_controller_mode_failover_and_rejoin() {
         .send_heartbeat()
         .await;
 
+    // Once the returning broker catches up, the surviving master adds it to the sync state set.
+    let rejoined_sync_state_set = HashSet::from([surviving_controller_id as i64, old_master_controller_id as i64]);
     wait_until(
         Duration::from_secs(30),
         || {
+            let surviving_broker = if broker_a_is_master { &broker_b } else { &broker_a };
             rejoining_broker
                 .composition
                 .state
@@ -7047,8 +7653,13 @@ async fn three_controller_two_broker_controller_mode_failover_and_rejoin() {
                     manager.register_state() == RegisterState::Registered
                         && manager.broker_controller_id() == old_master_controller_id
                         && manager.master_broker_id() == Some(surviving_controller_id)
-                        && manager.sync_state_set().contains(&(surviving_controller_id as i64))
+                        && manager.sync_state_set() == &rejoined_sync_state_set
                 })
+                && surviving_broker
+                    .composition
+                    .state
+                    .replicas_manager()
+                    .is_some_and(|manager| manager.sync_state_set() == &rejoined_sync_state_set)
                 && rejoining_broker.composition.state.message_store_config().broker_role == BrokerRole::Slave
         },
         "old master to rejoin as slave",
@@ -7479,18 +8090,26 @@ async fn three_controller_two_broker_controller_leader_failover_keeps_broker_vie
     bootstrap_broker_against_controller(&mut broker_b, &controller_leader_manager).await;
 
     wait_until(
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         || {
             let manager_a = broker_a.composition.state.replicas_manager();
             let manager_b = broker_b.composition.state.replicas_manager();
             match (manager_a, manager_b) {
                 (Some(manager_a), Some(manager_b)) => {
+                    // Wait for the caught-up slave to join the sync state set, so that the
+                    // membership is stable across the controller leader failover.
+                    let both_brokers = HashSet::from([
+                        manager_a.broker_controller_id() as i64,
+                        manager_b.broker_controller_id() as i64,
+                    ]);
                     manager_a.register_state() == RegisterState::Registered
                         && manager_b.register_state() == RegisterState::Registered
                         && manager_a.master_broker_id().is_some()
                         && manager_b.master_broker_id().is_some()
                         && manager_a.controller_leader_address().is_some()
                         && manager_b.controller_leader_address().is_some()
+                        && manager_a.sync_state_set() == &both_brokers
+                        && manager_b.sync_state_set() == &both_brokers
                 }
                 _ => false,
             }

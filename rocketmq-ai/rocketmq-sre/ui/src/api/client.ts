@@ -1,4 +1,5 @@
 import type { ApiRequestContext } from "@/auth/AuthContext";
+import { createKnowledgeClient, type KnowledgeSreApi } from "./knowledgeClient";
 
 import type {
   AssetSnapshot,
@@ -20,6 +21,8 @@ import type {
   ClusterSummary,
   ClusterForecastReport,
   CollectionEnvelope,
+  AnswerInvestigationPreview,
+  CreateInvestigationRequest,
   ConversationView,
   ConversationCancelResult,
   ConversationTurnPage,
@@ -27,6 +30,9 @@ import type {
   ConversationStreamEvent,
   ConversationTurnView,
   CoverageMatrix,
+  CoverageRevisionBinding,
+  EvidenceTaskPage,
+  EvidenceTaskStoredRead,
   CreateConversationRequest,
   CreatePostmortemRequest,
   CreateInspectionRequest,
@@ -38,10 +44,24 @@ import type {
   IncidentOperationRequest,
   IncidentOperationResult,
   IncidentOperationsState,
+  IncidentHandoffPage,
+  NameserverRouteHistory,
+  GithubWorkflowPage,
+  IncidentHandoffCommand,
+  IncidentHandoffVersion,
   IncidentView,
   InspectionReport,
   InspectionView,
   InvestigationView,
+  InvestigationRun,
+  InvestigationRunListPage,
+  InvestigationRunControls,
+  InvestigationRunEventPage,
+  SavedInvestigationRunRevision,
+  CreateInvestigationRunRequest,
+  CreateInvestigationRunResponse,
+  InvestigationCommandRequest,
+  InvestigationCommandReceipt,
   KnowledgeItem,
   MessageJourney,
   ModelCapabilitiesResponse,
@@ -50,7 +70,7 @@ import type {
   ModelProfileLifecycleView,
   ModelProfileRollbackRequest,
   OnboardClusterRequest,
-  OnboardOutcome,
+  ClusterOnboardingResponse,
   OperationsAnalyticsQuery,
   OperationsAnalyticsReport,
   OperationsReport,
@@ -73,6 +93,7 @@ import type {
   WhatIfSimulation,
   WhatIfSimulationRequest,
   WorkflowStreamEvent,
+  WorkflowListOptions,
 } from "./types";
 
 export class ApiError extends Error {
@@ -84,6 +105,15 @@ export class ApiError extends Error {
     super(message);
     this.name = "ApiError";
   }
+}
+
+export interface InvestigationRunListOptions {
+  cursor?: string;
+  limit?: number;
+  start?: string;
+  end?: string;
+  resourceKind?: string;
+  resourceKey?: string;
 }
 
 const CONVERSATION_STREAM_SCHEMA =
@@ -369,7 +399,7 @@ function collection<T>(
     : value;
 }
 
-export interface SreApi {
+export interface SreApi extends KnowledgeSreApi {
   listClusters: (signal?: AbortSignal) => Promise<ClusterSummary[]>;
   getCluster: (
     clusterId: string,
@@ -385,7 +415,8 @@ export interface SreApi {
   getPhase2Contract: (
     signal?: AbortSignal,
   ) => Promise<Phase2ContractManifest>;
-  getCoverage: (signal?: AbortSignal) => Promise<CoverageMatrix>;
+  getCoverage: (signal?: AbortSignal, clusterId?: string, binding?: CoverageRevisionBinding) => Promise<CoverageMatrix>;
+  getEvidenceTasks: (clusterId: string, binding?: CoverageRevisionBinding, signal?: AbortSignal, window?: EvidenceTaskPage["counting_window"]) => Promise<EvidenceTaskPage>;
   getHealth: (signal?: AbortSignal) => Promise<ServiceStatus>;
   getReadiness: (signal?: AbortSignal) => Promise<ServiceStatus>;
   getClusterSlo: (
@@ -421,7 +452,7 @@ export interface SreApi {
   onboardCluster: (
     input: OnboardClusterRequest,
     signal?: AbortSignal,
-  ) => Promise<OnboardOutcome>;
+  ) => Promise<ClusterOnboardingResponse>;
   listAssets: (
     clusterId: string,
     signal?: AbortSignal,
@@ -442,6 +473,8 @@ export interface SreApi {
     input: CreateConversationRequest,
     signal?: AbortSignal,
   ) => Promise<ConversationView>;
+  getAnswerPreview: (conversation: string, revision: string, parent?: string, signal?: AbortSignal) => Promise<AnswerInvestigationPreview>;
+  createInvestigation: (input: CreateInvestigationRequest, signal?: AbortSignal) => Promise<InvestigationView>;
   listConversationTurns: (
     id: string,
     signal?: AbortSignal,
@@ -464,11 +497,45 @@ export interface SreApi {
   listInvestigations: (
     clusterId: string,
     signal?: AbortSignal,
+    options?: WorkflowListOptions,
   ) => Promise<CollectionEnvelope<InvestigationView>>;
   getInvestigation: (
     id: string,
     signal?: AbortSignal,
   ) => Promise<InvestigationView>;
+  listInvestigationRuns: (
+    id: string,
+    options?: InvestigationRunListOptions,
+    signal?: AbortSignal,
+  ) => Promise<InvestigationRunListPage>;
+  getInvestigationRun: (
+    id: string,
+    signal?: AbortSignal,
+  ) => Promise<InvestigationRun>;
+  getInvestigationRunControls: (
+    id: string,
+    signal?: AbortSignal,
+  ) => Promise<InvestigationRunControls>;
+  createInvestigationRun: (
+    investigationId: string,
+    input: CreateInvestigationRunRequest,
+    signal?: AbortSignal,
+  ) => Promise<CreateInvestigationRunResponse>;
+  commandInvestigationRun: (
+    id: string,
+    input: InvestigationCommandRequest,
+    signal?: AbortSignal,
+  ) => Promise<InvestigationCommandReceipt>;
+  getInvestigationRunEvents: (
+    id: string,
+    after: string,
+    signal?: AbortSignal,
+  ) => Promise<InvestigationRunEventPage>;
+  getInvestigationRunRevision: (
+    id: string,
+    revisionId: string,
+    signal?: AbortSignal,
+  ) => Promise<SavedInvestigationRunRevision>;
   promoteInvestigation: (
     id: string,
     input: PromoteInvestigationRequest,
@@ -486,6 +553,11 @@ export interface SreApi {
     id: string,
     signal?: AbortSignal,
   ) => Promise<IncidentTopologyView>;
+  getNameserverRouteHistory: (
+    incidentId: string,
+    query: { cluster_id: string; topic: string; start: string; end: string },
+    signal?: AbortSignal,
+  ) => Promise<NameserverRouteHistory>;
   getIncidentOperations: (
     id: string,
     signal?: AbortSignal,
@@ -495,6 +567,9 @@ export interface SreApi {
     input: IncidentOperationRequest,
     signal?: AbortSignal,
   ) => Promise<IncidentOperationResult>;
+  getGithubWorkflowContext: (kind: "incident" | "investigation", id: string, cluster: string, signal?: AbortSignal) => Promise<GithubWorkflowPage>;
+  getIncidentHandoffs: (id: string, before?: string, signal?: AbortSignal) => Promise<IncidentHandoffPage>;
+  applyIncidentHandoff: (id: string, input: IncidentHandoffCommand, signal?: AbortSignal) => Promise<IncidentHandoffVersion>;
   getShiftHandoff: (
     clusterId?: string,
     signal?: AbortSignal,
@@ -575,6 +650,7 @@ export interface SreApi {
   listEvidence: (
     clusterId: string,
     signal?: AbortSignal,
+    target?: EvidenceTaskStoredRead,
   ) => Promise<CollectionEnvelope<EvidenceRecord>>;
   getEvidence: (
     id: string,
@@ -658,6 +734,7 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
     apiRequest<T>(path, { auth, body, method: "PATCH", signal });
 
   return {
+    ...createKnowledgeClient(auth),
     listClusters: (signal) => get<ClusterSummary[]>("/v1/clusters", signal),
     getCluster: (clusterId, signal) =>
       get<ClusterSummary>(
@@ -676,8 +753,11 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         "/v1/capabilities/phase2-contract",
         signal,
       ),
-    getCoverage: (signal) =>
-      get<CoverageMatrix>("/v1/capabilities/coverage", signal),
+    getEvidenceTasks: (clusterId, binding, signal, window) =>
+      get<EvidenceTaskPage>(apiQuery("/v1/capabilities/evidence-tasks", { cluster_id: clusterId, investigation_id: binding?.investigationId,
+        revision_id: binding?.revisionId, window_start: window?.start, window_end: window?.end }), signal),
+    getCoverage: (signal, clusterId, binding) =>
+      get<CoverageMatrix>(apiQuery("/v1/capabilities/coverage", { cluster_id: clusterId, investigation_id: binding?.investigationId, revision_id: binding?.revisionId }), signal),
     getHealth: (signal) => get<ServiceStatus>("/healthz", signal),
     getReadiness: (signal) => get<ServiceStatus>("/readyz", signal),
     getClusterSlo: (clusterId, signal) =>
@@ -719,7 +799,7 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         signal,
       ),
     onboardCluster: (input, signal) =>
-      post<OnboardOutcome>("/v1/clusters/onboard", input, signal),
+      post<ClusterOnboardingResponse>("/v1/clusters/onboard", input, signal),
     listAssets: async (clusterId, signal) =>
       collection(
         await get<CollectionEnvelope<AssetSnapshot> | AssetSnapshot[]>(
@@ -746,6 +826,10 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
       ),
     createConversation: (input, signal) =>
       post<ConversationView>("/v1/conversations", input, signal),
+    getAnswerPreview: (id, revision, parent, signal) =>
+      get<AnswerInvestigationPreview>(apiQuery(`/v1/conversations/${encodeURIComponent(id)}/answers/${encodeURIComponent(revision)}/investigation-preview`,
+        {investigation_id: parent}), signal),
+    createInvestigation: (input, signal) => post<InvestigationView>("/v1/investigations", input, signal),
     listConversationTurns: (id, signal) =>
       get<ConversationTurnPage>(
         `/v1/conversations/${encodeURIComponent(id)}/turns`,
@@ -771,16 +855,50 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         undefined,
         signal,
       ),
-    listInvestigations: async (clusterId, signal) =>
+    listInvestigations: async (clusterId, signal, options) =>
       collection(
         await get<CollectionEnvelope<InvestigationView> | InvestigationView[]>(
-          apiQuery("/v1/investigations", { cluster_id: clusterId }),
+          apiQuery("/v1/investigations", {
+            cluster_id: clusterId,
+            cursor: options?.cursor,
+            limit: options?.limit?.toString(),
+          }),
           signal,
         ),
       ),
     getInvestigation: (id, signal) =>
       get<InvestigationView>(
         `/v1/investigations/${encodeURIComponent(id)}`,
+        signal,
+      ),
+    listInvestigationRuns: (id, options, signal) =>
+      get<InvestigationRunListPage>(
+        apiQuery(`/v1/investigations/${encodeURIComponent(id)}/runs`, {
+          cursor: options?.cursor,
+          limit: options?.limit?.toString(),
+          start: options?.start,
+          end: options?.end,
+          resource_kind: options?.resourceKind,
+          resource_key: options?.resourceKey,
+        }),
+        signal,
+      ),
+    getInvestigationRun: (id, signal) =>
+      get<InvestigationRun>(`/v1/investigation-runs/${encodeURIComponent(id)}`, signal),
+    getInvestigationRunControls: (id, signal) =>
+      get<InvestigationRunControls>(`/v1/investigation-runs/${encodeURIComponent(id)}/controls`, signal),
+    createInvestigationRun: (id, input, signal) =>
+      post<CreateInvestigationRunResponse>(`/v1/investigations/${encodeURIComponent(id)}/runs`, input, signal),
+    commandInvestigationRun: (id, input, signal) =>
+      post<InvestigationCommandReceipt>(`/v1/investigation-runs/${encodeURIComponent(id)}/commands`, input, signal),
+    getInvestigationRunEvents: (id, after, signal) =>
+      get<InvestigationRunEventPage>(
+        apiQuery(`/v1/investigation-runs/${encodeURIComponent(id)}/events`, { after, limit: "50" }),
+        signal,
+      ),
+    getInvestigationRunRevision: (id, revisionId, signal) =>
+      get<SavedInvestigationRunRevision>(
+        `/v1/investigation-runs/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revisionId)}`,
         signal,
       ),
     promoteInvestigation: (id, input, signal) =>
@@ -798,6 +916,8 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
       ),
     getIncident: (id, signal) =>
       get<IncidentView>(`/v1/incidents/${encodeURIComponent(id)}`, signal),
+    getNameserverRouteHistory: (id, query, signal) =>
+      get<NameserverRouteHistory>(apiQuery(`/v1/incidents/${encodeURIComponent(id)}/nameserver-route-history`, query), signal),
     getIncidentTopology: (id, signal) =>
       get<IncidentTopologyView>(
         `/v1/incidents/${encodeURIComponent(id)}/topology`,
@@ -814,6 +934,14 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
+    getGithubWorkflowContext: (kind, id, cluster, signal) =>
+      get<GithubWorkflowPage>(apiQuery("/v1/integrations/github-actions/observations", {
+        cluster_id: cluster, incident_id: kind === "incident" ? id : undefined, investigation_id: kind === "investigation" ? id : undefined,
+      }), signal),
+    getIncidentHandoffs: (id, before, signal) =>
+      get<IncidentHandoffPage>(apiQuery(`/v1/incidents/${encodeURIComponent(id)}/shift-handoffs`, { before }), signal),
+    applyIncidentHandoff: (id, input, signal) =>
+      post<IncidentHandoffVersion>(`/v1/incidents/${encodeURIComponent(id)}/shift-handoffs`, input, signal),
     getShiftHandoff: (clusterId, signal) =>
       get<ShiftHandoffSummary>(
         apiQuery("/v1/operations/shift-handoff", {
@@ -920,10 +1048,11 @@ export function createHttpSreApi(auth?: ApiRequestContext): SreApi {
         input,
         signal,
       ),
-    listEvidence: async (clusterId, signal) =>
+    listEvidence: async (clusterId, signal, target) =>
       evidenceCollection(
         await get<EvidencePage | EvidenceRecord[]>(
-          apiQuery("/v1/evidence", { cluster_id: clusterId }),
+          apiQuery("/v1/evidence", { cluster_id: clusterId, source: target?.source, resource: target?.resource,
+            observed_from: target?.window.start, observed_to: target?.window.end, limit: target?.limit.toString() }),
           signal,
         ),
       ),
@@ -1164,8 +1293,10 @@ export function getCapabilities(
 export function getCoverage(
   signal?: AbortSignal,
   auth?: ApiRequestContext,
+  clusterId?: string,
+  binding?: CoverageRevisionBinding,
 ): Promise<CoverageMatrix> {
-  return createHttpSreApi(auth).getCoverage(signal);
+  return createHttpSreApi(auth).getCoverage(signal, clusterId, binding);
 }
 
 export function getHealth(

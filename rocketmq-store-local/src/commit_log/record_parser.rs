@@ -14,6 +14,8 @@
 
 //! Runtime-neutral, bounds-checked decoding for one CommitLog record.
 
+use std::ops::Range;
+
 use bytes::Bytes;
 
 use super::header::HostWidth;
@@ -195,7 +197,7 @@ impl CommitLogRecord {
     reason = "CommitLog decoding is a per-message hot path; retaining the record inline avoids a heap allocation"
 )]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CommitLogRecordOutcome {
+pub enum CommitLogRecordDecodeResult {
     /// End-of-segment blank marker.
     Blank {
         /// Size carried by the marker header.
@@ -226,7 +228,7 @@ pub enum CommitLogRecordOutcome {
     },
 }
 
-impl From<CommitLogRecordViolation> for CommitLogRecordOutcome {
+impl From<CommitLogRecordViolation> for CommitLogRecordDecodeResult {
     fn from(violation: CommitLogRecordViolation) -> Self {
         match violation {
             CommitLogRecordViolation::Truncated {
@@ -269,14 +271,14 @@ impl From<CommitLogRecordViolation> for CommitLogRecordOutcome {
     }
 }
 
-struct RecordReader {
-    frame: Bytes,
+struct RecordReader<'a> {
+    frame: &'a Bytes,
     index: usize,
     declared_size: i32,
 }
 
-impl RecordReader {
-    fn new(frame: Bytes, index: usize, declared_size: i32) -> Self {
+impl<'a> RecordReader<'a> {
+    fn new(frame: &'a Bytes, index: usize, declared_size: i32) -> Self {
         Self {
             frame,
             index,
@@ -288,7 +290,11 @@ impl RecordReader {
         self.frame.len() - self.index
     }
 
-    fn take(&mut self, len: usize, field: CommitLogRecordField) -> Result<Bytes, CommitLogRecordViolation> {
+    fn take_range(
+        &mut self,
+        len: usize,
+        field: CommitLogRecordField,
+    ) -> Result<Range<usize>, CommitLogRecordViolation> {
         let remaining = self.remaining();
         let Some(end) = self.index.checked_add(len) else {
             return Err(self.truncated(field, len, remaining));
@@ -296,9 +302,19 @@ impl RecordReader {
         if end > self.frame.len() {
             return Err(self.truncated(field, len, remaining));
         }
-        let bytes = self.frame.slice(self.index..end);
+        let range = self.index..end;
         self.index = end;
-        Ok(bytes)
+        Ok(range)
+    }
+
+    fn take(&mut self, len: usize, field: CommitLogRecordField) -> Result<Bytes, CommitLogRecordViolation> {
+        let range = self.take_range(len, field)?;
+        Ok(self.frame.slice(range))
+    }
+
+    fn take_borrowed(&mut self, len: usize, field: CommitLogRecordField) -> Result<&[u8], CommitLogRecordViolation> {
+        let range = self.take_range(len, field)?;
+        Ok(&self.frame[range])
     }
 
     fn truncated(&self, field: CommitLogRecordField, needed: usize, remaining: usize) -> CommitLogRecordViolation {
@@ -311,21 +327,21 @@ impl RecordReader {
     }
 
     fn read_i16(&mut self, field: CommitLogRecordField) -> Result<i16, CommitLogRecordViolation> {
-        let bytes = self.take(2, field)?;
+        let bytes = self.take_borrowed(2, field)?;
         Ok(i16::from_be_bytes([bytes[0], bytes[1]]))
     }
 
     fn read_u8(&mut self, field: CommitLogRecordField) -> Result<u8, CommitLogRecordViolation> {
-        Ok(self.take(1, field)?[0])
+        Ok(self.take_borrowed(1, field)?[0])
     }
 
     fn read_i32(&mut self, field: CommitLogRecordField) -> Result<i32, CommitLogRecordViolation> {
-        let bytes = self.take(4, field)?;
+        let bytes = self.take_borrowed(4, field)?;
         Ok(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     fn read_i64(&mut self, field: CommitLogRecordField) -> Result<i64, CommitLogRecordViolation> {
-        let bytes = self.take(8, field)?;
+        let bytes = self.take_borrowed(8, field)?;
         Ok(i64::from_be_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]))
@@ -361,7 +377,7 @@ pub(crate) fn decode_commit_log_record<C: CommitLogRecordChecksum>(
     input: &Bytes,
     body_mode: CommitLogRecordBodyMode,
     checksum: &C,
-) -> Result<CommitLogRecordOutcome, CommitLogRecordViolation> {
+) -> Result<CommitLogRecordDecodeResult, CommitLogRecordViolation> {
     let declared_size = top_level_i32(input, 0, CommitLogRecordField::TotalSize)?;
     if declared_size < 8 {
         return Err(CommitLogRecordViolation::NegativeLength {
@@ -386,7 +402,7 @@ pub(crate) fn decode_commit_log_record<C: CommitLogRecordChecksum>(
         other => other,
     })?;
     if magic_code == BLANK_MAGIC_CODE {
-        return Ok(CommitLogRecordOutcome::Blank { declared_size });
+        return Ok(CommitLogRecordDecodeResult::Blank { declared_size });
     }
     if input.len() < declared_len {
         return Err(CommitLogRecordViolation::Truncated {
@@ -407,7 +423,7 @@ pub(crate) fn decode_commit_log_record<C: CommitLogRecordChecksum>(
         }
     };
     let raw_frame = input.slice(..declared_len);
-    let mut reader = RecordReader::new(raw_frame.clone(), 8, declared_size);
+    let mut reader = RecordReader::new(&raw_frame, 8, declared_size);
     let body_crc = reader.read_i32(CommitLogRecordField::BodyCrc)?;
     let queue_id = reader.read_i32(CommitLogRecordField::QueueId)?;
     let flag = reader.read_i32(CommitLogRecordField::Flag)?;
@@ -430,11 +446,12 @@ pub(crate) fn decode_commit_log_record<C: CommitLogRecordChecksum>(
             value: i64::from(body_len),
         });
     }
-    let body_bytes = reader.take(body_len as usize, CommitLogRecordField::Body)?;
+    let body_range = reader.take_range(body_len as usize, CommitLogRecordField::Body)?;
     let body = match body_mode {
         CommitLogRecordBodyMode::Skip => None,
-        CommitLogRecordBodyMode::Read => Some(body_bytes),
+        CommitLogRecordBodyMode::Read => Some(raw_frame.slice(body_range)),
         CommitLogRecordBodyMode::ReadAndVerify => {
+            let body_bytes = raw_frame.slice(body_range);
             if !body_bytes.is_empty() {
                 let computed = checksum.checksum(body_bytes.as_ref());
                 let stored = body_crc as u32;
@@ -475,7 +492,7 @@ pub(crate) fn decode_commit_log_record<C: CommitLogRecordChecksum>(
     let properties = reader.take(properties_len as usize, CommitLogRecordField::Properties)?;
     let computed_size = reader.index as i32;
 
-    Ok(CommitLogRecordOutcome::Message(CommitLogRecord {
+    Ok(CommitLogRecordDecodeResult::Message(CommitLogRecord {
         raw_frame,
         declared_size,
         computed_size,
@@ -505,7 +522,7 @@ pub fn inspect_commit_log_record<C: CommitLogRecordChecksum>(
     input: &Bytes,
     body_mode: CommitLogRecordBodyMode,
     checksum: &C,
-) -> CommitLogRecordOutcome {
+) -> CommitLogRecordDecodeResult {
     match decode_commit_log_record(input, body_mode, checksum) {
         Ok(outcome) => outcome,
         Err(violation) => violation.into(),
@@ -525,7 +542,7 @@ mod tests {
     use super::decode_commit_log_record;
     use super::CommitLogRecordBodyMode;
     use super::CommitLogRecordChecksum;
-    use super::CommitLogRecordOutcome;
+    use super::CommitLogRecordDecodeResult;
     use super::CommitLogRecordVersion;
     use super::BLANK_MAGIC_CODE;
     use super::MESSAGE_MAGIC_CODE;
@@ -650,6 +667,34 @@ mod tests {
     }
 
     #[test]
+    fn truncated_scalar_and_skipped_body_report_the_original_field() {
+        use super::CommitLogRecordField;
+        use super::CommitLogRecordViolation;
+
+        let frame = complete_frame(CommitLogRecordVersion::V1, 0);
+        // After the magic code the first four-byte field is the CRC. With IPv4 hosts
+        // the two-byte body starts at byte 88.
+        for (len, field, needed, remaining) in [
+            (11, CommitLogRecordField::BodyCrc, 4, 3),
+            (89, CommitLogRecordField::Body, 2, 1),
+        ] {
+            let mut bytes = BytesMut::from(&frame[..len]);
+            bytes[..4].copy_from_slice(&(len as i32).to_be_bytes());
+            let checksum = SpyChecksum { calls: Cell::new(0) };
+            assert_eq!(
+                decode_commit_log_record(&bytes.freeze(), CommitLogRecordBodyMode::Skip, &checksum).unwrap_err(),
+                CommitLogRecordViolation::Truncated {
+                    declared_size: Some(len as i32),
+                    field,
+                    needed,
+                    remaining,
+                }
+            );
+            assert_eq!(checksum.calls.get(), 0);
+        }
+    }
+
+    #[test]
     fn blank_marker_decodes_from_header_without_materializing_file_tail() {
         let mut input = BytesMut::with_capacity(8);
         input.put_i32(16 * 1024 * 1024);
@@ -661,7 +706,7 @@ mod tests {
 
         assert!(matches!(
             outcome,
-            CommitLogRecordOutcome::Blank {
+            CommitLogRecordDecodeResult::Blank {
                 declared_size: 16_777_216
             }
         ));
@@ -681,7 +726,7 @@ mod tests {
                 let checksum = SpyChecksum { calls: Cell::new(0) };
                 let outcome = decode_commit_log_record(&input, CommitLogRecordBodyMode::Read, &checksum)
                     .expect("complete record should decode");
-                let CommitLogRecordOutcome::Message(record) = outcome else {
+                let CommitLogRecordDecodeResult::Message(record) = outcome else {
                     panic!("expected message record");
                 };
 

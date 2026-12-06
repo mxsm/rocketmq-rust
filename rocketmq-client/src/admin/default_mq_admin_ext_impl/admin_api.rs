@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::implementation::mq_client_api_impl::cluster_names_for_topic_route;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
+
 use super::broker::*;
 use super::group::*;
 use super::security::*;
@@ -122,28 +126,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
         addr: CheetahString,
         config: TopicConfig,
     ) -> crate::ClientResult<()> {
-        let topic = config
-            .topic_name
-            .clone()
-            .ok_or_else(|| crate::ClientError::illegal_argument("Topic name is required"))?;
-        let attributes = encode_topic_attributes(&config.attributes);
-        let request_header = CreateTopicRequestHeader {
-            topic,
-            default_topic: CheetahString::from_static_str(TopicValidator::AUTO_CREATE_TOPIC_KEY_TOPIC),
-            read_queue_nums: config.read_queue_nums as i32,
-            write_queue_nums: config.write_queue_nums as i32,
-            perm: config.perm as i32,
-            topic_filter_type: CheetahString::from_static_str(config.topic_filter_type.as_str()),
-            topic_sys_flag: Some(config.topic_sys_flag as i32),
-            order: config.order,
-            attributes,
-            force: Some(false),
-            topic_request_header: None,
-        };
-
-        self.mq_client_api()?
-            .update_or_create_topic(&addr, request_header, self.remoting_timeout_millis()?)
-            .await
+        crate::admin::MQAdminMutationExt::upsert_topic_config(self, addr, config).await
     }
 
     async fn create_and_update_topic_config_list(
@@ -245,24 +228,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
         addrs: HashSet<CheetahString>,
         topic: CheetahString,
     ) -> crate::ClientResult<()> {
-        let request_header = DeleteTopicRequestHeader {
-            topic: topic.clone(),
-            topic_request_header: None,
-        };
-        let api = self.mq_client_api()?;
-        let timeout = self.remoting_timeout_millis()?;
-        for addr in addrs {
-            api.delete_topic_in_broker(
-                &addr,
-                DeleteTopicRequestHeader {
-                    topic: request_header.topic.clone(),
-                    topic_request_header: None,
-                },
-                timeout,
-            )
-            .await?;
-        }
-        Ok(())
+        crate::admin::MQAdminMutationExt::remove_topic_from_brokers(self, addrs, topic).await
     }
 
     async fn delete_topic_in_broker_list(
@@ -284,14 +250,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
         cluster_name: Option<CheetahString>,
         topic: CheetahString,
     ) -> crate::ClientResult<()> {
-        let request_header = DeleteTopicFromNamesrvRequestHeader::new(topic, cluster_name);
-        let api = self.mq_client_api()?;
-        let timeout = self.remoting_timeout_millis()?;
-        for addr in addrs {
-            api.delete_topic_in_nameserver(&addr, request_header.clone(), timeout)
-                .await?;
-        }
-        Ok(())
+        crate::admin::MQAdminMutationExt::remove_topic_from_name_servers(self, addrs, cluster_name, topic).await
     }
 
     async fn create_or_update_order_conf(
@@ -300,38 +259,7 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
         value: CheetahString,
         is_cluster: bool,
     ) -> crate::ClientResult<()> {
-        if is_cluster {
-            return self
-                .mq_client_api()?
-                .put_kvconfig_value(
-                    CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
-                    key,
-                    value,
-                    self.remoting_timeout_millis()?,
-                )
-                .await;
-        }
-
-        let existing = self
-            .mq_client_api()?
-            .get_kvconfig_value(
-                CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
-                key.clone(),
-                self.remoting_timeout_millis()?,
-            )
-            .await?
-            .unwrap_or_default();
-
-        let merged_order_conf = merge_order_conf_entries(existing.as_str(), value.as_str());
-
-        self.mq_client_api()?
-            .put_kvconfig_value(
-                CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
-                key,
-                merged_order_conf.into(),
-                self.remoting_timeout_millis()?,
-            )
-            .await
+        crate::admin::MQAdminMutationExt::upsert_order_topic_config(self, key, value, is_cluster).await
     }
 
     async fn query_topic_consume_by_who(&self, topic: CheetahString) -> crate::ClientResult<GroupList> {
@@ -431,21 +359,10 @@ impl TopicAdmin for DefaultMQAdminExtImpl {
             .examine_topic_route_info(topic.clone().into())
             .await?
             .ok_or_else(|| mq_client_err!(format!("Topic route not found for: {topic}")))?;
-        let broker_data = topic_route_data
-            .broker_datas
-            .first()
-            .ok_or_else(|| mq_client_err!("Broker datas is empty"))?;
-        let mut cluster_set = HashSet::new();
-        let broker_name = broker_data.broker_name();
-        if let Some(cluster_addr_table) = cluster_info.cluster_addr_table.as_ref() {
-            cluster_set.extend(
-                cluster_addr_table
-                    .iter()
-                    .filter(|(cluster_name, broker_names)| broker_names.contains(broker_name))
-                    .map(|(cluster_name, broker_names)| cluster_name.clone()),
-            );
+        if topic_route_data.broker_datas.is_empty() {
+            return Err(mq_client_err!("Broker datas is empty"));
         }
-        Ok(cluster_set)
+        Ok(cluster_names_for_topic_route(&cluster_info, &topic_route_data))
     }
 
     async fn get_all_topic_config(
@@ -1043,35 +960,8 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         topic: CheetahString,
         msg_id: CheetahString,
     ) -> crate::ClientResult<ConsumeMessageDirectlyResult> {
-        let message =
-            ConsumerAdmin::query_message(self, CheetahString::default(), topic.clone(), msg_id.clone()).await?;
-        // The owning Broker resolves this physical offset and forwards the
-        // request over its existing consumer connection. A client's outbound
-        // socket is not an RPC listener; retrying another Broker could consume
-        // a different message at the same offset.
-        let broker_addr = CheetahString::from(message.store_host().to_string());
-        let consumer_connection = self
-            .examine_consumer_connection_info(consumer_group.clone(), Some(broker_addr.clone()))
-            .await?;
-        let (resolved_client_id, _) =
-            select_consumer_direct_connection(&consumer_group, &consumer_connection, Some(&client_id))?;
-        let request_header = ConsumeMessageDirectlyResultRequestHeader {
-            consumer_group,
-            client_id: Some(resolved_client_id),
-            msg_id: Some(msg_id),
-            broker_name: (!message.broker_name().is_empty()).then(|| message.broker_name.clone()),
-            topic: Some(topic),
-            topic_sys_flag: None,
-            group_sys_flag: None,
-            topic_request_header: None,
-        };
-
-        self.client_instance
-            .as_ref()
-            .ok_or(crate::ClientError::not_started())?
-            .get_mq_client_api_impl()?
-            .consume_message_directly(&broker_addr, request_header, &message, self.remoting_timeout_millis()?)
-            .await
+        self.client_instance.as_ref().ok_or(crate::ClientError::not_started())?;
+        crate::admin::MQAdminMutationExt::consume_directly(self, consumer_group, client_id, topic, msg_id).await
     }
 
     async fn consume_message_directly_ext(
@@ -1178,7 +1068,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         Ok(())
     }
     #[allow(deprecated)]
-    async fn message_track_detail(&self, msg: MessageExt) -> crate::ClientResult<Vec<MessageTrack>> {
+    async fn message_track_detail(&self, msg: StoredMessage) -> crate::ClientResult<Vec<MessageTrack>> {
         let group_list = self.query_topic_consume_by_who(msg.topic().clone()).await?;
         let mut result = Vec::with_capacity(group_list.get_group_list().len());
 
@@ -1229,7 +1119,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         Ok(result)
     }
     #[allow(deprecated)]
-    async fn message_track_detail_concurrent(&self, msg: MessageExt) -> AdminToolResult<Vec<MessageTrack>> {
+    async fn message_track_detail_concurrent(&self, msg: StoredMessage) -> AdminToolResult<Vec<MessageTrack>> {
         match self.message_track_detail(msg).await {
             Ok(data) => AdminToolResult::success(data),
             Err(error) => AdminToolResult::failure(admin_result_code_for_error(&error), error.to_string()),
@@ -1301,7 +1191,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
         _cluster_name: CheetahString,
         topic: CheetahString,
         msg_id: CheetahString,
-    ) -> crate::ClientResult<MessageExt> {
+    ) -> crate::ClientResult<StoredMessage> {
         let client_instance = self.client_instance.as_ref().ok_or(crate::ClientError::not_started())?;
 
         let msg_id_str = msg_id.as_str();
@@ -1315,8 +1205,7 @@ impl ConsumerAdmin for DefaultMQAdminExtImpl {
 
         let message_id = MessageDecoder::decode_message_id(msg_id_str)
             .map_err(|e| crate::ClientError::illegal_argument(format!("Failed to decode message ID: {}", e)))?;
-        let broker_addr =
-            CheetahString::from_string(format!("{}:{}", message_id.address.ip(), message_id.address.port()));
+        let broker_addr = CheetahString::from_string(message_id.address.to_string());
 
         let request_header = ViewMessageRequestHeader {
             topic: Some(topic),
@@ -1471,14 +1360,12 @@ impl BrokerAdmin for DefaultMQAdminExtImpl {
         let message = self
             .query_message(CheetahString::default(), topic.clone(), msg_id.clone())
             .await?;
-        let broker_addr = CheetahString::from_string(message.store_host().to_string());
+        let broker_addr = CheetahString::from_string(std::net::SocketAddr::from(message.meta.store_host).to_string());
         let broker_msg_id = if message
-            .property(&CheetahString::from_static_str(
-                MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-            ))
+            .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
             .is_some()
         {
-            message.msg_id().clone()
+            CheetahString::from_slice(message.offset_msg_id().as_str())
         } else {
             msg_id
         };
@@ -2121,40 +2008,8 @@ impl OffsetAdmin for DefaultMQAdminExtImpl {
         timestamp: u64,
         is_force: bool,
     ) -> crate::ClientResult<HashMap<MessageQueue, u64>> {
-        let timestamp = timestamp_to_java_long("resetOffsetByTimestamp", timestamp)?;
-        let topic_route = self.examine_topic_route_info(topic.clone()).await?;
-        let mut offset_table = HashMap::new();
-        let timeout = self.remoting_timeout_millis()?;
-
-        if let Some(route_data) = topic_route {
-            for broker_data in &route_data.broker_datas {
-                if let Some(expected_cluster) = cluster_name.as_ref() {
-                    if broker_data.cluster() != expected_cluster {
-                        continue;
-                    }
-                }
-                if let Some(master_addr) = broker_data.broker_addrs().get(&mix_all::MASTER_ID) {
-                    let request_header = ResetOffsetRequestHeader {
-                        topic: topic.clone(),
-                        group: group.clone(),
-                        queue_id: -1,
-                        offset: Some(-1),
-                        timestamp,
-                        is_force,
-                        topic_request_header: None,
-                    };
-                    let offsets = self
-                        .mq_client_api()?
-                        .invoke_broker_to_reset_offset(master_addr, request_header, timeout)
-                        .await?;
-                    for (mq, offset) in offsets {
-                        offset_table.insert(mq, java_long_to_u64("resetOffsetByTimestamp", "offset", offset)?);
-                    }
-                }
-            }
-        }
-
-        Ok(offset_table)
+        crate::admin::MQAdminMutationExt::reset_consumer_offset(self, cluster_name, topic, group, timestamp, is_force)
+            .await
     }
 
     async fn reset_offset_new(
@@ -2197,29 +2052,8 @@ impl OffsetAdmin for DefaultMQAdminExtImpl {
         topic: CheetahString,
         is_offline: bool,
     ) -> crate::ClientResult<()> {
-        let retry_topic: CheetahString = mix_all::get_retry_topic(src_group.as_str()).into();
-        let topic_route_data = self
-            .examine_topic_route_info(retry_topic.clone())
-            .await?
-            .ok_or_else(|| mq_client_err!(format!("Topic route not found for retry topic: {retry_topic}")))?;
-        let timeout = self.remoting_timeout_millis()?;
-        let api = self.mq_client_api()?;
-
-        for broker_data in &topic_route_data.broker_datas {
-            if let Some(addr) = broker_data.select_broker_addr() {
-                api.clone_group_offset(
-                    &addr,
-                    src_group.clone(),
-                    dest_group.clone(),
-                    topic.clone(),
-                    is_offline,
-                    timeout,
-                )
-                .await?;
-            }
-        }
-
-        Ok(())
+        crate::admin::MQAdminMutationExt::clone_consumer_group_offset(self, src_group, dest_group, topic, is_offline)
+            .await
     }
 
     async fn update_consume_offset(
@@ -2568,7 +2402,7 @@ impl OffsetAdmin for DefaultMQAdminExtImpl {
                 timeout_millis,
             )
             .await?;
-        java_long_to_u64("searchOffset", "offset", offset)
+        java_long_to_u64_field("searchOffset", "offset", offset)
     }
 
     async fn min_offset(

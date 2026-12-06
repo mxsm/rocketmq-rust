@@ -57,6 +57,7 @@ impl EvidenceService {
                 "evidence scope differs from the authenticated connector scope",
             ));
         }
+        reject_preparation_ingress(&request.evidence)?;
         let snapshot = normalize_for_persistence(request.evidence)?;
         let (snapshot, content_digest) = self.externalize_if_needed(snapshot).await?;
         self.repository
@@ -84,6 +85,7 @@ impl EvidenceService {
                 "evidence scope differs from the authenticated cluster scope",
             ));
         }
+        reject_preparation_ingress(&evidence)?;
         let snapshot = normalize_for_persistence(evidence)?;
         let (snapshot, content_digest) = self.externalize_if_needed(snapshot).await?;
         self.repository
@@ -125,13 +127,23 @@ impl EvidenceService {
         id: EvidenceId,
     ) -> Result<Bytes, ControlPlaneRequestFailure> {
         let snapshot = self.repository.evidence(auth, id).await?;
+        self.verified_content(auth, &snapshot, MAX_CONTENT_DOWNLOAD_BYTES).await
+    }
+
+    pub(super) async fn verified_content(
+        &self,
+        auth: &AuthContext,
+        snapshot: &EvidenceSnapshot,
+        max_bytes: usize,
+    ) -> Result<Bytes, ControlPlaneRequestFailure> {
+        let id = snapshot.evidence_id;
         let expected_digest = self.repository.evidence_content_digest(auth, id).await?;
-        let content = match snapshot.content {
+        let content = match &snapshot.content {
             EvidenceContent::Inline(value) => serde_json::to_vec(&value).map(Bytes::from).map_err(|source| {
                 ControlPlaneRequestFailure::from(ControlPlaneError::validation_source("source_unavailable", source))
             })?,
             EvidenceContent::Reference(reference) => {
-                let bytes = self.blobs.get(&reference.uri, MAX_CONTENT_DOWNLOAD_BYTES).await?;
+                let bytes = self.blobs.get(&reference.uri, max_bytes).await?;
                 if reference.digest != expected_digest {
                     return Err(ControlPlaneRequestFailure::validation(
                         "invalid_content_hash",
@@ -189,6 +201,19 @@ impl EvidenceService {
         })?;
         Ok((snapshot, content_digest))
     }
+}
+
+fn reject_preparation_ingress(snapshot: &EvidenceSnapshot) -> Result<(), ControlPlaneRequestFailure> {
+    if let EvidenceContent::Inline(content) = &snapshot.content
+        && content.get("schema_version").and_then(serde_json::Value::as_str)
+            == Some(rocketmq_sre_contracts::ACTION_PREPARATION_SCHEMA_VERSION)
+    {
+        return Err(ControlPlaneRequestFailure::forbidden(
+            "reserved_evidence_schema",
+            "prepared action evidence is issued only by the Control Plane readonly preparation service",
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_for_persistence(mut snapshot: EvidenceSnapshot) -> Result<EvidenceSnapshot, ControlPlaneRequestFailure> {

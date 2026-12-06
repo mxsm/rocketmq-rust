@@ -14,7 +14,7 @@
 
 use rand::RngExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::MessageView;
 
 use crate::producer::message_queue_selector::MessageQueueSelector;
 
@@ -49,7 +49,7 @@ impl SelectMessageQueueByRandom {
 
 impl<M, A> MessageQueueSelector<M, A> for SelectMessageQueueByRandom
 where
-    M: MessageTrait,
+    M: MessageView,
 {
     /// Selects a message queue randomly.
     ///

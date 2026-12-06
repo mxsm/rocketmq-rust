@@ -1,8 +1,10 @@
-import { Activity, LogIn } from 'lucide-react';
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { t, useFeedback } from '../i18n';
+import { Activity, Info, LogIn } from 'lucide-react';
+import { type CSSProperties, FormEvent, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { authApi } from '../api/auth_api';
 import { ApiClientError } from '../api/client';
+import LanguageSelect from '../components/LanguageSelect';
 import ErrorState from '../components/ErrorState';
 import LoadingState from '../components/LoadingState';
 import { Button } from '../components/ui/Button';
@@ -19,9 +21,9 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [checking, setChecking] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [sessionError, setSessionError] = useState<string | null>(null);
-  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
-  const [credentialError, setCredentialError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useFeedback<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useFeedback<string | null>(null);
+  const [credentialError, setCredentialError] = useFeedback<string | null>(null);
 
   const checkSession = async () => {
     setChecking(true);
@@ -32,10 +34,11 @@ export default function LoginPage() {
       if (!session.loginRequired || session.authenticated) {
         navigate('/dashboard', { replace: true });
       } else if (session.authReason) {
-        setSessionNotice(sessionReason(session.authReason));
+        const reason = session.authReason;
+        setSessionNotice(() => sessionReason(reason));
       }
     } catch {
-      setSessionError('Unable to load auth session.');
+      setSessionError(() => t('Unable to load auth session.'));
     } finally {
       setChecking(false);
     }
@@ -65,7 +68,7 @@ export default function LoginPage() {
       navigate('/dashboard', { replace: true });
     } catch (err) {
       setPassword('');
-      setCredentialError(err instanceof ApiClientError ? err.message : 'Login failed.');
+      setCredentialError(() => err instanceof ApiClientError ? err.displayMessage : t('Login failed.'));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -75,7 +78,8 @@ export default function LoginPage() {
   if (checking) {
     return (
       <main className="login-shell">
-        <LoadingState label="Checking session" />
+        <LanguageSelect />
+        <LoadingState label={t('Checking session')} />
       </main>
     );
   }
@@ -83,6 +87,7 @@ export default function LoginPage() {
   if (sessionError) {
     return (
       <main className="login-shell">
+        <LanguageSelect />
         <ErrorState message={sessionError} onRetry={() => void checkSession()} />
       </main>
     );
@@ -90,71 +95,71 @@ export default function LoginPage() {
 
   return (
     <main className="login-shell">
-      <div className="login-brand" aria-label="RocketMQ Operations">
+      <LanguageSelect />
+      <div className="login-brand" aria-label={t('RocketMQ Operations')}>
         <div className="login-brand-mark" aria-hidden="true">
           <Activity size={22} />
         </div>
         <div>
           <strong>RocketMQ</strong>
-          <span>Operations</span>
+          <span>{t('Operations')}</span>
         </div>
       </div>
 
       <div className="login-content">
-        <p className="login-session-note" role="status">
-          <LogIn size={18} aria-hidden="true" />
-          Authentication is required for this dashboard.
-        </p>
+        <p className="login-session-note enter-up" role="status">
+          <Info size={16} aria-hidden="true" />{t('Authentication is required for this dashboard.')}</p>
         {sessionNotice ? <p className="login-session-notice" role="status">{sessionNotice}</p> : null}
-        <Card className="login-card">
+        <Card className="login-card enter-up" style={{ '--enter-index': 2 } as CSSProperties}>
           <CardHeader>
-            <CardTitle>Sign in to RocketMQ Operations</CardTitle>
-            <CardDescription>Use your dashboard credentials to continue.</CardDescription>
+            <CardTitle>{t('Sign in to RocketMQ Operations')}</CardTitle>
+            <CardDescription>{t('Use your dashboard credentials to continue.')}</CardDescription>
           </CardHeader>
           <CardContent>
             <form className="login-form" onSubmit={submit} aria-busy={submitting}>
               <div className="login-field">
-                <Label htmlFor="login-username">Username</Label>
+                <Label htmlFor="login-username">{t('Username')}</Label>
                 <Input
                   id="login-username"
                   value={username}
                   autoComplete="username"
-                  placeholder="Enter your username"
+                  placeholder={t('Enter your username')}
                   disabled={submitting}
                   onChange={(event) => setUsername(event.target.value)}
                 />
               </div>
               <div className="login-field">
-                <Label htmlFor="login-password">Password</Label>
+                <Label htmlFor="login-password">{t('Password')}</Label>
                 <Input
                   ref={passwordInputRef}
                   id="login-password"
                   value={password}
                   type="password"
                   autoComplete="current-password"
-                  placeholder="Enter your password"
+                  placeholder={t('Enter your password')}
                   disabled={submitting}
                   onChange={(event) => setPassword(event.target.value)}
                 />
               </div>
               {credentialError ? <ErrorState message={credentialError} /> : null}
               <Button type="submit" className="login-submit" loading={submitting} disabled={!username || !password}>
-                {submitting ? 'Signing in' : 'Sign in'}
+                {submitting ? null : <LogIn size={16} aria-hidden="true" />}
+                {submitting ? t('Signing in') : t('Sign in')}
               </Button>
             </form>
           </CardContent>
         </Card>
       </div>
 
-      <p className="login-footer">RocketMQ Dashboard Web</p>
+      <p className="login-footer">{t('RocketMQ Dashboard Web')}</p>
     </main>
   );
 }
 
 function sessionReason(reason: NonNullable<import('../types/auth').SessionView['authReason']>) {
   switch (reason) {
-    case 'expired': return 'Your dashboard session expired. Sign in again to continue.';
-    case 'revoked': return 'Your dashboard session was revoked. Sign in again to continue.';
-    default: return 'Your previous dashboard session is no longer valid. Sign in again to continue.';
+    case 'expired': return t('Your dashboard session expired. Sign in again to continue.');
+    case 'revoked': return t('Your dashboard session was revoked. Sign in again to continue.');
+    default: return t('Your previous dashboard session is no longer valid. Sign in again to continue.');
   }
 }

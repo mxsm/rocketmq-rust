@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 
 use rocketmq_runtime::MetadataGeneration;
 use rocketmq_runtime::MetadataIoCommitObservation;
-use rocketmq_runtime::MetadataIoCommitOutcome;
+use rocketmq_runtime::MetadataWritePersistenceStatus;
 
 use crate::AuthServiceError;
 
@@ -73,16 +73,16 @@ impl SnapshotPersistence {
 pub(crate) fn classify_snapshot_persistence(observation: MetadataIoCommitObservation) -> SnapshotPersistence {
     match observation {
         MetadataIoCommitObservation::Settled {
-            outcome: MetadataIoCommitOutcome::Durable(generation),
+            persistence_status: MetadataWritePersistenceStatus::Durable(generation),
             ..
         } => SnapshotPersistence::Durable { generation },
         MetadataIoCommitObservation::Settled {
-            outcome: MetadataIoCommitOutcome::FailedBeforeCommit(error),
+            persistence_status: MetadataWritePersistenceStatus::FailedBeforeCommit(error),
             ..
         } => SnapshotPersistence::NotWritten(AuthServiceError::metadata_io(error)),
         MetadataIoCommitObservation::Settled {
             generation,
-            outcome: MetadataIoCommitOutcome::CommitOutcomeUnknown(error),
+            persistence_status: MetadataWritePersistenceStatus::DurabilityUnconfirmed(error),
         } => SnapshotPersistence::Unconfirmed {
             generation,
             error: AuthServiceError::metadata_io(error),
@@ -154,21 +154,21 @@ mod tests {
     fn only_a_definite_pre_commit_failure_blocks_publication() {
         let durable = classify_snapshot_persistence(MetadataIoCommitObservation::Settled {
             generation: MetadataGeneration::new(3),
-            outcome: MetadataIoCommitOutcome::Durable(MetadataGeneration::new(3)),
+            persistence_status: MetadataWritePersistenceStatus::Durable(MetadataGeneration::new(3)),
         });
         assert!(durable.may_have_written());
         assert!(durable.into_error().is_none());
 
         let failed = classify_snapshot_persistence(MetadataIoCommitObservation::Settled {
             generation: MetadataGeneration::new(3),
-            outcome: MetadataIoCommitOutcome::FailedBeforeCommit(runtime_error()),
+            persistence_status: MetadataWritePersistenceStatus::FailedBeforeCommit(runtime_error()),
         });
         assert!(!failed.may_have_written());
         assert!(failed.into_error().is_some());
 
         let unknown = classify_snapshot_persistence(MetadataIoCommitObservation::Settled {
             generation: MetadataGeneration::new(3),
-            outcome: MetadataIoCommitOutcome::CommitOutcomeUnknown(runtime_error()),
+            persistence_status: MetadataWritePersistenceStatus::DurabilityUnconfirmed(runtime_error()),
         });
         assert!(unknown.may_have_written());
         assert!(matches!(

@@ -28,32 +28,31 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::append::AppendBatch;
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::ha_runtime_info::HARuntimeInfo;
-use rocketmq_runtime::common::system_clock::SystemClock;
+use rocketmq_store_api::TimerRecallRegistration;
 use rocketmq_store_api::TimerRecallRequest;
 use rocketmq_store_api::TimerRecallStatus;
 use rocketmq_store_api::WriteLeaseToken;
 
 use crate::base::allocate_mapped_file_service::AllocateMappedFileService;
-use crate::base::backend_ops::BackendOps;
-use crate::base::backend_ops::MessageStoreShutdownReport;
-use crate::base::backend_ops::PutMessagePreflight;
-use crate::base::backend_ops::StateMachineVersionView;
-use crate::base::backend_read_ops::BackendReadOps;
 use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 use crate::base::dispatch_request::DispatchRequest;
 use crate::base::get_message_result::GetMessageResult;
 use crate::base::message_arriving_listener::MessageArrivingListener;
 use crate::base::message_result::AppendMessageResult;
 use crate::base::message_result::PutMessageResult;
+use crate::base::message_store_engine::MessageStoreEngine;
+use crate::base::message_store_engine::MessageStoreShutdownReport;
+use crate::base::message_store_engine::PutMessagePreflight;
+use crate::base::message_store_engine::StateMachineVersionView;
+use crate::base::message_store_reader::MessageStoreReader;
 use crate::base::query_message_request::QueryMessageRequest;
 use crate::base::query_message_result::QueryMessageResult;
 use crate::base::select_result::SelectMappedBufferResult;
@@ -65,9 +64,7 @@ use crate::config::message_store_config::MessageStoreConfig;
 use crate::filter::ArcMessageFilter;
 use crate::filter::MessageFilter;
 use crate::ha::general_ha_service::GeneralHAService;
-use crate::hook::put_message_hook::BoxedPutMessageHook;
-use crate::hook::put_message_hook::PutMessageHook;
-use crate::hook::send_message_back_hook::SendMessageBackHook;
+use crate::hook::put_message_hook::ArcPutMessageHook;
 use crate::log_file::commit_log::CommitLog;
 use crate::log_file::mapped_file::MappedFile;
 use crate::queue::local_file_consume_queue_store::ConsumeQueueStore;
@@ -75,7 +72,7 @@ use crate::queue::ArcConsumeQueue;
 use crate::stats::broker_stats_manager::BrokerStatsManager;
 use crate::store::running_flags::RunningFlags;
 use crate::store_error::StoreError;
-use crate::store_ports::StorePorts;
+use crate::store_ports::MessageStore;
 use crate::timer::timer_message_store::TimerMessageStore;
 
 macro_rules! store_composition_methods {
@@ -130,7 +127,7 @@ macro_rules! store_composition_methods {
     };
 }
 
-impl StorePorts {
+impl MessageStore {
     store_composition_methods!();
 }
 
@@ -154,7 +151,7 @@ macro_rules! delegate_store_async {
     };
 }
 
-impl BackendReadOps for StorePorts {
+impl MessageStoreReader for MessageStore {
     fn is_message_in_cold_area(
         &self,
         group: &CheetahString,
@@ -282,14 +279,6 @@ impl BackendReadOps for StorePorts {
         )
     }
 
-    fn look_message_by_offset(&self, commit_log_offset: i64) -> Option<MessageExt> {
-        delegate_store!(self, look_message_by_offset(commit_log_offset))
-    }
-
-    fn look_message_by_offset_with_size(&self, commit_log_offset: i64, size: i32) -> Option<MessageExt> {
-        delegate_store!(self, look_message_by_offset_with_size(commit_log_offset, size))
-    }
-
     fn select_one_message_by_offset(&self, commit_log_offset: i64) -> Option<SelectMappedBufferResult> {
         delegate_store!(self, select_one_message_by_offset(commit_log_offset))
     }
@@ -402,16 +391,27 @@ macro_rules! message_store_methods {
         delegate_store!(self, destroy());
     }
 
-    async fn put_message(&mut self, msg: MessageExtBrokerInner) -> PutMessageResult {
+    async fn put_message(&mut self, msg: AppendMessage) -> PutMessageResult {
         delegate_store_async!(self, put_message(msg))
     }
 
-    async fn put_messages(&mut self, message_ext_batch: MessageExtBatch) -> PutMessageResult {
+    async fn put_messages(&mut self, message_ext_batch: AppendBatch) -> PutMessageResult {
         delegate_store_async!(self, put_messages(message_ext_batch))
     }
 
     fn recall_extended_timer(&self, request: &TimerRecallRequest) -> Result<TimerRecallStatus, StoreError> {
         delegate_store!(self, recall_extended_timer(request))
+    }
+
+    fn register_native_timer_recall(
+        &self,
+        registration: &TimerRecallRegistration,
+    ) -> Result<TimerRecallStatus, StoreError> {
+        delegate_store!(self, register_native_timer_recall(registration))
+    }
+
+    fn withdraw_native_timer_recall(&self, registration: &TimerRecallRegistration) {
+        delegate_store!(self, withdraw_native_timer_recall(registration))
     }
 
     fn get_timer_message_store(&self) -> Option<&Arc<TimerMessageStore>> {
@@ -528,6 +528,13 @@ macro_rules! message_store_methods {
         delegate_store!(self, health_snapshot())
     }
 
+    fn scoped_health_snapshot(
+        &self,
+        scope: rocketmq_store_api::StoreHealthScope,
+    ) -> rocketmq_store_api::StoreHealthSnapshot {
+        delegate_store!(self, scoped_health_snapshot(scope))
+    }
+
     fn lock_time_millis(&self) -> i64 {
         delegate_store!(self, lock_time_millis())
     }
@@ -562,7 +569,7 @@ macro_rules! message_store_methods {
 
     fn on_commit_log_append<MF: MappedFile>(
         &self,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         result: &AppendMessageResult,
         commit_log_file: &MF,
     ) {
@@ -615,10 +622,6 @@ macro_rules! message_store_methods {
         delegate_store!(self, get_store_checkpoint_arc())
     }
 
-    fn get_system_clock(&self) -> Arc<SystemClock> {
-        delegate_store!(self, get_system_clock())
-    }
-
     fn get_commit_log(&self) -> &CommitLog {
         delegate_store!(self, get_commit_log())
     }
@@ -667,15 +670,15 @@ macro_rules! message_store_methods {
         delegate_store!(self, is_sync_master())
     }
 
-    fn assign_offset(&self, msg: &mut MessageExtBrokerInner) -> Result<(), StoreError> {
+    fn assign_offset(&self, msg: &mut AppendMessage) -> Result<(), StoreError> {
         delegate_store!(self, assign_offset(msg))
     }
 
-    fn increase_offset(&self, msg: &MessageExtBrokerInner, message_num: i16) {
+    fn increase_offset(&self, msg: &AppendMessage, message_num: i16) {
         delegate_store!(self, increase_offset(msg, message_num));
     }
 
-    fn get_master_store_in_process<M: BackendOps + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
+    fn get_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(&self) -> Option<Arc<M>> {
         match self {
             Self::LocalFileStore(store) => store.get_master_store_in_process::<M>(),
             #[cfg(feature = "rocksdb_store")]
@@ -683,7 +686,7 @@ macro_rules! message_store_methods {
         }
     }
 
-    fn set_master_store_in_process<M: BackendOps + Send + Sync + 'static>(&self, master_store_in_process: Arc<M>) {
+    fn set_master_store_in_process<M: MessageStoreEngine + Send + Sync + 'static>(&self, master_store_in_process: Arc<M>) {
         match self {
             Self::LocalFileStore(store) => store.set_master_store_in_process(master_store_in_process),
             #[cfg(feature = "rocksdb_store")]
@@ -755,16 +758,8 @@ macro_rules! message_store_methods {
         delegate_store!(self, is_offset_aligned(offset))
     }
 
-    fn get_put_message_hook_list(&self) -> Vec<Arc<dyn PutMessageHook>> {
+    fn get_put_message_hook_list(&self) -> Vec<ArcPutMessageHook> {
         delegate_store!(self, get_put_message_hook_list())
-    }
-
-    fn set_send_message_back_hook(&self, send_message_back_hook: Arc<dyn SendMessageBackHook>) {
-        delegate_store!(self, set_send_message_back_hook(send_message_back_hook));
-    }
-
-    fn get_send_message_back_hook(&self) -> Option<Arc<dyn SendMessageBackHook>> {
-        delegate_store!(self, get_send_message_back_hook())
     }
 
     fn get_last_file_from_offset(&self) -> i64 {
@@ -839,7 +834,7 @@ macro_rules! message_store_methods {
         delegate_store!(self, notify_message_arrive_if_necessary(dispatch_request));
     }
 
-    fn set_put_message_hook(&mut self, put_message_hook: BoxedPutMessageHook) {
+    fn set_put_message_hook(&mut self, put_message_hook: ArcPutMessageHook) {
         delegate_store!(self, set_put_message_hook(put_message_hook));
     }
 
@@ -853,6 +848,6 @@ macro_rules! message_store_methods {
     };
 }
 
-impl BackendOps for StorePorts {
+impl MessageStoreEngine for MessageStore {
     message_store_methods!();
 }

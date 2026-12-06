@@ -1,4 +1,5 @@
-import { dashboardErrorMessage } from '../../services/invoke';
+import { displayFeedback, localizedSnapshot, type Feedback } from '../../i18n/feedback';
+import { dashboardFeedback } from '../../services/invoke';
 import type { MessageService } from '../../services/message.service';
 import type { MessageTraceService } from '../../services/message-trace.service';
 import type { MessageSummary } from '../message/types/message.types';
@@ -6,7 +7,7 @@ import { traceCandidates, type TraceQuery } from './traceModel';
 
 type QueryService = Pick<typeof MessageService, 'queryMessageByTopicKey'> & Pick<typeof MessageTraceService, 'queryMessageTraceById'>;
 export interface TraceResult { query: TraceQuery; items: MessageSummary[]; }
-interface QueryState { result: TraceResult | null; pending: boolean; error: string; receivedAt: number | null; }
+interface QueryState { result: TraceResult | null; pending: boolean; error: Feedback; receivedAt: number | null; }
 
 /** A mounted connection owns candidate reads; input changes invalidate both dispatched and queued requests. */
 export function createTraceQueryController(service: QueryService, contextIsCurrent: () => boolean) {
@@ -38,7 +39,7 @@ export function createTraceQueryController(service: QueryService, contextIsCurre
                 publish({ result: { query, items }, pending: false, error: '', receivedAt: Date.now() });
                 return true;
             } catch (error) {
-                if (isCurrent()) publish({ ...state, pending: false, error: dashboardErrorMessage(error, 'Trace query failed.') });
+                if (isCurrent()) publish({ ...state, pending: false, error: dashboardFeedback(error, 'Trace query failed.') });
                 return false;
             } finally {
                 if (request === generation) flight = null;
@@ -51,7 +52,7 @@ export function createTraceQueryController(service: QueryService, contextIsCurre
         read, reset,
         start: () => { active = true; },
         stop: () => { active = false; reset(); },
-        getSnapshot: () => state,
+        getSnapshot: localizedSnapshot(() => state, value => ({ ...value, error: displayFeedback(value.error) })),
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     };
 }

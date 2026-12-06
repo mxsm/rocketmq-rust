@@ -17,6 +17,11 @@ use std::sync::Barrier;
 use parking_lot::Mutex;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
+use rocketmq_transport::api::EmbeddedResponseBody;
+use rocketmq_transport::api::RemotingRequest;
+use rocketmq_transport::api::RemotingResponse;
+use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 
 use super::*;
 use crate::mqtrace::send_message_context::SendMessageContext;
@@ -78,11 +83,12 @@ fn request(code: RequestCode, topic: &str, transactional: bool) -> RemotingComma
         sys_flag: 0,
         born_timestamp: current_millis() as i64,
         flag: 0,
-        properties: transactional.then(|| {
-            MessageDecoder::message_properties_to_string(&HashMap::from([(
-                MessageConst::PROPERTY_TRANSACTION_PREPARED.into(),
-                "true".into(),
-            )]))
+        properties: Some(if transactional {
+            "OrderId\x01A-17\x02TRAN_MSG\x01true\x02PGROUP\x01policy-producer\x02".into()
+        } else if code == RequestCode::SendMessage {
+            "OrderId\x01old\x02OrderId\x01A-17\x02POP_CK\x01untrusted\x02TIMER_ORIGINAL_DELIVER_MS\x01123\x02".into()
+        } else {
+            "OrderId\x01old\x02OrderId\x01A-17\x02".into()
         }),
         reconsume_times: None,
         unit_mode: Some(false),
@@ -93,7 +99,7 @@ fn request(code: RequestCode, topic: &str, transactional: bool) -> RemotingComma
     let body = if batch {
         let mut message = Message::default();
         message.set_body(Some(Bytes::from_static(b"policy-body")));
-        MessageDecoder::encode_messages(&[message])
+        MessageDecoder::encode_messages(&[message]).unwrap()
     } else {
         Bytes::from_static(b"policy-body")
     };
@@ -186,18 +192,23 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
             .state
             .message_store()
             .unwrap()
-            .look_message_by_offset(id.offset)
+            .look_stored_message_by_offset(id.offset)
             .unwrap();
-        assert_eq!(stored.store_host, old_host);
+        assert_eq!(std::net::SocketAddr::from(stored.meta.store_host), old_host);
+        assert_eq!(stored.property("OrderId"), Some("A-17"));
+        if code == RequestCode::SendReplyMessage {
+            assert_eq!(stored.property(MessageConst::PROPERTY_PUSH_REPLY_TIME), None);
+        }
+        if code == RequestCode::SendMessage && !transactional {
+            assert_eq!(stored.property(MessageConst::PROPERTY_POP_CK), None);
+            assert_eq!(stored.property(MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS), None);
+        }
         assert_eq!(
-            stored.property(&MessageConst::PROPERTY_MSG_REGION.into()).as_deref(),
+            stored.property(MessageConst::PROPERTY_MSG_REGION),
             Some("before-region")
         );
         if code != RequestCode::SendReplyMessage {
-            assert_eq!(
-                stored.property(&MessageConst::PROPERTY_CLUSTER.into()).as_deref(),
-                Some("before-cluster")
-            );
+            assert_eq!(stored.property(MessageConst::PROPERTY_CLUSTER), Some("before-cluster"));
         }
 
         let next = process_broker_request(&processor, &mut request(code, "PolicyTopic", transactional)).await;
@@ -220,18 +231,12 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
                 .state
                 .message_store()
                 .unwrap()
-                .look_message_by_offset(id.offset)
+                .look_stored_message_by_offset(id.offset)
                 .unwrap();
-            assert_eq!(stored.store_host, new_host);
-            assert_eq!(
-                stored.property(&MessageConst::PROPERTY_MSG_REGION.into()).as_deref(),
-                Some("after-region")
-            );
+            assert_eq!(std::net::SocketAddr::from(stored.meta.store_host), new_host);
+            assert_eq!(stored.property(MessageConst::PROPERTY_MSG_REGION), Some("after-region"));
             if code != RequestCode::SendReplyMessage {
-                assert_eq!(
-                    stored.property(&MessageConst::PROPERTY_CLUSTER.into()).as_deref(),
-                    Some("after-cluster")
-                );
+                assert_eq!(stored.property(MessageConst::PROPERTY_CLUSTER), Some("after-cluster"));
             }
         }
         {
@@ -244,8 +249,190 @@ async fn send_policy_generation_survives_configuration_update_through_store_and_
         }
         let rejected = process_broker_request(&processor, &mut request(code, "NewPolicyTopic", false)).await;
         assert_eq!(ResponseCode::from(rejected.code()), ResponseCode::TopicNotExist);
+        let store_root = runtime.message_store_config().store_path_root_dir.clone();
         drop(processor);
         runtime.shutdown().await;
+        drop(runtime);
+        std::fs::remove_dir_all(store_root.as_str()).expect("remove send-policy test store");
+    }
+}
+
+#[tokio::test]
+async fn transaction_prepare_commit_and_rollback_properties_reach_commit_log() {
+    use crate::transaction::queue::transactional_message_util::TransactionalMessageUtil;
+    use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+    use rocketmq_protocol::protocol::header::end_transaction_request_header::EndTransactionRequestHeader;
+
+    let mut runtime = new_phase3_test_runtime("transaction-properties").await;
+    let (processor, _) = runtime.init_processor_checked().unwrap();
+    let mut half_offsets = Vec::new();
+    let mut committed_half = None;
+    for action in [
+        MessageSysFlag::TRANSACTION_COMMIT_TYPE,
+        MessageSysFlag::TRANSACTION_ROLLBACK_TYPE,
+    ] {
+        let response =
+            process_broker_request(&processor, &mut request(RequestCode::SendMessage, "TxTopic", true)).await;
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        let header = response
+            .decode_command_custom_header::<SendMessageResponseHeader>()
+            .unwrap();
+        let offset = MessageDecoder::decode_message_id(header.msg_id().as_str())
+            .unwrap()
+            .offset;
+        let half = runtime
+            .composition
+            .state
+            .message_store()
+            .unwrap()
+            .look_stored_message_by_offset(offset)
+            .unwrap();
+        assert_eq!(half.topic().as_str(), TransactionalMessageUtil::build_half_topic());
+        for (name, value) in [
+            ("OrderId", "A-17"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "TxTopic"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "0"),
+        ] {
+            assert_eq!(half.property(name), Some(value));
+        }
+        half_offsets.push(half.queue_offset());
+        if action == MessageSysFlag::TRANSACTION_COMMIT_TYPE {
+            committed_half = Some(offset);
+        }
+        let mut end = RemotingCommand::create_request_command(
+            RequestCode::EndTransaction,
+            EndTransactionRequestHeader {
+                topic: "TxTopic".into(),
+                producer_group: "policy-producer".into(),
+                msg_id: header.msg_id().clone(),
+                tran_state_table_offset: half.queue_offset(),
+                commit_log_offset: offset,
+                commit_or_rollback: action,
+                ..Default::default()
+            },
+        );
+        end.make_custom_header_to_net();
+        let response = process_broker_request(&processor, &mut end).await;
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+    }
+    runtime
+        .composition
+        .state
+        .transactional_message_service()
+        .unwrap()
+        .drain_operation_queues()
+        .await;
+    let mut offset = 0;
+    let mut published = Vec::new();
+    let mut removed = Vec::new();
+    {
+        let store = runtime.composition.state.message_store().unwrap();
+        while offset < store.get_max_phy_offset() {
+            let msg = store.look_stored_message_by_offset(offset).unwrap();
+            offset += i64::from(msg.store_size());
+            if msg.topic().as_str() == "TxTopic" {
+                assert_eq!(msg.property("OrderId"), Some("A-17"));
+                for cleared in [
+                    MessageConst::PROPERTY_REAL_TOPIC,
+                    MessageConst::PROPERTY_REAL_QUEUE_ID,
+                    MessageConst::PROPERTY_TRANSACTION_PREPARED,
+                ] {
+                    assert_eq!(msg.property(cleared), None);
+                }
+                published.push(msg.meta.prepared_transaction_offset);
+            } else if msg.topic().as_str() == TransactionalMessageUtil::build_op_topic() {
+                assert_eq!(msg.tags(), Some(TransactionalMessageUtil::REMOVE_TAG));
+                let body = std::str::from_utf8(msg.body().unwrap()).unwrap();
+                removed.extend(body.split_terminator(',').map(|value| value.parse::<i64>().unwrap()));
+            }
+        }
+    }
+    assert_eq!(published, [committed_half.unwrap()]);
+    assert_eq!(removed, half_offsets);
+    drop(processor);
+    runtime.finish_commit_log_readback_test().await;
+}
+
+#[derive(Clone)]
+struct ObserveSendOpaque {
+    processor: DefaultServerProcessor,
+    opaque: Arc<Mutex<Option<i32>>>,
+}
+
+impl RequestProcessor for ObserveSendOpaque {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
+        let ResponseAction::Reply(reply) = self.processor.process(request).await? else {
+            panic!("Send must produce an immediate reply")
+        };
+        let (head, body) = reply.into_embedded_response().into_parts();
+        assert!(matches!(body, EmbeddedResponseBody::Empty));
+        // The transport binds this response to the original request after this point.
+        *self.opaque.lock() = Some(head.opaque());
+        Ok(ResponseAction::Reply(RemotingResponse::command(head).unwrap()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn send_without_hooks_still_stores_broker_owned_properties() {
+    for code in [RequestCode::SendMessage, RequestCode::SendBatchMessage] {
+        let mut runtime = new_phase3_test_runtime(&format!("send-without-hooks-{}", code.to_i32())).await;
+        let mut config = runtime.composition.state.broker_config().as_ref().clone();
+        config.region_id = "hookless-region".into();
+        config.trace_on = true;
+        config.broker_identity.broker_cluster_name = "hookless-cluster".into();
+        config.async_topic_create_persist_enable = false;
+        runtime.composition.state.set_broker_config(config).unwrap();
+        let (mut processor, _) = runtime.init_processor_checked().unwrap();
+        processor.set_auth_disabled_by_validated_config();
+        let opaque = Arc::new(Mutex::new(None));
+        let (mut client, server) = crate::processor::processor_test_support::start_processor_server(
+            "hookless-send",
+            ObserveSendOpaque {
+                processor: processor.clone(),
+                opaque: Arc::clone(&opaque),
+            },
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        )
+        .await;
+        let command = request(code, "HooklessTopic", false).set_opaque(-947);
+        let expected_opaque = command.opaque();
+        client.send_command(command).await.unwrap();
+        let response = server.receive_one_then_finish_and_collect(client).await.remove(0);
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        assert_eq!(*opaque.lock(), Some(expected_opaque));
+        let ext_fields = response.ext_fields().unwrap();
+        assert_eq!(
+            ext_fields.get(MessageConst::PROPERTY_MSG_REGION).unwrap(),
+            "hookless-region"
+        );
+        assert_eq!(ext_fields.get(MessageConst::PROPERTY_TRACE_SWITCH).unwrap(), "true");
+
+        let header = response
+            .decode_command_custom_header::<SendMessageResponseHeader>()
+            .unwrap();
+        let id = MessageDecoder::decode_message_id(header.msg_id().as_str().split(',').next().unwrap()).unwrap();
+        let stored = runtime
+            .composition
+            .state
+            .message_store()
+            .unwrap()
+            .look_stored_message_by_offset(id.offset)
+            .unwrap();
+        assert_eq!(
+            stored.property(MessageConst::PROPERTY_MSG_REGION),
+            Some("hookless-region")
+        );
+        assert_eq!(stored.property(MessageConst::PROPERTY_TRACE_SWITCH), Some("true"));
+        assert_eq!(
+            stored.property(MessageConst::PROPERTY_CLUSTER),
+            Some("hookless-cluster")
+        );
+
+        let store_root = runtime.message_store_config().store_path_root_dir.clone();
+        drop(processor);
+        runtime.shutdown().await;
+        drop(runtime);
+        std::fs::remove_dir_all(store_root.as_str()).expect("remove hookless send test store");
     }
 }
 
@@ -307,6 +494,9 @@ async fn send_policy_snapshot_does_not_preserve_revoked_permission() {
     );
     let next = process_broker_request(&processor, &mut request(RequestCode::SendMessage, "PolicyTopic", false)).await;
     assert_eq!(ResponseCode::from(next.code()), ResponseCode::NoPermission);
+    let store_root = runtime.message_store_config().store_path_root_dir.clone();
     drop(processor);
     runtime.shutdown().await;
+    drop(runtime);
+    std::fs::remove_dir_all(store_root.as_str()).expect("remove send-policy permission test store");
 }

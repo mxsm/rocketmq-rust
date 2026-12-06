@@ -39,11 +39,10 @@ use futures::stream::FuturesUnordered;
 use futures::StreamExt;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::process_queue_info::ProcessQueueInfo;
 use rocketmq_protocol::protocol::filter::filter_api::FilterAPI;
@@ -51,13 +50,12 @@ use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
+use rocketmq_runtime::common::time_utils;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all;
 use rocketmq_runtime::BudgetLimit;
 use rocketmq_runtime::BudgetedQueue;
 use rocketmq_runtime::FullPolicy;
 use rocketmq_runtime::QueueSnapshot;
-use rocketmq_runtime::RateLimit;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_transport::api::RPCHook;
 use serde::Serialize;
@@ -72,7 +70,6 @@ use tracing::warn;
 
 use crate::base::client_config::ClientConfig;
 use crate::base::client_options::ClientOptions;
-use crate::base::query_result::QueryResult;
 use crate::consumer::allocate_message_queue_strategy::AllocateMessageQueueStrategy;
 use crate::consumer::consumer_impl::assigned_message_queue::AssignedMessageQueue;
 use crate::consumer::consumer_impl::lite_pull_consume_request::LitePullConsumeRequest;
@@ -247,6 +244,23 @@ async fn sleep_or_assignment_cancel(
     }
 }
 
+/// Runs `future` unless `cancellation` fires first, in which case the future is dropped.
+///
+/// A Broker can hold a long-polling pull for its whole suspend time, and a pull for a retired
+/// assignment discards its result, so the pull task stops waiting as soon as its assignment is
+/// retired. Dropping the request releases its pending entry, and the stored offset is unchanged,
+/// so the next owner of the queue pulls the same messages.
+async fn unless_cancelled<F: Future>(cancellation: Option<&CancellationToken>, future: F) -> Option<F::Output> {
+    match cancellation {
+        Some(cancellation) => tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => None,
+            output = future => Some(output),
+        },
+        None => Some(future.await),
+    }
+}
+
 /// Internal rebalance listener that mirrors Java LitePull's default MessageQueueListenerImpl.
 struct LitePullRebalanceListener {
     consumer_impl: Weak<DefaultLitePullConsumerImpl>,
@@ -405,8 +419,13 @@ where
     C: ClassicPullCallback,
 {
     async fn on_success(&mut self, mut pull_result: crate::PullResultExt) {
-        self.pull_api_wrapper
-            .process_pull_result(&self.message_queue, &mut pull_result, &self.subscription_data);
+        if let Err(error) =
+            self.pull_api_wrapper
+                .process_pull_result(&self.message_queue, &mut pull_result, &self.subscription_data)
+        {
+            self.callback.on_exception(error);
+            return;
+        }
         reset_classic_pull_message_topics(&mut pull_result.pull_result.msg_found_list, self.namespace.as_deref());
         self.callback.on_success(pull_result.pull_result);
     }
@@ -416,7 +435,7 @@ where
     }
 }
 
-fn reset_classic_pull_message_topics(messages: &mut Option<Vec<MessageExt>>, namespace: Option<&str>) {
+fn reset_classic_pull_message_topics(messages: &mut Option<Vec<StoredMessage>>, namespace: Option<&str>) {
     let Some(namespace) = namespace.filter(|namespace| !namespace.is_empty()) else {
         return;
     };
@@ -425,7 +444,7 @@ fn reset_classic_pull_message_topics(messages: &mut Option<Vec<MessageExt>>, nam
     };
     for message in messages {
         let topic = NamespaceUtil::without_namespace_with_namespace(message.topic(), namespace);
-        message.set_topic(CheetahString::from_string(topic));
+        message.topic = CheetahString::from_string(topic);
     }
 }
 
@@ -630,12 +649,11 @@ impl DefaultLitePullConsumerImpl {
         let queue_count = usize::try_from(consumer_config.pull_threshold_for_all)
             .unwrap_or(DEFAULT_CONSUME_REQUEST_CAPACITY)
             .clamp(1, MAX_CONSUME_REQUEST_CAPACITY);
-        let queue_rate = u64::try_from(queue_count).unwrap_or(u64::MAX);
-        let limit = BudgetLimit::new(queue_count, queue_bytes, FullPolicy::Reject)
-            .with_rate(RateLimit::new(queue_rate, queue_rate))
-            .with_max_age(CONSUME_REQUEST_MAX_AGE);
         let budget = parent_budget
-            .child("lite-pull-consume-requests", limit)
+            .child(
+                "lite-pull-consume-requests",
+                consume_request_queue_limit(queue_count, queue_bytes),
+            )
             .map_err(|error| ClientError::config_invalid_source("client.litePull.consumeRequestQueue", true, error))?;
         Ok(BudgetedQueue::new(budget))
     }
@@ -643,12 +661,12 @@ impl DefaultLitePullConsumerImpl {
     fn enqueue_consume_request(&self, request: LitePullConsumeRequest) -> ClientResult<()> {
         let retained_bytes = request.retained_bytes();
         match self.consume_requests.try_push_data(request, retained_bytes) {
-            rocketmq_runtime::QueuePushOutcome::Rejected { .. } => {
+            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. } => {
                 Err(crate::mq_client_err!("Lite pull consume request rejected"))
             }
-            rocketmq_runtime::QueuePushOutcome::Enqueued
-            | rocketmq_runtime::QueuePushOutcome::Coalesced { .. }
-            | rocketmq_runtime::QueuePushOutcome::DroppedStale { .. } => Ok(()),
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
+            | rocketmq_runtime::QueueEnqueueStatus::Coalesced { .. }
+            | rocketmq_runtime::QueueEnqueueStatus::DroppedStale { .. } => Ok(()),
         }
     }
 
@@ -769,7 +787,7 @@ impl DefaultLitePullConsumerImpl {
             .await
             .map_err(|_| ClientError::timeout("classic pull request", prepared.timeout_millis))??
             .ok_or_else(|| crate::mq_client_err!("Synchronous classic pull returned no result"))?;
-        wrapper.process_pull_result(&prepared.message_queue, &mut pull_result, &prepared.subscription_data);
+        wrapper.process_pull_result(&prepared.message_queue, &mut pull_result, &prepared.subscription_data)?;
         let namespace = self.client_config.load().namespace.clone();
         reset_classic_pull_message_topics(&mut pull_result.pull_result.msg_found_list, namespace.as_deref());
         Ok(pull_result.pull_result)
@@ -1738,7 +1756,7 @@ impl DefaultLitePullConsumerImpl {
     }
 
     /// Alias for poll with explicit timeout parameter naming.
-    pub async fn poll_with_timeout(&self, timeout_millis: u64) -> ClientResult<Vec<Arc<MessageExt>>> {
+    pub async fn poll_with_timeout(&self, timeout_millis: u64) -> ClientResult<Vec<Arc<StoredMessage>>> {
         self.poll(timeout_millis).await
     }
 
@@ -1966,13 +1984,21 @@ impl DefaultLitePullConsumerImpl {
             CommunicationMode::Sync,
             NoopPullCallback,
         );
-        let mut pull_result = tokio::time::timeout_at(pull_deadline, pull_request)
-            .await
+        let cancellation = assignment.map(|assignment| assignment.entry.cancellation());
+        let Some(pull_result) = unless_cancelled(
+            cancellation.as_ref(),
+            tokio::time::timeout_at(pull_deadline, pull_request),
+        )
+        .await
+        else {
+            return Ok(0);
+        };
+        let mut pull_result = pull_result
             .map_err(|_| ClientError::timeout("lite pull request", pull_rpc_timeout_millis))??
             .ok_or_else(|| crate::mq_client_err!("Synchronous lite pull returned no result"))?;
         drop(pull_permit);
 
-        pull_api_wrapper.process_pull_result(mq, &mut pull_result, &subscription_data);
+        pull_api_wrapper.process_pull_result(mq, &mut pull_result, &subscription_data)?;
 
         match pull_result.pull_result.pull_status {
             PullStatus::Found => {
@@ -2035,12 +2061,14 @@ impl DefaultLitePullConsumerImpl {
 
     async fn cache_lite_pull_batch(
         &self,
-        messages: Vec<Arc<MessageExt>>,
+        messages: Vec<Arc<StoredMessage>>,
         mq: &MessageQueue,
         process_queue: &Arc<crate::consumer::consumer_impl::process_queue::ProcessQueue>,
         pull_offset: i64,
     ) -> ClientResult<()> {
-        let retry_offset = messages.first().map_or(pull_offset, |message| message.queue_offset);
+        let retry_offset = messages
+            .first()
+            .map_or(pull_offset, |message| message.meta.queue_offset);
         let cached_messages = messages.clone();
         process_queue.put_message(&messages).await;
         if let Err(error) =
@@ -2162,7 +2190,7 @@ impl DefaultLitePullConsumerImpl {
                 let timestamp = consumer_config
                     .consume_timestamp
                     .as_deref()
-                    .and_then(|value| util_all::parse_date(value, util_all::YYYYMMDDHHMMSS))
+                    .and_then(|value| time_utils::parse_date(value, time_utils::YYYYMMDDHHMMSS))
                     .ok_or_else(|| crate::mq_client_err!("consumeTimestamp is invalid"))?
                     .and_utc()
                     .timestamp_millis() as u64;
@@ -2226,13 +2254,8 @@ impl DefaultLitePullConsumerImpl {
         self.assigned_message_queue.total_msg_count().await
     }
 
-    /// Get total cached message size in MiB.
-    async fn get_cached_message_size_in_mib(&self) -> i64 {
-        self.assigned_message_queue.total_msg_size_in_mib().await
-    }
-
     /// Polls for messages with the specified timeout.
-    pub async fn poll(&self, timeout_millis: u64) -> ClientResult<Vec<Arc<MessageExt>>> {
+    pub async fn poll(&self, timeout_millis: u64) -> ClientResult<Vec<Arc<StoredMessage>>> {
         let _poll_guard = self.poll_lock.lock().await;
         self.make_sure_state_ok()?;
 
@@ -2496,7 +2519,7 @@ impl DefaultLitePullConsumerImpl {
     }
 
     /// Removes namespace from message topics if namespace is configured.
-    fn reset_topic(&self, messages: &mut [Arc<MessageExt>]) {
+    fn reset_topic(&self, messages: &mut [Arc<StoredMessage>]) {
         if messages.is_empty() {
             return;
         }
@@ -2505,12 +2528,10 @@ impl DefaultLitePullConsumerImpl {
         if let Some(namespace) = &client_config.namespace {
             if !namespace.is_empty() {
                 for msg in messages.iter_mut() {
-                    let topic = msg.message.topic().to_string();
+                    let topic = msg.topic.as_str();
                     let topic_without_namespace =
-                        NamespaceUtil::without_namespace_with_namespace(&topic, namespace.as_str());
-                    Arc::make_mut(msg)
-                        .message
-                        .set_topic(CheetahString::from_string(topic_without_namespace));
+                        NamespaceUtil::without_namespace_with_namespace(topic, namespace.as_str());
+                    Arc::make_mut(msg).topic = CheetahString::from_string(topic_without_namespace);
                 }
             }
         }
@@ -2757,15 +2778,14 @@ impl DefaultLitePullConsumerImpl {
             .await
     }
 
-    /// Queries messages by key through the Java-compatible MQAdmin facade.
-    pub async fn query_message(
+    pub(crate) async fn query_message_projected<T>(
         &self,
         topic: &str,
         key: &str,
         max_num: i32,
-        begin: u64,
-        end: u64,
-    ) -> ClientResult<QueryResult> {
+        window: std::ops::RangeInclusive<u64>,
+        project: impl Fn(&CheetahString, StoredMessage) -> T,
+    ) -> ClientResult<rocketmq_model::result::QueryResult<T>> {
         self.make_sure_state_ok()?;
 
         let client_instance = self
@@ -2774,12 +2794,12 @@ impl DefaultLitePullConsumerImpl {
 
         client_instance
             .mq_admin_impl
-            .query_message(topic, key, max_num, begin, end)
+            .query_message_projected(topic, key, max_num, window, false, project)
             .await
     }
 
     /// Queries one message by unique key, matching DefaultMQProducer's fallback path.
-    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> ClientResult<MessageExt> {
+    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
 
         let begin = current_millis().saturating_sub(QUERY_UNIQ_KEY_LOOKBACK_MILLIS);
@@ -2798,7 +2818,7 @@ impl DefaultLitePullConsumerImpl {
     }
 
     /// Views a message by offset message id through the Java-compatible MQAdmin facade.
-    pub async fn view_message(&self, topic: &str, msg_id: &str) -> ClientResult<MessageExt> {
+    pub async fn view_message(&self, topic: &str, msg_id: &str) -> ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
 
         let client_instance = self
@@ -2826,14 +2846,6 @@ impl DefaultLitePullConsumerImpl {
         Ok(result)
     }
 
-    /// Returns the offset for the specified message queue at the given timestamp.
-    ///
-    /// This is an alias for `search_offset`.
-    #[allow(dead_code)]
-    pub async fn offset_for_timestamp(&self, mq: &MessageQueue, timestamp: u64) -> ClientResult<i64> {
-        self.search_offset(mq, timestamp).await
-    }
-
     /// Returns the earliest message store time for the specified message queue.
     #[allow(dead_code)]
     pub async fn earliest_msg_store_time(&self, mq: &MessageQueue) -> ClientResult<i64> {
@@ -2844,18 +2856,6 @@ impl DefaultLitePullConsumerImpl {
             .ok_or_else(|| crate::mq_client_err!("Client instance not initialized"))?;
 
         client_instance.mq_admin_impl.earliest_msg_store_time(mq).await
-    }
-
-    /// Returns the maximum offset of the specified message queue.
-    #[allow(dead_code)]
-    pub async fn max_offset_public(&self, mq: &MessageQueue) -> ClientResult<i64> {
-        self.max_offset(mq).await
-    }
-
-    /// Returns the minimum offset of the specified message queue.
-    #[allow(dead_code)]
-    pub async fn min_offset_public(&self, mq: &MessageQueue) -> ClientResult<i64> {
-        self.min_offset(mq).await
     }
 
     /// Returns whether auto-commit is enabled.
@@ -3166,7 +3166,7 @@ impl DefaultLitePullConsumerImpl {
         self.update_consumer_config(|config| config.consume_max_span = consume_max_span);
     }
 
-    async fn max_offset(&self, message_queue: &MessageQueue) -> ClientResult<i64> {
+    pub(crate) async fn max_offset(&self, message_queue: &MessageQueue) -> ClientResult<i64> {
         self.make_sure_state_ok()?;
 
         let client_instance = self
@@ -3188,7 +3188,7 @@ impl DefaultLitePullConsumerImpl {
             .await
     }
 
-    async fn min_offset(&self, message_queue: &MessageQueue) -> ClientResult<i64> {
+    pub(crate) async fn min_offset(&self, message_queue: &MessageQueue) -> ClientResult<i64> {
         self.make_sure_state_ok()?;
 
         let client_instance = self
@@ -3598,6 +3598,12 @@ pub async fn run_lite_pull_assignment_registry_probe(iterations: usize) -> LiteP
     }
 }
 
+/// Budget for buffered consume requests: bounded by count, bytes and age, not by admission
+/// rate, so pulled messages are not refused above some per-second count.
+fn consume_request_queue_limit(queue_count: usize, queue_bytes: usize) -> BudgetLimit {
+    BudgetLimit::new(queue_count, queue_bytes, FullPolicy::Reject).with_max_age(CONSUME_REQUEST_MAX_AGE)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::test_support::error_assertions::client_exception;
@@ -3610,6 +3616,18 @@ mod tests {
 
     use super::*;
     use crate::base::access_channel::AccessChannel;
+
+    #[test]
+    fn consume_request_admission_is_not_rate_limited() {
+        let tree = rocketmq_runtime::ResourceBudgetTree::new("lite-pull", consume_request_queue_limit(4, 4096))
+            .expect("consume request budget");
+        let budget = tree.root();
+        // A burst of three times the count, released in between, must all be admitted: a rate limit
+        // equal to the count refused everything after the first count in a second.
+        for _ in 0..12 {
+            drop(budget.try_acquire_data(1).expect("admitted while the queue has room"));
+        }
+    }
 
     #[test]
     fn classic_pull_contract_preserves_filter_and_suspend_wire_fields() {
@@ -3735,6 +3753,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_retired_assignment_stops_waiting_for_its_pull() {
+        assert_eq!(unless_cancelled(None, async { 3 }).await, Some(3));
+        let cancellation = CancellationToken::new();
+        assert_eq!(unless_cancelled(Some(&cancellation), async { 7 }).await, Some(7));
+
+        // A pull the Broker holds never completes on its own; retiring the assignment ends it.
+        let waiting = tokio::spawn({
+            let cancellation = cancellation.clone();
+            async move { unless_cancelled(Some(&cancellation), std::future::pending::<()>()).await }
+        });
+        cancellation.cancel();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the held pull stops once the assignment is retired")
+            .expect("the waiting task does not panic");
+        assert_eq!(outcome, None);
+    }
+
+    #[tokio::test]
     async fn naturally_completed_pull_task_clears_its_owned_handle() {
         let impl_ = Arc::new(DefaultLitePullConsumerImpl::new(
             crate::runtime::test_client_runtime("lite-pull-natural-task-completion-test"),
@@ -3848,7 +3885,7 @@ mod tests {
             if context
                 .msg_list
                 .first()
-                .is_some_and(|message| message.queue_offset == 1)
+                .is_some_and(|message| message.meta.queue_offset == 1)
             {
                 self.entered_first_after.store(true, AtomicOrdering::SeqCst);
                 while !self.release_first_after.load(AtomicOrdering::SeqCst) {
@@ -4713,10 +4750,7 @@ mod tests {
             .get_process_queue(&mq)
             .await
             .expect("assigned queue should have a process queue");
-        let message = Arc::new(MessageExt {
-            queue_offset: 7,
-            ..Default::default()
-        });
+        let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(7));
         let queued_messages = vec![message.clone()];
         process_queue.put_message(&queued_messages).await;
         impl_
@@ -4729,7 +4763,7 @@ mod tests {
             .expect("zero-timeout poll should complete without waiting");
 
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].queue_offset, 7);
+        assert_eq!(messages[0].queue_offset(), 7);
         assert_eq!(impl_.assigned_message_queue.get_consume_offset(&mq).await, 8);
     }
 
@@ -4757,10 +4791,9 @@ mod tests {
         for offset in [0_i64, 1] {
             impl_
                 .cache_lite_pull_batch(
-                    vec![Arc::new(MessageExt {
-                        queue_offset: offset,
-                        ..Default::default()
-                    })],
+                    vec![Arc::new(
+                        crate::consumer::consumer_impl::process_queue::fixture_message(offset),
+                    )],
                     &mq,
                     &process_queue,
                     offset,
@@ -4772,8 +4805,8 @@ mod tests {
         assert_eq!(impl_.consume_request_queue_snapshot().depth, 2);
         let first = impl_.poll(0).await.expect("first batch should be pollable");
         let second = impl_.poll(0).await.expect("second batch should be pollable");
-        assert_eq!(first[0].queue_offset, 0);
-        assert_eq!(second[0].queue_offset, 1);
+        assert_eq!(first[0].queue_offset(), 0);
+        assert_eq!(second[0].queue_offset(), 1);
         assert_eq!(impl_.assigned_message_queue.get_consume_offset(&mq).await, 2);
     }
 
@@ -4794,10 +4827,9 @@ mod tests {
 
         for offset in 0..4 {
             let result = impl_.enqueue_consume_request(LitePullConsumeRequest::new(
-                vec![Arc::new(MessageExt {
-                    queue_offset: offset,
-                    ..Default::default()
-                })],
+                vec![Arc::new(
+                    crate::consumer::consumer_impl::process_queue::fixture_message(offset),
+                )],
                 mq.clone(),
                 process_queue.clone(),
             ));
@@ -4838,14 +4870,8 @@ mod tests {
             .get_process_queue(&retained_mq)
             .await
             .expect("retained queue should have a process queue");
-        let cleared_message = Arc::new(MessageExt {
-            queue_offset: 11,
-            ..Default::default()
-        });
-        let retained_message = Arc::new(MessageExt {
-            queue_offset: 22,
-            ..Default::default()
-        });
+        let cleared_message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(11));
+        let retained_message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(22));
         let cleared_messages = vec![cleared_message.clone()];
         let retained_messages = vec![retained_message.clone()];
         cleared_process_queue.put_message(&cleared_messages).await;
@@ -4874,7 +4900,7 @@ mod tests {
             .expect("poll should keep requests from other message queues");
 
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].queue_offset, 22);
+        assert_eq!(messages[0].queue_offset(), 22);
         assert_eq!(impl_.assigned_message_queue.get_consume_offset(&retained_mq).await, 23);
     }
 
@@ -4904,10 +4930,7 @@ mod tests {
             .get_process_queue(&mq)
             .await
             .expect("assigned queue should have a process queue");
-        let message = Arc::new(MessageExt {
-            queue_offset: 9,
-            ..Default::default()
-        });
+        let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(9));
         let queued_messages = vec![message.clone()];
         process_queue.put_message(&queued_messages).await;
         impl_
@@ -4963,10 +4986,7 @@ mod tests {
             .get_process_queue(&mq)
             .await
             .expect("assigned queue should have a process queue");
-        let message = Arc::new(MessageExt {
-            queue_offset: 11,
-            ..Default::default()
-        });
+        let message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(11));
         let queued_messages = vec![message.clone()];
         process_queue.put_message(&queued_messages).await;
         impl_
@@ -5011,14 +5031,8 @@ mod tests {
             .get_process_queue(&mq)
             .await
             .expect("assigned queue should have a process queue");
-        let first_message = Arc::new(MessageExt {
-            queue_offset: 1,
-            ..Default::default()
-        });
-        let second_message = Arc::new(MessageExt {
-            queue_offset: 2,
-            ..Default::default()
-        });
+        let first_message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(1));
+        let second_message = Arc::new(crate::consumer::consumer_impl::process_queue::fixture_message(2));
         let queued_messages = vec![first_message.clone(), second_message.clone()];
         process_queue.put_message(&queued_messages).await;
         impl_
@@ -5040,7 +5054,7 @@ mod tests {
                 .expect("first poll should succeed")
                 .first()
                 .expect("first poll should return a message")
-                .queue_offset
+                .queue_offset()
         });
 
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -5061,7 +5075,7 @@ mod tests {
                 .expect("second poll should succeed")
                 .first()
                 .expect("second poll should return a message")
-                .queue_offset;
+                .queue_offset();
             second_done_for_task.store(true, AtomicOrdering::SeqCst);
             offset
         });
@@ -5094,10 +5108,7 @@ mod tests {
         let mq = MessageQueue::from_parts("topic-flow-control", "broker-a", 0);
         let process_queue = Arc::new(crate::consumer::consumer_impl::process_queue::ProcessQueue::new());
         process_queue.set_last_pull_timestamp(1);
-        let queued_messages = vec![Arc::new(MessageExt {
-            queue_offset: 0,
-            ..Default::default()
-        })];
+        let queued_messages = vec![Arc::new(StoredMessage::default())];
         process_queue.put_message(&queued_messages).await;
 
         let delay = impl_

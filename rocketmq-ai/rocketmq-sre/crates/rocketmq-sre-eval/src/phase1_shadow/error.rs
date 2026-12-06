@@ -70,23 +70,23 @@ pub(crate) enum ShadowEvalSource {
 }
 
 impl ShadowEvalFailure {
-    pub(crate) fn into_boundary<T>(self) -> Result<crate::EvalOutcome<T>, crate::EvalError> {
+    pub(crate) fn into_boundary<T>(self) -> Result<crate::EvalCompletion<T>, crate::EvalError> {
         match self {
             Self::InvalidManifest(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::InvalidShadowManifest,
                 ))
             }
             Self::InvalidFixture { _path, _detail } => {
                 let _ = (_path, _detail);
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::InvalidEvidenceFixture,
                 ))
             }
             Self::UnsafePolicy(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::MutationBoundaryViolation,
                 ))
             }
@@ -95,23 +95,23 @@ impl ShadowEvalFailure {
                 _authorized,
             } => {
                 let _ = (_requested, _authorized);
-                Ok(crate::EvalOutcome::Rejected(crate::EvalRejection::ClusterNotAllowed))
+                Ok(crate::EvalCompletion::Rejected(crate::EvalRejection::ClusterNotAllowed))
             }
             Self::InvalidCitation(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(
+                Ok(crate::EvalCompletion::Rejected(
                     crate::EvalRejection::InvalidEvidenceCitation,
                 ))
             }
             Self::UnauthorizedTool(detail) => {
                 let _ = detail;
-                Ok(crate::EvalOutcome::Rejected(crate::EvalRejection::UnauthorizedTool))
+                Ok(crate::EvalCompletion::Rejected(crate::EvalRejection::UnauthorizedTool))
             }
             Self::Diagnostic(source) => {
                 if std::error::Error::source(&source).is_some() {
                     Err(crate::EvalError::shadow_source(ShadowEvalSource::Diagnostic(source)))
                 } else {
-                    Ok(crate::EvalOutcome::Rejected(
+                    Ok(crate::EvalCompletion::Rejected(
                         crate::EvalRejection::DiagnosticReplayRejected,
                     ))
                 }
@@ -178,7 +178,7 @@ mod tests {
 
         assert_eq!(
             outcome,
-            crate::EvalOutcome::Rejected(crate::EvalRejection::DiagnosticReplayRejected)
+            crate::EvalCompletion::Rejected(crate::EvalRejection::DiagnosticReplayRejected)
         );
     }
 

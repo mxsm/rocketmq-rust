@@ -1,3 +1,5 @@
+import { InputError, caughtFeedback } from '../../../i18n/feedback';
+import { getFormatLocale, useTranslation } from '../../../i18n';
 import { useEffect, useState } from 'react';
 import { ConsumerService } from '../../../services/consumer.service';
 import { TopicService } from '../../../services/topic.service';
@@ -14,6 +16,7 @@ import { ConsumerActionBody } from './ConsumerActionFrame';
 import { ConsumerJson, ConsumerProperties } from './ConsumerDetails';
 
 export function ConsumerOffsetForm({ action, owner, onClose }: { action: Extract<ConsumerAction, { kind: 'reset' }>; owner: OperationOwner; onClose: () => void }) {
+    const t = useTranslation();
     const group = action.consumer.rawGroupName;
     const [ready, setReady] = useState(false);
     const [time, setTime] = useState(currentLocalMinute);
@@ -26,7 +29,7 @@ export function ConsumerOffsetForm({ action, owner, onClose }: { action: Extract
     const readProgress = async () => {
         const value = checkConsumerIdentity(await ConsumerService.queryConsumerTopicDetail({ consumerGroup: group, scope: { mode: 'name_server' } }), group);
         const topic = value.topics.find(item => item.topic === action.topic);
-        if (!topic) throw new Error('This Topic is no longer returned for the selected group.');
+        if (!topic) throw new InputError('This Topic is no longer returned for the selected group.');
         return { consumerGroup: value.consumerGroup, topic };
     };
     const load = async () => { const value = await owner.controller.read(readProgress, 'Current progress could not be verified.'); if (value) setReady(true); };
@@ -35,7 +38,7 @@ export function ConsumerOffsetForm({ action, owner, onClose }: { action: Extract
         if (owner.blocked || submitted || !ready) return;
         if (!review) {
             try { setReview(offsetResetRequest(action.topic, group, time, force)); owner.controller.validationError(''); }
-            catch (error) { owner.controller.validationError((error as Error).message); }
+            catch (error) { owner.controller.validationError(caughtFeedback(error)); }
             return;
         }
         const request = review;
@@ -52,20 +55,20 @@ export function ConsumerOffsetForm({ action, owner, onClose }: { action: Extract
     return <form className="ops-consumer-form" onSubmit={event => { event.preventDefault(); event.currentTarget.closest<HTMLElement>('[role="dialog"]')?.focus(); void submit(); }}>
         <ConsumerActionBody owner={owner} reveal={review ?? receipt}>
             <ConsumerProperties rows={ [['Consumer group', group], ['Topic', action.topic], ['Scope', 'NameServer']] } />
-            {!ready && <Button variant="outline" disabled={owner.blocked} onClick={() => void load()}>Read current progress</Button>}
+            {!ready && <Button variant="outline" disabled={owner.blocked} onClick={() => void load()}>{t('Read current progress')}</Button>}
             <fieldset className="ops-consumer-fields" disabled={owner.blocked || submitted || Boolean(review) || !ready}>
-                <Input label={'Local date and time (' + Intl.DateTimeFormat().resolvedOptions().timeZone + ')'} type="datetime-local" required value={time} onChange={event => setTime(event.target.value)} />
-                <label className="ops-consumer-check"><input type="checkbox" checked={force} onChange={event => setForce(event.target.checked)} />Force reset (allows moving offsets backwards)</label>
+                <Input label={t('Local date and time ({timeZone})', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })} type="datetime-local" required value={time} onChange={event => setTime(event.target.value)} />
+                <label className="ops-consumer-check"><input type="checkbox" checked={force} onChange={event => setForce(event.target.checked)} />{t('Force reset (allows moving offsets backwards)')}</label>
             </fieldset>
-            {review && <section role="alert"><h3>Confirm offset reset</h3><ConsumerProperties rows={ [['Timestamp', new Date(review.resetTime).toLocaleString()], ['Timestamp (ms)', review.resetTime], ['Force', String(review.force)]] } />
-                <p>This can skip messages or cause them to be consumed again.</p></section>}
-            {receipt && <section role="status"><h3>{receipt.success ? 'Reset acknowledged' : 'Reset not confirmed'}</h3><p>{receipt.message}</p>{receipt.affectedQueues != null && <p>Affected queues: {receipt.affectedQueues}</p>}</section>}
-            {unconfirmed && <p role="alert">The offset reset was not confirmed. Offsets may have changed. Close this dialog and inspect current progress before another reset.</p>}
-            {receipt && progress === null && !owner.busy && <PageState kind="partial" title="Reset receipt retained; progress unavailable" description={owner.contextChanged ? 'The environment or scope changed. Progress is not read from another context.' : 'Read progress before another offset operation.'} />}
-            {progress !== null && <ConsumerJson label="Progress read after reset" value={progress} open />}
-        </ConsumerActionBody><DialogFooter><Button variant="outline" disabled={owner.busy} onClick={onClose}>Close</Button>
-            {review && <Button variant="outline" disabled={owner.blocked} onClick={() => setReview(null)}>Back to editing</Button>}
-            <Button variant="danger" type="submit" disabled={owner.blocked || submitted || !ready}>{owner.state.operation === 'write' ? 'Resetting…' : review ? 'Confirm offset reset' : 'Review offset reset'}</Button>
+            {review && <section role="alert"><h3>{t('Confirm offset reset')}</h3><ConsumerProperties rows={ [['Timestamp', new Date(review.resetTime).toLocaleString(getFormatLocale())], ['Timestamp (ms)', review.resetTime], ['Force', t(review.force ? 'true' : 'false')]] } />
+                <p>{t('This can skip messages or cause them to be consumed again.')}</p></section>}
+            {receipt && <section role="status"><h3>{receipt.success ? t('Reset acknowledged') : t('Reset not confirmed')}</h3><p>{receipt.message}</p>{receipt.affectedQueues != null && <p>{t('Affected queues: {affectedQueues}', { affectedQueues: receipt.affectedQueues })}</p>}</section>}
+            {unconfirmed && <p role="alert">{t('The offset reset was not confirmed. Offsets may have changed. Close this dialog and inspect current progress before another reset.')}</p>}
+            {receipt && progress === null && !owner.busy && <PageState kind="partial" title={t('Reset receipt retained; progress unavailable')} description={owner.contextChanged ? t('The environment or scope changed. Progress is not read from another context.') : t('Read progress before another offset operation.')} />}
+            {progress !== null && <ConsumerJson label={t('Progress read after reset')} value={progress} open />}
+        </ConsumerActionBody><DialogFooter><Button variant="outline" disabled={owner.busy} onClick={onClose}>{t('Close')}</Button>
+            {review && <Button variant="outline" disabled={owner.blocked} onClick={() => setReview(null)}>{t('Back to editing')}</Button>}
+            <Button variant="danger" type="submit" disabled={owner.blocked || submitted || !ready}>{owner.state.operation === 'write' ? t('Resetting…') : review ? t('Confirm offset reset') : t('Review offset reset')}</Button>
         </DialogFooter>
     </form>;
 }

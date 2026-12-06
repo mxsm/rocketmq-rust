@@ -121,14 +121,43 @@ mod tests {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct EvidenceListQuery {
     pub cluster_id: ClusterId,
+    #[serde(flatten)]
+    pub target: StoredEvidenceFilter,
     pub incident_id: Option<IncidentId>,
     pub source: Option<String>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }
 
+/// Optional exact saved-evidence target and inclusive observation window.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct StoredEvidenceFilter {
+    pub resource: Option<String>,
+    pub observed_from: Option<chrono::DateTime<chrono::Utc>>,
+    pub observed_to: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 impl EvidenceListQuery {
     pub(crate) fn bounded_limit(&self) -> Result<u32, ControlPlaneRequestFailure> {
+        if !matches!((self.target.observed_from, self.target.observed_to), (None, None))
+            && !matches!((self.target.observed_from, self.target.observed_to), (Some(a), Some(b)) if a <= b && b-a <= chrono::Duration::days(7))
+        {
+            return Err(ControlPlaneRequestFailure::validation(
+                "invalid_request",
+                "supply an ordered observation window up to seven days",
+            ));
+        }
+        if self
+            .target
+            .resource
+            .as_ref()
+            .is_some_and(|r| r.is_empty() || r.len() > 512 || r.chars().any(char::is_control))
+        {
+            return Err(ControlPlaneRequestFailure::validation(
+                "invalid_request",
+                "invalid exact evidence resource",
+            ));
+        }
         let limit = self.limit.unwrap_or(50);
         if !(1..=200).contains(&limit) {
             return Err(ControlPlaneRequestFailure::validation(

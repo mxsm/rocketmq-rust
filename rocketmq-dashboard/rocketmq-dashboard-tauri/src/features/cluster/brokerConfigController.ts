@@ -1,5 +1,6 @@
+import { InputError, caughtFeedback, displayFeedback, localizedSnapshot, message, type Feedback } from '../../i18n/feedback';
 import { ClusterService } from '../../services/cluster.service';
-import { dashboardErrorMessage } from '../../services/invoke';
+import { dashboardFeedback } from '../../services/invoke';
 import type { BrokerConfigUpdateResult } from './types/cluster.types';
 import { changedBrokerConfig } from './config';
 import { brokerIdentity, type BrokerIdentity } from './brokerIdentity';
@@ -12,7 +13,7 @@ interface EditorState {
     receipt: BrokerConfigUpdateResult | null;
     requiresRead: boolean;
     contextChanged: boolean;
-    error: string;
+    error: Feedback;
 }
 
 interface EditorOptions {
@@ -53,11 +54,11 @@ export function createBrokerConfigController({ broker, isCurrent, service = Clus
             const result = await service.getClusterBrokerConfig({ brokerAddr: target.address });
             observeContext();
             if (!active || generation !== request || state.contextChanged) return false;
-            if (result.brokerAddr !== target.address) throw new Error('Unexpected Broker response');
+            if (result.brokerAddr !== target.address) throw new InputError('Unexpected Broker response');
             publish({ original: result.entries, text: JSON.stringify(result.entries, null, 2), requiresRead: false });
             return true;
         } catch (error) {
-            if (active && generation === request) publish({ error: dashboardErrorMessage(error, 'Unable to read the selected Broker configuration.') });
+            if (active && generation === request) publish({ error: dashboardFeedback(error, 'Unable to read the selected Broker configuration.') });
             return false;
         } finally {
             if (active && generation === request) publish({ operation: 'idle' });
@@ -70,11 +71,11 @@ export function createBrokerConfigController({ broker, isCurrent, service = Clus
         if (!available() || !state.original || state.requiresRead) return;
         try {
             const pending = changedBrokerConfig(state.text, state.original);
-            if (!Object.keys(pending).length) { publish({ error: 'No configuration values have changed.' }); return; }
+            if (!Object.keys(pending).length) { publish({ error: message('No configuration values have changed.') }); return; }
             publish({ pending, error: '' });
         } catch (error) {
-            publish({ error: error instanceof SyntaxError ? 'Enter valid configuration JSON.'
-                : error instanceof Error ? error.message : 'Invalid configuration values.' });
+            publish({ error: error instanceof SyntaxError ? message('Enter valid configuration JSON.')
+                : caughtFeedback(error, message('Invalid configuration values.')) });
         }
     };
     const submit = async (): Promise<boolean> => {
@@ -86,7 +87,7 @@ export function createBrokerConfigController({ broker, isCurrent, service = Clus
             const receipt = await service.updateBrokerConfig({ clusterName: target.clusterName,
                 brokerName: target.brokerName, brokerId: target.brokerId, brokerAddr: target.address, entries });
             if (!active || generation !== request) return false;
-            if (receipt.brokerAddr !== target.address) throw new Error('Unexpected Broker response');
+            if (receipt.brokerAddr !== target.address) throw new InputError('Unexpected Broker response');
             // Connection changes freeze editing, but cannot erase a completed write.
             observeContext();
             publish({ receipt, pending: null, requiresRead: !receipt.entries || !receipt.written,
@@ -96,7 +97,7 @@ export function createBrokerConfigController({ broker, isCurrent, service = Clus
             if (active && generation === request) {
                 observeContext();
                 publish({ pending: null, requiresRead: true,
-                    error: dashboardErrorMessage(error, 'Write result was not confirmed. Read the current configuration before another change.') });
+                    error: dashboardFeedback(error, 'Write result was not confirmed. Read the current configuration before another change.') });
             }
             return false;
         } finally {
@@ -104,7 +105,7 @@ export function createBrokerConfigController({ broker, isCurrent, service = Clus
         }
     };
     return {
-        getSnapshot: () => state,
+        getSnapshot: localizedSnapshot(() => state, value => ({ ...value, error: displayFeedback(value.error) })),
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         start: () => { active = true; },
         stop: () => { active = false; generation++; state = { ...state, operation: 'idle' }; },

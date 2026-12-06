@@ -26,8 +26,9 @@ use crate::codec::bytes_to_string;
 use crate::codec::string_to_bytes;
 use crate::codec::NAME_VALUE_SEPARATOR;
 use crate::codec::PROPERTY_SEPARATOR;
-use crate::common::message::message_ext::MessageExt;
 use crate::common::message::MessageConst;
+use crate::message::id::{format_offset_msg_id, MessageIdText};
+use crate::message::MessageView;
 
 pub fn get_sharding_key_index(sharding_key: &str, index_size: usize) -> usize {
     if index_size == 0 {
@@ -93,19 +94,12 @@ fn murmur3_32_java_hash(bytes: &[u8]) -> i32 {
     h1 as i32
 }
 
-pub fn get_sharding_key_index_by_msg(msg: &MessageExt, index_size: usize) -> usize {
-    let sharding_key = msg
-        .message
-        .properties()
-        .as_map()
-        .get(MessageConst::PROPERTY_SHARDING_KEY)
-        .cloned()
-        .unwrap_or_default();
-
-    get_sharding_key_index(sharding_key.as_str(), index_size)
+pub fn get_sharding_key_index_by_msg(msg: &impl MessageView, index_size: usize) -> usize {
+    let sharding_key = msg.property(MessageConst::PROPERTY_SHARDING_KEY).unwrap_or_default();
+    get_sharding_key_index(sharding_key, index_size)
 }
 
-pub fn get_sharding_key_indexes(msgs: &[MessageExt], index_size: usize) -> HashSet<usize> {
+pub fn get_sharding_key_indexes(msgs: &[impl MessageView], index_size: usize) -> HashSet<usize> {
     let mut index_set = HashSet::with_capacity(index_size);
     for msg in msgs {
         let idx = get_sharding_key_index_by_msg(msg, index_size);
@@ -199,22 +193,20 @@ pub fn delete_property_to_cheetah_string(properties_string: &CheetahString, name
 }
 
 pub fn build_message_id(socket_addr: SocketAddr, wrote_offset: i64) -> String {
-    let mut msg_id_vec = match socket_addr {
-        SocketAddr::V4(addr) => {
-            let mut msg_id_vec = Vec::<u8>::with_capacity(16);
-            msg_id_vec.extend_from_slice(&addr.ip().octets());
-            msg_id_vec.put_i32(addr.port() as i32);
-            msg_id_vec
-        }
-        SocketAddr::V6(addr) => {
-            let mut msg_id_vec = Vec::<u8>::with_capacity(28);
-            msg_id_vec.extend_from_slice(&addr.ip().octets());
-            msg_id_vec.put_i32(addr.port() as i32);
-            msg_id_vec
-        }
-    };
-    msg_id_vec.put_i64(wrote_offset);
-    bytes_to_string(msg_id_vec.as_slice())
+    format_offset_msg_id(socket_addr.into(), wrote_offset)
+        .as_str()
+        .to_owned()
+}
+
+/// Encodes the store address and physical offset as an uppercase RocketMQ message ID.
+pub fn build_message_id_cheetah(socket_addr: SocketAddr, wrote_offset: i64) -> CheetahString {
+    CheetahString::from_slice(format_offset_msg_id(socket_addr.into(), wrote_offset).as_str())
+}
+
+/// Encodes a CommitLog store host verbatim. Returns `None` unless the host contains
+/// an IPv4 or IPv6 address followed by the four-byte wire port.
+pub fn build_message_id_from_store_host(host: &[u8], offset: i64) -> Option<CheetahString> {
+    MessageIdText::from_wire_host(host, offset).map(|id| CheetahString::from_slice(id.as_str()))
 }
 
 pub fn socket_address_to_vec(socket_addr: SocketAddr) -> Vec<u8> {
@@ -317,7 +309,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
-    use crate::common::message::message_ext::MessageExt;
+    use crate::message::Message;
 
     #[test]
     fn test_get_sharding_key_index() {
@@ -378,12 +370,10 @@ mod tests {
 
     #[test]
     fn test_get_sharding_key_index_by_msg() {
-        let mut message = MessageExt::default();
+        let mut message = Message::default();
         message
-            .message
-            .properties_mut()
-            .as_map_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), "example_key".into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "example_key")
+            .unwrap();
         let index_size = 10;
         let result = get_sharding_key_index_by_msg(&message, index_size);
         assert!(result < index_size);
@@ -392,19 +382,15 @@ mod tests {
     #[test]
     fn test_get_sharding_key_indexes() {
         let mut messages = Vec::new();
-        let mut message1 = MessageExt::default();
+        let mut message1 = Message::default();
         message1
-            .message
-            .properties_mut()
-            .as_map_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), "key1".into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "key1")
+            .unwrap();
         messages.push(message1);
-        let mut message2 = MessageExt::default();
+        let mut message2 = Message::default();
         message2
-            .message
-            .properties_mut()
-            .as_map_mut()
-            .insert(MessageConst::PROPERTY_SHARDING_KEY.into(), "key2".into());
+            .put_property(MessageConst::PROPERTY_SHARDING_KEY, "key2")
+            .unwrap();
         messages.push(message2);
         let index_size = 10;
         let result = get_sharding_key_indexes(&messages, index_size);
@@ -596,6 +582,31 @@ mod tests {
         let wrote_offset = 1;
         let result = build_message_id(socket_addr, wrote_offset);
         assert_eq!(result, "7F0000010000000C0000000000000001");
+    }
+
+    #[test]
+    fn offset_message_ids_match_the_store_wire_layout() {
+        for addr in ["127.0.0.1:10911", "[2001:db8::1]:65535"] {
+            let addr: SocketAddr = addr.parse().unwrap();
+            let host = socket_address_to_vec(addr);
+            for offset in [i64::MIN, -1, 0, 13, i64::MAX] {
+                let mut bytes = host.clone();
+                bytes.extend_from_slice(&offset.to_be_bytes());
+                let expected = bytes_to_string(&bytes);
+                assert_eq!(build_message_id(addr, offset), expected);
+                assert_eq!(build_message_id_cheetah(addr, offset).as_str(), expected);
+                assert_eq!(
+                    build_message_id_from_store_host(&host, offset).unwrap().as_str(),
+                    expected
+                );
+            }
+        }
+        assert!(build_message_id_from_store_host(&[0; 7], 0).is_none());
+        let raw_host = [127, 0, 0, 1, 0x80, 0xef, 0x89, 0xcd];
+        assert_eq!(
+            build_message_id_from_store_host(&raw_host, -1).unwrap().as_str(),
+            "7F00000180EF89CDFFFFFFFFFFFFFFFF"
+        );
     }
 
     #[test]

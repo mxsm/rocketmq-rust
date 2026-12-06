@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use parking_lot::Mutex;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::ScheduledTaskGroup;
 use rocketmq_runtime::ScheduledTaskSnapshot;
@@ -35,7 +36,7 @@ use tokio::sync::Notify;
 use tracing::debug;
 use tracing::warn;
 
-use crate::broker_runtime::broker_task_group_or_current;
+use crate::broker_runtime::broker_component_task_group;
 use crate::client::manager::consumer_manager::ConsumerConnectionHousekeeping;
 use crate::client::manager::producer_manager::ProducerConnectionHousekeeping;
 
@@ -45,7 +46,7 @@ pub struct ClientHousekeepingService {
     producer_housekeeping: ProducerConnectionHousekeeping,
     consumer_housekeeping: ConsumerConnectionHousekeeping,
     broker_stats_manager: Arc<BrokerStatsManager>,
-    service_context: Option<ChildServiceContext>,
+    service_context: ChildServiceContext,
     shutdown: Arc<Notify>,
     shutdown_requested: Arc<AtomicBool>,
     task_group: Arc<Mutex<Option<TaskGroup>>>,
@@ -72,7 +73,7 @@ impl ClientHousekeepingService {
         producer_housekeeping: ProducerConnectionHousekeeping,
         consumer_housekeeping: ConsumerConnectionHousekeeping,
         broker_stats_manager: Arc<BrokerStatsManager>,
-        service_context: Option<ChildServiceContext>,
+        service_context: ChildServiceContext,
     ) -> Self {
         Self {
             producer_housekeeping,
@@ -92,9 +93,7 @@ impl ClientHousekeepingService {
             return;
         }
 
-        let Some(task_group) = self.task_group() else {
-            return;
-        };
+        let task_group = self.task_group();
 
         if self.task_count() > 0 {
             debug!("Broker client housekeeping service is already running");
@@ -103,11 +102,12 @@ impl ClientHousekeepingService {
 
         let broker_runtime_inner = self.clone();
         let scheduled_tasks = ScheduledTaskGroup::new(task_group.clone());
-        if let Err(error) = scheduled_tasks.schedule_fixed_rate_no_overlap(
+        if let Err(error) = scheduled_tasks.schedule(
             ScheduledTaskConfig::fixed_rate_no_overlap(
                 "broker.client-housekeeping.scan",
                 tokio::time::Duration::from_millis(10_000),
             ),
+            ScheduledExecutionPolicy::default(),
             move || {
                 let broker_runtime_inner = broker_runtime_inner.clone();
                 async move {
@@ -160,21 +160,17 @@ impl ClientHousekeepingService {
         }
     }
 
-    fn task_group(&self) -> Option<TaskGroup> {
+    fn task_group(&self) -> TaskGroup {
         let mut task_group = self.task_group.lock();
         if let Some(group) = task_group.as_ref() {
             if group.lifecycle_state() == TaskGroupLifecycleState::Open {
-                return Some(group.clone());
+                return group.clone();
             }
         }
 
-        let group = broker_task_group_or_current(
-            self.service_context.as_ref(),
-            "rocketmq-broker.client-housekeeping",
-            "failed to start broker client housekeeping outside Tokio runtime",
-        )?;
+        let group = broker_component_task_group(&self.service_context, "rocketmq-broker.client-housekeeping");
         *task_group = Some(group.clone());
-        Some(group)
+        group
     }
 
     pub(crate) fn task_count(&self) -> usize {
@@ -223,9 +219,11 @@ mod tests {
     use rocketmq_protocol::protocol::heartbeat::heartbeat_data::HeartbeatData;
     use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
     use rocketmq_protocol::protocol::heartbeat::producer_data::ProducerData;
+    use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
     use rocketmq_protocol::protocol::LanguageCode;
     use rocketmq_protocol::protocol::RemotingSerializable;
+    use rocketmq_runtime::common::time_utils::current_millis;
     use rocketmq_runtime::RuntimeContext;
     use rocketmq_store::FlushDiskType;
     use rocketmq_store::MessageStoreConfig;
@@ -239,6 +237,33 @@ mod tests {
     use crate::processor::processor_test_support::start_processor_server_with_session_registry;
 
     use super::*;
+
+    #[tokio::test]
+    async fn subscription_expiry_uses_its_own_configured_timeout() {
+        for (channel_timeout, subscription_timeout, retained) in [(60_000, 1_000, false), (1_000, 60_000, true)] {
+            let config = Arc::new(BrokerConfig {
+                channel_expired_timeout: channel_timeout,
+                subscription_expired_timeout: subscription_timeout,
+                ..BrokerConfig::default()
+            });
+            let mut runtime = BrokerRuntime::new(config, Arc::new(MessageStoreConfig::default()));
+            let consumers = runtime.runtime_state_mut().consumer_manager();
+            let group = CheetahString::from_static_str("expiry-group");
+            let topic = CheetahString::from_static_str("expiry-topic");
+            let subscription = SubscriptionData {
+                topic: topic.clone(),
+                sub_string: CheetahString::from_static_str("*"),
+                sub_version: current_millis().saturating_sub(10_000) as i64,
+                ..Default::default()
+            };
+            consumers.compensate_subscribe_data(&group, &topic, &subscription);
+            assert!(consumers.find_subscription_data(&group, &topic).is_some());
+
+            consumers.remove_expire_consumer_group_info();
+
+            assert_eq!(consumers.find_subscription_data(&group, &topic).is_some(), retained);
+        }
+    }
 
     #[tokio::test]
     async fn start_is_idempotent_and_shutdown_stops_background_task() {
@@ -390,6 +415,7 @@ mod tests {
         let registry = runtime.session_registry_for_test();
         let producer = runtime.runtime_state_mut().producer_manager().clone_shared_state();
         let group = CheetahString::from_static_str("replacement-producer-group");
+        let old_only_group = CheetahString::from_static_str("old-only-producer-group");
         let controller = Arc::new(AdmissionController::new(AdmissionLimits::default()));
         let (mut old_client, server) = start_processor_server_with_session_registry(
             "broker-session-replacement",
@@ -411,6 +437,9 @@ mod tests {
             .get_available_session(Some(&group))
             .expect("first producer session")
             .session_id();
+        let additional = send_heartbeat(&mut old_client, "replacement-client", &old_only_group, 43).await;
+        assert_eq!(ResponseCode::from(additional.code()), ResponseCode::Success);
+        assert_eq!(producer.group_size(), 2);
 
         let mut replacement_client = server.connect().await;
         let replacement = send_heartbeat(&mut replacement_client, "replacement-client", &group, 42).await;
@@ -429,6 +458,8 @@ mod tests {
         wait_until_session_absent(&registry, old_session).await;
         assert!(!registry.contains(old_session));
         assert!(registry.contains(replacement_session));
+        assert!(!producer.group_online(&old_only_group));
+        assert_eq!(producer.group_size(), 1);
         assert_eq!(
             producer
                 .session_registry()

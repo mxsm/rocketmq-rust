@@ -16,8 +16,8 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rocketmq_sre_eval::EvalCompletion;
 use rocketmq_sre_eval::EvalError;
-use rocketmq_sre_eval::EvalOutcome;
 use rocketmq_sre_eval::EvalRejection;
 use rocketmq_sre_eval::assertions::assert_phase2_quality;
 use rocketmq_sre_eval::phase2::run_phase2_dataset;
@@ -95,12 +95,12 @@ fn run() -> Result<(), ReplayQualityFailure> {
         }
     }
     let dataset = match load_dataset(&manifest).map_err(ReplayQualityFailure::Evaluation)? {
-        EvalOutcome::Completed(dataset) => dataset,
-        EvalOutcome::Rejected(rejection) => return Err(ReplayQualityFailure::EvaluationRejected(rejection)),
+        EvalCompletion::Completed(dataset) => dataset,
+        EvalCompletion::Rejected(rejection) => return Err(ReplayQualityFailure::EvaluationRejected(rejection)),
     };
     let report = match run_phase2_dataset(&dataset).map_err(ReplayQualityFailure::Evaluation)? {
-        EvalOutcome::Completed(report) => report,
-        EvalOutcome::Rejected(rejection) => return Err(ReplayQualityFailure::EvaluationRejected(rejection)),
+        EvalCompletion::Completed(report) => report,
+        EvalCompletion::Rejected(rejection) => return Err(ReplayQualityFailure::EvaluationRejected(rejection)),
     };
     assert_phase2_quality(&report, &dataset.quality)
         .map_err(|_| ReplayQualityFailure::Rejected(ReplayQualityRejection::QualityThreshold))?;

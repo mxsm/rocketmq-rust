@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::sync::Weak;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerWriteStore;
@@ -92,14 +92,14 @@ impl<MS: BrokerReadStore> TransactionMessageStore<MS> {
         *self.read_results.lock() = results.into();
     }
 
-    pub(crate) fn look_message_by_offset(&self, offset: i64) -> Option<MessageExt> {
+    pub(crate) fn look_message_by_offset(&self, offset: i64) -> Option<StoredMessage> {
         self.escape_bridge
             .upgrade()
-            .and_then(|provider| provider.look_message_by_offset_from_local_store(offset).ok())
+            .and_then(|provider| provider.look_stored_message_by_offset_from_local_store(offset).ok())
             .flatten()
     }
 
-    pub(crate) async fn put_message(&self, message: MessageExtBrokerInner) -> PutMessageResult
+    pub(crate) async fn put_message(&self, message: AppendMessage) -> PutMessageResult
     where
         MS: BrokerWriteStore,
     {
@@ -134,11 +134,11 @@ impl<MS: BrokerReadStore> TransactionMessageStore<MS> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rocketmq_store::StorePorts;
+    use rocketmq_store::MessageStore;
 
     #[tokio::test]
     async fn transaction_store_fails_closed_after_provider_shutdown() {
-        let store = TransactionMessageStore::<StorePorts> {
+        let store = TransactionMessageStore::<MessageStore> {
             escape_bridge: Weak::new(),
             read_results: Arc::default(),
         };
@@ -158,11 +158,13 @@ mod tests {
         assert_eq!(read_error.descriptor(), offset_error.descriptor());
         assert!(store.look_message_by_offset(0).is_none());
         assert!(store.state_machine_version().is_none());
+        let message = rocketmq_model::common::message::message_single::Message::builder()
+            .topic("test")
+            .body_slice(b"test")
+            .build_unchecked();
+        let append = AppendMessage::from_request(message, Default::default()).unwrap();
         assert_eq!(
-            store
-                .put_message(MessageExtBrokerInner::default())
-                .await
-                .put_message_status(),
+            store.put_message(append).await.put_message_status(),
             PutMessageStatus::ServiceNotAvailable
         );
         store

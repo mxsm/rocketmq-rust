@@ -1,11 +1,4 @@
-import {
-  AlarmClock,
-  ArchiveRestore,
-  CheckCheck,
-  ClipboardCheck,
-  DatabaseBackup,
-  ShieldAlert,
-} from "lucide-react";
+import { CheckCheck, ShieldAlert } from "lucide-react";
 import { useMemo } from "react";
 
 import {
@@ -18,8 +11,11 @@ import { PageHeader } from "@/components/PageHeader";
 import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { exportCsv, useEnterpriseData } from "@/hooks/useEnterpriseData";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise, includesRecord } from "@/features/reliability/enterpriseScope";
+
 export function DrCenterPage() {
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("dr");
   const snapshot = resource.data;
   const plans = useMemo(
     () =>
@@ -60,6 +56,19 @@ export function DrCenterPage() {
       (item) => item.status !== "done" && item.status !== "cancelled",
     ) ?? [];
 
+  const session = usePageToolSession();
+  const currentPlans = plans.filter((item) => includesRecord(session, item));
+  const currentExercises = exercises.filter((item) => includesRecord(session, item));
+  const actions = snapshot?.drActionItems.items.filter((item) => includesRecord(session, item));
+  usePageSnapshot("get_dr_summary", "Read existing authorized DR plan, exercise and action-item states on this page.",
+    JSON.stringify(resource.filters), session && canReadEnterprise(session, "dr") && snapshot && actions && !resource.loading &&
+    snapshot.fleet.tenant.id === session.tenantId ? {
+      plans: currentPlans.map(({ active, version, updated_at }) => ({ active, version, updated_at })),
+      exercises: currentExercises.map(({ state, mode, updated_at }) => ({ state, mode, updated_at })),
+      actions: actions.map(({ status, updated_at }) => ({ status, updated_at })),
+      has_more: snapshot.drPlans.truncated || snapshot.drExercises.truncated || snapshot.drActionItems.truncated,
+      partial: currentPlans.length !== plans.length || currentExercises.length !== exercises.length || actions.length !== snapshot.drActionItems.items.length,
+    } : undefined);
   const download = () => {
     exportCsv(
       `rocketmq-dr-exercises-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -104,7 +113,6 @@ export function DrCenterPage() {
           </EnterpriseBoundary>
         }
         description="统一查看 AI SRE 自身与 RocketMQ 的恢复计划、RTO/RPO、人工确认点、清理状态、Evidence 和跟进 Action Item。"
-        eyebrow="RESILIENCE / DR CENTER"
         title="灾备与恢复中心"
       />
 
@@ -120,13 +128,11 @@ export function DrCenterPage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${plans.filter((plan) => plan.active).length} active`}
-              icon={<DatabaseBackup size={18} />}
               label="恢复计划"
               value={plans.length}
             />
             <EnterpriseMetric
               detail={`${exercises.length - completed.length} pending / running`}
-              icon={<ArchiveRestore size={18} />}
               label="演练完成"
               tone={completed.length > 0 ? "success" : "warning"}
               value={completed.length}
@@ -137,7 +143,6 @@ export function DrCenterPage() {
                   ? `target ${formatDuration(latestCompleted.target.rto_seconds)}`
                   : "尚无完成记录"
               }
-              icon={<AlarmClock size={18} />}
               label="最近实际 RTO"
               tone={latestCompleted ? "success" : "warning"}
               value={
@@ -148,7 +153,6 @@ export function DrCenterPage() {
             />
             <EnterpriseMetric
               detail={`${snapshot.drActionItems.items.length} total`}
-              icon={<ClipboardCheck size={18} />}
               label="待跟进"
               tone={pendingActions.length > 0 ? "warning" : "success"}
               value={pendingActions.length}
@@ -156,6 +160,7 @@ export function DrCenterPage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="dr"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

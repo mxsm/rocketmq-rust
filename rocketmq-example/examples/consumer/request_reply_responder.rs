@@ -25,7 +25,7 @@ use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerConcurrently;
 use rocketmq_client_rust::MessageUtil;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_runtime::wait_for_signal;
 use tracing::error;
@@ -38,7 +38,7 @@ pub const TOPIC: &str = "RequestSendTestTopic";
 pub const TAG: &str = "*";
 pub const REPLY_TIMEOUT_MS: u64 = 3000;
 
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 pub fn main() -> ClientResult<()> {
@@ -86,16 +86,16 @@ struct RequestReplyListener {
 impl MessageListenerConcurrently for RequestReplyListener {
     fn consume_message(
         &self,
-        messages: &[&MessageExt],
+        messages: &[&StoredMessage],
         _context: &ConsumeConcurrentlyContext,
     ) -> ClientResult<ConsumeConcurrentlyStatus> {
         for message in messages {
-            let request = message.message.clone();
             let producer = self.reply_producer.clone();
-            let response_body = format!("reply to {}", message.msg_id());
+            let response_body = format!("reply to {}", message.client_msg_id());
 
+            let reply = MessageUtil::create_reply_message_from_stored(message, response_body.as_bytes());
             tokio::spawn(async move {
-                match MessageUtil::create_reply_message(&request, response_body.as_bytes()) {
+                match reply {
                     Ok(reply) => match producer.send_with_timeout(reply, REPLY_TIMEOUT_MS).await {
                         Ok(result) => info!("request reply sent: {:?}", result),
                         Err(error) => error!("request reply send failed: {error}"),

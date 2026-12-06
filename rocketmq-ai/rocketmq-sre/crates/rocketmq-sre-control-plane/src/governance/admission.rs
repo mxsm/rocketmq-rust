@@ -91,18 +91,50 @@ impl GovernanceAdmissionGuard {
         requirements: &[GovernanceRequirement<'_>],
         now: DateTime<Utc>,
     ) -> Result<(), ControlPlaneRequestFailure> {
+        let mut connection = self.repository.pool.acquire().await?;
+        let (decision, _) = self
+            .high_privilege_on(&mut connection, tenant_id, cluster_id, requirements, now)
+            .await?;
+        drop(connection);
+        self.repository.record_admission(&decision).await?;
+        Self::require_high_privilege(&decision)
+    }
+
+    /// Recheck configured overrides and their signed dependencies on the dispatch transaction.
+    pub(crate) async fn check_dispatch_governance(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        tenant_id: TenantId,
+        cluster_id: ClusterId,
+        requirements: &[GovernanceRequirement<'_>],
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, ControlPlaneRequestFailure> {
+        let (decision, deadline) = self
+            .high_privilege_on(connection, tenant_id, cluster_id, requirements, now)
+            .await?;
+        Self::require_high_privilege(&decision)?;
+        Ok(deadline)
+    }
+
+    async fn high_privilege_on(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        tenant_id: TenantId,
+        cluster_id: ClusterId,
+        requirements: &[GovernanceRequirement<'_>],
+        now: DateTime<Utc>,
+    ) -> Result<(GovernanceAdmission, Option<DateTime<Utc>>), ControlPlaneRequestFailure> {
         let mut versions = Vec::new();
         let mut reasons = BTreeSet::new();
         for requirement in requirements {
-            let configured = self
-                .repository
-                .governance_override(
-                    tenant_id,
-                    requirement.kind,
-                    requirement.logical_key,
-                    requirement.version,
-                )
-                .await?;
+            let configured = GovernanceRepository::governance_override_on(
+                &mut *connection,
+                tenant_id,
+                requirement.kind,
+                requirement.logical_key,
+                requirement.version,
+            )
+            .await?;
             if !configured.artifact_present {
                 continue;
             }
@@ -113,16 +145,19 @@ impl GovernanceAdmissionGuard {
                 }
             }
         }
-        let decision = self
-            .evaluate_versions(
-                tenant_id,
-                Some(cluster_id),
-                GovernanceAccessPath::HighPrivilege,
-                versions,
-                reasons,
-                now,
-            )
-            .await?;
+        self.evaluate_versions_on(
+            connection,
+            tenant_id,
+            Some(cluster_id),
+            GovernanceAccessPath::HighPrivilege,
+            versions,
+            reasons,
+            now,
+        )
+        .await
+    }
+
+    fn require_high_privilege(decision: &GovernanceAdmission) -> Result<(), ControlPlaneRequestFailure> {
         if decision.allowed {
             Ok(())
         } else {
@@ -188,9 +223,36 @@ impl GovernanceAdmissionGuard {
         cluster_id: Option<ClusterId>,
         access_path: GovernanceAccessPath,
         initial_versions: Vec<GovernanceVersion>,
-        mut reasons: BTreeSet<String>,
+        reasons: BTreeSet<String>,
         now: DateTime<Utc>,
     ) -> Result<GovernanceAdmission, ControlPlaneRequestFailure> {
+        let mut connection = self.repository.pool.acquire().await?;
+        let (decision, _) = self
+            .evaluate_versions_on(
+                &mut connection,
+                tenant_id,
+                cluster_id,
+                access_path,
+                initial_versions,
+                reasons,
+                now,
+            )
+            .await?;
+        drop(connection);
+        self.repository.record_admission(&decision).await
+    }
+
+    async fn evaluate_versions_on(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        tenant_id: TenantId,
+        cluster_id: Option<ClusterId>,
+        access_path: GovernanceAccessPath,
+        initial_versions: Vec<GovernanceVersion>,
+        mut reasons: BTreeSet<String>,
+        now: DateTime<Utc>,
+    ) -> Result<(GovernanceAdmission, Option<DateTime<Utc>>), ControlPlaneRequestFailure> {
+        let mut deadline: Option<DateTime<Utc>> = None;
         let mut hard_denied = !reasons.is_empty();
         let mut queue = initial_versions;
         let mut seen = BTreeSet::new();
@@ -212,6 +274,10 @@ impl GovernanceAdmissionGuard {
             }
             match access_path {
                 GovernanceAccessPath::HighPrivilege => {
+                    let expiry = version
+                        .expires_at
+                        .map_or(version.review_due_at, |limit| limit.min(version.review_due_at));
+                    deadline = Some(deadline.map_or(expiry, |earlier| earlier.min(expiry)));
                     self.assess_high_privilege(&version, now, &mut reasons);
                 }
                 GovernanceAccessPath::ReadOnly => {
@@ -219,10 +285,14 @@ impl GovernanceAdmissionGuard {
                 }
             }
             for dependency in &version.dependencies {
-                let configured = self
-                    .repository
-                    .governance_override(tenant_id, dependency.kind, &dependency.logical_key, &dependency.version)
-                    .await?;
+                let configured = GovernanceRepository::governance_override_on(
+                    &mut *connection,
+                    tenant_id,
+                    dependency.kind,
+                    &dependency.logical_key,
+                    &dependency.version,
+                )
+                .await?;
                 match configured.version {
                     Some(version) => queue.push(version),
                     None => {
@@ -240,8 +310,8 @@ impl GovernanceAdmissionGuard {
         required_version_ids.sort_unstable();
         let allowed = !hard_denied;
         let degraded = allowed && access_path == GovernanceAccessPath::ReadOnly && !reasons.is_empty();
-        self.repository
-            .record_admission(&GovernanceAdmission {
+        Ok((
+            GovernanceAdmission {
                 id: GovernanceAdmissionId::new(),
                 tenant_id,
                 cluster_id,
@@ -251,8 +321,9 @@ impl GovernanceAdmissionGuard {
                 degraded,
                 reason_codes: reasons.into_iter().collect(),
                 evaluated_at: now,
-            })
-            .await
+            },
+            deadline,
+        ))
     }
 
     fn assess_high_privilege(&self, version: &GovernanceVersion, now: DateTime<Utc>, reasons: &mut BTreeSet<String>) {

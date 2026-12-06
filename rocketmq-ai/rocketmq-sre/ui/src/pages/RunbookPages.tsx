@@ -1,3 +1,5 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   BookOpenCheck,
   GitCompareArrows,
@@ -22,10 +24,9 @@ import { useSreData } from "@/data/SreDataContext";
 import {
   ChangeClusterSelect,
   ChangeStatePanel,
-  ChangeWorkspaceNav,
   RunbookDiff,
 } from "@/features/change-management/ChangeWorkspace";
-import { formatChangeTimestamp } from "@/features/change-management/changePresentation";
+import { diffRunbooks, formatChangeTimestamp } from "@/features/change-management/changePresentation";
 import { createMockChangeManagementApi } from "@/data/phase3ChangeDemo";
 
 const EMPTY_RUNBOOK_VERSIONS: RunbookDefinition[] = [];
@@ -50,6 +51,8 @@ export function RunbooksPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
 
+  const { acceptPage, loaded } = useChangeListBinding(clusterId);
+
   useEffect(() => {
     if (!clusterId && clusters[0]) {
       setClusterId(clusters[0].id);
@@ -66,6 +69,8 @@ export function RunbooksPage() {
     void api
       .listRunbooks(clusterId, 256, controller.signal)
       .then((page) => {
+        if (controller.signal.aborted) return;
+        acceptPage(page);
         setRunbooks(page.items);
         const first = page.items[0];
         setSelectedId((current) =>
@@ -89,7 +94,7 @@ export function RunbooksPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId]);
+  }, [acceptPage, api, clusterId]);
 
   const families = useMemo(() => groupRunbooks(runbooks), [runbooks]);
   const versions = families.get(selectedId) ?? EMPTY_RUNBOOK_VERSIONS;
@@ -112,10 +117,20 @@ export function RunbooksPage() {
   const before = versions.find((item) => item.version === beforeVersion);
   const after = versions.find((item) => item.version === afterVersion);
 
+  usePageSnapshot("list_visible_runbooks", "List runbook versions and the current structural comparison in this cluster.",
+    loaded && JSON.stringify([loaded.key, selectedId, beforeVersion, afterVersion]),
+    loaded && !error && !loading ? {
+      partial: loaded.partial,
+      runbooks: runbooks.map(({ id, version, risk }) => ({ id, version, risk })),
+      comparison: before && after ? { before: before.version, after: after.version,
+        changed_rows: diffRunbooks(before, after).filter(row => row.status !== "unchanged").length,
+        steps_before: before.steps.length, steps_after: after.steps.length,
+        compensation_edges_before: before.compensation_edges.length, compensation_edges_after: after.compensation_edges.length } : null,
+    } : undefined);
+
   return (
     <div className="page change-page">
       <PageHeader
-        eyebrow="P3-11 · COMPOSITE RUNBOOKS"
         title="Runbook 库与版本差异"
         description="审阅组合风险、类型化动作、依赖、人工门与补偿边。Runbook 不能包含 shell、raw RequestCode 或任意 patch。"
         actions={
@@ -126,7 +141,6 @@ export function RunbooksPage() {
           />
         }
       />
-      <ChangeWorkspaceNav />
 
       {loading && runbooks.length === 0 ? (
         <ChangeStatePanel state="loading" title="正在加载 Runbook 库" />
@@ -142,7 +156,6 @@ export function RunbooksPage() {
         <div className="runbook-workspace">
           <aside className="runbook-library">
             <header>
-              <span className="section-kicker">LIBRARY</span>
               <strong>{families.size} 个 Runbook</strong>
             </header>
             <div className="runbook-library-list">
@@ -172,7 +185,6 @@ export function RunbooksPage() {
           <section className="runbook-inspector">
             <header className="runbook-inspector-header">
               <div>
-                <span className="section-kicker">VERSION REVIEW</span>
                 <h2>{after?.name}</h2>
                 <p>{after?.description}</p>
               </div>
@@ -269,7 +281,6 @@ function RunbookSteps({ runbook }: { runbook: RunbookDefinition }) {
     <section className="runbook-steps-panel">
       <header>
         <div>
-          <span className="section-kicker">TYPED STEPS</span>
           <h2>串行步骤与人工门</h2>
         </div>
         <Badge variant="outline">默认串行</Badge>

@@ -13,11 +13,7 @@
 // limitations under the License.
 
 use base64::Engine;
-use bytes::BytesMut;
-use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::{Message, StoreMeta, StoredMessage, SystemKey};
 
 const BODY_SECRET: &str = "super-secret-message-body";
 const PROPERTY_SECRET: &str = "credential-property-value";
@@ -26,30 +22,22 @@ const TRANSACTION_SECRET: &str = "transaction-secret-id";
 #[test]
 fn message_text_and_json_formats_never_expose_sensitive_values_or_reversible_encodings() {
     let message = sensitive_message();
-    let mut message_ext = MessageExt {
-        message: message.clone(),
-        queue_id: 7,
-        queue_offset: 42,
-        msg_id: CheetahString::from_static_str("controlled-message-id"),
-        ..MessageExt::default()
-    };
-    message_ext.sys_flag = 1;
-
-    let broker_inner = MessageExtBrokerInner {
-        message_ext_inner: message_ext.clone(),
-        properties_string: CheetahString::from(PROPERTY_SECRET),
-        encoded_buff: Some(BytesMut::from(BODY_SECRET.as_bytes())),
-        encode_completed: true,
-        ..MessageExtBrokerInner::default()
+    let stored = StoredMessage {
+        topic: message.topic().clone(),
+        body: message.body(),
+        properties: message.properties().clone(),
+        meta: StoreMeta {
+            queue_id: 7,
+            queue_offset: 42,
+            ..Default::default()
+        },
     };
 
     let text_formats = [
         format!("{message}"),
         format!("{message:?}"),
-        format!("{message_ext}"),
-        format!("{message_ext:?}"),
-        format!("{broker_inner}"),
-        format!("{broker_inner:?}"),
+        format!("{stored:?}"),
+        format!("{:?}", message.properties()),
     ];
     let json_format =
         serde_json::to_string(&serde_json::json!({ "messages": text_formats })).expect("serialize log record");
@@ -59,9 +47,10 @@ fn message_text_and_json_formats_never_expose_sensitive_values_or_reversible_enc
     }
 
     assert!(text_formats[0].contains("bodyLen=25"));
-    assert!(text_formats[0].contains("propertyCount=2"));
-    assert!(text_formats[2].contains("queueId=7"));
-    assert!(text_formats[4].contains("encodeCompleted=true"));
+    assert!(text_formats[0].contains("propertyCount=4"));
+    assert!(text_formats[0].contains("transactionIdPresent=true"));
+    assert!(text_formats[2].contains("queue_id: 7"));
+    assert!(text_formats[2].contains("queue_offset: 42"));
 }
 
 fn sensitive_message() -> Message {
@@ -70,7 +59,8 @@ fn sensitive_message() -> Message {
         .body_slice(BODY_SECRET.as_bytes())
         .raw_property("credential", PROPERTY_SECRET)
         .expect("custom property should be valid")
-        .transaction_id(TRANSACTION_SECRET)
+        .property(SystemKey::UniqueClientMsgId, TRANSACTION_SECRET)
+        .property(SystemKey::TransactionPrepared, "true")
         .build_unchecked()
 }
 

@@ -184,22 +184,35 @@ impl TopicMessageType {
         .collect()
     }
 
-    pub fn parse_from_message_property(properties: &HashMap<String, String>) -> Self {
-        if properties
-            .get("TRAN_MSG")
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-        {
+    /// Classifies a message by its properties; accepts any map whose keys borrow as `str`, such
+    /// as `String` or `CheetahString` keys.
+    pub fn parse_from_message_property<K, V, S>(properties: &HashMap<K, V, S>) -> Self
+    where
+        K: std::borrow::Borrow<str> + std::hash::Hash + Eq,
+        V: AsRef<str>,
+        S: std::hash::BuildHasher,
+    {
+        Self::classify(|key| properties.get(key).map(AsRef::as_ref))
+    }
+
+    /// Classifies the visible properties of a received or outgoing message.
+    pub fn from_properties(properties: &crate::message::Properties) -> Self {
+        Self::classify(|key| properties.get(key))
+    }
+
+    fn classify<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Self {
+        if get("TRAN_MSG").is_some_and(|value| value.eq_ignore_ascii_case("true")) {
             Self::Transaction
         } else if ["DELAY", "TIMER_DELIVER_MS", "TIMER_DELAY_SEC", "TIMER_DELAY_MS"]
             .iter()
-            .any(|key| properties.contains_key(*key))
+            .any(|key| get(key).is_some())
         {
             Self::Delay
-        } else if properties.contains_key("__SHARDINGKEY") {
+        } else if get("__SHARDINGKEY").is_some() {
             Self::Fifo
-        } else if properties.contains_key("_SYS_MSG_PRIORITY_") {
+        } else if get("_SYS_MSG_PRIORITY_").is_some() {
             Self::Priority
-        } else if properties.contains_key("__LITE_TOPIC") {
+        } else if get("__LITE_TOPIC").is_some() {
             Self::Lite
         } else {
             Self::Normal
@@ -372,5 +385,100 @@ impl Display for TopicConfig {
             self.order,
             self.attributes
         )
+    }
+}
+
+#[cfg(test)]
+mod topic_message_type_tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    /// A precedence case: a description, the marker properties to classify, and the
+    /// expected message type.
+    type PrecedenceCase = (&'static str, &'static [(&'static str, &'static str)], TopicMessageType);
+
+    fn props(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn parse_from_message_property_marker_precedence() {
+        // Each row carries every lower-precedence marker alongside the winning one, so it
+        // asserts which marker wins a tie rather than merely that a lone marker maps through.
+        let cases: &[PrecedenceCase] = &[
+            (
+                "TRAN_MSG=true outranks delay and sharding markers",
+                &[("TRAN_MSG", "true"), ("DELAY", "1"), ("__SHARDINGKEY", "k")],
+                TopicMessageType::Transaction,
+            ),
+            (
+                "a delay marker outranks sharding/priority/lite; TRAN_MSG=false does not force Transaction",
+                &[
+                    ("TRAN_MSG", "false"),
+                    ("DELAY", "3"),
+                    ("__SHARDINGKEY", "k"),
+                    ("_SYS_MSG_PRIORITY_", "5"),
+                    ("__LITE_TOPIC", "1"),
+                ],
+                TopicMessageType::Delay,
+            ),
+            (
+                "__SHARDINGKEY outranks priority and lite",
+                &[
+                    ("__SHARDINGKEY", "k"),
+                    ("_SYS_MSG_PRIORITY_", "5"),
+                    ("__LITE_TOPIC", "1"),
+                ],
+                TopicMessageType::Fifo,
+            ),
+            (
+                "_SYS_MSG_PRIORITY_ outranks lite",
+                &[("_SYS_MSG_PRIORITY_", "5"), ("__LITE_TOPIC", "1")],
+                TopicMessageType::Priority,
+            ),
+            (
+                "__LITE_TOPIC alone selects Lite",
+                &[("__LITE_TOPIC", "1")],
+                TopicMessageType::Lite,
+            ),
+            (
+                "TRAN_MSG=false with no other marker selects Normal",
+                &[("TRAN_MSG", "false")],
+                TopicMessageType::Normal,
+            ),
+            ("an empty property map selects Normal", &[], TopicMessageType::Normal),
+        ];
+
+        for (desc, pairs, expected) in cases {
+            let got = TopicMessageType::parse_from_message_property(&props(pairs));
+            assert_eq!(got, *expected, "{desc}");
+        }
+    }
+
+    #[test]
+    fn parse_from_message_property_treats_every_timer_key_as_delay() {
+        for key in ["DELAY", "TIMER_DELIVER_MS", "TIMER_DELAY_SEC", "TIMER_DELAY_MS"] {
+            let got = TopicMessageType::parse_from_message_property(&props(&[(key, "1")]));
+            assert_eq!(got, TopicMessageType::Delay, "{key} should select Delay");
+        }
+    }
+
+    #[test]
+    fn parse_from_message_property_tran_msg_true_is_case_insensitive() {
+        for value in ["true", "TRUE", "TrUe"] {
+            let got = TopicMessageType::parse_from_message_property(&props(&[("TRAN_MSG", value)]));
+            assert_eq!(
+                got,
+                TopicMessageType::Transaction,
+                "TRAN_MSG={value} should select Transaction"
+            );
+        }
+        // A TRAN_MSG value other than a case-insensitive "true" must not be read as Transaction.
+        let got = TopicMessageType::parse_from_message_property(&props(&[("TRAN_MSG", "1")]));
+        assert_eq!(got, TopicMessageType::Normal, "TRAN_MSG=1 is not Transaction");
     }
 }

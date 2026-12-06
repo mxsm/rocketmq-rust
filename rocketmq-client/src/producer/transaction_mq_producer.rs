@@ -18,13 +18,14 @@ use std::sync::Arc;
 
 use crate::ClientError;
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::Message;
+use rocketmq_model::message::Outgoing;
+use rocketmq_model::message::StoredMessage;
 
 use crate::base::query_result::QueryResult;
 use crate::producer::default_mq_producer::DefaultMQProducer;
-use crate::producer::producer_backend::ProducerBackend;
+use crate::producer::message_producer::MessageProducer;
 use crate::producer::send_callback::ArcSendCallback;
 use crate::producer::send_result::SendResult;
 use crate::producer::transaction_listener::ArcTransactionListener;
@@ -106,23 +107,22 @@ impl TransactionMQProducer {
     }
 
     pub async fn start(&mut self) -> crate::ClientResult<()> {
-        <Self as ProducerBackend>::start(self).await
+        <Self as MessageProducer>::start(self).await
     }
 
     pub async fn shutdown(&mut self) {
-        <Self as ProducerBackend>::shutdown(self).await;
+        <Self as MessageProducer>::shutdown(self).await;
     }
 
-    pub async fn send_message_in_transaction<T, M>(
+    pub async fn send_message_in_transaction<T>(
         &self,
-        msg: M,
+        msg: Message,
         arg: Option<T>,
     ) -> crate::ClientResult<TransactionSendResult>
     where
         T: std::any::Any + Sync + Send,
-        M: MessageTrait + Send + Sync,
     {
-        <Self as ProducerBackend>::send_message_in_transaction(self, msg, arg).await
+        <Self as MessageProducer>::send_message_in_transaction(self, msg, arg).await
     }
 
     pub fn set_transaction_listener(&mut self, transaction_listener: impl TransactionListener) {
@@ -215,7 +215,7 @@ impl ClientSessionProvider for TransactionMQProducer {
     }
 }
 
-impl ProducerBackend for TransactionMQProducer {
+impl MessageProducer for TransactionMQProducer {
     async fn start(&mut self) -> crate::ClientResult<()> {
         let transaction_listener = self.transaction_producer_config.transaction_listener.clone();
         let default_mqproducer_impl = self
@@ -299,27 +299,27 @@ impl ProducerBackend for TransactionMQProducer {
             .await
     }
 
-    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         self.default_producer.view_message(topic, msg_id).await
     }
 
     async fn send<M>(&self, msg: M) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer.send(msg).await
     }
 
     async fn send_with_timeout<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer.send_with_timeout(msg, timeout).await
     }
 
     async fn send_with_callback<M, F>(&self, msg: M, send_callback: F) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer.send_with_callback(msg, send_callback).await
@@ -328,7 +328,7 @@ impl ProducerBackend for TransactionMQProducer {
     async fn send_with_callback_timeout<F, M>(&self, msg: M, send_callback: F, timeout: u64) -> crate::ClientResult<()>
     where
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer
             .send_with_callback_timeout(msg, send_callback, timeout)
@@ -337,14 +337,14 @@ impl ProducerBackend for TransactionMQProducer {
 
     async fn send_oneway<M>(&self, msg: M) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer.send_oneway(msg).await
     }
 
     async fn send_to_queue<M>(&self, msg: M, mq: MessageQueue) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer.send_to_queue(msg, mq).await
     }
@@ -356,7 +356,7 @@ impl ProducerBackend for TransactionMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer.send_to_queue_with_timeout(msg, mq, timeout).await
     }
@@ -368,7 +368,7 @@ impl ProducerBackend for TransactionMQProducer {
         send_callback: F,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
@@ -384,7 +384,7 @@ impl ProducerBackend for TransactionMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
@@ -394,15 +394,15 @@ impl ProducerBackend for TransactionMQProducer {
 
     async fn send_oneway_to_queue<M>(&self, msg: M, mq: MessageQueue) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
     {
         self.default_producer.send_oneway_to_queue(msg, mq).await
     }
 
     async fn send_with_selector<M, S, T>(&self, msg: M, selector: S, arg: T) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync,
     {
         self.default_producer.send_with_selector(msg, selector, arg).await
@@ -416,8 +416,8 @@ impl ProducerBackend for TransactionMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync,
     {
         self.default_producer
@@ -433,8 +433,8 @@ impl ProducerBackend for TransactionMQProducer {
         send_callback: Option<ArcSendCallback>,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync,
     {
         self.default_producer
@@ -451,8 +451,8 @@ impl ProducerBackend for TransactionMQProducer {
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         self.default_producer
@@ -462,8 +462,8 @@ impl ProducerBackend for TransactionMQProducer {
 
     async fn send_oneway_with_selector<M, S, T>(&self, msg: M, selector: S, arg: T) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        M: Into<Outgoing> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         self.default_producer
@@ -471,14 +471,13 @@ impl ProducerBackend for TransactionMQProducer {
             .await
     }
 
-    async fn send_message_in_transaction<T, M>(
+    async fn send_message_in_transaction<T>(
         &self,
-        mut msg: M,
+        mut msg: Message,
         arg: Option<T>,
     ) -> crate::ClientResult<TransactionSendResult>
     where
         T: std::any::Any + Sync + Send,
-        M: MessageTrait + Send + Sync,
     {
         let transaction_listener = self
             .transaction_producer_config
@@ -500,52 +499,43 @@ impl ProducerBackend for TransactionMQProducer {
             .await
     }
 
-    async fn send_batch<M>(&self, msgs: Vec<M>) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_batch(&self, msgs: Vec<Message>) -> crate::ClientResult<SendResult> {
         self.default_producer.send_batch(msgs).await
     }
 
-    async fn send_batch_with_timeout<M>(&self, msgs: Vec<M>, timeout: u64) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_batch_with_timeout(&self, msgs: Vec<Message>, timeout: u64) -> crate::ClientResult<SendResult> {
         self.default_producer.send_batch_with_timeout(msgs, timeout).await
     }
 
-    async fn send_batch_to_queue<M>(&self, msgs: Vec<M>, mq: MessageQueue) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn send_batch_to_queue(&self, msgs: Vec<Message>, mq: MessageQueue) -> crate::ClientResult<SendResult> {
         self.default_producer.send_batch_to_queue(msgs, mq).await
     }
 
-    async fn send_batch_to_queue_with_timeout<M>(
+    async fn send_batch_to_queue_with_timeout(
         &self,
-        msgs: Vec<M>,
+        msgs: Vec<Message>,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<SendResult>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<SendResult> {
         self.default_producer
             .send_batch_to_queue_with_timeout(msgs, mq, timeout)
             .await
     }
 
-    async fn send_batch_with_callback<M, F>(&self, msgs: Vec<M>, f: F) -> crate::ClientResult<()>
+    async fn send_batch_with_callback<F>(&self, msgs: Vec<Message>, f: F) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer.send_batch_with_callback(msgs, f).await
     }
 
-    async fn send_batch_with_callback_timeout<M, F>(&self, msgs: Vec<M>, f: F, timeout: u64) -> crate::ClientResult<()>
+    async fn send_batch_with_callback_timeout<F>(
+        &self,
+        msgs: Vec<Message>,
+        f: F,
+        timeout: u64,
+    ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
@@ -553,14 +543,13 @@ impl ProducerBackend for TransactionMQProducer {
             .await
     }
 
-    async fn send_batch_to_queue_with_callback<M, F>(
+    async fn send_batch_to_queue_with_callback<F>(
         &self,
-        msgs: Vec<M>,
+        msgs: Vec<Message>,
         mq: MessageQueue,
         f: F,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
@@ -568,15 +557,14 @@ impl ProducerBackend for TransactionMQProducer {
             .await
     }
 
-    async fn send_batch_to_queue_with_callback_timeout<M, F>(
+    async fn send_batch_to_queue_with_callback_timeout<F>(
         &self,
-        msgs: Vec<M>,
+        msgs: Vec<Message>,
         mq: MessageQueue,
         f: F,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
         F: Fn(Option<&SendResult>, Option<&ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
@@ -584,81 +572,71 @@ impl ProducerBackend for TransactionMQProducer {
             .await
     }
 
-    async fn request<M>(&self, msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    async fn request(&self, msg: Message, timeout: u64) -> crate::ClientResult<Box<StoredMessage>> {
         self.default_producer.request(msg, timeout).await
     }
 
-    async fn request_with_callback<F, M>(&self, msg: M, request_callback: F, timeout: u64) -> crate::ClientResult<()>
+    async fn request_with_callback<F>(&self, msg: Message, request_callback: F, timeout: u64) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
-        M: MessageTrait + Send + Sync,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
             .request_with_callback(msg, request_callback, timeout)
             .await
     }
 
-    async fn request_with_selector<M, S, T>(
+    async fn request_with_selector<S, T>(
         &self,
-        msg: M,
+        msg: Message,
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
-        M: MessageTrait + Send + Sync,
     {
         self.default_producer
             .request_with_selector(msg, selector, arg, timeout)
             .await
     }
 
-    async fn request_with_selector_callback<M, S, T, F>(
+    async fn request_with_selector_callback<S, T, F>(
         &self,
-        msg: M,
+        msg: Message,
         selector: S,
         arg: T,
         request_callback: F,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
         T: Send + Sync + 'static,
-        M: MessageTrait + Send + Sync,
     {
         self.default_producer
             .request_with_selector_callback(msg, selector, arg, request_callback, timeout)
             .await
     }
 
-    async fn request_to_queue<M>(
+    async fn request_to_queue(
         &self,
-        msg: M,
+        msg: Message,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<Box<StoredMessage>> {
         self.default_producer.request_to_queue(msg, mq, timeout).await
     }
 
-    async fn request_to_queue_with_callback<M, F>(
+    async fn request_to_queue_with_callback<F>(
         &self,
-        msg: M,
+        msg: Message,
         mq: MessageQueue,
         request_callback: F,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        F: Fn(Option<&dyn MessageTrait>, Option<&crate::ClientError>) + Send + Sync + 'static,
-        M: MessageTrait + Send + Sync,
+        F: Fn(Option<&StoredMessage>, Option<&crate::ClientError>) + Send + Sync + 'static,
     {
         self.default_producer
             .request_to_queue_with_callback(msg, mq, request_callback, timeout)

@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { forwardRef, type ComponentPropsWithoutRef, type ElementRef } from 'react';
@@ -15,11 +16,11 @@ export const DialogContent = forwardRef<ElementRef<typeof DialogPrimitive.Conten
   ({ className, children, closeDisabled = false, ...props }, ref) => (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="ui-overlay" />
-      <DialogPrimitive.Content ref={ref} className={cn('ui-dialog-content', className)} {...props}>
+      <DialogPrimitive.Content ref={ref} className={cn('ui-dialog-content', className)} data-surface="overlay" {...props}>
         {children}
         <DialogPrimitive.Close
           className="ui-overlay-close"
-          aria-label="Close dialog"
+          aria-label={t('Close dialog')}
           disabled={closeDisabled}
           onClick={(event) => {
             if (closeDisabled) event.preventDefault();

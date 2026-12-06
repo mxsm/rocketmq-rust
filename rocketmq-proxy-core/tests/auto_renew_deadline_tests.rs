@@ -81,6 +81,52 @@ async fn acknowledged_receipt_never_becomes_due() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn delivered_handle_settles_the_renewed_receipt() {
+    let registry = ClientSessionRegistry::<()>::default();
+    let group = ResourceIdentity::new("", "GroupA");
+    let topic = ResourceIdentity::new("", "TopicA");
+    registry.track_receipt_handle(registration(Duration::from_secs(15)));
+    tokio::time::advance(Duration::from_millis(7_500)).await;
+    let claims = registry.claim_due_receipt_handles(32, Duration::from_secs(5));
+    assert!(registry.complete_receipt_handle_renewal(&claims[0], "handle-2", Duration::from_secs(15)));
+
+    let removed = registry
+        .remove_receipt_handle_matching("client-a", &group, &topic, "msg-1", "handle-1")
+        .expect("the client only knows the delivered handle");
+    assert_eq!(removed.receipt_handle, "handle-2");
+    assert_eq!(removed.original_receipt_handle, "handle-1");
+    assert!(removed.cancellation.is_cancelled());
+    assert_eq!(registry.tracked_handle_count(), 0);
+    assert_eq!(registry.receipt_renewal_metrics_snapshot().live, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn older_delivery_handle_does_not_settle_a_renewed_replacement() {
+    let registry = ClientSessionRegistry::<()>::default();
+    let group = ResourceIdentity::new("", "GroupA");
+    let topic = ResourceIdentity::new("", "TopicA");
+    registry.track_receipt_handle(registration(Duration::from_secs(15)));
+    registry.track_receipt_handle(ReceiptHandleRegistration {
+        receipt_handle: "replacement-1".to_owned(),
+        ..registration(Duration::from_secs(15))
+    });
+    tokio::time::advance(Duration::from_millis(7_500)).await;
+    let claims = registry.claim_due_receipt_handles(32, Duration::from_secs(5));
+    assert!(registry.complete_receipt_handle_renewal(&claims[0], "replacement-2", Duration::from_secs(15)));
+
+    assert!(registry
+        .remove_receipt_handle_matching("client-a", &group, &topic, "msg-1", "handle-1")
+        .is_none());
+    assert_eq!(registry.tracked_handle_count(), 1);
+
+    // Without a message ID the receipt is found by either of its handles.
+    let removed = registry
+        .remove_receipt_handle_matching("client-a", &group, &topic, "", "replacement-1")
+        .expect("the replacement's delivered handle settles it");
+    assert_eq!(removed.receipt_handle, "replacement-2");
+}
+
+#[tokio::test(start_paused = true)]
 async fn transient_failure_retries_before_expiry() {
     let registry = ClientSessionRegistry::<()>::default();
     registry.track_receipt_handle(registration(Duration::from_secs(4)));

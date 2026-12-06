@@ -15,18 +15,35 @@
 use super::*;
 
 impl LocalFileMessageStore {
-    pub(super) fn store_health_snapshot(&self) -> BackendHealthSnapshot {
-        let ha_runtime_info = self
-            .ha_service
-            .as_ref()
-            .map_or_else(Default::default, GeneralHAService::group_transfer_runtime_info);
-        BackendHealthSnapshot {
+    pub(super) fn collect_health_indicators(&self) -> StoreHealthIndicators {
+        self.collect_scoped_health_indicators(StoreHealthScope::FULL)
+    }
+
+    /// Reads the core indicators and only the optional ones in `scope`. Send admission calls this
+    /// for every request, and the optional parts read state that other threads keep writing.
+    pub(super) fn collect_scoped_health_indicators(&self, scope: StoreHealthScope) -> StoreHealthIndicators {
+        let ha_runtime_info = if scope.replication {
+            self.ha_service
+                .as_ref()
+                .map_or_else(Default::default, GeneralHAService::group_transfer_runtime_info)
+        } else {
+            Default::default()
+        };
+        StoreHealthIndicators {
             writeable: self.store_health_recorder.writeable(),
             last_flush_error: self.store_health_recorder.last_flush_error(),
             os_page_cache_busy: self.is_os_page_cache_busy(),
             transient_store_pool_deficient: self.is_transient_store_pool_deficient(),
-            sync_flush: self.sync_flush_runtime_info(),
-            dispatch_behind_bytes: self.dispatch_behind_bytes(),
+            sync_flush: if scope.flush_backlog {
+                self.sync_flush_runtime_info()
+            } else {
+                Default::default()
+            },
+            dispatch_behind_bytes: if scope.dispatch_lag {
+                self.dispatch_behind_bytes()
+            } else {
+                0
+            },
             shutdown: self.is_shutdown(),
             ha_pending_request_count: ha_runtime_info.pending_request_count,
             ha_pending_oldest_wait_millis: ha_runtime_info.pending_request_oldest_wait_millis,
@@ -103,17 +120,17 @@ impl DiskSpaceSample {
                 observed_at,
             };
         }
-        match (fs2::total_space(path), fs2::available_space(path)) {
-            (Ok(total), Ok(available)) if total > 0 && available <= total => Self::Known {
-                total,
-                available,
+        match std::path::absolute(path).and_then(fs4::statvfs) {
+            Ok(stats) if stats.total_space() > 0 && stats.available_space() <= stats.total_space() => Self::Known {
+                total: stats.total_space(),
+                available: stats.available_space(),
                 observed_at,
             },
-            (Ok(_), Ok(_)) => Self::Unknown {
+            Ok(_) => Self::Unknown {
                 reason: "invalid capacity sample",
                 observed_at,
             },
-            _ => Self::Unknown {
+            Err(_) => Self::Unknown {
                 reason: "disk probe unavailable",
                 observed_at,
             },
@@ -243,7 +260,7 @@ impl CleanCommitLogService {
             .saturating_mul(60)
             .saturating_mul(60)
             .saturating_mul(1000);
-        let is_time_up = util_all::is_it_time_to_do(&self.message_store_config.delete_when);
+        let is_time_up = rocketmq_runtime::common::time_utils::is_it_time_to_do(&self.message_store_config.delete_when);
         let disk_decision = self.is_space_to_delete();
         let is_manual_delete = self.consume_manual_delete_request();
         let clean_at_once = self.cleanup_policy.clean_file_forcibly_enabled() && disk_decision.clean_immediately;
@@ -252,7 +269,7 @@ impl CleanCommitLogService {
             .as_ref()
             .and_then(|minimum_pinned_wal_segment| minimum_pinned_wal_segment());
         if is_time_up || disk_decision.should_delete || is_manual_delete {
-            let outcome = self.commit_log.delete_expired_files_by_time_before(
+            let cleanup_report = self.commit_log.delete_expired_files_by_time_before(
                 expired_time,
                 self.message_store_config.delete_commit_log_files_interval as i32,
                 self.message_store_config.destroy_mapped_file_interval_forcibly as i64,
@@ -260,9 +277,9 @@ impl CleanCommitLogService {
                 self.message_store_config.delete_file_batch_max as i32,
                 minimum_pinned_wal_segment,
             );
-            use crate::consume_queue::mapped_file_queue::CleanupOutcome;
-            match outcome {
-                CleanupOutcome::ManagedSubmitted { selected, submitted } => {
+            use crate::consume_queue::mapped_file_queue::MappedFileCleanupReport;
+            match cleanup_report {
+                MappedFileCleanupReport::ManagedSubmitted { selected, submitted } => {
                     if selected > 0 {
                         info!(
                             selected,
@@ -270,7 +287,7 @@ impl CleanCommitLogService {
                         );
                     }
                 }
-                CleanupOutcome::LegacyCompleted { namespace_removed } => {
+                MappedFileCleanupReport::LegacyCompleted { namespace_removed } => {
                     if namespace_removed > 0 {
                         info!(namespace_removed, "expired commitlog namespace entries removed; physical free space requires a new disk sample");
                     } else if disk_decision.should_delete {
@@ -436,6 +453,24 @@ impl CorrectLogicOffsetService {
 #[cfg(test)]
 mod disk_tests {
     use super::*;
+
+    #[test]
+    fn samples_the_volume_of_a_relative_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::tempdir_in(&cwd).unwrap();
+        let relative = dir.path().strip_prefix(&cwd).unwrap();
+        let expected_total = fs4::total_space(dir.path()).unwrap();
+        assert!(
+            matches!(DiskSpaceSample::sample(relative), DiskSpaceSample::Known { total, .. } if total == expected_total)
+        );
+        assert!(matches!(
+            DiskSpaceSample::sample(&relative.join("missing")),
+            DiskSpaceSample::Unknown {
+                reason: "storage root unavailable",
+                ..
+            }
+        ));
+    }
 
     fn summary(
         active: Option<DiskUsageState>,

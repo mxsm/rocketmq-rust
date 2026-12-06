@@ -29,13 +29,11 @@ use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::base::service_state::ServiceState;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::key_builder::KeyBuilder;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
+
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::DEFAULT_CONSUMER_GROUP;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
@@ -56,8 +54,8 @@ use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
+use rocketmq_runtime::common::time_utils;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_transport::api::RPCHook;
 use rocketmq_transport::api::RpcRequestHeader;
@@ -91,6 +89,7 @@ use crate::consumer::mq_consumer_inner::MQConsumerInner;
 use crate::consumer::mq_consumer_inner::MQConsumerInnerImpl;
 use crate::consumer::pop_callback::DefaultPopCallback;
 use crate::consumer::pop_result::PopResult;
+use crate::consumer::pop_retry_policy::resolve_pop_retry_topic;
 use crate::consumer::pop_status::PopStatus;
 use crate::consumer::pull_callback::DefaultPullCallback;
 use crate::consumer::store::local_file_offset_store::LocalFileOffsetStore;
@@ -117,6 +116,8 @@ const CONSUMER_TIMEOUT_MILLIS_WHEN_SUSPEND: u64 = 1000 * 30;
 const MAX_POP_INVISIBLE_TIME: u64 = 300000;
 const MIN_POP_INVISIBLE_TIME: u64 = 5000;
 const ASYNC_TIMEOUT: u64 = 3000;
+/// A negative delay level makes the Broker move a sent-back message to the dead-letter queue.
+const DEAD_LETTER_DELAY_LEVEL: i32 = -1;
 const RESET_OFFSET_MAX_WAIT: Duration = Duration::from_secs(10);
 const OFFSET_STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const QUERY_UNIQ_KEY_LOOKBACK_MILLIS: u64 = 3 * 24 * 60 * 60 * 1000;
@@ -219,18 +220,6 @@ impl DefaultMQPushConsumerImpl {
         };
         let wrapper = Arc::downgrade(&this.rebalance_impl);
         this.rebalance_impl.set_rebalance_impl(wrapper);
-        this
-    }
-
-    pub(crate) fn new_with_config_store(
-        client_runtime: Arc<ClientRuntime>,
-        client_config: ClientConfig,
-        consumer_config: Arc<ArcSwap<ConsumerConfig>>,
-        rpc_hook: Option<Arc<dyn RPCHook>>,
-    ) -> Self {
-        let initial_config = (*consumer_config.load_full()).clone();
-        let mut this = Self::new(client_runtime, client_config, initial_config, rpc_hook);
-        this.consumer_config = consumer_config;
         this
     }
 
@@ -805,7 +794,7 @@ impl DefaultMQPushConsumerImpl {
             .consumer_config_snapshot()
             .consume_timestamp
             .as_deref()
-            .and_then(|timestamp| util_all::parse_date_to_millis(timestamp, util_all::YYYYMMDDHHMMSS))
+            .and_then(|timestamp| time_utils::parse_date_to_millis(timestamp, time_utils::YYYYMMDDHHMMSS))
             .is_some();
         if !valid_consume_timestamp {
             return Err(mq_client_err!(format!(
@@ -1126,7 +1115,7 @@ impl DefaultMQPushConsumerImpl {
             .await
     }
 
-    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> crate::ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
         let begin = current_millis().saturating_sub(QUERY_UNIQ_KEY_LOOKBACK_MILLIS);
         let client_instance = self
@@ -1143,7 +1132,7 @@ impl DefaultMQPushConsumerImpl {
             .ok_or_else(|| mq_client_err!("query message by uniq key finished, but no message."))
     }
 
-    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
         let client_instance = self
             .get_mq_client_factory()
@@ -1230,7 +1219,7 @@ impl DefaultMQPushConsumerImpl {
 
     pub(crate) async fn consume_message_directly(
         &self,
-        msg: MessageExt,
+        msg: StoredMessage,
         broker_name: Option<CheetahString>,
     ) -> Option<ConsumeMessageDirectlyResult> {
         if let Some(consume_message_service) = self.consume_message_service() {
@@ -1571,16 +1560,20 @@ impl DefaultMQPushConsumerImpl {
     pub(crate) async fn process_pop_result(
         &self,
         mut pop_result: PopResult,
+        message_queue: &MessageQueue,
         subscription_data: &SubscriptionData,
     ) -> PopResult {
+        if let Some(record) = pop_result.undecodable.take() {
+            self.dead_letter_undecodable(&record, message_queue).await;
+        }
         if pop_result.pop_status == PopStatus::Found {
             let msg_vec = pop_result.msg_found_list.take().unwrap_or_default();
             let msg_list_filter_again =
                 if !subscription_data.tags_set.is_empty() && !subscription_data.class_filter_mode {
                     let mut msg_vec_again = Vec::with_capacity(msg_vec.len());
                     for msg in msg_vec {
-                        if let Some(ref tag) = msg.tags() {
-                            if subscription_data.tags_set.contains(tag.as_str()) {
+                        if let Some(tag) = msg.tags() {
+                            if subscription_data.tags_set.contains(tag) {
                                 msg_vec_again.push(msg);
                             }
                         }
@@ -1592,6 +1585,8 @@ impl DefaultMQPushConsumerImpl {
             let filter_message_hooks = self.component_snapshot(&self.filter_message_hook_list);
             if !filter_message_hooks.is_empty() {
                 let context = FilterMessageContext {
+                    consumer_group: Some(self.consumer_config_snapshot().consumer_group.to_string()),
+                    mq: Some(message_queue),
                     unit_mode: self.consumer_config_snapshot().unit_mode,
                     msg_list: &msg_list_filter_again,
                     ..Default::default()
@@ -1601,17 +1596,73 @@ impl DefaultMQPushConsumerImpl {
                 }
             }
             let mut final_msg_list = Vec::with_capacity(msg_list_filter_again.len());
-            for msg in msg_list_filter_again {
-                if msg.reconsume_times > self.get_max_reconsume_times() {
+            for mut msg in msg_list_filter_again {
+                if msg.meta.reconsume_times > self.get_max_reconsume_times() {
                     let consumer_group = self.consumer_config_snapshot().consumer_group().clone();
                     self.ack_async(&msg, &consumer_group).await;
                 } else {
+                    // Held until consumed: keep only this message's bytes, not the response buffer.
+                    msg.detach();
                     final_msg_list.push(msg);
                 }
             }
             pop_result.msg_found_list = Some(final_msg_list);
         }
         pop_result
+    }
+
+    /// Moves a POP record that the client could not decode to the dead-letter queue, then
+    /// acknowledges it.
+    ///
+    /// Decoding it again can never succeed, and the Broker revives an unacknowledged record after
+    /// every invisible time, so it would otherwise come back forever. The Broker reads the record
+    /// by its CommitLog offset without decompressing it. If either step fails, the record stays
+    /// unacknowledged and is offered again after the invisible time.
+    async fn dead_letter_undecodable(&self, record: &StoredMessage, message_queue: &MessageQueue) {
+        let consumer_group = self.consumer_config_snapshot().consumer_group.clone();
+        match self
+            .send_undecodable_to_dead_letter_queue(record, &consumer_group)
+            .await
+        {
+            Ok(ack) => warn!(
+                "moved an undecodable POP message to the dead-letter queue, group={}, mq={}, queue_offset={}, \
+                 commit_log_offset={}, ack={}",
+                consumer_group, message_queue, record.meta.queue_offset, record.meta.commit_log_offset, ack
+            ),
+            Err(error) => warn!(
+                "could not move an undecodable POP message to the dead-letter queue, it is offered again after \
+                 the invisible time, group={}, mq={}, queue_offset={}, commit_log_offset={}, error={}",
+                consumer_group, message_queue, record.meta.queue_offset, record.meta.commit_log_offset, error
+            ),
+        }
+    }
+
+    async fn send_undecodable_to_dead_letter_queue(
+        &self,
+        record: &StoredMessage,
+        consumer_group: &CheetahString,
+    ) -> crate::ClientResult<AckResult> {
+        let receipt =
+            ExtraInfoUtil::parse_ack_extra_info(record.property(MessageConst::PROPERTY_POP_CK).unwrap_or_default())?;
+        let broker_name = CheetahString::from(receipt.broker_name);
+        let (client_instance, broker_addr) = self
+            .resolve_ack_broker_address(&broker_name, record.topic(), receipt.queue_id)
+            .await?;
+        client_instance
+            .mq_client_api_impl
+            .load_full()
+            .ok_or_else(|| ClientError::not_initialized("MQClientAPIImpl"))?
+            .consumer_send_message_back(
+                broker_addr.as_str(),
+                Some(broker_name.as_str()),
+                record,
+                consumer_group.as_str(),
+                DEAD_LETTER_DELAY_LEVEL,
+                ASYNC_TIMEOUT,
+                self.get_max_reconsume_times(),
+            )
+            .await?;
+        self.ack_message_result(record, consumer_group).await
     }
 
     #[inline]
@@ -1642,34 +1693,31 @@ impl DefaultMQPushConsumerImpl {
         }
     }
 
-    pub fn try_reset_pop_retry_topic(msgs: &mut [Arc<MessageExt>], consumer_group: &str) {
-        let pop_retry_prefix = format!("{}{}_", mix_all::RETRY_GROUP_TOPIC_PREFIX, consumer_group);
-        for msg in msgs.iter_mut() {
-            if msg.topic().starts_with(&pop_retry_prefix) {
-                let normal_topic = KeyBuilder::parse_normal_topic(msg.topic(), consumer_group);
-
-                if !normal_topic.is_empty() {
-                    Arc::make_mut(msg).set_topic(CheetahString::from_string(normal_topic));
-                }
+    pub fn try_reset_pop_retry_topic(msgs: &mut [Arc<StoredMessage>], consumer_group: &str) {
+        for msg in msgs {
+            if let Some((_, topic)) = resolve_pop_retry_topic(msg.topic(), consumer_group) {
+                let topic = CheetahString::from_slice(topic);
+                Arc::make_mut(msg).topic = topic;
             }
         }
     }
 
-    pub fn reset_retry_and_namespace(&self, msgs: &mut [Arc<MessageExt>], consumer_group: &str) {
+    pub fn reset_retry_and_namespace(&self, msgs: &mut [Arc<StoredMessage>], consumer_group: &str) {
         let group_topic = mix_all::get_retry_topic(consumer_group);
         let namespace = self.client_config_snapshot().resolved_namespace().unwrap_or_default();
         for msg in msgs.iter_mut() {
-            if let Some(retry_topic) = msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC))
-            {
+            if let Some(retry_topic) = msg.property(MessageConst::PROPERTY_RETRY_TOPIC) {
                 if group_topic == msg.topic().as_str() {
-                    Arc::make_mut(msg).set_topic(retry_topic);
+                    let retry_topic = CheetahString::from_slice(retry_topic);
+                    Arc::make_mut(msg).topic = retry_topic;
                 }
             }
 
             if !namespace.is_empty() {
                 let topic = msg.topic().to_string();
-                Arc::make_mut(msg).set_topic(CheetahString::from_string(
-                    NamespaceUtil::without_namespace_with_namespace(topic.as_str(), namespace.as_str()),
+                Arc::make_mut(msg).topic = CheetahString::from_string(NamespaceUtil::without_namespace_with_namespace(
+                    topic.as_str(),
+                    namespace.as_str(),
                 ));
             }
         }
@@ -1694,30 +1742,17 @@ impl DefaultMQPushConsumerImpl {
 
     pub async fn send_message_back(
         &self,
-        msg: &mut MessageExt,
+        msg: &mut StoredMessage,
         delay_level: i32,
         mq: &MessageQueue,
     ) -> crate::ClientResult<()> {
-        self.send_message_back_with_broker_name(
-            msg,
-            delay_level,
-            Self::message_broker_name_for_send_back(msg),
-            Some(mq),
-        )
-        .await
-    }
-
-    fn message_broker_name_for_send_back(msg: &MessageExt) -> Option<CheetahString> {
-        if msg.broker_name.is_empty() {
-            None
-        } else {
-            Some(msg.broker_name.clone())
-        }
+        self.send_message_back_with_broker_name(msg, delay_level, Some(mq.broker_name().clone()), Some(mq))
+            .await
     }
 
     pub async fn send_message_back_with_broker_name(
         &self,
-        msg: &mut MessageExt,
+        msg: &mut StoredMessage,
         delay_level: i32,
         broker_name: Option<CheetahString>,
         mq: Option<&MessageQueue>,
@@ -1731,7 +1766,7 @@ impl DefaultMQPushConsumerImpl {
 
     async fn send_message_back_with_broker_name_inner(
         &self,
-        msg: &mut MessageExt,
+        msg: &mut StoredMessage,
         delay_level: i32,
         broker_name: Option<CheetahString>,
         mq: Option<&MessageQueue>,
@@ -1760,7 +1795,7 @@ impl DefaultMQPushConsumerImpl {
                     }
                 }
             } else {
-                CheetahString::from_string(msg.store_host.to_string())
+                CheetahString::from_string(std::net::SocketAddr::from(msg.meta.store_host).to_string())
             };
             let broker_name_str = broker_name.as_ref().map(|name| name.as_str());
             let max_consume_retry_times = self.get_max_reconsume_times();
@@ -1793,49 +1828,57 @@ impl DefaultMQPushConsumerImpl {
         Ok(())
     }
 
-    fn reset_send_message_back_topic_namespace(&self, msg: &mut MessageExt) {
-        msg.set_topic(CheetahString::from_string(
-            NamespaceUtil::without_namespace_with_namespace(
-                msg.topic().as_str(),
-                self.client_config_snapshot()
-                    .resolved_namespace()
-                    .unwrap_or_default()
-                    .as_str(),
-            ),
+    fn reset_send_message_back_topic_namespace(&self, msg: &mut StoredMessage) {
+        msg.topic = CheetahString::from_string(NamespaceUtil::without_namespace_with_namespace(
+            msg.topic().as_str(),
+            self.client_config_snapshot()
+                .resolved_namespace()
+                .unwrap_or_default()
+                .as_str(),
         ));
     }
 
-    fn build_retry_message_for_send_back(&self, msg: &MessageExt) -> crate::ClientResult<Message> {
+    fn build_retry_message_for_send_back(&self, msg: &StoredMessage) -> crate::ClientResult<Message> {
         let topic = mix_all::get_retry_topic(self.consumer_config_snapshot().consumer_group());
-        let body = msg.get_body().cloned();
+        let body = msg.body.clone();
         let mut new_msg = if let Some(body) = body {
             Message::builder().topic(topic.as_str()).body(body).build()?
         } else {
             Message::builder().topic(topic.as_str()).empty_body().build()?
         };
-        MessageAccessor::set_properties(&mut new_msg, msg.get_properties().clone());
-        let origin_msg_id = MessageAccessor::get_origin_message_id(msg).unwrap_or_else(|| msg.msg_id.clone());
-        MessageAccessor::set_origin_message_id(&mut new_msg, origin_msg_id);
-        new_msg.set_flag(msg.get_flag());
-        MessageAccessor::put_property(
-            &mut new_msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC),
-            msg.topic().to_owned(),
-        );
-        MessageAccessor::set_reconsume_time(
-            &mut new_msg,
-            CheetahString::from_string((msg.reconsume_times + 1).to_string()),
-        );
-        MessageAccessor::set_max_reconsume_times(
-            &mut new_msg,
-            CheetahString::from_string(self.get_max_reconsume_times().to_string()),
-        );
-        MessageAccessor::clear_property(&mut new_msg, MessageConst::PROPERTY_TRANSACTION_PREPARED);
-        new_msg.set_delay_time_level(3 + msg.reconsume_times);
+        *new_msg.properties_mut() = msg.properties.clone();
+        new_msg.set_flag(msg.meta.flag);
+        Self::set_retry_properties(&mut new_msg, msg, self.get_max_reconsume_times())
+            .map_err(crate::base::validators::Validators::invalid_properties)?;
         Ok(new_msg)
     }
 
-    async fn send_message_back_as_normal_message(&self, msg: &MessageExt) -> crate::ClientResult<()> {
+    /// Sets the properties Java's `sendMessageBack` fallback adds to a retry message.
+    fn set_retry_properties(
+        new_msg: &mut Message,
+        msg: &StoredMessage,
+        max_reconsume_times: i32,
+    ) -> Result<(), rocketmq_model::message::PropertyError> {
+        let origin_msg_id = msg
+            .properties
+            .get(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID)
+            .map(CheetahString::from_slice)
+            .unwrap_or_else(|| CheetahString::from_slice(msg.offset_msg_id().as_str()));
+        new_msg.put_property(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, origin_msg_id)?;
+        new_msg.put_property(MessageConst::PROPERTY_RETRY_TOPIC, msg.topic())?;
+        new_msg.put_property(
+            MessageConst::PROPERTY_RECONSUME_TIME,
+            (msg.meta.reconsume_times + 1).to_string(),
+        )?;
+        new_msg.put_property(
+            MessageConst::PROPERTY_MAX_RECONSUME_TIMES,
+            max_reconsume_times.to_string(),
+        )?;
+        new_msg.clear_property(MessageConst::PROPERTY_TRANSACTION_PREPARED);
+        new_msg.set_delay_time_level(3 + msg.meta.reconsume_times)
+    }
+
+    async fn send_message_back_as_normal_message(&self, msg: &StoredMessage) -> crate::ClientResult<()> {
         let new_msg = self.build_retry_message_for_send_back(msg)?;
         self.get_mq_client_factory()
             .ok_or_else(|| crate::ClientError::not_initialized("MQClientInstance"))?
@@ -1861,7 +1904,7 @@ impl DefaultMQPushConsumerImpl {
         }
     }
 
-    pub(crate) async fn ack_async(&self, message: &MessageExt, consumer_group: &CheetahString) {
+    pub(crate) async fn ack_async(&self, message: &StoredMessage, consumer_group: &CheetahString) {
         if let Err(error) = self.ack_message_result(message, consumer_group).await {
             error!("ackAsync error: {}", error);
         }
@@ -1869,7 +1912,7 @@ impl DefaultMQPushConsumerImpl {
 
     pub(crate) async fn ack_batch_async(
         &self,
-        messages: &[Arc<MessageExt>],
+        messages: &[Arc<StoredMessage>],
         consumer_group: &CheetahString,
     ) -> Vec<(usize, crate::ClientResult<AckResult>)> {
         let pop_ck = CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK);
@@ -1953,13 +1996,11 @@ impl DefaultMQPushConsumerImpl {
 
     async fn ack_message_result(
         &self,
-        message: &MessageExt,
+        message: &StoredMessage,
         consumer_group: &CheetahString,
     ) -> crate::ClientResult<AckResult> {
-        let extra_info = message
-            .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-            .unwrap_or_default();
-        let parsed = ExtraInfoUtil::parse_ack_extra_info(&extra_info)?;
+        let extra_info = message.property(MessageConst::PROPERTY_POP_CK).unwrap_or_default();
+        let parsed = ExtraInfoUtil::parse_ack_extra_info(extra_info)?;
         let queue_id = parsed.queue_id;
         let queue_offset = parsed.queue_offset;
         let broker_name = CheetahString::from(parsed.broker_name);
@@ -1973,7 +2014,7 @@ impl DefaultMQPushConsumerImpl {
                 parsed.retry,
             )?),
             queue_id,
-            extra_info,
+            extra_info: CheetahString::from_slice(extra_info),
             offset: queue_offset,
             lite_topic: None,
             topic_request_header: Some(TopicRequestHeader {
@@ -2029,7 +2070,7 @@ impl DefaultMQPushConsumerImpl {
         &self,
         topic: &CheetahString,
         consumer_group: &CheetahString,
-        extra_info: &CheetahString,
+        extra_info: &str,
         invisible_time: u64,
         callback: impl AckCallback,
     ) -> crate::ClientResult<()> {
@@ -2077,7 +2118,7 @@ impl DefaultMQPushConsumerImpl {
                 consumer_group,
             )?),
             queue_id,
-            extra_info: extra_info.clone(),
+            extra_info: CheetahString::from_slice(extra_info),
             offset: ExtraInfoUtil::get_queue_offset(extra_info_strs.as_slice())?,
             invisible_time: invisible_time as i64,
             lite_topic: None,
@@ -2423,12 +2464,22 @@ impl MQConsumerInner for DefaultMQPushConsumerImpl {
 #[cfg(test)]
 mod tests {
     use crate::test_support::error_assertions::client_exception;
+    use rocketmq_model::common::message::message_accessor::MessageAccessor;
     use std::sync::Arc;
 
     use bytes::Bytes;
     use rocketmq_model::common::filter::expression_type::ExpressionType;
+    use rocketmq_protocol::code::request_code::RequestCode;
+    use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
+    use rocketmq_protocol::RemotingCommand;
+    use rocketmq_runtime::RuntimeContext;
+    use rocketmq_transport::api::AdmissionController;
+    use rocketmq_transport::api::AdmissionLimits;
+    use rocketmq_transport::test_support::SessionProcessor;
+    use rocketmq_transport::test_support::SessionTransportServer;
+    use rocketmq_transport::test_support::SessionTransportServerConfig;
 
     use super::*;
     use crate::consumer::consumer_impl::pop_process_queue::PopProcessQueue;
@@ -2451,12 +2502,238 @@ mod tests {
         consumer
     }
 
+    #[tokio::test]
+    async fn popped_messages_do_not_keep_the_pop_response_alive() {
+        let response = Bytes::from(b"UNIQ_KEY\x01id-1\x02TAGS\x01TagA\x02body".to_vec());
+        let message = StoredMessage {
+            topic: CheetahString::from_static_str("TopicA"),
+            body: Some(response.slice(24..28)),
+            properties: rocketmq_model::message::Properties::from_frame(
+                cheetah_string::CheetahText::try_from_bytes(response.slice(0..24)).unwrap(),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let pop_result = PopResult {
+            msg_found_list: Some(vec![message]),
+            pop_status: PopStatus::Found,
+            ..Default::default()
+        };
+
+        let result = new_unstarted_impl()
+            .process_pop_result(
+                pop_result,
+                &MessageQueue::from_parts("TopicA", "broker-a", 0),
+                &SubscriptionData::default(),
+            )
+            .await;
+
+        assert!(response.is_unique(), "a held message must not pin the whole response");
+        let messages = result.msg_found_list.expect("found messages");
+        assert_eq!(messages[0].body.as_deref(), Some(b"body".as_slice()));
+        assert_eq!(messages[0].tags(), Some("TagA"));
+        assert_eq!(messages[0].property("UNIQ_KEY"), Some("id-1"));
+    }
+
+    /// Records the code and header fields of every request it receives. It answers a send-back
+    /// with `reply_to_send_back` and every other request with `Success`.
+    struct RecordingBrokerProcessor {
+        reply_to_send_back: ResponseCode,
+        requests: std::sync::Mutex<Vec<(i32, HashMap<CheetahString, CheetahString>)>>,
+    }
+
+    impl SessionProcessor for RecordingBrokerProcessor {
+        fn process(
+            &self,
+            request: RemotingCommand,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<RemotingCommand, rocketmq_error::SharedError>> + Send + '_>,
+        > {
+            Box::pin(async move {
+                let code = if request.code() == RequestCode::ConsumerSendMsgBack.to_i32() {
+                    self.reply_to_send_back
+                } else {
+                    ResponseCode::Success
+                };
+                self.requests
+                    .lock()
+                    .expect("request log")
+                    .push((request.code(), request.ext_fields().cloned().unwrap_or_default()));
+                Ok(RemotingCommand::create_response_command_with_code(code).set_opaque(request.opaque()))
+            })
+        }
+    }
+
+    /// Hands the push consumer a POP result whose last record could not be decoded, against a
+    /// loopback Broker that answers a send-back with `reply_to_send_back`, and returns the
+    /// requests that Broker received with the decodable messages the consumer kept.
+    async fn process_pop_result_with_an_undecodable_record(
+        reply_to_send_back: ResponseCode,
+    ) -> (Vec<(i32, HashMap<CheetahString, CheetahString>)>, Vec<i64>) {
+        let processor = Arc::new(RecordingBrokerProcessor {
+            reply_to_send_back,
+            requests: std::sync::Mutex::new(Vec::new()),
+        });
+        let server_runtime = RuntimeContext::from_current("pop-dead-letter-test");
+        let server = SessionTransportServer::bind(
+            server_runtime.service_context("broker"),
+            SessionTransportServerConfig::loopback(),
+            processor.clone() as Arc<dyn SessionProcessor>,
+            Arc::new(AdmissionController::new(AdmissionLimits::default())),
+        )
+        .await
+        .expect("bind broker");
+        let broker_addr = CheetahString::from_string(server.local_addr().to_string());
+        server.start().expect("start broker");
+
+        let client_runtime = test_runtime();
+        let mut client_config = ClientConfig::default();
+        client_config.set_vip_channel_enabled(false);
+        let instance = MQClientInstance::new_arc(
+            client_config.clone(),
+            0,
+            "pop-dead-letter-client",
+            None,
+            client_runtime.component("instance"),
+            client_runtime.telemetry_handle().clone(),
+            client_runtime.pool().request_future_holder(),
+        );
+        instance
+            .get_mq_client_api_impl()
+            .expect("client API")
+            .start()
+            .await
+            .expect("start client transport");
+        instance.insert_broker_addrs_for_test(
+            CheetahString::from_static_str("broker-a"),
+            HashMap::from([(mix_all::MASTER_ID, broker_addr)]),
+        );
+        let consumer = new_startable_push_consumer(
+            client_runtime.clone(),
+            client_config,
+            CheetahString::from_static_str("PopGroup"),
+        );
+        consumer.set_mq_client_factory(instance.clone());
+
+        let popped = |queue_offset: i64| {
+            let mut message = StoredMessage {
+                topic: CheetahString::from_static_str("TopicA"),
+                meta: rocketmq_model::message::StoreMeta {
+                    queue_id: 1,
+                    queue_offset,
+                    commit_log_offset: 1_000 + queue_offset,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let receipt = ExtraInfoUtil::build_extra_info_with_offset_cheetah(
+                5,
+                1_000,
+                60_000,
+                0,
+                "TopicA",
+                "broker-a",
+                1,
+                queue_offset,
+            );
+            message
+                .properties
+                .set(MessageConst::PROPERTY_POP_CK, receipt.as_str())
+                .expect("receipt property");
+            message
+        };
+        let mut decoded = popped(5);
+        decoded.body = Some(Bytes::from_static(b"body"));
+        let pop_result = PopResult {
+            msg_found_list: Some(vec![decoded]),
+            pop_status: PopStatus::Found,
+            undecodable: Some(popped(6)),
+            ..Default::default()
+        };
+
+        let result = consumer
+            .process_pop_result(
+                pop_result,
+                &MessageQueue::from_parts("TopicA", "broker-a", 1),
+                &SubscriptionData::default(),
+            )
+            .await;
+        let kept = result
+            .msg_found_list
+            .unwrap_or_default()
+            .iter()
+            .map(|message| message.meta.queue_offset)
+            .collect();
+        let requests = std::mem::take(&mut *processor.requests.lock().expect("request log"));
+
+        instance.shutdown().await;
+        client_runtime
+            .shutdown()
+            .await
+            .assert_no_task_leak()
+            .expect("client runtime tasks drained");
+        server
+            .shutdown_until(rocketmq_runtime::ShutdownDeadline::after(Duration::from_secs(5)))
+            .await
+            .assert_no_task_leak()
+            .expect("broker tasks drained");
+        server_runtime
+            .shutdown_tasks(Duration::from_secs(5))
+            .await
+            .assert_no_task_leak()
+            .expect("broker runtime tasks drained");
+        (requests, kept)
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_pop_record_is_moved_to_the_dead_letter_queue_and_acknowledged() {
+        let (requests, kept) = process_pop_result_with_an_undecodable_record(ResponseCode::Success).await;
+
+        assert_eq!(kept, [5], "the decodable message is still consumed");
+        let codes: Vec<_> = requests.iter().map(|(code, _)| *code).collect();
+        assert_eq!(
+            codes,
+            [
+                RequestCode::ConsumerSendMsgBack.to_i32(),
+                RequestCode::AckMessage.to_i32()
+            ]
+        );
+        let send_back = &requests[0].1;
+        assert_eq!(send_back.get("offset").map(CheetahString::as_str), Some("1006"));
+        assert_eq!(send_back.get("group").map(CheetahString::as_str), Some("PopGroup"));
+        assert_eq!(send_back.get("delayLevel").map(CheetahString::as_str), Some("-1"));
+        let ack = &requests[1].1;
+        assert_eq!(ack.get("topic").map(CheetahString::as_str), Some("TopicA"));
+        assert_eq!(ack.get("queueId").map(CheetahString::as_str), Some("1"));
+        assert_eq!(ack.get("offset").map(CheetahString::as_str), Some("6"));
+        let receipt = ack.get("extraInfo").expect("ack receipt");
+        assert_eq!(
+            ExtraInfoUtil::parse_ack_extra_info(receipt.as_str())
+                .expect("receipt")
+                .queue_offset,
+            6
+        );
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_pop_record_stays_unacknowledged_when_the_dead_letter_send_fails() {
+        let (requests, kept) = process_pop_result_with_an_undecodable_record(ResponseCode::SystemError).await;
+
+        assert_eq!(kept, [5]);
+        let codes: Vec<_> = requests.iter().map(|(code, _)| *code).collect();
+        assert_eq!(
+            codes,
+            [RequestCode::ConsumerSendMsgBack.to_i32()],
+            "without a dead-letter copy the record must be offered again, not acknowledged"
+        );
+    }
+
     struct NoopConcurrentListener;
 
     impl MessageListenerConcurrently for NoopConcurrentListener {
         fn consume_message(
             &self,
-            _msgs: &[&MessageExt],
+            _msgs: &[&StoredMessage],
             _context: &ConsumeConcurrentlyContext,
         ) -> crate::ClientResult<ConsumeConcurrentlyStatus> {
             Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
@@ -2527,7 +2804,7 @@ mod tests {
             Arc::new(ClientConfig::default()),
             consumer_config.clone(),
             consumer_config.consumer_group.clone(),
-            Arc::new(|_msgs: &[&MessageExt], _context: &ConsumeConcurrentlyContext| {
+            Arc::new(|_msgs: &[&StoredMessage], _context: &ConsumeConcurrentlyContext| {
                 Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
             }),
             Some(weak_consumer.clone()),
@@ -2632,21 +2909,19 @@ mod tests {
         )
     }
 
-    fn message_ext_for_send_back(topic: &str) -> MessageExt {
-        let mut message = Message::builder()
-            .topic(topic)
-            .body_slice(b"retry-body")
-            .build_unchecked();
-        message.set_flag(7);
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED),
-            CheetahString::from_static_str("true"),
-        );
-        let mut message_ext = MessageExt::default();
-        message_ext.set_message_inner(message);
-        message_ext.set_msg_id(CheetahString::from_static_str("msg-id-current"));
-        message_ext.set_reconsume_times(2);
-        message_ext
+    fn stored_message_for_send_back(topic: &str) -> StoredMessage {
+        let mut msg = StoredMessage {
+            topic: CheetahString::from_slice(topic),
+            body: Some(Bytes::from_static(b"retry-body")),
+            ..Default::default()
+        };
+        msg.properties
+            .set(MessageConst::PROPERTY_TRANSACTION_PREPARED, "true")
+            .unwrap();
+        msg.meta.flag = 7;
+        msg.meta.reconsume_times = 2;
+        msg.meta.store_host = rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911);
+        msg
     }
 
     #[tokio::test]
@@ -2839,25 +3114,24 @@ mod tests {
     fn send_back_retry_message_preserves_existing_origin_message_id_like_java() {
         let consumer = new_unstarted_impl();
         consumer.update_consumer_config(|config| config.consumer_group = CheetahString::from_static_str("PushGroup"));
-        let mut msg = message_ext_for_send_back("ns%TopicA");
-        MessageAccessor::set_origin_message_id(&mut msg, CheetahString::from_static_str("origin-msg-id"));
+        let mut msg = stored_message_for_send_back("ns%TopicA");
+        msg.properties
+            .set(MessageConst::PROPERTY_ORIGIN_MESSAGE_ID, "origin-msg-id")
+            .unwrap();
 
         let retry_message = consumer
             .build_retry_message_for_send_back(&msg)
             .expect("retry message should build");
 
         assert_eq!(retry_message.topic().as_str(), "%RETRY%PushGroup");
-        assert_eq!(
-            retry_message.get_body().map(|body| body.as_ref()),
-            Some(b"retry-body".as_slice())
-        );
-        assert_eq!(retry_message.get_flag(), 7);
+        assert_eq!(retry_message.body_slice(), b"retry-body");
+        assert_eq!(retry_message.flag(), 7);
         assert_eq!(
             MessageAccessor::get_origin_message_id(&retry_message).as_deref(),
             Some("origin-msg-id")
         );
         assert_eq!(
-            retry_message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_RETRY_TOPIC)),
+            retry_message.property(MessageConst::PROPERTY_RETRY_TOPIC),
             Some("ns%TopicA")
         );
         assert_eq!(
@@ -2869,7 +3143,7 @@ mod tests {
             Some("16")
         );
         assert_eq!(
-            retry_message.property(&CheetahString::from_static_str(MessageConst::PROPERTY_DELAY_TIME_LEVEL)),
+            retry_message.property(MessageConst::PROPERTY_DELAY_TIME_LEVEL),
             Some("5")
         );
         assert!(retry_message
@@ -2883,7 +3157,7 @@ mod tests {
     fn send_back_retry_message_uses_msg_id_when_origin_missing_like_java() {
         let consumer = new_unstarted_impl();
         consumer.update_consumer_config(|config| config.consumer_group = CheetahString::from_static_str("PushGroup"));
-        let msg = message_ext_for_send_back("TopicA");
+        let msg = stored_message_for_send_back("TopicA");
 
         let retry_message = consumer
             .build_retry_message_for_send_back(&msg)
@@ -2891,25 +3165,7 @@ mod tests {
 
         assert_eq!(
             MessageAccessor::get_origin_message_id(&retry_message).as_deref(),
-            Some("msg-id-current")
-        );
-    }
-
-    #[test]
-    fn send_message_back_treats_empty_message_broker_name_as_java_null() {
-        let msg = message_ext_for_send_back("TopicA");
-
-        assert!(DefaultMQPushConsumerImpl::message_broker_name_for_send_back(&msg).is_none());
-    }
-
-    #[test]
-    fn send_message_back_preserves_non_empty_message_broker_name_like_java() {
-        let mut msg = message_ext_for_send_back("TopicA");
-        msg.broker_name = CheetahString::from_static_str("broker-a");
-
-        assert_eq!(
-            DefaultMQPushConsumerImpl::message_broker_name_for_send_back(&msg).as_deref(),
-            Some("broker-a")
+            Some("7F00000100002A9F0000000000000000")
         );
     }
 
@@ -2924,7 +3180,7 @@ mod tests {
             ..Default::default()
         };
         let consumer = DefaultMQPushConsumerImpl::new(test_runtime(), client_config, consumer_config, None);
-        let mut msg = message_ext_for_send_back("ns%TopicA");
+        let mut msg = stored_message_for_send_back("ns%TopicA");
 
         let error = consumer
             .send_message_back_with_broker_name(&mut msg, 3, Some(CheetahString::from_static_str("broker-a")), None)
@@ -2936,11 +3192,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_message_back_queue_overload_uses_message_broker_name_like_java() {
+    async fn send_message_back_queue_uses_its_logical_broker_route() {
         let consumer = new_unstarted_impl();
-        let mut msg = message_ext_for_send_back("TopicA");
-        msg.broker_name = CheetahString::from_string(format!("{}broker-a", mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX));
-        let mq = MessageQueue::from_parts("TopicA", "broker-a", 0);
+        let mut msg = stored_message_for_send_back("TopicA");
+        let mq = MessageQueue::from_parts(
+            "TopicA",
+            format!("{}broker-a", mix_all::LOGICAL_QUEUE_MOCK_BROKER_PREFIX),
+            0,
+        );
 
         consumer
             .send_message_back(&mut msg, 3, &mq)
@@ -2949,17 +3208,27 @@ mod tests {
     }
 
     #[test]
-    fn try_reset_pop_retry_topic_restores_java_v1_pop_retry_topic() {
-        let mut message = MessageExt::default();
-        message.set_topic(CheetahString::from_static_str("%RETRY%PushGroup_TopicA"));
-        let queued_message = Arc::new(message);
-        let mut messages = vec![queued_message.clone()];
+    fn try_reset_pop_retry_topic_restores_both_versions_for_the_subscribed_group() {
+        for (topic, expected) in [
+            ("%RETRY%PushGroup_TopicA", "TopicA"),
+            ("%RETRY%PushGroup+TopicA", "TopicA"),
+            ("%RETRY%OtherGroup+TopicA", "%RETRY%OtherGroup+TopicA"),
+            ("%RETRY%PushGroup+", "%RETRY%PushGroup+"),
+            ("TopicA", "TopicA"),
+        ] {
+            let message = StoredMessage {
+                topic: CheetahString::from_static_str(topic),
+                ..Default::default()
+            };
+            let queued_message = Arc::new(message);
+            let mut messages = [queued_message.clone()];
 
-        DefaultMQPushConsumerImpl::try_reset_pop_retry_topic(&mut messages, "PushGroup");
+            DefaultMQPushConsumerImpl::try_reset_pop_retry_topic(&mut messages, "PushGroup");
 
-        assert_eq!(messages[0].topic().as_str(), "TopicA");
-        assert_eq!(queued_message.topic().as_str(), "%RETRY%PushGroup_TopicA");
-        assert!(!Arc::ptr_eq(&messages[0], &queued_message));
+            assert_eq!(messages[0].topic().as_str(), expected);
+            assert_eq!(queued_message.topic().as_str(), topic);
+            assert_eq!(Arc::ptr_eq(&messages[0], &queued_message), topic == expected);
+        }
     }
 
     #[tokio::test]
@@ -3072,12 +3341,9 @@ mod tests {
         let topic = CheetahString::from_static_str("reset-topic");
         let mq = MessageQueue::from_parts(topic.clone(), "broker-a", 0);
         let pq = Arc::new(ProcessQueue::new());
-        let mut message = MessageExt {
-            queue_offset: 7,
-            ..Default::default()
-        };
-        message.set_topic(topic.clone());
-        message.set_body(Bytes::from_static(b"cached-body"));
+        let mut message = crate::consumer::consumer_impl::process_queue::fixture_message(7);
+        message.topic = topic.clone();
+        message.body = Some(Bytes::from_static(b"cached-body"));
         pq.put_message(&[Arc::new(message)]).await;
         assert_eq!(pq.msg_count(), 1);
 

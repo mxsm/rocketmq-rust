@@ -19,26 +19,26 @@ use std::sync::Arc;
 use std::sync::Barrier;
 use std::time::Duration;
 
-use super::pending_request_table::PendingRegistrationOutcome;
 use super::pending_request_table::PendingRequestCompletion;
 use super::pending_request_table::PendingRequestGuard;
 use super::pending_request_table::PendingRequestLimits;
+use super::pending_request_table::PendingRequestRegistrationResult;
 use super::pending_request_table::PendingRequestTable;
-use super::pending_request_table::PendingResponseOutcome;
+use super::pending_request_table::PendingResponseDisposition;
 use crate::deadline::RequestDeadline;
 
-fn registered(outcome: PendingRegistrationOutcome) -> PendingRequestGuard {
+fn registered(outcome: PendingRequestRegistrationResult) -> PendingRequestGuard {
     match outcome {
-        PendingRegistrationOutcome::Registered(guard) => guard,
-        PendingRegistrationOutcome::DeadlineExpired => panic!("registration deadline expired"),
-        PendingRegistrationOutcome::SessionClosed => panic!("registration owner closed"),
-        PendingRegistrationOutcome::QueueSaturated => panic!("registration queue saturated"),
-        PendingRegistrationOutcome::OperationalFailure(_) => panic!("registration failed operationally"),
+        PendingRequestRegistrationResult::Registered(guard) => guard,
+        PendingRequestRegistrationResult::DeadlineExpired => panic!("registration deadline expired"),
+        PendingRequestRegistrationResult::SessionClosed => panic!("registration owner closed"),
+        PendingRequestRegistrationResult::QueueSaturated => panic!("registration queue saturated"),
+        PendingRequestRegistrationResult::OperationalFailure(_) => panic!("registration failed operationally"),
     }
 }
 
-fn is_rejected(outcome: &PendingRegistrationOutcome) -> bool {
-    !matches!(outcome, PendingRegistrationOutcome::Registered(_))
+fn is_rejected(outcome: &PendingRequestRegistrationResult) -> bool {
+    !matches!(outcome, PendingRequestRegistrationResult::Registered(_))
 }
 
 fn response(completion: PendingRequestCompletion) -> RemotingCommand {
@@ -48,6 +48,7 @@ fn response(completion: PendingRequestCompletion) -> RemotingCommand {
         PendingRequestCompletion::Cancelled => panic!("request was cancelled"),
         PendingRequestCompletion::SessionClosed => panic!("request session closed"),
         PendingRequestCompletion::OperationalFailure(_) => panic!("request failed operationally"),
+        PendingRequestCompletion::WriteFailed(_) => panic!("request write failed"),
     }
 }
 
@@ -65,7 +66,7 @@ async fn closed_dynamic_parent_is_reported_as_session_closed_without_capacity_re
     let (sender, receiver) = tokio::sync::oneshot::channel();
     assert!(matches!(
         table.register_with_bytes(1, RequestDeadline::from_timeout_millis(3_000), 8, sender),
-        PendingRegistrationOutcome::SessionClosed
+        PendingRequestRegistrationResult::SessionClosed
     ));
     assert!(receiver.await.is_err());
     assert_eq!(table.usage().rejected_count, 0);
@@ -85,14 +86,14 @@ async fn response_completion_is_exactly_once_and_releases_the_reservation() {
             7,
             RemotingCommand::create_response_command_with_code(ResponseCode::Success)
         ),
-        PendingResponseOutcome::Completed
+        PendingResponseDisposition::Completed
     );
     assert_eq!(
         table.complete_response(
             7,
             RemotingCommand::create_response_command_with_code(ResponseCode::SystemError)
         ),
-        PendingResponseOutcome::Late
+        PendingResponseDisposition::Late
     );
 
     let response = response(receiver.await.expect("completion should notify the waiter"));
@@ -176,7 +177,7 @@ async fn operational_completion_reuses_the_original_canonical_error() {
 }
 
 #[tokio::test]
-async fn retired_opaque_cannot_be_reused_by_a_late_response() {
+async fn timed_out_request_keeps_its_owner_and_its_late_response_completes_nothing() {
     let table = PendingRequestTable::new();
     let (first_sender, first_receiver) = tokio::sync::oneshot::channel();
     let first = registered(table.register(9, RequestDeadline::from_timeout_millis(1), first_sender));
@@ -190,19 +191,27 @@ async fn retired_opaque_cannot_be_reused_by_a_late_response() {
     ));
     drop(first);
 
-    let (second_sender, _second_receiver) = tokio::sync::oneshot::channel();
-    assert!(is_rejected(&table.register(
-        9,
-        RequestDeadline::from_timeout_millis(3_000),
-        second_sender,
-    )));
+    let (second_sender, second_receiver) = tokio::sync::oneshot::channel();
+    let second = registered(table.register(10, RequestDeadline::from_timeout_millis(3_000), second_sender));
     assert_eq!(
         table.complete_response(
             9,
+            RemotingCommand::create_response_command_with_code(ResponseCode::SystemError)
+        ),
+        PendingResponseDisposition::Late
+    );
+    assert_eq!(
+        table.complete_response(
+            10,
             RemotingCommand::create_response_command_with_code(ResponseCode::Success)
         ),
-        PendingResponseOutcome::Late
+        PendingResponseDisposition::Completed
     );
+    assert_eq!(
+        response(second_receiver.await.unwrap()).code(),
+        ResponseCode::Success.to_i32()
+    );
+    drop(second);
 }
 
 #[tokio::test]
@@ -225,7 +234,7 @@ async fn admission_permit_is_released_after_completion() {
     let (next_sender, _next_receiver) = tokio::sync::oneshot::channel();
     assert!(matches!(
         table.register(2, RequestDeadline::from_timeout_millis(3_000), next_sender),
-        PendingRegistrationOutcome::Registered(_)
+        PendingRequestRegistrationResult::Registered(_)
     ));
 }
 
@@ -295,7 +304,7 @@ async fn closing_one_connection_owner_does_not_complete_another_owners_request()
             17,
             RemotingCommand::create_response_command_with_code(ResponseCode::Success),
         ),
-        PendingResponseOutcome::Completed
+        PendingResponseDisposition::Completed
     );
     assert_eq!(
         response(second_receiver.await.unwrap()).code(),
@@ -305,24 +314,24 @@ async fn closing_one_connection_owner_does_not_complete_another_owners_request()
 }
 
 #[tokio::test]
-async fn timed_out_owner_rejects_reuse_but_rotated_owner_is_safe_from_late_response() {
+async fn closed_owner_rejects_reuse_but_rotated_owner_is_safe_from_late_response() {
     let table = PendingRequestTable::new();
     let retired_owner = table.new_owner();
     let (first_sender, first_receiver) = tokio::sync::oneshot::channel();
     let first = registered(table.register_for_owner(
         &retired_owner,
         29,
-        RequestDeadline::from_timeout_millis(1),
+        RequestDeadline::from_timeout_millis(3_000),
         first_sender,
     ));
 
     assert_eq!(
-        table.expire_due(tokio::time::Instant::now() + Duration::from_millis(2)),
+        table.close_owner(&retired_owner, || PendingRequestCompletion::SessionClosed),
         1
     );
     assert!(matches!(
         first_receiver.await.unwrap(),
-        PendingRequestCompletion::DeadlineExpired
+        PendingRequestCompletion::SessionClosed
     ));
     drop(first);
     let (reused_sender, _reused_receiver) = tokio::sync::oneshot::channel();
@@ -347,7 +356,7 @@ async fn timed_out_owner_rejects_reuse_but_rotated_owner_is_safe_from_late_respo
             29,
             RemotingCommand::create_response_command_with_code(ResponseCode::SystemError),
         ),
-        PendingResponseOutcome::Late
+        PendingResponseDisposition::Late
     );
     assert_eq!(
         table.complete_response_for_owner(
@@ -355,7 +364,7 @@ async fn timed_out_owner_rejects_reuse_but_rotated_owner_is_safe_from_late_respo
             29,
             RemotingCommand::create_response_command_with_code(ResponseCode::Success),
         ),
-        PendingResponseOutcome::Completed
+        PendingResponseDisposition::Completed
     );
     assert_eq!(
         response(rotated_receiver.await.unwrap()).code(),
@@ -369,7 +378,7 @@ async fn count_and_byte_admission_are_observable_and_released_on_every_completio
     let table = PendingRequestTable::with_limits(PendingRequestLimits {
         max_count: 2,
         max_bytes: 8,
-        admission_rate_per_second: 2,
+        admission_rate_per_second: Some(2),
         max_request_age: Duration::from_secs(3),
     });
     let (first_sender, first_receiver) = tokio::sync::oneshot::channel();
@@ -407,11 +416,25 @@ async fn count_and_byte_admission_are_observable_and_released_on_every_completio
 }
 
 #[test]
+fn default_limits_do_not_cap_the_registration_rate() {
+    let table = PendingRequestTable::with_limits(PendingRequestLimits::default());
+    // Three times the table capacity in one burst: a default admission rate equal to the
+    // capacity refused registrations here and capped one connection near 65k requests/s.
+    let registrations = PendingRequestLimits::default().max_count * 3;
+    for opaque in 0..registrations {
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        let guard = registered(table.register(opaque as i32, RequestDeadline::from_timeout_millis(3_000), sender));
+        assert!(guard.complete(PendingRequestCompletion::SessionClosed));
+    }
+    assert_eq!(table.usage().count, 0);
+}
+
+#[test]
 fn pending_request_deadline_is_capped_by_the_configured_maximum_age() {
     let table = PendingRequestTable::try_with_limits(PendingRequestLimits {
         max_count: 1,
         max_bytes: 1024,
-        admission_rate_per_second: 1,
+        admission_rate_per_second: Some(1),
         max_request_age: Duration::from_millis(50),
     })
     .expect("pending request limits");
@@ -458,11 +481,11 @@ fn close_and_registration_are_one_atomic_owner_epoch() {
         .filter_map(|registration| {
             let (result, receiver) = registration.join().unwrap();
             match result {
-                PendingRegistrationOutcome::Registered(guard) => Some((guard, receiver)),
-                PendingRegistrationOutcome::DeadlineExpired
-                | PendingRegistrationOutcome::SessionClosed
-                | PendingRegistrationOutcome::QueueSaturated
-                | PendingRegistrationOutcome::OperationalFailure(_) => None,
+                PendingRequestRegistrationResult::Registered(guard) => Some((guard, receiver)),
+                PendingRequestRegistrationResult::DeadlineExpired
+                | PendingRequestRegistrationResult::SessionClosed
+                | PendingRequestRegistrationResult::QueueSaturated
+                | PendingRequestRegistrationResult::OperationalFailure(_) => None,
             }
         })
         .collect::<Vec<_>>();
@@ -529,23 +552,24 @@ fn timeout_response_and_disconnect_race_completes_once_and_retires_the_owner() {
 
         match result {
             PendingRequestCompletion::Response(command) => {
-                assert_eq!(response_won, PendingResponseOutcome::Completed);
+                assert_eq!(response_won, PendingResponseDisposition::Completed);
                 assert_eq!(command.code(), ResponseCode::Success.to_i32());
                 assert_eq!(disconnected, 0);
             }
             PendingRequestCompletion::OperationalFailure(source)
                 if source.code() == rocketmq_error::TRANSPORT_RESPONSE_TIMEOUT.code() =>
             {
-                assert_ne!(response_won, PendingResponseOutcome::Completed);
+                assert_ne!(response_won, PendingResponseDisposition::Completed);
                 assert_eq!(disconnected, 0);
             }
             PendingRequestCompletion::SessionClosed => {
-                assert_ne!(response_won, PendingResponseOutcome::Completed);
+                assert_ne!(response_won, PendingResponseDisposition::Completed);
                 assert_eq!(disconnected, 1);
             }
             PendingRequestCompletion::DeadlineExpired
             | PendingRequestCompletion::Cancelled
-            | PendingRequestCompletion::OperationalFailure(_) => {
+            | PendingRequestCompletion::OperationalFailure(_)
+            | PendingRequestCompletion::WriteFailed(_) => {
                 panic!("race returned an unrelated pending completion")
             }
         }
@@ -574,12 +598,12 @@ async fn responses_report_completion_lateness_and_foreign_ownership_separately()
 
     assert_eq!(
         table.complete_response_for_owner(&owner, 51, response()),
-        PendingResponseOutcome::Completed,
+        PendingResponseDisposition::Completed,
         "the first response completes the registered request"
     );
     assert_eq!(
         table.complete_response_for_owner(&owner, 51, response()),
-        PendingResponseOutcome::Late,
+        PendingResponseDisposition::Late,
         "a repeated response arrives after the request already settled"
     );
 
@@ -589,7 +613,180 @@ async fn responses_report_completion_lateness_and_foreign_ownership_separately()
     let foreign_owner = other_table.new_owner();
     assert_eq!(
         table.complete_response_for_owner(&foreign_owner, 51, response()),
-        PendingResponseOutcome::ForeignOwner
+        PendingResponseDisposition::ForeignOwner
     );
     drop(guard);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_registration_takes_capacity_released_by_a_completed_request() {
+    let table = PendingRequestTable::with_capacity(1);
+    let owner = table.new_owner();
+    let (first_sender, _first_receiver) = tokio::sync::oneshot::channel();
+    let first =
+        registered(table.register_for_owner(&owner, 1, RequestDeadline::from_timeout_millis(3_000), first_sender));
+
+    let waiting = table.register_for_owner_waiting(&owner, 2, RequestDeadline::from_timeout_millis(3_000), 0);
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("a full table must make the registration wait"),
+        () = std::future::ready(()) => {}
+    }
+
+    assert!(first.complete(PendingRequestCompletion::SessionClosed));
+    let (registration, receiver) = waiting.await;
+    let second = registered(registration);
+    assert!(second.complete(PendingRequestCompletion::SessionClosed));
+    assert!(matches!(
+        receiver.await.unwrap(),
+        PendingRequestCompletion::SessionClosed
+    ));
+    assert_eq!(table.usage().rejected_count, 0);
+    assert_eq!(table.usage().count, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_registration_reports_saturation_once_at_its_deadline() {
+    let table = PendingRequestTable::with_capacity(1);
+    let owner = table.new_owner();
+    let (first_sender, _first_receiver) = tokio::sync::oneshot::channel();
+    let _first =
+        registered(table.register_for_owner(&owner, 1, RequestDeadline::from_timeout_millis(3_000), first_sender));
+
+    let started = tokio::time::Instant::now();
+    let (registration, _receiver) = table
+        .register_for_owner_waiting(&owner, 2, RequestDeadline::from_timeout_millis(500), 0)
+        .await;
+
+    assert!(matches!(registration, PendingRequestRegistrationResult::QueueSaturated));
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert_eq!(
+        table.usage().rejected_count,
+        1,
+        "a wait counts one rejection, not one per retry"
+    );
+    assert_eq!(table.usage().count, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_registrations_never_miss_a_release_under_contention() {
+    const CAPACITY: usize = 4;
+    const TASKS: i32 = 16;
+    const ROUNDS: i32 = 1_000;
+    let table = PendingRequestTable::with_capacity(CAPACITY);
+    let owner = table.new_owner();
+
+    let mut tasks = Vec::new();
+    for task in 0..TASKS {
+        let table = table.clone();
+        let owner = owner.clone();
+        tasks.push(tokio::spawn(async move {
+            for round in 0..ROUNDS {
+                let opaque = task * ROUNDS + round;
+                let (registration, _receiver) = table
+                    .register_for_owner_waiting(&owner, opaque, RequestDeadline::from_timeout_millis(30_000), 0)
+                    .await;
+                let guard = registered(registration);
+                tokio::task::yield_now().await;
+                assert!(guard.complete(PendingRequestCompletion::SessionClosed));
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.expect("a waiting registration must not panic");
+    }
+
+    let usage = table.usage();
+    assert_eq!(usage.count, 0);
+    assert_eq!(
+        usage.rejected_count, 0,
+        "a lost wake-up would leave a waiter to reach its deadline"
+    );
+}
+
+#[tokio::test]
+async fn waiting_registration_retries_when_the_admission_rate_refills() {
+    const RATE: u64 = 20;
+    let table = PendingRequestTable::with_limits(PendingRequestLimits {
+        max_count: 1_000,
+        max_bytes: 1 << 20,
+        admission_rate_per_second: Some(RATE),
+        max_request_age: Duration::from_secs(30),
+    });
+    let owner = table.new_owner();
+    let mut guards = Vec::new();
+    for opaque in 0..RATE as i32 {
+        let (sender, _receiver) = tokio::sync::oneshot::channel();
+        guards.push(registered(table.register_for_owner(
+            &owner,
+            opaque,
+            RequestDeadline::from_timeout_millis(30_000),
+            sender,
+        )));
+    }
+
+    let (rejected_sender, _rejected_receiver) = tokio::sync::oneshot::channel();
+    assert!(
+        is_rejected(&table.register_for_owner(
+            &owner,
+            i32::MAX,
+            RequestDeadline::from_timeout_millis(30_000),
+            rejected_sender,
+        )),
+        "the rate must be exhausted before the waiting registration"
+    );
+
+    // No request completes, so only the rate refill can admit the next one.
+    let (registration, _receiver) = table
+        .register_for_owner_waiting(&owner, RATE as i32, RequestDeadline::from_timeout_millis(5_000), 0)
+        .await;
+
+    let _next = registered(registration);
+    assert_eq!(table.usage().count, RATE as usize + 1);
+    assert_eq!(
+        table.usage().rejected_count,
+        1,
+        "only the immediate registration was rejected"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn owner_reports_whether_its_connection_responded_since_an_instant() {
+    let table = PendingRequestTable::new();
+    let owner = table.new_owner();
+    let before = tokio::time::Instant::now();
+    assert!(!owner.responded_since(before), "no response has arrived yet");
+
+    tokio::time::advance(Duration::from_millis(5)).await;
+    let (sender, _receiver) = tokio::sync::oneshot::channel();
+    let _guard = registered(table.register_for_owner(&owner, 1, RequestDeadline::from_timeout_millis(3_000), sender));
+    assert_eq!(
+        table.complete_response_for_owner(
+            &owner,
+            1,
+            RemotingCommand::create_response_command_with_code(ResponseCode::Success)
+        ),
+        PendingResponseDisposition::Completed
+    );
+    assert!(owner.responded_since(before));
+
+    tokio::time::advance(Duration::from_millis(5)).await;
+    let after = tokio::time::Instant::now();
+    assert!(!owner.responded_since(after));
+    assert_eq!(
+        table.complete_response_for_owner(
+            &owner,
+            99,
+            RemotingCommand::create_response_command_with_code(ResponseCode::Success)
+        ),
+        PendingResponseDisposition::Late
+    );
+    assert!(
+        owner.responded_since(after),
+        "a late response still shows the connection answers"
+    );
+
+    let other = table.new_owner();
+    assert!(!other.responded_since(before), "responses are tracked per connection");
 }

@@ -15,12 +15,13 @@
 //! Bounded FIFO admission and micro-batch draining for CommitLog append requests.
 
 use std::fmt;
+use std::time::Duration;
 
 use rocketmq_runtime::resource_budget::BudgetLimit;
 use rocketmq_runtime::resource_budget::BudgetedItem;
 use rocketmq_runtime::resource_budget::BudgetedQueue;
 use rocketmq_runtime::resource_budget::FullPolicy;
-use rocketmq_runtime::resource_budget::QueuePushOutcome;
+use rocketmq_runtime::resource_budget::QueueEnqueueStatus;
 use rocketmq_runtime::resource_budget::QueuePushRejection;
 use rocketmq_runtime::resource_budget::QueueSnapshot;
 use rocketmq_runtime::resource_budget::ResourceBudgetTree;
@@ -29,6 +30,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::micro_batch::MicroBatch;
 use super::micro_batch::MicroBatchPolicy;
+
+/// Tick of Tokio's timer wheel. A timer armed for less than this fires on the next millisecond
+/// tick, which turns a sub-millisecond batch wait into a 1–2 ms stall per partial batch.
+const RUNTIME_TIMER_RESOLUTION: Duration = Duration::from_millis(1);
 
 /// Bounded queue capacities and drain policy for one CommitLog sequencer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,12 +100,12 @@ impl<T> AppendSequencerSender<T> {
     /// Attempts to admit one request without waiting for capacity.
     ///
     /// Returns whether the request was accepted or rejected with ownership preserved.
-    pub fn try_submit(&self, request: T, retained_bytes: usize) -> AppendAdmissionOutcome<T> {
+    pub fn try_submit(&self, request: T, retained_bytes: usize) -> AppendAdmissionResult<T> {
         match self.queue.try_push_data(request, retained_bytes) {
-            QueuePushOutcome::Enqueued | QueuePushOutcome::Coalesced { .. } | QueuePushOutcome::DroppedStale { .. } => {
-                AppendAdmissionOutcome::Accepted
-            }
-            QueuePushOutcome::Rejected {
+            QueueEnqueueStatus::Enqueued
+            | QueueEnqueueStatus::Coalesced { .. }
+            | QueueEnqueueStatus::DroppedStale { .. } => AppendAdmissionResult::Accepted,
+            QueueEnqueueStatus::Rejected {
                 item: request,
                 rejection,
             } => {
@@ -112,7 +117,7 @@ impl<T> AppendSequencerSender<T> {
                         AppendAdmissionRejection::Closed
                     }
                 };
-                AppendAdmissionOutcome::Rejected { request, reason }
+                AppendAdmissionResult::Rejected { request, reason }
             }
         }
     }
@@ -155,6 +160,9 @@ impl<T> AppendSequencerReceiver<T> {
     /// Cancellation closes admission, then preserves and drains already admitted requests. The
     /// queue receive branch is biased ahead of cancellation and deadline branches so an item is
     /// never popped by a losing `select!` branch.
+    ///
+    /// A wait shorter than one millisecond yields to the runtime between queue checks instead of
+    /// arming a timer, so it lasts as long as configured rather than until the next timer tick.
     pub async fn next_batch(&mut self, cancellation: &CancellationToken) -> Option<MicroBatch<T>> {
         let first = if let Some(item) = self.carry.take() {
             Some(item)
@@ -176,7 +184,9 @@ impl<T> AppendSequencerReceiver<T> {
             return Some(MicroBatch::new(items, retained_bytes));
         }
 
-        let deadline = tokio::time::Instant::now() + self.policy.max_wait();
+        let max_wait = self.policy.max_wait();
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + max_wait;
         loop {
             if items.len() >= self.policy.max_items() {
                 break;
@@ -187,33 +197,43 @@ impl<T> AppendSequencerReceiver<T> {
                 }
                 continue;
             }
-            if self.queue.is_closed() || self.policy.max_wait().is_zero() {
+            if self.queue.is_closed() || max_wait.is_zero() {
                 break;
             }
+            if max_wait < RUNTIME_TIMER_RESOLUTION {
+                if cancellation.is_cancelled() {
+                    self.queue.close();
+                } else if started.elapsed() >= max_wait {
+                    break;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+                continue;
+            }
 
-            enum WaitOutcome<T> {
+            enum MicroBatchWaitEvent<T> {
                 Item(Option<BudgetedItem<T>>),
                 Cancelled,
                 Deadline,
             }
-            let outcome = tokio::select! {
+            let wait_event = tokio::select! {
                 biased;
                 item = tokio::time::timeout_at(deadline, self.queue.recv_budgeted()) => {
                     match item {
-                        Ok(item) => WaitOutcome::Item(item),
-                        Err(_) => WaitOutcome::Deadline,
+                        Ok(item) => MicroBatchWaitEvent::Item(item),
+                        Err(_) => MicroBatchWaitEvent::Deadline,
                     }
                 },
-                () = cancellation.cancelled() => WaitOutcome::Cancelled,
+                () = cancellation.cancelled() => MicroBatchWaitEvent::Cancelled,
             };
-            match outcome {
-                WaitOutcome::Item(Some(next)) => {
+            match wait_event {
+                MicroBatchWaitEvent::Item(Some(next)) => {
                     if !self.try_include(next, &mut items, &mut retained_bytes) {
                         break;
                     }
                 }
-                WaitOutcome::Item(None) | WaitOutcome::Deadline => break,
-                WaitOutcome::Cancelled => {
+                MicroBatchWaitEvent::Item(None) | MicroBatchWaitEvent::Deadline => break,
+                MicroBatchWaitEvent::Cancelled => {
                     self.queue.close();
                 }
             }
@@ -252,7 +272,7 @@ pub enum AppendAdmissionRejection {
 }
 
 /// Result of attempting append admission without waiting for capacity.
-pub enum AppendAdmissionOutcome<T> {
+pub enum AppendAdmissionResult<T> {
     /// The sequencer accepted ownership of the request.
     Accepted,
     /// The caller retains the rejected request and receives the semantic reason.
@@ -285,9 +305,9 @@ mod tests {
     async fn drains_fifo_by_item_and_byte_limits() {
         let policy = MicroBatchPolicy::try_new(3, 5, Duration::ZERO).expect("policy");
         let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
-        assert!(matches!(sender.try_submit(1, 2), AppendAdmissionOutcome::Accepted));
-        assert!(matches!(sender.try_submit(2, 2), AppendAdmissionOutcome::Accepted));
-        assert!(matches!(sender.try_submit(3, 2), AppendAdmissionOutcome::Accepted));
+        assert!(matches!(sender.try_submit(1, 2), AppendAdmissionResult::Accepted));
+        assert!(matches!(sender.try_submit(2, 2), AppendAdmissionResult::Accepted));
+        assert!(matches!(sender.try_submit(3, 2), AppendAdmissionResult::Accepted));
         let cancellation = CancellationToken::new();
 
         let first = receiver.next_batch(&cancellation).await.expect("first batch");
@@ -311,8 +331,8 @@ mod tests {
     async fn disabled_policy_preserves_single_request_batches() {
         let policy = MicroBatchPolicy::disabled(1024).expect("policy");
         let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
-        assert!(matches!(sender.try_submit(1, 1), AppendAdmissionOutcome::Accepted));
-        assert!(matches!(sender.try_submit(2, 1), AppendAdmissionOutcome::Accepted));
+        assert!(matches!(sender.try_submit(1, 1), AppendAdmissionResult::Accepted));
+        assert!(matches!(sender.try_submit(2, 1), AppendAdmissionResult::Accepted));
         let cancellation = CancellationToken::new();
 
         assert_eq!(receiver.next_batch(&cancellation).await.expect("first").len(), 1);
@@ -325,9 +345,9 @@ mod tests {
         let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
         assert!(matches!(
             sender.try_submit("oversized", 8),
-            AppendAdmissionOutcome::Accepted
+            AppendAdmissionResult::Accepted
         ));
-        assert!(matches!(sender.try_submit("next", 1), AppendAdmissionOutcome::Accepted));
+        assert!(matches!(sender.try_submit("next", 1), AppendAdmissionResult::Accepted));
         let cancellation = CancellationToken::new();
 
         let first = receiver.next_batch(&cancellation).await.expect("first");
@@ -348,10 +368,7 @@ mod tests {
     async fn partial_batch_is_released_at_its_configured_deadline() {
         let policy = MicroBatchPolicy::try_new(4, 1024, Duration::from_millis(10)).expect("policy");
         let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
-        assert!(matches!(
-            sender.try_submit("first", 1),
-            AppendAdmissionOutcome::Accepted
-        ));
+        assert!(matches!(sender.try_submit("first", 1), AppendAdmissionResult::Accepted));
         let cancellation = CancellationToken::new();
         let mut next_batch = Box::pin(receiver.next_batch(&cancellation));
 
@@ -368,12 +385,48 @@ mod tests {
         assert_eq!(batch.retained_bytes(), 1);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn sub_millisecond_wait_does_not_stall_until_a_timer_tick() {
+        let policy = MicroBatchPolicy::try_new(4, 1024, Duration::from_micros(50)).expect("policy");
+        let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
+        assert!(matches!(sender.try_submit("first", 1), AppendAdmissionResult::Accepted));
+        let cancellation = CancellationToken::new();
+        let started = tokio::time::Instant::now();
+
+        let batch = receiver.next_batch(&cancellation).await.expect("partial batch");
+
+        assert_eq!(batch.len(), 1);
+        // The paused clock only advances when the drain parks on a timer, which rounds up to the
+        // next millisecond.
+        assert_eq!(tokio::time::Instant::now(), started);
+    }
+
+    #[tokio::test]
+    async fn sub_millisecond_wait_collects_requests_submitted_while_waiting() {
+        let policy = MicroBatchPolicy::try_new(4, 1024, Duration::from_micros(900)).expect("policy");
+        let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
+        assert!(matches!(sender.try_submit(1, 1), AppendAdmissionResult::Accepted));
+        let cancellation = CancellationToken::new();
+        let late_sender = sender.clone();
+        let late = tokio::spawn(async move { matches!(late_sender.try_submit(2, 1), AppendAdmissionResult::Accepted) });
+
+        let batch = receiver.next_batch(&cancellation).await.expect("batch");
+        let items = batch
+            .into_budgeted_items()
+            .into_iter()
+            .map(BudgetedItem::into_item)
+            .collect::<Vec<_>>();
+
+        assert!(late.await.expect("late submitter"));
+        assert_eq!(items, vec![1, 2]);
+    }
+
     #[tokio::test]
     async fn cancellation_closes_admission_but_drains_existing_fifo() {
         let policy = MicroBatchPolicy::try_new(8, 1024, Duration::from_millis(10)).expect("policy");
         let (sender, mut receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
-        assert!(matches!(sender.try_submit(1, 1), AppendAdmissionOutcome::Accepted));
-        assert!(matches!(sender.try_submit(2, 1), AppendAdmissionOutcome::Accepted));
+        assert!(matches!(sender.try_submit(1, 1), AppendAdmissionResult::Accepted));
+        assert!(matches!(sender.try_submit(2, 1), AppendAdmissionResult::Accepted));
         let cancellation = CancellationToken::new();
         cancellation.cancel();
 
@@ -387,7 +440,7 @@ mod tests {
         assert_eq!(items, vec![1, 2]);
         assert!(matches!(
             sender.try_submit(3, 1),
-            AppendAdmissionOutcome::Rejected {
+            AppendAdmissionResult::Rejected {
                 request: 3,
                 reason: AppendAdmissionRejection::Closed,
             }
@@ -404,14 +457,11 @@ mod tests {
             micro_batch: policy,
         };
         let (sender, _receiver) = AppendSequencer::bounded(config).expect("sequencer");
-        assert!(matches!(
-            sender.try_submit("first", 4),
-            AppendAdmissionOutcome::Accepted
-        ));
+        assert!(matches!(sender.try_submit("first", 4), AppendAdmissionResult::Accepted));
 
         assert!(matches!(
             sender.try_submit("second", 1),
-            AppendAdmissionOutcome::Rejected {
+            AppendAdmissionResult::Rejected {
                 request: "second",
                 reason: AppendAdmissionRejection::Saturated,
             }
@@ -422,13 +472,10 @@ mod tests {
     fn terminal_consumer_failure_releases_pending_queue_budget() {
         let policy = MicroBatchPolicy::disabled(1024).expect("policy");
         let (sender, _receiver) = AppendSequencer::bounded(config(policy)).expect("sequencer");
-        assert!(matches!(
-            sender.try_submit("first", 4),
-            AppendAdmissionOutcome::Accepted
-        ));
+        assert!(matches!(sender.try_submit("first", 4), AppendAdmissionResult::Accepted));
         assert!(matches!(
             sender.try_submit("second", 8),
-            AppendAdmissionOutcome::Accepted
+            AppendAdmissionResult::Accepted
         ));
 
         assert_eq!(sender.close_and_discard_pending(), 2);

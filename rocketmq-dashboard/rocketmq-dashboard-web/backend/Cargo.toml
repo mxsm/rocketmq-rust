@@ -11,7 +11,7 @@ description = "RocketMQ Dashboard Web backend"
 
 [dependencies]
 axum = "0.8"
-cheetah-string = { version = "3.1.0", features = ["serde", "bytes", "simd"] }
+cheetah-string = { version = "3.2.0", features = ["serde", "bytes"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 base64 = "0.22"
 getrandom = "0.3"
@@ -26,11 +26,15 @@ fs4 = "0.13"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio-rustls", "sqlite", "mysql", "postgres", "migrate", "chrono", "json"] }
 uuid = { version = "1", features = ["v7"] }
 
-rocketmq-dashboard-common = { version = "1.0.0", path = "../../rocketmq-dashboard-common", features = ["admin"] }
-rocketmq-admin-core = { version = "1.0.0", path = "../../../rocketmq-tools/rocketmq-admin/rocketmq-admin-core", default-features = false, features = ["client-adapter"] }
-rocketmq-error = { version = "1.0.0", path = "../../../rocketmq-error" }
-rocketmq-observability = { version = "1.0.0", path = "../../../rocketmq-observability", features = ["otel-metrics"] }
-rocketmq-runtime = { version = "1.0.0", path = "../../../rocketmq-runtime" }
+rocketmq-dashboard-common = { version = "1.2.0", path = "../../rocketmq-dashboard-common", features = ["admin"] }
+rocketmq-admin-core = { version = "1.2.0", path = "../../../rocketmq-tools/rocketmq-admin/rocketmq-admin-core", default-features = false, features = ["client-adapter"] }
+rocketmq-error = { version = "1.2.0", path = "../../../rocketmq-error" }
+rocketmq-observability = { version = "1.2.0", path = "../../../rocketmq-observability", features = ["otel-metrics"] }
+rocketmq-runtime = { version = "1.2.0", path = "../../../rocketmq-runtime" }
+
+[[bin]]
+name = "rocketmq-dashboard-storage"
+path = "src/bin/rocketmq_dashboard_storage.rs"
 
 [dev-dependencies]
 tempfile = "3"

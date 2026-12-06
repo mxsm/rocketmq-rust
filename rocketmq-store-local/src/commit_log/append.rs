@@ -13,7 +13,11 @@
 // limitations under the License.
 
 use std::fmt::Display;
-use std::sync::Arc;
+use std::net::SocketAddr;
+
+use cheetah_string::CheetahString;
+use rocketmq_model::message::id::format_offset_msg_id;
+use rocketmq_model::message::MessageIdText;
 
 pub mod finalized_append;
 pub mod micro_batch;
@@ -43,7 +47,50 @@ impl std::fmt::Display for AppendMessageStatus {
     }
 }
 
-type MessageIdSupplier = Arc<dyn Fn() -> String + Send + Sync>;
+/// What an appended message's offset message ID is built from.
+///
+/// The append records these values under the CommitLog writer lock without allocating; the ID
+/// text, uppercase hexadecimal of the store host followed by the physical offset, is built only
+/// when a caller asks for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageIdSource {
+    /// One message written by `store_host` at physical `offset`.
+    Single { store_host: SocketAddr, offset: i64 },
+    /// A batch: one ID per frame offset, separated by commas, and empty when no frame was written.
+    Batch { store_host: SocketAddr, offsets: Vec<i64> },
+}
+
+impl MessageIdSource {
+    /// Builds the message ID text.
+    pub fn to_message_id(&self) -> String {
+        match self {
+            Self::Single { store_host, offset } => {
+                format_offset_msg_id((*store_host).into(), *offset).as_str().to_owned()
+            }
+            Self::Batch { store_host, offsets } => {
+                let store_host = (*store_host).into();
+                let mut ids = String::with_capacity(offsets.len() * (MessageIdText::MAX_LEN + 1));
+                for (index, offset) in offsets.iter().enumerate() {
+                    if index > 0 {
+                        ids.push(',');
+                    }
+                    ids.push_str(format_offset_msg_id(store_host, *offset).as_str());
+                }
+                ids
+            }
+        }
+    }
+
+    /// Builds the message ID text as a [`CheetahString`]; a single message takes one allocation.
+    pub fn to_message_id_cheetah(&self) -> CheetahString {
+        match self {
+            Self::Single { store_host, offset } => {
+                CheetahString::from_slice(format_offset_msg_id((*store_host).into(), *offset).as_str())
+            }
+            Self::Batch { .. } => CheetahString::from_string(self.to_message_id()),
+        }
+    }
+}
 
 /// Represents the result of an append message operation.
 #[derive(Clone)]
@@ -56,8 +103,8 @@ pub struct AppendMessageResult {
     pub wrote_bytes: i32,
     /// Message ID.
     pub msg_id: Option<String>,
-    /// Message ID supplier.
-    pub msg_id_supplier: Option<MessageIdSupplier>,
+    /// The values the message ID is built from on request.
+    pub msg_id_source: Option<MessageIdSource>,
     /// Message storage timestamp.
     pub store_timestamp: i64,
     /// Consume queue's offset (step by one).
@@ -75,7 +122,7 @@ impl Default for AppendMessageResult {
             wrote_offset: 0,
             wrote_bytes: 0,
             msg_id: None,
-            msg_id_supplier: None,
+            msg_id_source: None,
             store_timestamp: 0,
             logics_offset: 0,
             page_cache_rt: 0,
@@ -108,13 +155,19 @@ impl AppendMessageResult {
         self.status == AppendMessageStatus::PutOk
     }
 
+    /// Builds the message ID from its source, or copies the stored ID, as a [`CheetahString`].
+    pub fn get_message_id_cheetah(&self) -> Option<CheetahString> {
+        match &self.msg_id_source {
+            Some(source) => Some(source.to_message_id_cheetah()),
+            None => self.msg_id.as_deref().map(CheetahString::from_slice),
+        }
+    }
+
+    /// Builds the message ID from its source, or clones the stored ID.
     pub fn get_message_id(&self) -> Option<String> {
-        match self.msg_id_supplier {
+        match &self.msg_id_source {
+            Some(source) => Some(source.to_message_id()),
             None => self.msg_id.clone(),
-            Some(ref msg_id_supplier) => {
-                let msg_id = msg_id_supplier();
-                Some(msg_id)
-            }
         }
     }
 }

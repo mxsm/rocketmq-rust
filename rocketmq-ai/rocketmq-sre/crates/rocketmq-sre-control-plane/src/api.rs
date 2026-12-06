@@ -32,6 +32,7 @@ use chrono::SecondsFormat;
 use chrono::Utc;
 use rocketmq_observability::ObservabilityStatusHandle;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::TaskSpawner;
 use rocketmq_runtime::wait_for_signal_result;
@@ -65,8 +66,8 @@ use crate::fleet::FleetService;
 use crate::forecast::ForecastService;
 use crate::inspection::InspectionService;
 use crate::knowledge::KnowledgeService;
-use crate::model::HandshakeOutcome;
-use crate::model::OnboardOutcome;
+use crate::model::ClusterOnboardingResponse;
+use crate::model::ConnectorHandshakeResponse;
 use crate::models::ModelGatewayService;
 use crate::observability::ConnectorHealthSample;
 use crate::observability::DatabaseHealthSample;
@@ -83,6 +84,7 @@ use crate::release_management::ReleaseManagementService;
 use crate::repository::ClusterRepository;
 use crate::slo::SloService;
 use crate::workflow::ConversationQueryService;
+use crate::workflow::InvestigationRunService;
 use crate::workflow::WorkflowEventBus;
 use crate::workflow::WorkflowService;
 
@@ -561,6 +563,7 @@ fn parse_yaml(_name: &str, input: &str) -> Result<Value, ControlPlaneError> {
 
 #[derive(Clone)]
 pub(crate) struct AppState {
+    pub(crate) github_sources: crate::release_management::GithubSources,
     pub(crate) repository: PostgresRepository,
     pub(crate) documents: CapabilityDocuments,
     pub(crate) internal_token: Arc<str>,
@@ -592,6 +595,7 @@ pub(crate) struct AppState {
     pub(crate) slo: SloService,
     pub(crate) supervised_execution: crate::supervised_execution::SupervisedExecutionService,
     pub(crate) workflow: WorkflowService,
+    pub(crate) investigation_runs: InvestigationRunService,
 }
 
 /// Builds the production API router.
@@ -623,6 +627,8 @@ pub fn build_router(
 }
 
 struct ControlPlaneRouters {
+    #[cfg(test)]
+    state: AppState,
     public: Router,
     connector: Router,
     autonomy_operations: crate::autonomy::AutonomyOperationsService,
@@ -630,6 +636,7 @@ struct ControlPlaneRouters {
     forecast: ForecastService,
     preventive_automation: crate::automation::PreventiveAutomationService,
     slo: SloService,
+    investigation_runs: InvestigationRunService,
 }
 
 fn build_routers_with_auth(
@@ -638,7 +645,7 @@ fn build_routers_with_auth(
     internal_token: Arc<str>,
     grant_signing_key: Arc<str>,
     agent_ack_verification_key: Arc<str>,
-    executor_client: crate::supervised_execution::ExecutorSubmissionClient,
+    executor_runtime: impl Into<crate::supervised_execution::SupervisedExecutionRuntime>,
     auth: AuthService,
     evidence_blobs: EvidenceBlobStore,
     dashboard_links: DashboardDeepLinkPolicy,
@@ -660,6 +667,11 @@ fn build_routers_with_auth(
     );
     let operations = crate::operator_workbench::OperatorWorkbenchService::new(repository.clone());
     let connector_channel = PostgresConnectorChannelService::postgres(repository.clone(), internal_token.clone())?;
+    let investigation_runs = InvestigationRunService::new(repository.clone())?.with_dispatcher(
+        connector_channel.clone(),
+        evidence.clone(),
+        model_gateway.clone(),
+    );
     let conversation_queries = ConversationQueryService::new(
         repository.clone(),
         connector_channel.clone(),
@@ -694,13 +706,15 @@ fn build_routers_with_auth(
         assets.clone(),
         slo.clone(),
     )?;
+    let executor_runtime = executor_runtime.into();
     let supervised_execution = crate::supervised_execution::SupervisedExecutionService::new_with_executor(
         repository.clone(),
         workflow.clone(),
         grant_signing_key.as_bytes(),
         model_gateway.clone(),
-        executor_client,
-    )?;
+        executor_runtime.executor,
+    )?
+    .with_target_scope(executor_runtime.target_scope);
     let change_management =
         crate::change_management::ChangeManagementService::new(repository.clone(), supervised_execution.clone())?;
     let release_management =
@@ -719,6 +733,7 @@ fn build_routers_with_auth(
         .route("/internal/v1/connectors/v1/clusters/{id}", get(connector_cluster_state));
     let (observability, sre_metrics) = SreObservability::with_prometheus_metrics();
     let state = AppState {
+        github_sources: crate::release_management::GithubSources::from_env()?,
         repository,
         documents,
         internal_token,
@@ -750,11 +765,16 @@ fn build_routers_with_auth(
         slo: slo.clone(),
         supervised_execution,
         workflow,
+        investigation_runs: investigation_runs.clone(),
     };
     let public = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/metrics", get(metrics))
+        .route(
+            "/v1/incidents/{id}/nameserver-route-history",
+            get(crate::evidence::nameserver_history::get),
+        )
         .route("/v1/clusters/onboard", post(onboard))
         .route("/v1/clusters", get(list_clusters))
         .route("/v1/clusters/{id}", get(get_cluster))
@@ -763,15 +783,20 @@ fn build_routers_with_auth(
         .route("/v1/clusters/{id}/offboard", post(offboard))
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/capabilities/coverage", get(coverage))
+        .route("/v1/capabilities/evidence-tasks", get(crate::coverage::tasks::get))
         .route("/v1/capabilities/phase2-contract", get(phase2_contract_manifest))
         .merge(crate::phase1_api::public_routes())
+        .merge(crate::workflow::investigation_run_routes())
         .merge(crate::operator_workbench::routes())
+        .merge(crate::alerting::receipt_routes())
         .merge(crate::postmortem::routes())
         .merge(crate::supervised_execution::routes())
         .merge(crate::autonomy::routes())
         .merge(crate::automation::routes())
         .merge(crate::change_management::routes())
         .merge(crate::release_management::routes())
+        .merge(crate::release_management::github_read_routes())
+        .merge(crate::release_management::github_provider_routes())
         .merge(crate::execution_authority::routes())
         .merge(crate::execution_verification::routes())
         .merge(crate::fleet::routes())
@@ -783,11 +808,17 @@ fn build_routers_with_auth(
             state.clone(),
             crate::read_audit::middleware,
         ));
+    #[cfg(test)]
+    let test_state = state.clone();
     let connector = connector_routes
         .merge(connector_control_routes)
         .merge(crate::phase1_api::connector_ingest_routes())
+        .merge(crate::coverage::verification_routes())
+        .merge(crate::supervised_execution::logger_qualification::routes())
         .with_state(state);
     Ok(ControlPlaneRouters {
+        #[cfg(test)]
+        state: test_state,
         public,
         connector,
         autonomy_operations,
@@ -795,7 +826,32 @@ fn build_routers_with_auth(
         forecast,
         preventive_automation,
         slo,
+        investigation_runs,
     })
+}
+
+#[cfg(test)]
+pub(crate) fn capability_verification_test_state(
+    repository: PostgresRepository,
+) -> Result<AppState, ControlPlaneRequestFailure> {
+    let token: Arc<str> = Arc::from("capability-verification-test-signing-key-at-least-32-bytes");
+    let workflow = WorkflowService::new(repository.clone(), WorkflowEventBus::new(1024));
+    let model = ModelGatewayService::disabled(repository.clone());
+    Ok(build_routers_with_auth(
+        repository,
+        CapabilityDocuments::embedded()?,
+        token.clone(),
+        token.clone(),
+        token.clone(),
+        crate::supervised_execution::ExecutorSubmissionClient::disabled(),
+        AuthService::development(token),
+        EvidenceBlobStore::in_memory(65_536),
+        DashboardDeepLinkPolicy::disabled(),
+        model,
+        workflow,
+        None,
+    )?
+    .state)
 }
 
 /// Connects the production repository, binds the HTTP endpoint, and drains on
@@ -825,29 +881,32 @@ pub async fn run(
     );
     autonomy_reconcile_schedule.initial_delay = std::time::Duration::from_secs(10);
     autonomy_reconcile_schedule.max_run_time = Some(std::time::Duration::from_secs(20));
-    autonomy_reconcile_schedule.shutdown_timeout = config.shutdown_timeout();
     autonomy_reconcile_tasks
-        .schedule_fixed_rate_no_overlap(autonomy_reconcile_schedule, move || {
-            let reconciler = autonomy_reconciler.clone();
-            async move {
-                match reconciler.run_once().await {
-                    Ok(summary) if summary.repaired > 0 => {
-                        tracing::warn!(
-                            repaired = summary.repaired,
-                            candidates = summary.candidates,
-                            "repaired autonomy lifecycle pauses"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            "autonomy pause reconciliation failed"
-                        );
+        .schedule(
+            autonomy_reconcile_schedule,
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let reconciler = autonomy_reconciler.clone();
+                async move {
+                    match reconciler.run_once().await {
+                        Ok(summary) if summary.repaired > 0 => {
+                            tracing::warn!(
+                                repaired = summary.repaired,
+                                candidates = summary.candidates,
+                                "repaired autonomy lifecycle pauses"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "autonomy pause reconciliation failed"
+                            );
+                        }
                     }
                 }
-            }
-        })
+            },
+        )
         .map_err(ControlPlaneError::configuration_source)?;
     let documents = CapabilityDocuments::embedded()?;
     let auth = AuthService::from_config(&config).await?;
@@ -864,32 +923,35 @@ pub async fn run(
         ScheduledTaskConfig::fixed_rate_no_overlap("phase4-provider-smoke", std::time::Duration::from_secs(15 * 60));
     provider_smoke_schedule.initial_delay = std::time::Duration::from_secs(30);
     provider_smoke_schedule.max_run_time = Some(std::time::Duration::from_secs(5 * 60));
-    provider_smoke_schedule.shutdown_timeout = config.shutdown_timeout();
     provider_smoke_tasks
-        .schedule_fixed_rate_no_overlap(provider_smoke_schedule, move || {
-            let worker = provider_smoke_worker.clone();
-            async move {
-                match worker.run_due_provider_smokes().await {
-                    Ok(summary) if summary.attempted > 0 => {
-                        tracing::info!(
-                            tenants = summary.tenants,
-                            attempted = summary.attempted,
-                            passed = summary.passed,
-                            quarantined = summary.quarantined,
-                            persistence_failures = summary.persistence_failures,
-                            "completed provider smoke scan"
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            error = %error,
-                            "provider smoke scan failed"
-                        );
+        .schedule(
+            provider_smoke_schedule,
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let worker = provider_smoke_worker.clone();
+                async move {
+                    match worker.run_due_provider_smokes().await {
+                        Ok(summary) if summary.attempted > 0 => {
+                            tracing::info!(
+                                tenants = summary.tenants,
+                                attempted = summary.attempted,
+                                passed = summary.passed,
+                                quarantined = summary.quarantined,
+                                persistence_failures = summary.persistence_failures,
+                                "completed provider smoke scan"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "provider smoke scan failed"
+                            );
+                        }
                     }
                 }
-            }
-        })
+            },
+        )
         .map_err(ControlPlaneError::configuration_source)?;
     let workflow = WorkflowService::new(repository.clone(), WorkflowEventBus::new(1_024));
     let notification_worker = NotificationOutboxWorker::new(repository.clone())?;
@@ -899,9 +961,8 @@ pub async fn run(
         ScheduledTaskConfig::fixed_rate_no_overlap("phase2-notification-outbox", std::time::Duration::from_secs(5));
     notification_schedule.initial_delay = std::time::Duration::from_secs(2);
     notification_schedule.max_run_time = Some(std::time::Duration::from_secs(20));
-    notification_schedule.shutdown_timeout = config.shutdown_timeout();
     notification_tasks
-        .schedule_fixed_rate_no_overlap(notification_schedule, move || {
+        .schedule(notification_schedule, ScheduledExecutionPolicy::default(), move || {
             let worker = notification_worker.clone();
             async move {
                 worker.run_due().await;
@@ -913,9 +974,8 @@ pub async fn run(
         ScheduledTaskConfig::fixed_rate_no_overlap("phase3-integration-outbox", std::time::Duration::from_secs(5));
     integration_schedule.initial_delay = std::time::Duration::from_secs(3);
     integration_schedule.max_run_time = Some(std::time::Duration::from_secs(20));
-    integration_schedule.shutdown_timeout = config.shutdown_timeout();
     integration_tasks
-        .schedule_fixed_rate_no_overlap(integration_schedule, move || {
+        .schedule(integration_schedule, ScheduledExecutionPolicy::default(), move || {
             let worker = integration_worker.clone();
             async move {
                 worker.run_due().await;
@@ -930,9 +990,8 @@ pub async fn run(
     );
     todo_schedule.initial_delay = std::time::Duration::from_secs(11);
     todo_schedule.max_run_time = Some(std::time::Duration::from_secs(30));
-    todo_schedule.shutdown_timeout = config.shutdown_timeout();
     todo_tasks
-        .schedule_fixed_rate_no_overlap(todo_schedule, move || {
+        .schedule(todo_schedule, ScheduledExecutionPolicy::default(), move || {
             let repository = todo_repository.clone();
             async move {
                 if let Err(error) = crate::postmortem::materialize_due_operator_todos(&repository).await {
@@ -984,7 +1043,10 @@ pub async fn run(
         Arc::<str>::from(config.internal_token()),
         Arc::<str>::from(config.grant_signing_key()),
         Arc::<str>::from(config.agent_ack_verification_key()),
-        executor_client,
+        crate::supervised_execution::SupervisedExecutionRuntime {
+            executor: executor_client,
+            target_scope: config.action_target_scope(),
+        },
         auth,
         evidence_blobs,
         dashboard_links,
@@ -992,6 +1054,8 @@ pub async fn run(
         workflow,
         Some(service_context.task_spawner()),
     )?;
+    routers.investigation_runs.schedule_recovery(&service_context)?;
+    routers.investigation_runs.schedule_dispatch(&service_context)?;
     let autonomy_report_worker = routers.autonomy_operations.clone();
     let autonomy_report_tasks = service_context.scheduled_tasks("autonomy-operations-reports");
     let mut autonomy_report_schedule = ScheduledTaskConfig::fixed_rate_no_overlap(
@@ -1000,23 +1064,26 @@ pub async fn run(
     );
     autonomy_report_schedule.initial_delay = std::time::Duration::from_secs(20);
     autonomy_report_schedule.max_run_time = Some(std::time::Duration::from_secs(10 * 60));
-    autonomy_report_schedule.shutdown_timeout = config.shutdown_timeout();
     autonomy_report_tasks
-        .schedule_fixed_rate_no_overlap(autonomy_report_schedule, move || {
-            let worker = autonomy_report_worker.clone();
-            async move {
-                let summary = worker.run_due_reports().await;
-                if summary.inserted > 0 || summary.failures > 0 {
-                    tracing::info!(
-                        tenants = summary.tenants,
-                        attempted = summary.attempted,
-                        inserted = summary.inserted,
-                        failures = summary.failures,
-                        "completed autonomy operations report scan"
-                    );
+        .schedule(
+            autonomy_report_schedule,
+            ScheduledExecutionPolicy::default(),
+            move || {
+                let worker = autonomy_report_worker.clone();
+                async move {
+                    let summary = worker.run_due_reports().await;
+                    if summary.inserted > 0 || summary.failures > 0 {
+                        tracing::info!(
+                            tenants = summary.tenants,
+                            attempted = summary.attempted,
+                            inserted = summary.inserted,
+                            failures = summary.failures,
+                            "completed autonomy operations report scan"
+                        );
+                    }
                 }
-            }
-        })
+            },
+        )
         .map_err(ControlPlaneError::configuration_source)?;
     let preventive_worker = routers.preventive_automation.clone();
     let preventive_tasks = service_context.scheduled_tasks("preventive-inspection-scheduler");
@@ -1026,9 +1093,8 @@ pub async fn run(
     );
     preventive_schedule.initial_delay = std::time::Duration::from_secs(5);
     preventive_schedule.max_run_time = Some(std::time::Duration::from_secs(10 * 60));
-    preventive_schedule.shutdown_timeout = config.shutdown_timeout();
     preventive_tasks
-        .schedule_fixed_rate_no_overlap(preventive_schedule, move || {
+        .schedule(preventive_schedule, ScheduledExecutionPolicy::default(), move || {
             let preventive = preventive_worker.clone();
             async move {
                 preventive.run_due().await;
@@ -1041,39 +1107,23 @@ pub async fn run(
         ScheduledTaskConfig::fixed_rate_no_overlap("phase2-slo-evaluator", slo_worker.worker_interval());
     slo_schedule.initial_delay = std::time::Duration::from_secs(3);
     slo_schedule.max_run_time = Some(std::time::Duration::from_secs(5 * 60));
-    slo_schedule.shutdown_timeout = config.shutdown_timeout();
     slo_tasks
-        .schedule_fixed_rate_no_overlap(slo_schedule, move || {
+        .schedule(slo_schedule, ScheduledExecutionPolicy::default(), move || {
             let slo = slo_worker.clone();
             async move {
                 slo.run_due().await;
             }
         })
         .map_err(ControlPlaneError::configuration_source)?;
-    let forecast_worker = routers.forecast.clone();
-    let forecast_tasks = service_context.scheduled_tasks("forecast-evaluator");
-    let mut forecast_schedule =
-        ScheduledTaskConfig::fixed_rate_no_overlap("phase2-forecast-evaluator", forecast_worker.worker_interval());
-    forecast_schedule.initial_delay = std::time::Duration::from_secs(7);
-    forecast_schedule.max_run_time = Some(std::time::Duration::from_secs(10 * 60));
-    forecast_schedule.shutdown_timeout = config.shutdown_timeout();
-    forecast_tasks
-        .schedule_fixed_rate_no_overlap(forecast_schedule, move || {
-            let forecast = forecast_worker.clone();
-            async move {
-                forecast.run_due().await;
-            }
-        })
-        .map_err(ControlPlaneError::configuration_source)?;
+    routers.forecast.schedule(&service_context)?;
     let change_worker = routers.change_management.clone();
     let change_tasks = service_context.scheduled_tasks("change-scheduler");
     let mut change_schedule =
         ScheduledTaskConfig::fixed_rate_no_overlap("phase3-change-scheduler", std::time::Duration::from_secs(2));
     change_schedule.initial_delay = std::time::Duration::from_secs(2);
     change_schedule.max_run_time = Some(std::time::Duration::from_secs(60));
-    change_schedule.shutdown_timeout = config.shutdown_timeout();
     change_tasks
-        .schedule_fixed_rate_no_overlap(change_schedule, move || {
+        .schedule(change_schedule, ScheduledExecutionPolicy::default(), move || {
             let change_management = change_worker.clone();
             async move {
                 change_management.run_due().await;
@@ -1081,6 +1131,8 @@ pub async fn run(
         })
         .map_err(ControlPlaneError::configuration_source)?;
     let ControlPlaneRouters {
+        #[cfg(test)]
+            state: _,
         public,
         connector,
         autonomy_operations: _,
@@ -1088,6 +1140,7 @@ pub async fn run(
         forecast: _,
         preventive_automation: _,
         slo: _,
+        investigation_runs: _,
     } = routers;
     let connector_shutdown = service_context.task_group().cancellation_token();
     let connector_failure = connector_shutdown.clone();
@@ -1249,7 +1302,7 @@ async fn onboard(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<OnboardClusterRequest>,
-) -> Result<(StatusCode, Json<OnboardOutcome>), ControlPlaneRequestFailure> {
+) -> Result<(StatusCode, Json<ClusterOnboardingResponse>), ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, None).await?;
     if !auth.roles.iter().any(|role| {
         matches!(
@@ -1310,7 +1363,7 @@ async fn handshake(
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(request): Json<HandshakeRequest>,
-) -> Result<Json<HandshakeOutcome>, ControlPlaneRequestFailure> {
+) -> Result<Json<ConnectorHandshakeResponse>, ControlPlaneRequestFailure> {
     authorize_mutation(&headers, &state.internal_token)?;
     let id = parse_cluster_id(&id)?;
     let decision = request.validate()?;
@@ -1322,7 +1375,7 @@ async fn connector_handshake(
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(request): Json<HandshakeRequest>,
-) -> Result<Json<HandshakeOutcome>, ControlPlaneRequestFailure> {
+) -> Result<Json<ConnectorHandshakeResponse>, ControlPlaneRequestFailure> {
     let principal = state.connector_channel.authenticate(&headers)?;
     if request.connector_subject != principal.subject || request.connector_issuer != principal.issuer {
         return Err(ControlPlaneRequestFailure::forbidden(
@@ -1441,7 +1494,7 @@ fn authorize_mutation(headers: &HeaderMap, expected_token: &str) -> Result<(), C
     }
 }
 
-fn ensure_cluster_authorized(
+pub(crate) fn ensure_cluster_authorized(
     auth: &crate::auth::AuthContext,
     cluster: &Cluster,
 ) -> Result<(), ControlPlaneRequestFailure> {

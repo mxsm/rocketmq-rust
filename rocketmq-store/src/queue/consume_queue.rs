@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::append::AppendMessage;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 
 use crate::base::dispatch_request::DispatchRequest;
 use crate::filter::MessageFilter;
@@ -202,7 +202,7 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     ///
     /// # Returns
     /// Result indicating success or failure
-    fn assign_queue_offset(&self, queue_offset_assigner: &QueueOffsetOperator, msg: &mut MessageExtBrokerInner);
+    fn assign_queue_offset(&self, queue_offset_assigner: &QueueOffsetOperator, msg: &mut AppendMessage);
 
     /// Increase the queue offset for a message
     ///
@@ -210,12 +210,7 @@ pub trait ConsumeQueueTrait: FileQueueLifeCycle {
     /// * `queue_offset_assigner` - The offset assigner
     /// * `msg` - The message
     /// * `message_num` - The number of messages
-    fn increase_queue_offset(
-        &self,
-        queue_offset_assigner: &QueueOffsetOperator,
-        msg: &MessageExtBrokerInner,
-        message_num: i16,
-    );
+    fn increase_queue_offset(&self, queue_offset_assigner: &QueueOffsetOperator, msg: &AppendMessage, message_num: i16);
 
     /// Estimate the number of messages matching a filter within a range
     ///

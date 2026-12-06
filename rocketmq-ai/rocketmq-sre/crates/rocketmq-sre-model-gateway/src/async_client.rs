@@ -19,9 +19,9 @@ use std::sync::Arc;
 use crate::adapters::build_chat_transport_request;
 use crate::adapters::parse_chat_transport_response;
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::CanonicalModelRequest;
 use crate::ir::CanonicalModelResponse;
 use crate::profile::ProviderCapabilities;
@@ -58,17 +58,17 @@ impl AsyncBuiltinProviderClient {
     pub fn new(
         profile: ProviderProfile,
         transport: Arc<dyn AsyncModelTransport>,
-    ) -> Result<Self, ProviderStatusOutcome> {
+    ) -> Result<Self, ProviderOperationFailure> {
         profile.validate()?;
         if profile.provider_family == ProviderFamily::ProviderSpi {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if profile
             .credential_ref
             .as_ref()
             .is_some_and(|reference| reference.kind() == SecretReferenceKind::Adapter)
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(Self { profile, transport })
     }
@@ -106,7 +106,7 @@ impl AsyncBuiltinProviderClient {
         context: &InvocationContext,
         request: &CanonicalModelRequest,
         credential: Option<SecretMaterial>,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         self.validate_credential_presence(credential.as_ref())?;
         let transport_request = build_chat_transport_request(&self.profile, context, request, credential)?;
         let response = self.transport.invoke(transport_request).await?;
@@ -127,7 +127,7 @@ impl AsyncBuiltinProviderClient {
         context: &InvocationContext,
         request: &CanonicalModelRequest,
         credential: Option<SecretMaterial>,
-    ) -> Result<AsyncBoundedModelStream, ProviderStatusOutcome> {
+    ) -> Result<AsyncBoundedModelStream, ProviderOperationFailure> {
         self.validate_credential_presence(credential.as_ref())?;
         let mut streaming_request = request.clone();
         streaming_request.stream = true;
@@ -137,7 +137,10 @@ impl AsyncBuiltinProviderClient {
             .await
     }
 
-    fn validate_credential_presence(&self, credential: Option<&SecretMaterial>) -> Result<(), ProviderStatusOutcome> {
+    fn validate_credential_presence(
+        &self,
+        credential: Option<&SecretMaterial>,
+    ) -> Result<(), ProviderOperationFailure> {
         match (self.profile.credential_ref.is_some(), credential.is_some()) {
             (true, false) => {
                 return Err(ProviderError::new(
@@ -147,7 +150,7 @@ impl AsyncBuiltinProviderClient {
                 .into());
             }
             (false, true) => {
-                return Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied));
+                return Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied));
             }
             _ => {}
         }

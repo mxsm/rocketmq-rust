@@ -22,25 +22,17 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 #[cfg(feature = "extended_timeline")]
+use crate::append::{AppendError, AppendMessage, AppendWait};
+#[cfg(feature = "extended_timeline")]
 use bytes::Bytes;
 #[cfg(feature = "extended_timeline")]
 use cheetah_string::CheetahString;
 #[cfg(feature = "extended_timeline")]
 use parking_lot::Mutex;
 #[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_ext::MessageExt;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::message_single;
-#[cfg(feature = "extended_timeline")]
 use rocketmq_model::common::message::MessageConst;
 #[cfg(feature = "extended_timeline")]
-use rocketmq_model::common::message::MessageTrait;
-#[cfg(feature = "extended_timeline")]
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
 #[cfg(feature = "extended_timeline")]
 use rocketmq_runtime::common::time_utils::current_millis;
 #[cfg(feature = "extended_timeline")]
@@ -208,9 +200,9 @@ impl TimelineDeliveryCoordinator {
             let remaining = self.page_messages.saturating_sub(result.examined);
             for key in outbox.scan_ready(lane, remaining)? {
                 result.examined = result.examined.saturating_add(1);
-                let outcome = self.deliver_key(key, epoch, observation.wall_time_ms).await?;
-                result.bytes = result.bytes.saturating_add(outcome.payload_bytes);
-                match outcome.disposition {
+                let delivery_report = self.deliver_key(key, epoch, observation.wall_time_ms).await?;
+                result.bytes = result.bytes.saturating_add(delivery_report.payload_bytes);
+                match delivery_report.disposition {
                     DeliveryDisposition::Committed => result.committed = result.committed.saturating_add(1),
                     DeliveryDisposition::Recovered => result.recovered = result.recovered.saturating_add(1),
                     DeliveryDisposition::Skipped => {}
@@ -228,19 +220,19 @@ impl TimelineDeliveryCoordinator {
         key: TimelineKeyV1,
         epoch: u64,
         wall_time_ms: i64,
-    ) -> Result<DeliveryOutcome, TimelineDeliveryError> {
+    ) -> Result<TimelineDeliveryReport, TimelineDeliveryError> {
         let Some(current) = self.state.get(key.timer_id, key.generation)? else {
             return Err(TimelineDeliveryError::MissingState);
         };
         if current.state != TimelineState::Ready {
-            return Ok(DeliveryOutcome::skipped());
+            return Ok(TimelineDeliveryReport::skipped());
         }
         if current.shadow_only
             || current.route.engine_id() != TimerEngineId::ExtendedTimeline
             || current.admission_epoch < self.activation_epoch
             || key.due_time_ms > wall_time_ms
         {
-            return Ok(DeliveryOutcome::skipped());
+            return Ok(TimelineDeliveryReport::skipped());
         }
         if let Some(receipt) =
             TimelineReceiptStore::new(Arc::clone(&self.timeline)).get(current.route.delivery_token())?
@@ -257,7 +249,7 @@ impl TimelineDeliveryCoordinator {
                 receipt.owner_epoch,
                 side_effects,
             )? {
-                StateTransitionResult::Applied(_) => Ok(DeliveryOutcome {
+                StateTransitionResult::Applied(_) => Ok(TimelineDeliveryReport {
                     disposition: DeliveryDisposition::Recovered,
                     payload_bytes: 0,
                 }),
@@ -265,7 +257,7 @@ impl TimelineDeliveryCoordinator {
                     let mut cleanup = RocksDbWriteBatch::with_capacity(1);
                     TimelineReadyOutbox::delete_ready(&mut cleanup, key);
                     self.timeline.write_batch(&cleanup)?;
-                    Ok(DeliveryOutcome {
+                    Ok(TimelineDeliveryReport {
                         disposition: DeliveryDisposition::Recovered,
                         payload_bytes: 0,
                     })
@@ -290,7 +282,7 @@ impl TimelineDeliveryCoordinator {
         )? {
             StateTransitionResult::Applied(claimed) => claimed,
             StateTransitionResult::Conflict(_) | StateTransitionResult::Missing => {
-                return Ok(DeliveryOutcome::skipped());
+                return Ok(TimelineDeliveryReport::skipped());
             }
         };
         let deadline = self.clock.observe().monotonic_time_ms.saturating_add(self.lease_ms);
@@ -371,7 +363,7 @@ impl TimelineDeliveryCoordinator {
         key: TimelineKeyV1,
         claimed: rocketmq_store_rocksdb::timer::state_index::TimelineStateRecordV1,
         initial_wall_time_ms: i64,
-    ) -> Result<DeliveryOutcome, TimelineDeliveryError> {
+    ) -> Result<TimelineDeliveryReport, TimelineDeliveryError> {
         let record = self.timeline.get(key)?.ok_or(TimelineDeliveryError::MissingTimeline)?;
         if record.shadow_only || record.owner_engine != TimerEngineId::ExtendedTimeline {
             self.quarantine_claim(key, claimed.state_version)?;
@@ -415,7 +407,7 @@ impl TimelineDeliveryCoordinator {
             || !self.role.is_current_delivery_epoch(claimed.owner_epoch.get())
         {
             self.return_claim_to_ready(key, claimed.state_version)?;
-            return Ok(DeliveryOutcome::skipped());
+            return Ok(TimelineDeliveryReport::skipped());
         }
         let current = self
             .state
@@ -426,7 +418,7 @@ impl TimelineDeliveryCoordinator {
             || current.owner_epoch != claimed.owner_epoch
             || current.claim_seq != claimed.claim_seq
         {
-            return Ok(DeliveryOutcome::skipped());
+            return Ok(TimelineDeliveryReport::skipped());
         }
         let committing = match self.state.compare_and_set(
             key.timer_id,
@@ -438,7 +430,7 @@ impl TimelineDeliveryCoordinator {
         )? {
             StateTransitionResult::Applied(committing) => committing,
             StateTransitionResult::Conflict(_) | StateTransitionResult::Missing => {
-                return Ok(DeliveryOutcome::skipped());
+                return Ok(TimelineDeliveryReport::skipped());
             }
         };
         if !self.role.is_current_delivery_epoch(committing.owner_epoch.get())
@@ -446,19 +438,19 @@ impl TimelineDeliveryCoordinator {
             || self.clock.observe().wall_time_ms < key.due_time_ms
         {
             self.return_committing_to_ready(key, committing.state_version)?;
-            return Ok(DeliveryOutcome::skipped());
+            return Ok(TimelineDeliveryReport::skipped());
         }
 
         let put_result = self.writer.put_message(message).await;
         self.leases.lock().remove(&(key.timer_id, key.generation));
         if put_result.is_ok() {
-            return Ok(DeliveryOutcome {
+            return Ok(TimelineDeliveryReport {
                 disposition: DeliveryDisposition::Committed,
                 payload_bytes,
             });
         }
         self.return_committing_to_ready(key, committing.state_version)?;
-        Ok(DeliveryOutcome::skipped())
+        Ok(TimelineDeliveryReport::skipped())
     }
 
     fn quarantine_claim(&self, key: TimelineKeyV1, state_version: u64) -> Result<(), TimelineDeliveryError> {
@@ -521,13 +513,13 @@ enum DeliveryDisposition {
 
 #[cfg(feature = "extended_timeline")]
 #[derive(Clone, Copy, Debug)]
-struct DeliveryOutcome {
+struct TimelineDeliveryReport {
     disposition: DeliveryDisposition,
     payload_bytes: usize,
 }
 
 #[cfg(feature = "extended_timeline")]
-impl DeliveryOutcome {
+impl TimelineDeliveryReport {
     const fn skipped() -> Self {
         Self {
             disposition: DeliveryDisposition::Skipped,
@@ -563,13 +555,17 @@ fn build_final_message(
     payload: &TimerPayloadRecordV1,
     state: &rocketmq_store_rocksdb::timer::state_index::TimelineStateRecordV1,
     key: TimelineKeyV1,
-) -> Result<MessageExtBrokerInner, TimelineDeliveryError> {
-    let mut frame = Bytes::copy_from_slice(&payload.frame);
-    let source = MessageDecoder::decode(&mut frame, true, false, false, false, false)
-        .ok_or(TimelineDeliveryError::PayloadFrameInvalid)?;
-    let mut final_message = copy_message(source);
-    final_message.set_topic(CheetahString::from_string(payload.real_topic.clone()));
-    final_message.message_ext_inner.queue_id = payload.real_queue_id;
+) -> Result<AppendMessage, TimelineDeliveryError> {
+    let frame = Bytes::copy_from_slice(&payload.frame);
+    let source = crate::timer::source::decode_timer_frame(&frame, true)
+        .map_err(|_| TimelineDeliveryError::PayloadFrameInvalid)?;
+    let mut final_message = AppendMessage::resend(&source)?;
+    final_message.set_append_wait(AppendWait::Skip);
+    final_message.metadata_mut().queue_id = payload.real_queue_id;
+    final_message
+        .message_mut()
+        .set_topic(CheetahString::from_string(payload.real_topic.clone()));
+    let properties = final_message.message_mut().properties_mut();
     for property in [
         MessageConst::PROPERTY_REAL_TOPIC,
         MessageConst::PROPERTY_REAL_QUEUE_ID,
@@ -581,84 +577,57 @@ fn build_final_message(
         MessageConst::PROPERTY_TIMER_ROLL_LABEL,
         MessageConst::PROPERTY_TIMER_DEL_UNIQKEY,
     ] {
-        MessageAccessor::clear_property(&mut final_message, property);
+        properties.remove(property);
     }
     for (property, value) in [
         (
-            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
-            state.route.delivery_token().to_owned(),
+            MessageConst::PROPERTY_TIMER_ENQUEUE_MS,
+            cheetah_from_integer(source.meta.store_timestamp),
         ),
-        (MessageConst::PROPERTY_TIMER_ID, key.timer_id.get().to_string()),
+        (
+            MessageConst::PROPERTY_TIMER_DEQUEUE_MS,
+            cheetah_from_integer(current_millis() as i64),
+        ),
+        (
+            MessageConst::PROPERTY_WAIT_STORE_MSG_OK,
+            CheetahString::from_static_str("false"),
+        ),
+        (
+            MessageConst::PROPERTY_TIMER_DELIVERY_TOKEN,
+            CheetahString::from_slice(state.route.delivery_token()),
+        ),
+        (
+            MessageConst::PROPERTY_TIMER_ID,
+            cheetah_from_integer(key.timer_id.get()),
+        ),
         (
             MessageConst::PROPERTY_TIMER_GENERATION,
-            key.generation.get().to_string(),
+            cheetah_from_integer(key.generation.get()),
         ),
         (
             MessageConst::TIMER_ENGINE_TYPE,
-            TimerEngineId::ExtendedTimeline.as_str().to_owned(),
+            CheetahString::from_static_str(TimerEngineId::ExtendedTimeline.as_str()),
         ),
         (
             MessageConst::PROPERTY_TIMER_OWNER_EPOCH,
-            state.owner_epoch.get().to_string(),
+            cheetah_from_integer(state.owner_epoch.get()),
         ),
-        (MessageConst::PROPERTY_TIMER_LANE, key.lane.to_string()),
+        (MessageConst::PROPERTY_TIMER_LANE, cheetah_from_integer(key.lane)),
         (
             MessageConst::PROPERTY_TIMER_ORIGINAL_DELIVER_MS,
-            key.due_time_ms.to_string(),
+            cheetah_from_integer(key.due_time_ms),
         ),
     ] {
-        MessageAccessor::put_property(
-            &mut final_message,
-            CheetahString::from_static_str(property),
-            CheetahString::from_string(value),
-        );
+        properties.set(property, value.as_str())?;
     }
-    final_message.properties_string = MessageDecoder::message_properties_to_string(final_message.get_properties());
     Ok(final_message)
-}
-
-#[cfg(feature = "extended_timeline")]
-fn copy_message(source: MessageExt) -> MessageExtBrokerInner {
-    let sys_flag = source.sys_flag();
-    let born_timestamp = source.born_timestamp();
-    let born_host = source.born_host();
-    let store_host = source.store_host();
-    let reconsume_times = source.reconsume_times();
-    let store_timestamp = source.store_timestamp();
-    let source_message = source.message;
-    let mut inner = MessageExtBrokerInner::default();
-    if let Some(body) = source_message.get_body() {
-        inner.set_body(body.clone());
-    }
-    inner.set_flag(source_message.flag());
-    MessageAccessor::set_properties(&mut inner, source_message.properties().as_map().clone());
-    MessageAccessor::put_property(
-        &mut inner,
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_ENQUEUE_MS),
-        CheetahString::from_string(store_timestamp.to_string()),
-    );
-    MessageAccessor::put_property(
-        &mut inner,
-        CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEQUEUE_MS),
-        CheetahString::from_string((current_millis() as i64).to_string()),
-    );
-    inner.message_ext_inner.sys_flag = sys_flag;
-    inner.message_ext_inner.born_timestamp = born_timestamp;
-    inner.message_ext_inner.born_host = born_host;
-    inner.message_ext_inner.store_host = store_host;
-    inner.message_ext_inner.reconsume_times = reconsume_times;
-    inner.set_wait_store_msg_ok(false);
-    let topic_filter_type = message_single::parse_topic_filter_type(inner.sys_flag());
-    inner.tags_code = MessageExtBrokerInner::tags_string2tags_code(
-        &topic_filter_type,
-        inner.tags().as_ref().unwrap_or(&CheetahString::empty()),
-    );
-    inner
 }
 
 #[cfg(feature = "extended_timeline")]
 #[derive(Debug, Error)]
 pub(crate) enum TimelineDeliveryError {
+    #[error(transparent)]
+    Append(#[from] AppendError),
     #[error("invalid Extended delivery configuration")]
     InvalidConfiguration,
     #[error("storage failure: {0}")]
@@ -679,6 +648,8 @@ pub(crate) enum TimelineDeliveryError {
     ReceiptStateConflict,
     #[error("payload CommitLog frame cannot be decoded")]
     PayloadFrameInvalid,
+    #[error("payload properties cannot take the delivery fields: {0}")]
+    PayloadProperties(#[from] rocketmq_model::message::PropertyError),
 }
 
 #[cfg(test)]

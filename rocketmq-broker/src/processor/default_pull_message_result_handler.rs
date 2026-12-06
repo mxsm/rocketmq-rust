@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::any::Any;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -94,6 +93,11 @@ impl<MS: BrokerReadStore> PullMessageResultHandler for DefaultPullMessageResultH
         mut mapping_context: TopicQueueMappingContext,
         response_context: PullResponseContext<'_>,
     ) -> crate::broker_error::BrokerResult<PullMessageResult> {
+        let Some(status) = get_message_result.status() else {
+            response.set_remark_option_mut(None::<CheetahString>);
+            response.set_code_ref(ResponseCode::SystemError);
+            return command_result(response);
+        };
         let client_address = response_context.effective_peer.to_string();
         let policy = self.context.policy();
         let topic_config = self.context.topics().select_topic_config(request_header.topic.as_ref());
@@ -102,6 +106,7 @@ impl<MS: BrokerReadStore> PullMessageResultHandler for DefaultPullMessageResultH
             &self.context,
             &request_header,
             &get_message_result,
+            status,
             topic_sys_flag,
             subscription_group_config,
             &mut response,
@@ -283,14 +288,6 @@ impl<MS: BrokerReadStore> PullMessageResultHandler for DefaultPullMessageResultH
             }
         }
     }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
 }
 
 fn command_result(response: RemotingCommand) -> crate::broker_error::BrokerResult<PullMessageResult> {
@@ -309,32 +306,6 @@ fn store_result(
         response,
         get_message_result.message_mapped_vec(),
     )?))
-}
-
-#[cfg(test)]
-pub(crate) fn pull_bytes_wire_fixture_parts(
-    response: RemotingCommand,
-    body: Bytes,
-) -> crate::broker_error::BrokerResult<BrokerResponseParts> {
-    let PullMessageResult::Reply(parts) = bytes_result(response, body)? else {
-        return Err(crate::broker_error::invariant_violated(
-            "the Pull bytes builder unexpectedly suspended",
-        ));
-    };
-    Ok(parts)
-}
-
-#[cfg(test)]
-pub(crate) fn pull_store_wire_fixture_parts(
-    response: RemotingCommand,
-    result: GetMessageResult,
-) -> crate::broker_error::BrokerResult<BrokerResponseParts> {
-    let PullMessageResult::Reply(parts) = store_result(response, result)? else {
-        return Err(crate::broker_error::invariant_violated(
-            "the Pull store-result builder unexpectedly suspended",
-        ));
-    };
-    Ok(parts)
 }
 
 impl<MS: BrokerReadStore> DefaultPullMessageResultHandler<MS> {
@@ -498,20 +469,21 @@ impl<MS: BrokerReadStore> DefaultPullMessageResultHandler<MS> {
         context: &PullMessageProcessorContext<MS>,
         request_header: &PullMessageRequestHeader,
         get_message_result: &GetMessageResult,
+        status: GetMessageStatus,
         topic_sys_flag: i32,
         subscription_group_config: &SubscriptionGroupConfig,
         response: &mut RemotingCommand,
         client_address: &str,
     ) {
         let mut response_header = PullMessageResponseHeader::default();
-        response.set_remark_mut(format!("{:?}", get_message_result.status()));
+        response.set_remark_mut(CheetahString::from_static_str(status.as_str()));
         response_header.next_begin_offset = get_message_result.next_begin_offset();
         response_header.min_offset = get_message_result.min_offset();
         response_header.max_offset = get_message_result.max_offset();
         response_header.topic_sys_flag = Some(topic_sys_flag);
         response_header.group_sys_flag = Some(subscription_group_config.group_sys_flag());
 
-        match get_message_result.status().unwrap() {
+        match status {
             GetMessageStatus::Found => {
                 response.set_code_ref(RemotingSysResponseCode::Success);
             }
@@ -594,7 +566,7 @@ impl<MS: BrokerReadStore> DefaultPullMessageResultHandler<MS> {
                 response_header.max_offset
             );
             response_header.suggest_which_broker_id = MASTER_ID;
-            if get_message_result.status() != Some(GetMessageStatus::Found) {
+            if status != GetMessageStatus::Found {
                 response.set_code_ref(ResponseCode::PullRetryImmediately);
             }
         }
@@ -665,8 +637,8 @@ mod tests {
     use rocketmq_store::DefaultMappedFile;
     use rocketmq_store::MappedFile;
     use rocketmq_store::SelectMappedBufferResult;
-    use rocketmq_transport::api::HandlerOutcome;
     use rocketmq_transport::api::RemotingResponse;
+    use rocketmq_transport::api::ResponseAction;
     use rocketmq_transport::api::ResponseBodyKind;
 
     fn response_head() -> RemotingCommand {
@@ -677,7 +649,7 @@ mod tests {
         let PullMessageResult::Reply(parts) = result.expect("valid Pull result") else {
             panic!("expected an immediate Pull reply");
         };
-        let HandlerOutcome::Reply(response) = parts.into_handler_outcome().expect("valid Pull remoting response")
+        let ResponseAction::Reply(response) = parts.into_response_action().expect("valid Pull remoting response")
         else {
             panic!("immediate Pull parts must map to a Reply outcome");
         };
@@ -691,7 +663,7 @@ mod tests {
         let PullMessageResult::Reply(parts) = immediate else {
             panic!("immediate Pull result must remain a reply");
         };
-        let HandlerOutcome::Reply(response) = parts.into_handler_outcome().expect("valid empty Pull response") else {
+        let ResponseAction::Reply(response) = parts.into_response_action().expect("valid empty Pull response") else {
             panic!("immediate Pull parts must map to a Reply outcome");
         };
         assert_eq!(response.body_kind(), ResponseBodyKind::Empty);

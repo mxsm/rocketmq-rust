@@ -28,7 +28,10 @@ use crate::common::retry_policy::RetryOperation;
 use crate::common::retry_policy::RetryPolicy;
 use crate::factory::mq_client_instance;
 use crate::factory::mq_client_instance::MQClientInstance;
+use crate::implementation::mq_client_api_impl::admin_message_matches_query;
 use crate::implementation::mq_client_api_impl::MQClientAPIImpl;
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_error::fields;
@@ -37,13 +40,11 @@ use rocketmq_error::ErrorContext;
 use rocketmq_model::common::attribute::attribute_parser::AttributeParser;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::TopicFilterType;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::create_topic_request_header::CreateTopicRequestHeader;
 use rocketmq_protocol::protocol::header::query_message_request_header::QueryMessageRequestHeader;
@@ -137,48 +138,14 @@ impl MQAdminImpl {
     }
 
     fn encode_topic_attributes(attributes: HashMap<String, String>) -> Option<CheetahString> {
-        if attributes.is_empty() {
-            return None;
-        }
         let encoded = AttributeParser::parse_to_string(&attributes);
-        if encoded.is_empty() {
-            None
-        } else {
-            Some(CheetahString::from_string(encoded))
-        }
+        (!encoded.is_empty()).then(|| CheetahString::from_string(encoded))
     }
 
-    fn message_matches_query(
-        topic: &CheetahString,
-        key: &CheetahString,
-        msg: &MessageExt,
-        unique_key_flag: bool,
-    ) -> bool {
-        let topic_matches = msg.topic().as_str() == topic.as_str();
-        if !topic_matches {
-            return false;
-        }
-
-        if unique_key_flag {
-            if let Some(uniq_id) = MessageClientIDSetter::get_uniq_id(msg) {
-                if uniq_id.as_str() == key.as_str() {
-                    return true;
-                }
-            }
-            return msg.msg_id.as_str() == key.as_str();
-        }
-
-        let Some(keys) = MessageTrait::get_keys(msg) else {
-            return false;
-        };
-        keys.split_str(MessageConst::KEY_SEPARATOR)
-            .any(|candidate| candidate == key.as_str())
-    }
-
-    fn strip_namespace_from_message(client_config: &ClientConfig, msg: &mut MessageExt) {
+    fn strip_namespace_from_message(client_config: &ClientConfig, msg: &mut StoredMessage) {
         if let Some(namespace) = client_config.namespace.as_ref() {
             let topic = NamespaceUtil::without_namespace_with_namespace(msg.topic().as_str(), namespace.as_str());
-            msg.set_topic(topic.into());
+            msg.topic = topic.into();
         }
     }
 
@@ -209,19 +176,6 @@ impl MQAdminImpl {
             index_type: Some(CheetahString::from_static_str(index_type)),
             last_key: None,
             topic_request_header: None,
-        })
-    }
-
-    fn timestamp_to_java_long(operation: &'static str, timestamp: u64) -> crate::ClientResult<i64> {
-        i64::try_from(timestamp)
-            .map_err(|_| ClientError::illegal_argument(format!("{operation} timestamp exceeds Java long range")))
-    }
-
-    fn java_long_to_u64(operation: &'static str, field: &'static str, value: i64) -> crate::ClientResult<u64> {
-        u64::try_from(value).map_err(|_| {
-            ClientError::illegal_argument(format!(
-                "{operation} {field} is negative and cannot be represented as Rust u64"
-            ))
         })
     }
 }
@@ -256,6 +210,7 @@ impl MQAdminImpl {
 
         let mut broker_datas = route_data.broker_datas;
         broker_datas.sort();
+        let attributes = Self::encode_topic_attributes(attributes);
         let mut create_ok_at_least_once = false;
         let mut last_error: Option<crate::ClientError> = None;
         for broker_data in broker_datas {
@@ -277,7 +232,7 @@ impl MQAdminImpl {
                     topic_filter_type: CheetahString::from_static_str(TopicFilterType::SingleTag.as_str()),
                     topic_sys_flag: Some(topic_sys_flag),
                     order: false,
-                    attributes: Self::encode_topic_attributes(attributes.clone()),
+                    attributes: attributes.clone(),
                     force: Some(false),
                     topic_request_header: None,
                 };
@@ -424,7 +379,7 @@ impl MQAdminImpl {
     ///
     /// Returns an error if the broker address cannot be resolved or the remote call fails.
     pub async fn search_offset(&self, mq: &MessageQueue, timestamp: u64) -> crate::ClientResult<i64> {
-        let timestamp = Self::timestamp_to_java_long("searchOffset", timestamp)?;
+        let timestamp = timestamp_to_java_long("searchOffset", timestamp)?;
         let client = self.client()?;
         let broker_name = client.get_broker_name_from_message_queue(mq).await;
         let mut broker_addr = client.find_broker_address_in_publish(broker_name.as_ref());
@@ -484,15 +439,14 @@ impl MQAdminImpl {
         Err(mq_client_err!(format!("The broker[{}] not exist", mq.broker_name())))
     }
 
-    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         let message_id = MessageDecoder::decode_message_id(msg_id).map_err(|_| {
             mq_client_err!(
                 rocketmq_protocol::code::response_code::ResponseCode::NoMessage as i32,
                 "query message by id finished, but no message."
             )
         })?;
-        let broker_addr =
-            CheetahString::from_string(format!("{}:{}", message_id.address.ip(), message_id.address.port()));
+        let broker_addr = CheetahString::from_string(message_id.address.to_string());
         let request_header = ViewMessageRequestHeader {
             topic: Some(CheetahString::from_slice(topic)),
             offset: message_id.offset,
@@ -526,6 +480,19 @@ impl MQAdminImpl {
         end: u64,
         unique_key_flag: bool,
     ) -> crate::ClientResult<QueryResult> {
+        self.query_message_projected(topic, key, max_num, begin..=end, unique_key_flag, |_, message| message)
+            .await
+    }
+
+    pub(crate) async fn query_message_projected<T>(
+        &self,
+        topic: &str,
+        key: &str,
+        max_num: i32,
+        window: std::ops::RangeInclusive<u64>,
+        unique_key_flag: bool,
+        project: impl Fn(&CheetahString, StoredMessage) -> T,
+    ) -> crate::ClientResult<rocketmq_model::result::QueryResult<T>> {
         let client = self.client()?;
         let api_impl = client
             .mq_client_api_impl
@@ -554,8 +521,8 @@ impl MQAdminImpl {
                 query_topic.clone(),
                 query_key.clone(),
                 max_num,
-                begin,
-                end,
+                *window.start(),
+                *window.end(),
                 unique_key_flag,
             )?;
             match MQClientAPIImpl::query_message(
@@ -568,22 +535,19 @@ impl MQAdminImpl {
             .await
             {
                 Ok(Some((response_header, body))) => {
-                    let timestamp = Self::java_long_to_u64(
+                    let timestamp = java_long_to_u64_field(
                         "queryMessage",
                         "indexLastUpdateTimestamp",
                         response_header.index_last_update_timestamp,
                     )?;
                     index_last_update_timestamp = index_last_update_timestamp.max(timestamp);
-                    if let Some(mut body) = body {
-                        for mut msg in MessageDecoder::decodes_batch(&mut body, true, true) {
-                            if Self::message_matches_query(&query_topic, &query_key, &msg, unique_key_flag) {
+                    if let Some(body) = body {
+                        for mut msg in crate::implementation::decode_stored_batch(&body, true, true)? {
+                            if admin_message_matches_query(&query_topic, &query_key, &msg, unique_key_flag) {
                                 Self::strip_namespace_from_message(&client.client_config, &mut msg);
-                                message_list.push(msg);
+                                message_list.push(project(broker_data.broker_name(), msg));
                             } else {
-                                tracing::warn!(
-                                    "queryMessage found message key/topic not matched, maybe hash duplicate: {}",
-                                    msg
-                                );
+                                tracing::warn!(broker = %broker_data.broker_name(), "Discarded a query result with a different topic or key");
                             }
                         }
                     }
@@ -602,7 +566,10 @@ impl MQAdminImpl {
             ));
         }
 
-        Ok(QueryResult::new(index_last_update_timestamp, message_list))
+        Ok(rocketmq_model::result::QueryResult::new(
+            index_last_update_timestamp,
+            message_list,
+        ))
     }
 }
 
@@ -636,7 +603,7 @@ mod tests {
         broker_addr: OnceLock<CheetahString>,
         create_responses: Mutex<VecDeque<RemotingCommand>>,
         route_requests: std::sync::atomic::AtomicUsize,
-        create_requests: std::sync::atomic::AtomicUsize,
+        create_attributes: Mutex<Vec<Option<CheetahString>>>,
     }
 
     impl CreateTopicProcessor {
@@ -645,7 +612,7 @@ mod tests {
                 broker_addr: OnceLock::new(),
                 create_responses: Mutex::new(VecDeque::new()),
                 route_requests: std::sync::atomic::AtomicUsize::new(0),
-                create_requests: std::sync::atomic::AtomicUsize::new(0),
+                create_attributes: Mutex::new(Vec::new()),
             }
         }
 
@@ -661,7 +628,7 @@ mod tests {
 
             (
                 self.route_requests.load(Ordering::SeqCst),
-                self.create_requests.load(Ordering::SeqCst),
+                self.create_attributes.lock().unwrap().len(),
             )
         }
 
@@ -695,7 +662,11 @@ mod tests {
                     self.route_requests.fetch_add(1, Ordering::SeqCst);
                     self.route_response()?
                 } else if request.code() == RequestCode::UpdateAndCreateTopic.to_i32() {
-                    self.create_requests.fetch_add(1, Ordering::SeqCst);
+                    let attributes = request
+                        .ext_fields()
+                        .and_then(|fields| fields.get("attributes"))
+                        .cloned();
+                    self.create_attributes.lock().unwrap().push(attributes);
                     self.create_responses
                         .lock()
                         .expect("create response queue")
@@ -803,11 +774,14 @@ mod tests {
         ));
         processor.push_create_response(RemotingCommand::create_success_response_command());
 
+        let attributes = HashMap::from([("+message.type".to_owned(), "FIFO".to_owned())]);
         admin
-            .create_topic("route-key", "created-topic", 4, 0, HashMap::new())
+            .create_topic("route-key", "created-topic", 4, 0, attributes)
             .await
             .expect("the second counted request should create the topic");
         assert_eq!(processor.counts(), (1, 2));
+        let encoded = Some(CheetahString::from_static_str("+message.type=FIFO"));
+        assert_eq!(*processor.create_attributes.lock().unwrap(), [encoded.clone(), encoded]);
 
         for attempt in 1..=CREATE_TOPIC_ATTEMPTS {
             processor.push_create_response(RemotingCommand::create_response_command_with_code_remark(
@@ -824,6 +798,9 @@ mod tests {
 
         assert_eq!(after.0 - before.0, 1, "outer route discovery remains one request");
         assert_eq!(after.1 - before.1, CREATE_TOPIC_ATTEMPTS as usize);
+        assert!(processor.create_attributes.lock().unwrap()[before.1..]
+            .iter()
+            .all(Option::is_none));
         assert!(
             client_exception(&error).to_string().contains("terminal-attempt-5"),
             "budget exhaustion must return the last broker response: {error}"
@@ -924,11 +901,11 @@ mod tests {
     #[test]
     fn search_offset_timestamp_to_java_long_rejects_values_outside_java_range() {
         assert_eq!(
-            MQAdminImpl::timestamp_to_java_long("searchOffset", i64::MAX as u64).expect("max Java long is valid"),
+            timestamp_to_java_long("searchOffset", i64::MAX as u64).expect("max Java long is valid"),
             i64::MAX
         );
 
-        let error = MQAdminImpl::timestamp_to_java_long("searchOffset", i64::MAX as u64 + 1)
+        let error = timestamp_to_java_long("searchOffset", i64::MAX as u64 + 1)
             .expect_err("timestamp outside Java long range should fail");
 
         assert_invalid_argument(&error);
@@ -937,12 +914,12 @@ mod tests {
     #[test]
     fn query_message_index_timestamp_rejects_negative_java_long() {
         assert_eq!(
-            MQAdminImpl::java_long_to_u64("queryMessage", "indexLastUpdateTimestamp", 7)
+            java_long_to_u64_field("queryMessage", "indexLastUpdateTimestamp", 7)
                 .expect("positive Java long should convert"),
             7
         );
 
-        let error = MQAdminImpl::java_long_to_u64("queryMessage", "indexLastUpdateTimestamp", -1)
+        let error = java_long_to_u64_field("queryMessage", "indexLastUpdateTimestamp", -1)
             .expect_err("negative timestamp should not wrap");
 
         assert_invalid_argument(&error);
@@ -950,27 +927,28 @@ mod tests {
 
     #[test]
     fn message_matches_query_uses_java_unique_message_property() {
-        let mut message = MessageExt::default();
-        message.set_topic(CheetahString::from_static_str("TopicA"));
-        message.set_msg_id(CheetahString::from_static_str("OFFSET-MSG-ID"));
-        message.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_static_str("UNIQ-MSG-ID"),
-        );
+        let mut message = StoredMessage {
+            topic: CheetahString::from_static_str("TopicA"),
+            ..Default::default()
+        };
+        message
+            .properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "UNIQ-MSG-ID")
+            .unwrap();
 
-        assert!(MQAdminImpl::message_matches_query(
+        assert!(admin_message_matches_query(
             &CheetahString::from_static_str("TopicA"),
             &CheetahString::from_static_str("UNIQ-MSG-ID"),
             &message,
             true
         ));
-        assert!(!MQAdminImpl::message_matches_query(
+        assert!(!admin_message_matches_query(
             &CheetahString::from_static_str("TopicA"),
             &CheetahString::from_static_str("OTHER-MSG-ID"),
             &message,
             true
         ));
-        assert!(!MQAdminImpl::message_matches_query(
+        assert!(!admin_message_matches_query(
             &CheetahString::from_static_str("OtherTopic"),
             &CheetahString::from_static_str("UNIQ-MSG-ID"),
             &message,

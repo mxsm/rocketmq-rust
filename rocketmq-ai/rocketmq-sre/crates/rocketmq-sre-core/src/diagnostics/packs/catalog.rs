@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -112,6 +112,30 @@ impl DiagnosticPack for CatalogPack {
         self.spec.optional
     }
 
+    fn evidence_fields(&self, requirement_key: &str) -> Vec<rocketmq_sre_contracts::EvidenceFieldContract> {
+        use rocketmq_sre_contracts::{EvidenceFieldContract, EvidenceFieldKind};
+        if self
+            .spec
+            .required
+            .first()
+            .is_none_or(|requirement| requirement.key != requirement_key)
+        {
+            return Vec::new();
+        }
+        self.spec
+            .rules
+            .iter()
+            .map(|rule| EvidenceFieldContract {
+                path: rule.condition.path().to_owned(),
+                kind: match rule.condition {
+                    Condition::Boolean { .. } => EvidenceFieldKind::Boolean,
+                    Condition::NumberAtLeast { .. } | Condition::NumberBelow { .. } => EvidenceFieldKind::Number,
+                    Condition::TextEquals { .. } => EvidenceFieldKind::Text,
+                },
+            })
+            .collect()
+    }
+
     fn rule_codes(&self) -> &'static [&'static str] {
         self.spec.rule_codes
     }
@@ -161,7 +185,7 @@ impl DiagnosticPack for CatalogPack {
                     rule.reason_code,
                     rule.root_cause,
                     rule.severity,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     rule.rationale,
                 )
                 .map(|finding| add_counter_evidence(context, self.spec.optional, finding))
@@ -175,7 +199,7 @@ impl DiagnosticPack for CatalogPack {
                 self.spec.healthy_code,
                 self.spec.healthy_summary,
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "Every compiled fault predicate evaluated to false",
             ));
         }
@@ -221,7 +245,7 @@ mod tests {
 
     use super::super::super::DiagnosticEngine;
     use super::super::super::DiagnosticStatus;
-    use super::super::super::FindingOutcome;
+    use super::super::super::FindingVerdict;
     use super::super::full_registry;
     use super::super::prevention;
     use super::super::wave_b_specs;
@@ -251,7 +275,7 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{} fault fixture should evaluate: {error}", spec.id));
             assert_eq!(fault_report.status, DiagnosticStatus::Fault, "{}", spec.id);
             assert_eq!(fault_report.findings[0].reason_code, spec.rules[0].reason_code);
-            assert_eq!(fault_report.findings[0].outcome, FindingOutcome::Fault);
+            assert_eq!(fault_report.findings[0].outcome, FindingVerdict::Fault);
             if !spec.optional.is_empty() {
                 assert_eq!(fault_report.findings[0].counter_evidence.len(), 1, "{}", spec.id);
             }

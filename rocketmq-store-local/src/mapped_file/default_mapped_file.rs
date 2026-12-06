@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Weak;
+use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -39,11 +40,11 @@ use tracing::warn;
 use super::FlushStrategy;
 use super::MappedFile;
 use super::MappedFileAdmissionState;
-use super::MappedFileDestroyOutcome;
-use super::MappedFileDetachOutcome;
+use super::MappedFileDetachResult;
 use super::MappedFileFailure;
 use super::MappedFileMetrics;
 use super::MappedFileRawCore;
+use super::MappedFileRemovalStatus;
 use super::MappedMemory;
 use super::MappedWriteLease;
 use super::NativeMappedMemory;
@@ -56,8 +57,12 @@ use crate::base::memory_lock_manager::OwnedMemoryRegion;
 use crate::base::transient_store_pool::PoolLease;
 use crate::base::transient_store_pool::TransientStorePool;
 use crate::config::FlushDiskType;
+use crate::mapped_file::committed_read::CommittedReadAdmission;
+use crate::mapped_file::committed_read::CommittedReadGate;
+use crate::mapped_file::committed_read::CommittedReadGuard;
+use crate::mapped_file::committed_read::COMMITTED_READ_DRAIN_TIMEOUT;
 use crate::mapped_file::file::FileOwner;
-use crate::mapped_file::file::FilePreallocateOutcome;
+use crate::mapped_file::file::FilePreallocationResult;
 use crate::mapped_file::file::MappedFileStorage;
 use crate::mapped_file::generation::GenerationRegion;
 use crate::mapped_file::generation::MappedFileMapping;
@@ -74,7 +79,7 @@ use crate::mapped_file::kernel::ReferenceResourceBase;
 use crate::mapped_file::kernel::ReferenceResourceCounter;
 pub use crate::mapped_file::kernel::OS_PAGE_SIZE;
 use crate::mapped_file::lifecycle::BorrowedMappedFileLease;
-use crate::mapped_file::lifecycle::LifecycleAcquireOutcome;
+use crate::mapped_file::lifecycle::MappedFileAdmissionResult;
 use crate::mapped_file::lifecycle::MappedFileLease;
 use crate::mapped_file::lifecycle::MappedFileLeaseProof;
 use crate::mapped_file::lifecycle::PhysicalDetachClaimResult;
@@ -166,15 +171,15 @@ fn errno_from_io_error(error: &io::Error) -> i32 {
 }
 
 #[cfg(test)]
-fn file_preallocate_degradation_event(outcome: FilePreallocateOutcome) -> Option<LinuxStorageDegradationEvent> {
+fn file_preallocate_degradation_event(outcome: FilePreallocationResult) -> Option<LinuxStorageDegradationEvent> {
     match outcome {
-        FilePreallocateOutcome::Allocated => None,
-        FilePreallocateOutcome::Unsupported { errno } => Some(LinuxStorageDegradationEvent::new(
+        FilePreallocationResult::Allocated => None,
+        FilePreallocationResult::Unsupported { errno } => Some(LinuxStorageDegradationEvent::new(
             LINUX_STORAGE_OP_FALLOCATE,
             LINUX_STORAGE_REASON_UNSUPPORTED,
             errno,
         )),
-        FilePreallocateOutcome::Failed { errno } => Some(LinuxStorageDegradationEvent::new(
+        FilePreallocationResult::Failed { errno } => Some(LinuxStorageDegradationEvent::new(
             LINUX_STORAGE_OP_FALLOCATE,
             LINUX_STORAGE_REASON_FAILED,
             errno,
@@ -189,11 +194,18 @@ pub struct DefaultMappedFile<M: MappedMemory = NativeMappedMemory> {
     file_name: CheetahString,
     raw_core: MappedFileRawCore,
     write_state: Mutex<MappedWriteState>,
+    /// Lets readers borrow bytes below the read position without `write_state`; a rewrite of those
+    /// bytes closes it and waits for the borrowers to leave before changing them.
+    committed_reads: Arc<CommittedReadGate>,
+    committed_read_drain_timeout: Duration,
     first_create_in_queue: bool,
     swap_state: Mutex<SwapLifecycleState<M::ReadOnly>>,
     mapped_byte_buffer_access_count_since_last_swap: AtomicI64,
     metrics: Option<Arc<MappedFileMetrics>>,
     seal_lock: Mutex<()>,
+    /// Serializes flushes so the durable position only moves forward. The sync itself runs
+    /// outside `write_state`, so appends continue while earlier pages are written back.
+    flush_lock: Mutex<()>,
     flush_strategy: FlushStrategy,
     #[cfg(feature = "observability")]
     store_metrics: rocketmq_observability::metrics::store::StoreMetricsRecorder,
@@ -377,6 +389,17 @@ impl<M: MappedMemory> MappedWriteLease for DefaultMappedWriteLease<'_, M> {
     }
 }
 
+/// Whether a read selection asks the operating system which of its pages are resident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResidencyCheck {
+    /// Check residency (Linux `mincore`) under the mapped file's write state and record
+    /// page-cache hit or miss metrics.
+    Probe,
+    /// Report the range as resident without a system call, lock, or metrics. Use it when nothing
+    /// consumes the in-cache flag, as RocketMQ Java does unless cold-data flow control is enabled.
+    AssumeResident,
+}
+
 impl<M: MappedMemory> AsRef<DefaultMappedFile<M>> for DefaultMappedFile<M> {
     #[inline]
     fn as_ref(&self) -> &DefaultMappedFile<M> {
@@ -433,16 +456,16 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         let _seal = self.seal_lock.lock();
         let lifecycle = self.reference_resource.lifecycle();
         let started = match lifecycle.seal_readable_and_wait_for_writers() {
-            LifecycleAcquireOutcome::Acquired(started) => started,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+            MappedFileAdmissionResult::Acquired(started) => started,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(false),
         };
         if self.physical_owners.mapping.load_read_only().is_some() {
             return Ok(false);
         }
 
         let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(false),
         };
         let mut writer = self.write_state.lock();
         self.commit_transient_buffer(&mut writer, &admission)?;
@@ -521,8 +544,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         }
 
         let admission = match self.acquire_owned(MappedFileOperation::Read) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(None),
         };
         let Some(generation) = self.physical_owners.mapping.load_read_only() else {
             return Ok(None);
@@ -584,13 +607,31 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         offset: usize,
         len: usize,
     ) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
-        MappedFileFailure::into_public_option(self.try_file_range_selection_checked(offset, len), StoreOperation::Read)
+        self.try_file_range_selection_with(offset, len, ResidencyCheck::Probe)
+    }
+
+    /// Selects a file range like [`Self::try_file_range_selection`] with an explicit residency check.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapping or bounds failure that `try_file_range_selection` would report.
+    pub fn try_file_range_selection_with(
+        &self,
+        offset: usize,
+        len: usize,
+        residency: ResidencyCheck,
+    ) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
+        MappedFileFailure::into_public_option(
+            self.try_file_range_selection_checked(offset, len, residency),
+            StoreOperation::Read,
+        )
     }
 
     fn try_file_range_selection_checked(
         &self,
         offset: usize,
         len: usize,
+        residency: ResidencyCheck,
     ) -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
         let end = offset
             .checked_add(len)
@@ -604,10 +645,10 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         let file_offset = u64::try_from(offset)
             .map_err(|_| MappedFileFailure::out_of_bounds(offset, len, self.raw_core.file_size()))?;
         let admission = match self.acquire_owned(MappedFileOperation::Read) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(None),
         };
-        let is_in_cache = self.record_cache_residency_admitted(&admission, offset as i64, len);
+        let is_in_cache = self.cache_residency_admitted(&admission, offset as i64, len, residency);
         let owner = self.file_owner_admitted(&admission)?;
         let range = FileRangeLease::try_from_mapped_file(owner, file_offset, len, admission)?;
         let start_offset = self
@@ -626,7 +667,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     pub(crate) fn try_acquire_owned_lease(
         &self,
         operation: MappedFileOperation,
-    ) -> LifecycleAcquireOutcome<MappedFileLease> {
+    ) -> MappedFileAdmissionResult<MappedFileLease> {
         self.acquire_owned(operation)
     }
 
@@ -671,8 +712,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         }
 
         let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(false),
         };
         let _writer = self.write_state.lock();
         let mut swap_state = self.swap_state.lock();
@@ -817,12 +858,12 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
             MappedFileStorage::open_with_metrics(path_buf, file_size, Arc::clone(&metrics))?;
         if let Some(preallocate_outcome) = preallocate_outcome {
             match preallocate_outcome {
-                FilePreallocateOutcome::Allocated => {}
-                FilePreallocateOutcome::Unsupported { errno } => debug!(
+                FilePreallocationResult::Allocated => {}
+                FilePreallocationResult::Unsupported { errno } => debug!(
                     "File preallocation is unsupported for mapped file {} and will be skipped, errno={}",
                     file_name, errno
                 ),
-                FilePreallocateOutcome::Failed { errno } => warn!(
+                FilePreallocationResult::Failed { errno } => warn!(
                     "File preallocation failed for mapped file {} and will continue with set_len, errno={}",
                     file_name, errno
                 ),
@@ -888,6 +929,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
                 staging: Vec::new(),
                 transient_buffer,
             }),
+            committed_reads: Arc::new(CommittedReadGate::new()),
+            committed_read_drain_timeout: COMMITTED_READ_DRAIN_TIMEOUT,
             first_create_in_queue: false,
             swap_state: Mutex::new(SwapLifecycleState {
                 time_ms: current_millis(),
@@ -898,6 +941,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
             transient_store_pool,
             metrics: Some(metrics),
             seal_lock: Mutex::new(()),
+            flush_lock: Mutex::new(()),
             flush_strategy: FlushStrategy::Async,
             #[cfg(feature = "observability")]
             store_metrics: rocketmq_observability::metrics::store::StoreMetricsRecorder::noop(),
@@ -925,12 +969,15 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     }
 
     #[inline]
-    fn acquire_owned(&self, operation: MappedFileOperation) -> LifecycleAcquireOutcome<MappedFileLease> {
+    fn acquire_owned(&self, operation: MappedFileOperation) -> MappedFileAdmissionResult<MappedFileLease> {
         self.reference_resource.try_acquire(operation)
     }
 
     #[inline]
-    fn acquire_borrowed(&self, operation: MappedFileOperation) -> LifecycleAcquireOutcome<BorrowedMappedFileLease<'_>> {
+    fn acquire_borrowed(
+        &self,
+        operation: MappedFileOperation,
+    ) -> MappedFileAdmissionResult<BorrowedMappedFileLease<'_>> {
         self.reference_resource.lifecycle().try_acquire_borrowed(operation)
     }
 
@@ -961,17 +1008,18 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         end: usize,
         data: &[u8],
     ) -> Result<(), MappedFileFailure> {
+        // The bounds check uses the generation's recorded length rather than a slice of the whole
+        // mapping, which would cover bytes that committed readers hold.
+        let mapped_bytes = generation.mapped_bytes();
         generation.with_mapping(|mapped_memory| {
-            if end > mapped_memory.as_slice().len() {
-                return Err(MappedFileFailure::out_of_bounds(
-                    start,
-                    data.len(),
-                    mapped_memory.as_slice().len() as u64,
-                ));
+            if end > mapped_bytes {
+                return Err(MappedFileFailure::out_of_bounds(start, data.len(), mapped_bytes as u64));
             }
 
             // SAFETY: the caller holds `write_state`, which is the only mapped-file mutation
-            // sequencer. The staging allocation cannot overlap the mapped allocation.
+            // sequencer. The staging allocation cannot overlap the mapped allocation. Callers write
+            // at or above the read position, or inside a rewrite window that drained committed
+            // readers, so no committed range overlaps the destination.
             unsafe {
                 mapped_memory.copy_from_slice(start, data)?;
             }
@@ -1085,20 +1133,22 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
 
     fn try_write_at(&self, start: usize, data: &[u8]) -> Result<bool, MappedFileFailure> {
         let admission = match self.acquire_borrowed(MappedFileOperation::Write) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(false),
         };
-        let mut state = self.write_state.lock();
         if self.transient_store_pool.is_some() {
+            // The transient buffer is copied into the mapping only from the committed position up,
+            // so a write below it never reaches committed bytes of the mapping.
+            let mut state = self.write_state.lock();
             let end = start
                 .checked_add(data.len())
                 .filter(|end| *end <= self.raw_core.file_size() as usize)
                 .ok_or_else(|| MappedFileFailure::out_of_bounds(start, data.len(), self.raw_core.file_size()))?;
             self.ensure_transient_buffer(&mut state)?[start..end].copy_from_slice(data);
-            Ok(true)
-        } else {
-            self.copy_to_mapping(&admission, start, data)
+            return Ok(true);
         }
+        let position = i64::try_from(start).unwrap_or(i64::MAX);
+        self.rewrite_from(position, |_writer| self.copy_to_mapping(&admission, start, data))
     }
 
     #[inline]
@@ -1148,8 +1198,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         readable_position: Option<i32>,
     ) -> Result<Option<Bytes>, MappedFileFailure> {
         let admission = match self.acquire_borrowed(MappedFileOperation::Read) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(None),
         };
         self.copy_range_admitted(&admission, pos, size, readable_position)
     }
@@ -1172,20 +1222,20 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     ///
     /// Existing owner-bearing aliases, if any, keep their physical resources alive until their
     /// own final `Arc` drops. The result therefore reports slot detach, not forced unmap/close.
-    pub fn try_detach_physical_owners(&self) -> MappedFileDetachOutcome {
+    pub fn try_detach_physical_owners(&self) -> MappedFileDetachResult {
         match self.reference_resource.lifecycle().try_claim_physical_detach() {
             PhysicalDetachClaimResult::Claimed(claim) => {
                 let (mapping_generation, had_file_owner) = self.physical_owners.detach_owner_slots();
                 claim.complete();
-                MappedFileDetachOutcome::Detached {
+                MappedFileDetachResult::Detached {
                     mapping_generation,
                     had_file_owner,
                 }
             }
-            PhysicalDetachClaimResult::AlreadyDetached => MappedFileDetachOutcome::AlreadyDetached,
-            PhysicalDetachClaimResult::InProgress => MappedFileDetachOutcome::InProgress,
+            PhysicalDetachClaimResult::AlreadyDetached => MappedFileDetachResult::AlreadyDetached,
+            PhysicalDetachClaimResult::InProgress => MappedFileDetachResult::InProgress,
             PhysicalDetachClaimResult::Pending { state, active_leases } => {
-                MappedFileDetachOutcome::Pending { state, active_leases }
+                MappedFileDetachResult::Pending { state, active_leases }
             }
         }
     }
@@ -1194,10 +1244,10 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     ///
     /// Namespace removal is attempted only after both physical owner slots are detached. Existing
     /// external aliases, if any, still release their operating-system owners from final `Drop`.
-    pub fn try_destroy(&self, interval_forcibly: u64) -> MappedFileDestroyOutcome {
+    pub fn try_destroy(&self, interval_forcibly: u64) -> MappedFileRemovalStatus {
         MappedFile::shutdown(self, interval_forcibly);
         if !ReferenceResource::is_cleanup_over(self) {
-            return MappedFileDestroyOutcome::CleanupPending {
+            return MappedFileRemovalStatus::CleanupPending {
                 ref_count: ReferenceResource::get_ref_count(self),
             };
         }
@@ -1205,7 +1255,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         match self.physical_owners.storage.lock().delete() {
             Ok(()) => {
                 info!(file_name = %self.file_name, "mapped-file namespace removal succeeded");
-                MappedFileDestroyOutcome::NamespaceRemoved
+                MappedFileRemovalStatus::NamespaceRemoved
             }
             Err(error) => {
                 // A bare NotFound is not an incarnation-safe absence proof. Until the durable
@@ -1215,7 +1265,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
                     error = ?error,
                     "mapped-file namespace removal failed"
                 );
-                MappedFileDestroyOutcome::DeleteFailed {
+                MappedFileRemovalStatus::DeleteFailed {
                     kind: error.kind(),
                     raw_os_error: error.raw_os_error(),
                 }
@@ -1423,6 +1473,310 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     }
 
     #[inline]
+    fn cache_residency_admitted<L: MappedFileLeaseProof + ?Sized>(
+        &self,
+        admission: &L,
+        position: i64,
+        size: usize,
+        residency: ResidencyCheck,
+    ) -> bool {
+        match residency {
+            ResidencyCheck::Probe => self.record_cache_residency_admitted(admission, position, size),
+            ResidencyCheck::AssumeResident => true,
+        }
+    }
+
+    /// Selects at most `max_size` readable bytes from `pos`, checking page-cache residency as
+    /// `residency` requests.
+    ///
+    /// A writable file is copied under its write-state lock, and a probe is a `mincore` over every
+    /// selected page, so a reader that needs only the head of the readable tail bounds the
+    /// selection instead of taking the rest of the file. `i32::MAX` selects the whole tail, as
+    /// `select_mapped_buffer_with_position` does. Returns `Ok(None)` when nothing is readable at
+    /// `pos` or `max_size` is not positive.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapping or bounds failure that `select_mapped_buffer_with_position` would
+    /// report.
+    pub fn try_select_readable_with(
+        &self,
+        pos: i32,
+        max_size: i32,
+        residency: ResidencyCheck,
+    ) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
+        if max_size <= 0 {
+            return Ok(None);
+        }
+        let result = (|| -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
+            let admission = match self.acquire_owned(MappedFileOperation::Read) {
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(None),
+            };
+            let read_position = self.get_read_position();
+            let Some(size) = self.raw_core.readable_tail_size(pos, read_position) else {
+                return Ok(None);
+            };
+            let size = size.min(max_size);
+            self.mapped_byte_buffer_access_count_since_last_swap
+                .fetch_add(1, Ordering::AcqRel);
+            let is_in_cache = self.cache_residency_admitted(&admission, pos as i64, size as usize, residency);
+
+            if let Some(generation) = self.physical_owners.mapping.load_read_only() {
+                let file_offset = pos as u64;
+                let start_offset = self.get_file_from_offset().checked_add(file_offset).ok_or_else(|| {
+                    MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+                })?;
+                let range =
+                    MappedReadLease::try_new(generation, admission, pos as usize, size as usize).map_err(|_| {
+                        MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+                    })?;
+                let range = MappedReadRange::try_new(range, start_offset, file_offset, self.metrics.clone())
+                    .ok_or_else(|| {
+                        MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+                    })?;
+                return Ok(SelectMappedBufferResult::from_mapped_range(range, is_in_cache));
+            }
+
+            Ok(self
+                .copy_range_admitted(&admission, pos as usize, size as usize, None)?
+                .and_then(|bytes| {
+                    SelectMappedBufferResult::from_bytes_with_metadata(
+                        self.get_file_from_offset() + pos as u64,
+                        pos as u64,
+                        bytes,
+                        is_in_cache,
+                        SelectMappedBufferCacheState::from_residency(is_in_cache),
+                    )
+                }))
+        })();
+        MappedFileFailure::into_public_option(result, StoreOperation::Read)
+    }
+
+    /// Selects `size` bytes at `pos`, checking page-cache residency as `residency` requests.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapping or bounds failure that `select_mapped_buffer` would report.
+    pub fn try_select_mapped_buffer_with(
+        &self,
+        pos: i32,
+        size: i32,
+        residency: ResidencyCheck,
+    ) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
+        let result = (|| -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
+            let admission = match self.acquire_owned(MappedFileOperation::Read) {
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(None),
+            };
+            self.select_admitted(admission, pos, size, residency)
+        })();
+        MappedFileFailure::into_public_option(result, StoreOperation::Read)
+    }
+
+    /// Selects `size` committed bytes at `pos` as a range that borrows the mapping instead of
+    /// copying it.
+    ///
+    /// While the file is writable, the range borrows bytes below the read position without the
+    /// writer lock: appends never write below the read position, and a rewrite of those bytes
+    /// (truncation, reset, a positioned write, warm-up) waits until every such range is dropped.
+    /// While a rewrite waits, selections return copies made under the writer lock instead.
+    ///
+    /// Use it for append-only files whose readers hold ranges briefly, such as CommitLog segments.
+    /// A range held for longer than the drain timeout makes a rewrite of the same file fail without
+    /// changing it; so does holding one while waiting for a lock the rewriting caller holds, such
+    /// as the CommitLog put lock. A sealed file returns its read-only range, and a file without a
+    /// published writable mapping returns what [`Self::try_select_mapped_buffer_with`] returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the mapping or bounds failure that `select_mapped_buffer` would report.
+    pub fn try_select_committed_range(
+        &self,
+        pos: i32,
+        size: i32,
+        residency: ResidencyCheck,
+    ) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
+        let result = (|| -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
+            let admission = match self.acquire_owned(MappedFileOperation::Read) {
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(None),
+            };
+            let out_of_bounds = || {
+                MappedFileFailure::out_of_bounds(pos.max(0) as usize, size.max(0) as usize, self.raw_core.file_size())
+            };
+            if pos < 0 || size < 0 || !self.raw_core.is_readable_range(pos, size, self.get_read_position()) {
+                return self.select_admitted(admission, pos, size, residency);
+            }
+            let is_in_cache = self.cache_residency_admitted(&admission, pos as i64, size as usize, residency);
+            let file_offset = pos as u64;
+            let start_offset = self
+                .physical_owners
+                .storage
+                .lock()
+                .file_from_offset()
+                .checked_add(file_offset)
+                .ok_or_else(out_of_bounds)?;
+            let Some(guard) = self.enter_committed_reads() else {
+                return self.select_admitted(admission, pos, size, residency);
+            };
+            let Some(generation) = self.physical_owners.mapping.load_writable() else {
+                drop(guard);
+                return self.select_admitted(admission, pos, size, residency);
+            };
+            // Loaded after entering the gate: a rewrite that finished earlier has published its
+            // lowered positions, and none can start until `guard` is dropped.
+            let read_position = self.get_read_position();
+            if !self.raw_core.is_readable_range(pos, size, read_position) {
+                return Ok(None);
+            }
+            let readable_end = usize::try_from(read_position).map_err(|_| out_of_bounds())?;
+            self.mapped_byte_buffer_access_count_since_last_swap
+                .fetch_add(1, Ordering::AcqRel);
+            // SAFETY: `guard` entered this file's gate before `read_position` was loaded from this
+            // file, and `generation` is this file's writable mapping.
+            let prefix = unsafe { generation.committed_prefix(readable_end, guard) }.map_err(|_| out_of_bounds())?;
+            let lease = MappedReadLease::try_new_committed(prefix, admission, pos as usize, size as usize)
+                .map_err(|_| out_of_bounds())?;
+            let range = MappedReadRange::try_new(lease, start_offset, file_offset, self.metrics.clone())
+                .ok_or_else(out_of_bounds)?;
+            Ok(SelectMappedBufferResult::from_mapped_range(range, is_in_cache))
+        })();
+        MappedFileFailure::into_public_option(result, StoreOperation::Read)
+    }
+
+    /// Enters the committed-read gate, enabling it on first use.
+    ///
+    /// Returns `None` while a rewrite has the gate closed.
+    fn enter_committed_reads(&self) -> Option<CommittedReadGuard> {
+        match self.committed_reads.try_enter() {
+            CommittedReadAdmission::Entered(guard) => Some(guard),
+            CommittedReadAdmission::Busy => None,
+            CommittedReadAdmission::Disabled => {
+                {
+                    // Enabled under the writer lock: a rewrite that finds the gate disabled while
+                    // holding that lock knows no reader can enter until it releases the lock.
+                    let _writer = self.write_state.lock();
+                    self.committed_reads.enable();
+                }
+                match self.committed_reads.try_enter() {
+                    CommittedReadAdmission::Entered(guard) => Some(guard),
+                    CommittedReadAdmission::Disabled | CommittedReadAdmission::Busy => None,
+                }
+            }
+        }
+    }
+
+    /// Runs `change` under `write_state`, first draining committed readers when the gate is
+    /// enabled and the change reaches bytes below the read position.
+    ///
+    /// The drain runs without `write_state`, so a reader that holds ranges and falls back to the
+    /// locked copy path can finish and drop them; see `committed_read`. The caller must not hold
+    /// `write_state`.
+    fn rewrite_from<T>(
+        &self,
+        position: i64,
+        change: impl FnOnce(&mut MutexGuard<'_, MappedWriteState>) -> Result<T, MappedFileFailure>,
+    ) -> Result<T, MappedFileFailure> {
+        let mut writer = self.write_state.lock();
+        // Both checks are stable under `write_state`: the gate is enabled under it and never
+        // disabled, and every move of the read position holds it.
+        if !self.committed_reads.is_enabled() || position >= i64::from(self.get_read_position()) {
+            return change(&mut writer);
+        }
+        drop(writer);
+        let window = self
+            .committed_reads
+            .begin_rewrite(self.committed_read_drain_timeout)
+            .map_err(MappedFileFailure::CommittedReadsBusy)?;
+        let mut writer = self.write_state.lock();
+        let changed = change(&mut writer);
+        drop(writer);
+        drop(window);
+        changed
+    }
+
+    /// Moves the wrote, committed, and flushed positions to `position` in one step.
+    ///
+    /// Bytes at or above `position` are rewritten by later appends, so the call first waits for
+    /// committed ranges selected through [`Self::try_select_committed_range`] to be dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage-unavailable error, with every position unchanged, when committed ranges
+    /// are still held after the drain timeout.
+    pub fn try_truncate_positions(&self, position: i32) -> Result<(), StoreError> {
+        self.rewrite_from(i64::from(position), |_writer| {
+            self.raw_core.set_wrote_position(position);
+            self.raw_core.set_committed_position(position);
+            self.raw_core.set_flushed_position(position);
+            Ok(())
+        })
+        .map_err(|error| error.into_store_error(StoreOperation::Append))
+    }
+
+    /// Sets how long rewrites wait for committed readers.
+    #[cfg(test)]
+    pub(crate) fn with_committed_read_drain_timeout(mut self, timeout: Duration) -> Self {
+        self.committed_read_drain_timeout = timeout;
+        self
+    }
+
+    fn select_admitted(
+        &self,
+        admission: MappedFileLease,
+        pos: i32,
+        size: i32,
+        residency: ResidencyCheck,
+    ) -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
+        let read_position = self.get_read_position();
+        if !self.raw_core.is_readable_range(pos, size, read_position) {
+            warn!(
+                "selectMappedBuffer request pos invalid, request pos: {}, size:{}, fileFromOffset: {}",
+                pos,
+                size,
+                self.physical_owners.storage.lock().file_from_offset()
+            );
+            return Ok(None);
+        }
+        self.mapped_byte_buffer_access_count_since_last_swap
+            .fetch_add(1, Ordering::AcqRel);
+
+        let is_in_cache = self.cache_residency_admitted(&admission, pos as i64, size as usize, residency);
+        if let Some(generation) = self.physical_owners.mapping.load_read_only() {
+            let file_offset = pos as u64;
+            let start_offset = self
+                .physical_owners
+                .storage
+                .lock()
+                .file_from_offset()
+                .checked_add(file_offset)
+                .ok_or_else(|| {
+                    MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+                })?;
+            let range = MappedReadLease::try_new(generation, admission, pos as usize, size as usize).map_err(|_| {
+                MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+            })?;
+            let range =
+                MappedReadRange::try_new(range, start_offset, file_offset, self.metrics.clone()).ok_or_else(|| {
+                    MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
+                })?;
+            return Ok(SelectMappedBufferResult::from_mapped_range(range, is_in_cache));
+        }
+        Ok(self
+            .copy_range_admitted(&admission, pos as usize, size as usize, None)?
+            .and_then(|bytes| {
+                SelectMappedBufferResult::from_bytes_with_metadata(
+                    self.physical_owners.storage.lock().file_from_offset() + pos as u64,
+                    pos as u64,
+                    bytes,
+                    is_in_cache,
+                    SelectMappedBufferCacheState::from_residency(is_in_cache),
+                )
+            }))
+    }
+
+    #[inline]
     fn is_valid_cache_range(&self, position: i64, size: usize) -> bool {
         self.raw_core.is_valid_cache_range(position, size)
     }
@@ -1432,15 +1786,19 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         F: FnOnce(&Self, &BorrowedMappedFileLease<'_>, i32, i32) -> Result<bool, MappedFileFailure>,
     {
         let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(self.get_flushed_position()),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(self.get_flushed_position()),
         };
-        let _writer = self.write_state.lock();
-        if !self.is_able_to_flush(flush_least_pages) {
-            return Ok(self.get_flushed_position());
-        }
-
-        let value = self.get_read_position();
+        let _flusher = self.flush_lock.lock();
+        // Every byte below the read position is already in the mapping, so the sync below makes
+        // `value` durable without excluding appends that land after the snapshot.
+        let value = {
+            let _writer = self.write_state.lock();
+            if !self.is_able_to_flush(flush_least_pages) {
+                return Ok(self.get_flushed_position());
+            }
+            self.get_read_position()
+        };
         self.mapped_byte_buffer_access_count_since_last_swap
             .fetch_add(1, Ordering::AcqRel);
         let should_flush = !matches!(self.flush_strategy, FlushStrategy::Never);
@@ -1476,7 +1834,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     }
 
     fn rename_to(&mut self, file_name: &str) -> bool {
-        let LifecycleAcquireOutcome::Acquired(_admission) = self.acquire_owned(MappedFileOperation::Maintenance) else {
+        let MappedFileAdmissionResult::Acquired(_admission) = self.acquire_owned(MappedFileOperation::Maintenance)
+        else {
             return false;
         };
         let new_file = Path::new(file_name);
@@ -1547,8 +1906,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
             .lifecycle()
             .try_acquire_borrowed(MappedFileOperation::Write)
         {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(None),
         };
         let mut state = self.write_state.lock();
         let wrote_position = self.raw_core.wrote_position();
@@ -1623,7 +1982,9 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
             let Some(generation) =
                 mapped_file.try_get_writable_generation(admission, MappedFileOperation::Maintenance)?
             else {
-                return Ok(false);
+                // A seal can publish the read-only generation after the check above; it flushes
+                // the whole mapping first.
+                return Ok(mapped_file.physical_owners.mapping.load_read_only().is_some());
             };
             let flush_size = value - flushed_position;
             if flush_size > 0 && flush_size < (mapped_file.raw_core.file_size() as i32) / 2 {
@@ -1652,8 +2013,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     fn try_commit(&self, commit_least_pages: i32) -> Result<i32, StoreError> {
         let result = (|| -> Result<i32, MappedFileFailure> {
             let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(self.raw_core.committed_position()),
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(self.raw_core.committed_position()),
             };
             let mut state = self.write_state.lock();
             if self.transient_store_pool.is_none() {
@@ -1674,60 +2035,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     }
 
     fn try_select_mapped_buffer(&self, pos: i32, size: i32) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
-        let result = (|| -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
-            let admission = match self.acquire_owned(MappedFileOperation::Read) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
-            };
-            let read_position = self.get_read_position();
-            if self.raw_core.is_readable_range(pos, size, read_position) {
-                self.mapped_byte_buffer_access_count_since_last_swap
-                    .fetch_add(1, Ordering::AcqRel);
-
-                let is_in_cache = self.record_cache_residency_admitted(&admission, pos as i64, size as usize);
-                if let Some(generation) = self.physical_owners.mapping.load_read_only() {
-                    let file_offset = pos as u64;
-                    let start_offset = self
-                        .physical_owners
-                        .storage
-                        .lock()
-                        .file_from_offset()
-                        .checked_add(file_offset)
-                        .ok_or_else(|| {
-                            MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                        })?;
-                    let range =
-                        MappedReadLease::try_new(generation, admission, pos as usize, size as usize).map_err(|_| {
-                            MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                        })?;
-                    let range = MappedReadRange::try_new(range, start_offset, file_offset, self.metrics.clone())
-                        .ok_or_else(|| {
-                            MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                        })?;
-                    return Ok(SelectMappedBufferResult::from_mapped_range(range, is_in_cache));
-                }
-                Ok(self
-                    .copy_range_admitted(&admission, pos as usize, size as usize, None)?
-                    .and_then(|bytes| {
-                        SelectMappedBufferResult::from_bytes_with_metadata(
-                            self.physical_owners.storage.lock().file_from_offset() + pos as u64,
-                            pos as u64,
-                            bytes,
-                            is_in_cache,
-                            SelectMappedBufferCacheState::from_residency(is_in_cache),
-                        )
-                    }))
-            } else {
-                warn!(
-                    "selectMappedBuffer request pos invalid, request pos: {}, size:{}, fileFromOffset: {}",
-                    pos,
-                    size,
-                    self.physical_owners.storage.lock().file_from_offset()
-                );
-                Ok(None)
-            }
-        })();
-        MappedFileFailure::into_public_option(result, StoreOperation::Read)
+        self.try_select_mapped_buffer_with(pos, size, ResidencyCheck::Probe)
     }
 
     #[inline]
@@ -1791,8 +2099,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     fn try_get_data(&self, pos: usize, size: usize) -> Result<Option<bytes::Bytes>, StoreError> {
         let result = (|| -> Result<Option<bytes::Bytes>, MappedFileFailure> {
             let admission = match self.acquire_borrowed(MappedFileOperation::Read) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(None),
             };
             let read_position = self.get_read_position();
             if self.raw_core.is_readable_byte_range(pos, size, read_position) {
@@ -1857,8 +2165,14 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
 
     #[inline]
     fn set_wrote_position(&self, wrote_position: i32) {
-        let _writer = self.write_state.lock();
-        self.raw_core.set_wrote_position(wrote_position)
+        // Lowering it lets later appends rewrite bytes that committed readers may hold.
+        let moved = self.rewrite_from(i64::from(wrote_position), |_writer| {
+            self.raw_core.set_wrote_position(wrote_position);
+            Ok(())
+        });
+        if let Err(error) = moved {
+            error!(file_name = %self.file_name, wrote_position, error = %error, "wrote position left unchanged");
+        }
     }
 
     /// Return The max position which have valid data
@@ -1877,7 +2191,20 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
 
     #[inline]
     fn set_committed_position(&self, committed_position: i32) {
-        self.raw_core.set_committed_position(committed_position)
+        if self.transient_store_pool.is_none() {
+            // Without a transient pool the read position is the wrote position.
+            self.raw_core.set_committed_position(committed_position);
+            return;
+        }
+        // With a transient pool the committed position is the read position; lowering it lets the
+        // next commit rewrite bytes that committed readers may hold.
+        let moved = self.rewrite_from(i64::from(committed_position), |_writer| {
+            self.raw_core.set_committed_position(committed_position);
+            Ok(())
+        });
+        if let Err(error) = moved {
+            error!(file_name = %self.file_name, committed_position, error = %error, "committed position left unchanged");
+        }
     }
 
     #[inline]
@@ -1895,8 +2222,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     fn try_mlock(&self) -> Result<bool, StoreError> {
         let result = (|| -> Result<bool, MappedFileFailure> {
             let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(false),
             };
             let _writer = self.write_state.lock();
             let Some(generation) = self.try_get_read_generation(&admission, MappedFileOperation::Maintenance)? else {
@@ -1919,8 +2246,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     fn try_munlock(&self) -> Result<bool, StoreError> {
         let result = (|| -> Result<bool, MappedFileFailure> {
             let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(false),
             };
             let _writer = self.write_state.lock();
             let Some(generation) = self.try_get_read_generation(&admission, MappedFileOperation::Maintenance)? else {
@@ -1945,8 +2272,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
             // Page touching performs volatile writes, so it belongs to writable admission even though
             // its business purpose is maintenance.
             let admission = match self.acquire_borrowed(MappedFileOperation::Write) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(false),
             };
             self.warm_mapped_file_with_ops(
                 &admission,
@@ -2013,7 +2340,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     #[inline]
     #[cfg(target_os = "linux")]
     fn is_loaded(&self, position: i64, size: usize) -> bool {
-        let LifecycleAcquireOutcome::Acquired(admission) = self.acquire_borrowed(MappedFileOperation::Read) else {
+        let MappedFileAdmissionResult::Acquired(admission) = self.acquire_borrowed(MappedFileOperation::Read) else {
             return false;
         };
         self.is_loaded_admitted(&admission, position, size)
@@ -2049,7 +2376,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
             offset += info.RegionSize;
         }*/
 
-        let LifecycleAcquireOutcome::Acquired(admission) = self.acquire_borrowed(MappedFileOperation::Read) else {
+        let MappedFileAdmissionResult::Acquired(admission) = self.acquire_borrowed(MappedFileOperation::Read) else {
             return false;
         };
         self.is_loaded_admitted(&admission, position, size)
@@ -2085,7 +2412,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
             offset += info.RegionSize;
         }*/
 
-        let LifecycleAcquireOutcome::Acquired(admission) = self.acquire_borrowed(MappedFileOperation::Read) else {
+        let MappedFileAdmissionResult::Acquired(admission) = self.acquire_borrowed(MappedFileOperation::Read) else {
             return false;
         };
         self.is_loaded_admitted(&admission, position, size)
@@ -2099,48 +2426,7 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
         &self,
         pos: i32,
     ) -> Result<Option<SelectMappedBufferResult<M>>, StoreError> {
-        let result = (|| -> Result<Option<SelectMappedBufferResult<M>>, MappedFileFailure> {
-            let admission = match self.acquire_owned(MappedFileOperation::Read) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
-            };
-            let read_position = self.get_read_position();
-            let Some(size) = self.raw_core.readable_tail_size(pos, read_position) else {
-                return Ok(None);
-            };
-            self.mapped_byte_buffer_access_count_since_last_swap
-                .fetch_add(1, Ordering::AcqRel);
-            let is_in_cache = self.record_cache_residency_admitted(&admission, pos as i64, size as usize);
-
-            if let Some(generation) = self.physical_owners.mapping.load_read_only() {
-                let file_offset = pos as u64;
-                let start_offset = self.get_file_from_offset().checked_add(file_offset).ok_or_else(|| {
-                    MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                })?;
-                let range =
-                    MappedReadLease::try_new(generation, admission, pos as usize, size as usize).map_err(|_| {
-                        MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                    })?;
-                let range = MappedReadRange::try_new(range, start_offset, file_offset, self.metrics.clone())
-                    .ok_or_else(|| {
-                        MappedFileFailure::out_of_bounds(pos as usize, size as usize, self.raw_core.file_size())
-                    })?;
-                return Ok(SelectMappedBufferResult::from_mapped_range(range, is_in_cache));
-            }
-
-            Ok(self
-                .copy_range_admitted(&admission, pos as usize, size as usize, None)?
-                .and_then(|bytes| {
-                    SelectMappedBufferResult::from_bytes_with_metadata(
-                        self.get_file_from_offset() + pos as u64,
-                        pos as u64,
-                        bytes,
-                        is_in_cache,
-                        SelectMappedBufferCacheState::from_residency(is_in_cache),
-                    )
-                }))
-        })();
-        MappedFileFailure::into_public_option(result, StoreOperation::Read)
+        self.try_select_readable_with(pos, i32::MAX, ResidencyCheck::Probe)
     }
 
     fn init(
@@ -2182,8 +2468,8 @@ impl<M: MappedMemory> MappedFile for DefaultMappedFile<M> {
     fn try_get_slice(&self, pos: usize, size: usize) -> Result<Option<Bytes>, StoreError> {
         let result = (|| -> Result<Option<Bytes>, MappedFileFailure> {
             let admission = match self.acquire_borrowed(MappedFileOperation::Read) {
-                LifecycleAcquireOutcome::Acquired(admission) => admission,
-                LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+                MappedFileAdmissionResult::Acquired(admission) => admission,
+                MappedFileAdmissionResult::Rejected(_) => return Ok(None),
             };
             let Some(end) = pos.checked_add(size) else {
                 return Ok(None);
@@ -2258,8 +2544,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
 
     fn with_mapped_slice_checked<R>(&self, callback: impl FnOnce(&[u8]) -> R) -> Result<Option<R>, MappedFileFailure> {
         let admission = match self.acquire_borrowed(MappedFileOperation::Read) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(None),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(None),
         };
         let _writer = self.write_state.lock();
         let Some(generation) = self.try_get_read_generation(&admission, MappedFileOperation::Read)? else {
@@ -2294,8 +2580,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
     /// Returns the platform error reported by the advice operation.
     pub fn apply_memory_advice(&self, advice: MemoryAdvice) -> io::Result<bool> {
         let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(false),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(false),
         };
         let _writer = self.write_state.lock();
         let generation = match self.try_get_read_generation(&admission, MappedFileOperation::Maintenance) {
@@ -2326,89 +2612,90 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         A: FnMut(&[u8], MemoryAdvice) -> io::Result<()>,
         R: FnMut(LinuxStorageDegradationEvent),
     {
-        let _writer = self.write_state.lock();
         let file_size = self.raw_core.file_size() as usize;
         if file_size == 0 {
             return Ok(true);
         }
-
-        let warmup_started = Instant::now();
-        let Some(generation) = self.try_get_writable_generation(admission, MappedFileOperation::Write)? else {
-            return Ok(false);
-        };
-        generation.with_mapping(|mapped_file| {
-            let mapped_ptr = mapped_file.as_mut_ptr();
-            visit_mapped_file_warmup_schedule(
-                file_size,
-                get_page_size(),
-                pages,
-                flush_disk_type == FlushDiskType::SyncFlush,
-                |operation| match operation {
-                    MappedFileWarmupOperation::Touch { offset } => {
-                        if let Err(error) = touch_page(mapped_ptr, offset) {
-                            record_degradation(LinuxStorageDegradationEvent::new(
-                                LINUX_STORAGE_OP_PAGE_TOUCH,
-                                LINUX_STORAGE_REASON_FAILED,
-                                errno_from_io_error(&error),
-                            ));
-                            warn!(
-                                "Failed to touch warmed mapped file page at offset {} for {}: {:?}",
-                                offset, self.file_name, error
-                            );
-                        }
-                    }
-                    MappedFileWarmupOperation::Flush {
-                        offset,
-                        len,
-                        final_flush,
-                    } => {
-                        let end = offset + len;
-                        if let Err(error) = flush_range(mapped_file, offset, len) {
-                            record_degradation(LinuxStorageDegradationEvent::new(
-                                LINUX_STORAGE_OP_PAGE_TOUCH,
-                                LINUX_STORAGE_REASON_FLUSH_FAILED,
-                                errno_from_io_error(&error),
-                            ));
-                            if final_flush {
+        // Touching a page writes it back, so committed readers must leave before warm-up runs.
+        self.rewrite_from(0, |_writer| {
+            let warmup_started = Instant::now();
+            let Some(generation) = self.try_get_writable_generation(admission, MappedFileOperation::Write)? else {
+                return Ok(false);
+            };
+            generation.with_mapping(|mapped_file| {
+                let mapped_ptr = mapped_file.as_mut_ptr();
+                visit_mapped_file_warmup_schedule(
+                    file_size,
+                    get_page_size(),
+                    pages,
+                    flush_disk_type == FlushDiskType::SyncFlush,
+                    |operation| match operation {
+                        MappedFileWarmupOperation::Touch { offset } => {
+                            if let Err(error) = touch_page(mapped_ptr, offset) {
+                                record_degradation(LinuxStorageDegradationEvent::new(
+                                    LINUX_STORAGE_OP_PAGE_TOUCH,
+                                    LINUX_STORAGE_REASON_FAILED,
+                                    errno_from_io_error(&error),
+                                ));
                                 warn!(
-                                    "Failed to flush final warmed mapped file range {}-{} for {}: {:?}",
-                                    offset, end, self.file_name, error
-                                );
-                            } else {
-                                warn!(
-                                    "Failed to flush warmed mapped file range {}-{} for {}: {:?}",
-                                    offset, end, self.file_name, error
+                                    "Failed to touch warmed mapped file page at offset {} for {}: {:?}",
+                                    offset, self.file_name, error
                                 );
                             }
-                        } else {
-                            self.raw_core.record_flush_time();
                         }
-                    }
-                },
-            );
-
-            if let Err(error) = advise(mapped_file.as_slice(), MemoryAdvice::WillNeed) {
-                record_degradation(LinuxStorageDegradationEvent::new(
-                    LINUX_STORAGE_OP_MADVISE,
-                    LINUX_STORAGE_REASON_FAILED,
-                    errno_from_io_error(&error),
-                ));
-                warn!(
-                    "madvise(MADV_WILLNEED) failed while warming mapped file {}",
-                    self.file_name
+                        MappedFileWarmupOperation::Flush {
+                            offset,
+                            len,
+                            final_flush,
+                        } => {
+                            let end = offset + len;
+                            if let Err(error) = flush_range(mapped_file, offset, len) {
+                                record_degradation(LinuxStorageDegradationEvent::new(
+                                    LINUX_STORAGE_OP_PAGE_TOUCH,
+                                    LINUX_STORAGE_REASON_FLUSH_FAILED,
+                                    errno_from_io_error(&error),
+                                ));
+                                if final_flush {
+                                    warn!(
+                                        "Failed to flush final warmed mapped file range {}-{} for {}: {:?}",
+                                        offset, end, self.file_name, error
+                                    );
+                                } else {
+                                    warn!(
+                                        "Failed to flush warmed mapped file range {}-{} for {}: {:?}",
+                                        offset, end, self.file_name, error
+                                    );
+                                }
+                            } else {
+                                self.raw_core.record_flush_time();
+                            }
+                        }
+                    },
                 );
+
+                if let Err(error) = advise(mapped_file.as_slice(), MemoryAdvice::WillNeed) {
+                    record_degradation(LinuxStorageDegradationEvent::new(
+                        LINUX_STORAGE_OP_MADVISE,
+                        LINUX_STORAGE_REASON_FAILED,
+                        errno_from_io_error(&error),
+                    ));
+                    warn!(
+                        "madvise(MADV_WILLNEED) failed while warming mapped file {}",
+                        self.file_name
+                    );
+                }
+            });
+            let warmup_duration = warmup_started.elapsed();
+            let warmup_millis = u64::try_from(warmup_duration.as_millis()).unwrap_or(u64::MAX);
+            #[cfg(feature = "observability")]
+            self.store_metrics.record_linux_page_cache_warmup_millis(warmup_millis);
+            #[cfg(not(feature = "observability"))]
+            let _ = warmup_millis;
+            if let Some(metrics) = &self.metrics {
+                metrics.record_warm_with_latency(file_size, warmup_duration);
             }
-        });
-        let warmup_duration = warmup_started.elapsed();
-        let warmup_millis = u64::try_from(warmup_duration.as_millis()).unwrap_or(u64::MAX);
-        #[cfg(feature = "observability")]
-        self.store_metrics.record_linux_page_cache_warmup_millis(warmup_millis);
-        #[cfg(not(feature = "observability"))]
-        let _ = warmup_millis;
-        if let Some(metrics) = &self.metrics {
-            metrics.record_warm_with_latency(file_size, warmup_duration);
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
 
     pub fn lock_region(
@@ -2486,7 +2773,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         requested_len: usize,
     ) -> Option<(MappedMemoryLockRegion<M>, MappedFileLease)> {
         let (offset, len) = self.raw_core.lock_region_range(offset, requested_len)?;
-        let LifecycleAcquireOutcome::Acquired(admission) = self.acquire_owned(MappedFileOperation::Maintenance) else {
+        let MappedFileAdmissionResult::Acquired(admission) = self.acquire_owned(MappedFileOperation::Maintenance)
+        else {
             return None;
         };
         let region = match self
@@ -2560,7 +2848,7 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         }
 
         match self.try_detach_physical_owners() {
-            MappedFileDetachOutcome::Detached {
+            MappedFileDetachResult::Detached {
                 mapping_generation,
                 had_file_owner,
             } => {
@@ -2573,9 +2861,9 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
                 );
                 true
             }
-            MappedFileDetachOutcome::AlreadyDetached => true,
-            MappedFileDetachOutcome::InProgress => false,
-            MappedFileDetachOutcome::Pending { state, active_leases } => {
+            MappedFileDetachResult::AlreadyDetached => true,
+            MappedFileDetachResult::InProgress => false,
+            MappedFileDetachResult::Pending { state, active_leases } => {
                 error!(
                     file_name = %self.file_name,
                     current_ref,
@@ -2703,8 +2991,8 @@ impl<M: MappedMemory> DefaultMappedFile<M> {
         use std::time::Instant;
 
         let admission = match self.acquire_borrowed(MappedFileOperation::Maintenance) {
-            LifecycleAcquireOutcome::Acquired(admission) => admission,
-            LifecycleAcquireOutcome::Rejected(_) => return Ok(0),
+            MappedFileAdmissionResult::Acquired(admission) => admission,
+            MappedFileAdmissionResult::Rejected(_) => return Ok(0),
         };
         let Some((start, len)) = self.raw_core.prepare_flush_range(start, end) else {
             return Ok(0);
@@ -3245,6 +3533,28 @@ mod tests {
     }
 
     #[test]
+    fn appends_proceed_while_a_flush_syncs_and_stay_above_its_durable_position() {
+        let (_temp_dir, mapped_file) = create_test_file();
+        assert!(mapped_file.append_message_bytes(b"durable"));
+        let snapshot = mapped_file.get_wrote_position();
+
+        let flushed = mapped_file
+            .try_flush_with(0, |mapped_file, _, _, _| {
+                assert!(
+                    mapped_file.write_state.try_lock().is_some(),
+                    "the sync must not hold the writer lock"
+                );
+                assert!(mapped_file.append_message_bytes(b"appended during the sync"));
+                Ok(true)
+            })
+            .expect("flush succeeds");
+
+        assert_eq!(flushed, snapshot);
+        assert_eq!(mapped_file.get_flushed_position(), snapshot);
+        assert!(mapped_file.get_wrote_position() > snapshot);
+    }
+
+    #[test]
     fn mapped_file_init_with_transient_pool_is_stable() {
         let (_temp_dir, pool, mapped_file) = create_transient_test_file();
 
@@ -3385,6 +3695,82 @@ mod tests {
     }
 
     #[test]
+    fn assume_resident_selections_skip_the_residency_probe() {
+        let (_temp_dir, mapped_file) = create_test_file();
+        assert!(mapped_file.append_message_bytes(b"assume-resident"));
+        let len = "assume-resident".len();
+
+        let selected = mapped_file
+            .try_select_mapped_buffer_with(0, len as i32, ResidencyCheck::AssumeResident)
+            .expect("selection should succeed")
+            .expect("selected buffer should exist");
+        let ranged = mapped_file
+            .try_file_range_selection_with(0, len, ResidencyCheck::AssumeResident)
+            .expect("file range selection should succeed")
+            .expect("file range should exist");
+        let tail = mapped_file
+            .try_select_readable_with(7, i32::MAX, ResidencyCheck::AssumeResident)
+            .expect("tail selection should succeed")
+            .expect("tail should exist");
+
+        assert!(selected.is_in_cache());
+        assert!(ranged.is_in_cache());
+        assert!(tail.is_in_cache());
+        assert_eq!(selected.get_buffer(), b"assume-resident");
+        assert_eq!(tail.get_buffer(), b"resident");
+        let metrics = mapped_file.get_metrics().unwrap();
+        assert_eq!(
+            metrics.cache_hits() + metrics.cache_misses(),
+            0,
+            "a skipped probe must not count as a cache hit or miss"
+        );
+
+        mapped_file
+            .try_select_mapped_buffer_with(0, len as i32, ResidencyCheck::Probe)
+            .expect("probed selection should succeed")
+            .expect("probed buffer should exist");
+        assert_eq!(metrics.cache_hits() + metrics.cache_misses(), 1);
+        mapped_file
+            .select_mapped_buffer_with_position(7)
+            .expect("probed tail should exist");
+        assert_eq!(
+            metrics.cache_hits() + metrics.cache_misses(),
+            2,
+            "the trait tail selection still probes"
+        );
+    }
+
+    #[test]
+    fn readable_selection_stops_at_its_bound_or_the_read_position() {
+        let (_temp_dir, mapped_file) = create_test_file();
+        assert!(mapped_file.append_message_bytes(b"bounded-readable"));
+
+        let head = mapped_file
+            .try_select_readable_with(0, 7, ResidencyCheck::AssumeResident)
+            .expect("bounded selection should succeed")
+            .expect("bounded selection should exist");
+        assert_eq!(head.get_buffer(), b"bounded");
+        assert_eq!(head.start_offset(), mapped_file.get_file_from_offset());
+
+        let rest = mapped_file
+            .try_select_readable_with(8, 1024, ResidencyCheck::AssumeResident)
+            .expect("selection past the read position should succeed")
+            .expect("the readable rest should exist");
+        assert_eq!(rest.get_buffer(), b"readable");
+        assert_eq!(rest.start_offset(), mapped_file.get_file_from_offset() + 8);
+
+        for (pos, max_size) in [(0, 0), (0, -1), (16, 1), (-1, 1)] {
+            assert!(
+                mapped_file
+                    .try_select_readable_with(pos, max_size, ResidencyCheck::AssumeResident)
+                    .expect("an empty selection is not an error")
+                    .is_none(),
+                "pos {pos}, max_size {max_size} selects nothing"
+            );
+        }
+    }
+
+    #[test]
     fn attached_selection_owns_and_releases_exactly_one_hold() {
         let (_temp_dir, mapped_file) = create_test_file();
         let mapped_file = Arc::new(mapped_file);
@@ -3445,9 +3831,9 @@ mod tests {
 
     #[test]
     fn preallocate_degradation_events_include_operation_reason_and_errno() {
-        let unsupported = file_preallocate_degradation_event(FilePreallocateOutcome::Unsupported { errno: 95 })
+        let unsupported = file_preallocate_degradation_event(FilePreallocationResult::Unsupported { errno: 95 })
             .expect("unsupported preallocation should be observable");
-        let failed = file_preallocate_degradation_event(FilePreallocateOutcome::Failed { errno: 28 })
+        let failed = file_preallocate_degradation_event(FilePreallocationResult::Failed { errno: 28 })
             .expect("failed preallocation should be observable");
 
         assert_eq!(
@@ -3458,7 +3844,7 @@ mod tests {
             failed,
             LinuxStorageDegradationEvent::new(LINUX_STORAGE_OP_FALLOCATE, LINUX_STORAGE_REASON_FAILED, 28)
         );
-        assert!(file_preallocate_degradation_event(FilePreallocateOutcome::Allocated).is_none());
+        assert!(file_preallocate_degradation_event(FilePreallocationResult::Allocated).is_none());
     }
 
     #[test]
@@ -3561,7 +3947,7 @@ mod tests {
         mapped_file
             .unlock_region_with(&manager, &mut handle, |_| {
                 Err(rocketmq_store_api::StoreError::new(
-                    &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE,
+                    &rocketmq_error::STORAGE_UNAVAILABLE,
                     rocketmq_store_api::StoreOperation::Admin,
                 )
                 .in_component(rocketmq_store_api::StoreComponent::MappedFile)

@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
-use rocketmq_store::get_result;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
+use rocketmq_store::get_status_to_api;
 use rocketmq_store::GetMessageResult;
+use rocketmq_store_api::DecodedReadResult;
 use rocketmq_store_api::GetStatus;
-use rocketmq_store_api::ReadOutcome;
 use tracing::error;
 
 use crate::broker_error::BrokerResult;
@@ -32,39 +32,58 @@ enum DecodeFailurePolicy {
 /// The backend lease remains local to this capability and is released after every selected
 /// record has been decoded. Consumers only receive owned model messages and canonical store
 /// navigation metadata.
-pub(crate) fn decode_read_outcome(result: GetMessageResult, decompress_body: bool) -> Option<ReadOutcome<MessageExt>> {
-    decode_store_records(result, decompress_body, DecodeFailurePolicy::SkipRecord).ok()
+pub(crate) fn decode_read_result(
+    result: GetMessageResult,
+    decompress_body: bool,
+) -> Option<DecodedReadResult<StoredMessage>> {
+    decode_store_records(
+        result,
+        ReadPolicy {
+            decompress_body,
+            ..Default::default()
+        },
+        DecodeFailurePolicy::SkipRecord,
+    )
+    .ok()
 }
 
-pub(crate) fn decode_transaction_read_outcome(result: GetMessageResult) -> BrokerResult<ReadOutcome<MessageExt>> {
-    decode_store_records(result, false, DecodeFailurePolicy::FailRead)
+pub(crate) fn decode_transaction_read_result(
+    result: GetMessageResult,
+) -> BrokerResult<DecodedReadResult<StoredMessage>> {
+    decode_store_records(result, ReadPolicy::default(), DecodeFailurePolicy::FailRead)
 }
 
 fn decode_store_records(
     result: GetMessageResult,
-    decompress_body: bool,
+    policy: ReadPolicy,
     failure_policy: DecodeFailurePolicy,
-) -> BrokerResult<ReadOutcome<MessageExt>> {
-    let canonical = get_result(result);
-    let Some(status) = canonical.status else {
-        error!("store read result did not include a status");
-        return Err(crate::broker_error::storage_read_failed());
-    };
+) -> BrokerResult<DecodedReadResult<StoredMessage>> {
+    let status = result
+        .status()
+        .map(get_status_to_api)
+        .ok_or_else(crate::broker_error::storage_read_failed)?;
+    let navigation = (result.next_begin_offset(), result.min_offset(), result.max_offset());
     let records = if status == GetStatus::Found {
-        let mut decoded = Vec::with_capacity(canonical.records.len());
-        for (index, selected) in canonical.records.iter().enumerate() {
-            let mut bytes = selected.data().bytes().clone();
-            if let Some(message) = MessageDecoder::decode(&mut bytes, true, decompress_body, false, false, false) {
-                decoded.push(message);
-            } else {
-                error!(
-                    index,
-                    start_offset = selected.start_offset(),
-                    size = selected.size(),
-                    "failed to decode selected store record"
-                );
-                if matches!(failure_policy, DecodeFailurePolicy::FailRead) {
-                    return Err(crate::broker_error::storage_read_failed());
+        let records = result.message_mapped_vec();
+        let mut decoded = Vec::with_capacity(records.len());
+        for (index, selected) in records.into_iter().enumerate() {
+            let offset = selected.start_offset();
+            let bytes = selected
+                .try_into_owner_bytes()
+                .map_err(crate::broker_error::storage_read_source)?;
+            let record = FrameView::parse(&bytes).and_then(|frame| {
+                if usize::try_from(frame.meta().store_size).ok() != Some(bytes.len()) {
+                    return Err(rocketmq_protocol::message::frame::FrameError::InvalidSize);
+                }
+                frame.materialize(policy)
+            });
+            match record {
+                Ok(message) => decoded.push(message),
+                Err(error) => {
+                    error!(index, start_offset = offset, "failed to decode selected store record");
+                    if matches!(failure_policy, DecodeFailurePolicy::FailRead) {
+                        return Err(crate::broker_error::storage_read_source(error));
+                    }
                 }
             }
         }
@@ -72,12 +91,11 @@ fn decode_store_records(
     } else {
         None
     };
-
-    Ok(ReadOutcome::new(
+    Ok(DecodedReadResult::new(
         status,
-        canonical.next_begin_offset,
-        canonical.min_offset,
-        canonical.max_offset,
+        navigation.0,
+        navigation.1,
+        navigation.2,
         records,
     ))
 }
@@ -92,7 +110,7 @@ mod tests {
 
     #[test]
     fn transaction_decode_preserves_empty_navigation_but_rejects_missing_status() {
-        let error = decode_transaction_read_outcome(GetMessageResult::new()).unwrap_err();
+        let error = decode_transaction_read_result(GetMessageResult::new()).unwrap_err();
         assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_READ_FAILED);
 
         let mut empty = GetMessageResult::new();
@@ -100,7 +118,7 @@ mod tests {
         empty.set_next_begin_offset(7);
         empty.set_min_offset(7);
         empty.set_max_offset(7);
-        let decoded = decode_transaction_read_outcome(empty).unwrap();
+        let decoded = decode_transaction_read_result(empty).unwrap();
         assert_eq!(decoded.status(), GetStatus::NoMessageInQueue);
         assert_eq!(decoded.next_begin_offset(), 7);
         assert!(decoded.records().is_none());
@@ -116,7 +134,7 @@ mod tests {
             7,
             1,
         );
-        let error = decode_transaction_read_outcome(result).unwrap_err();
+        let error = decode_transaction_read_result(result).unwrap_err();
         assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_READ_FAILED);
     }
 }

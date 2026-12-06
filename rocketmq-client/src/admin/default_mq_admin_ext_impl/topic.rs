@@ -12,30 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::group::java_long_to_u64;
 use super::group::offset_to_java_long;
 use super::group::sync_pull_result_missing;
-use super::group::timestamp_to_java_long;
 use super::*;
-
-pub(super) fn encode_topic_attributes(attributes: &HashMap<CheetahString, CheetahString>) -> Option<CheetahString> {
-    if attributes.is_empty() {
-        return None;
-    }
-
-    let serialized = AttributeParser::parse_to_string(
-        &attributes
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect::<HashMap<String, String>>(),
-    );
-
-    if serialized.is_empty() {
-        None
-    } else {
-        Some(serialized.into())
-    }
-}
+use crate::utils::java_long_to_u64_field;
+use crate::utils::timestamp_to_java_long;
 
 pub(super) fn master_flush_offset_to_java_long(master_flush_offset: u64) -> crate::ClientResult<i64> {
     offset_to_java_long("resetMasterFlushOffset", master_flush_offset)
@@ -232,8 +213,8 @@ impl DefaultMQAdminExtImpl {
         .ok_or_else(|| sync_pull_result_missing("DefaultMQAdminExtImpl::pull_message_from_queue"))?;
 
         if result.pull_result.pull_status == PullStatus::Found {
-            if let Some(mut message_binary) = result.message_binary.take() {
-                let msg_vec = MessageDecoder::decodes_batch(&mut message_binary, true, true);
+            if let Some(message_binary) = result.message_binary.take() {
+                let msg_vec = crate::implementation::decode_stored_batch(&message_binary, true, true)?;
                 result.pull_result.msg_found_list = Some(msg_vec);
             }
         }
@@ -307,7 +288,7 @@ impl DefaultMQAdminExtImpl {
             .await?
             .ok_or_else(|| admin_route_not_found(&route_topic))?;
 
-        let mut message_list: Vec<MessageExt> = Vec::new();
+        let mut message_list: Vec<StoredMessage> = Vec::new();
         let mut index_last_update_timestamp: u64 = 0;
 
         let api_impl = self.mq_client_api()?;
@@ -333,11 +314,11 @@ impl DefaultMQAdminExtImpl {
                 .await
             {
                 Ok(Some((response_header, body))) => {
-                    if let Some(mut body_bytes) = body {
-                        let msgs = MessageDecoder::decodes_batch(&mut body_bytes, true, true);
+                    if let Some(body_bytes) = body {
+                        let msgs = crate::implementation::decode_stored_batch(&body_bytes, true, true)?;
                         message_list.extend(msgs);
                     }
-                    let response_index_timestamp = java_long_to_u64(
+                    let response_index_timestamp = java_long_to_u64_field(
                         "queryMessage",
                         "indexLastUpdateTimestamp",
                         response_header.index_last_update_timestamp,
@@ -360,28 +341,6 @@ impl DefaultMQAdminExtImpl {
             message_list,
         ))
     }
-}
-
-pub(super) fn merge_order_conf_entries(existing: &str, value: &str) -> String {
-    let mut entries = HashMap::new();
-    for item in existing.split(';').filter(|item| !item.trim().is_empty()) {
-        if let Some((broker_name, _)) = item.split_once(':') {
-            entries.insert(broker_name.to_string(), item.to_string());
-        }
-    }
-    if let Some((broker_name, _)) = value.split_once(':') {
-        entries.insert(broker_name.to_string(), value.to_string());
-    } else if !value.trim().is_empty() {
-        entries.insert(value.to_string(), value.to_string());
-    }
-
-    let mut broker_names: Vec<String> = entries.keys().cloned().collect();
-    broker_names.sort();
-    broker_names
-        .into_iter()
-        .filter_map(|broker_name| entries.remove(&broker_name))
-        .collect::<Vec<_>>()
-        .join(";")
 }
 
 pub(super) fn retain_java_user_topic_config(

@@ -42,21 +42,21 @@ use rocketmq_sre_model_gateway::HttpTransportConfig;
 use rocketmq_sre_model_gateway::InvocationContext;
 use rocketmq_sre_model_gateway::InvocationMetadata;
 use rocketmq_sre_model_gateway::InvocationPurpose;
-use rocketmq_sre_model_gateway::ModelInvocationOutcome;
 use rocketmq_sre_model_gateway::ModelMessage;
 use rocketmq_sre_model_gateway::ModelRole;
+use rocketmq_sre_model_gateway::ModelRoutingResult;
 use rocketmq_sre_model_gateway::ProviderCapabilities;
 use rocketmq_sre_model_gateway::ProviderCapability;
 use rocketmq_sre_model_gateway::ProviderDialect;
 use rocketmq_sre_model_gateway::ProviderError;
 use rocketmq_sre_model_gateway::ProviderFailure;
 use rocketmq_sre_model_gateway::ProviderHealth;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderOperationalFailure;
 use rocketmq_sre_model_gateway::ProviderProfile;
 use rocketmq_sre_model_gateway::ProviderRegistry;
 use rocketmq_sre_model_gateway::ProviderRejection;
 use rocketmq_sre_model_gateway::ProviderRouter;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::ResponseFormat;
 use rocketmq_sre_model_gateway::RoutingPolicy;
 use rocketmq_sre_model_gateway::RoutingRequirements;
@@ -122,6 +122,8 @@ const SCHEMA_REPAIR_PURPOSE: &str = "schema_repair";
 
 mod conversation;
 mod critic;
+mod investigation;
+mod knowledge;
 mod lifecycle;
 #[cfg(test)]
 mod live_deepseek;
@@ -388,7 +390,7 @@ impl ModelGatewayService {
             return Ok(ModelDiagnosisDecision::rules_only());
         }
         let (evidence_prompt, evidence_class) = summarize_evidence(evidence);
-        let (knowledge_prompt, knowledge_class) = self
+        let (knowledge_prompt, knowledge_class, knowledge_retrieval) = self
             .validated_knowledge(auth, cluster_id, incident_title, pack_id)
             .await;
         let data_class = evidence_class.max(knowledge_class);
@@ -403,6 +405,7 @@ impl ModelGatewayService {
             "deterministic_report": rules_report,
             "evidence": evidence_prompt,
             "validated_knowledge": knowledge_prompt,
+            "knowledge_retrieval": knowledge_retrieval,
             "output_example": diagnosis_output_example(&evidence_ids),
         });
         let prompt_text = serde_json::to_string(&prompt).map_err(ControlPlaneError::configuration_source)?;
@@ -438,10 +441,10 @@ impl ModelGatewayService {
             let attempt_started_at = Utc::now();
             let credential = match self.resolve_credential(&profile.profile).await {
                 Ok(credential) => credential,
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.record_failure(
                         auth,
                         cluster_id,
@@ -496,17 +499,17 @@ impl ModelGatewayService {
 
             let client = match &self.transport {
                 Some(transport) => AsyncBuiltinProviderClient::new(profile.profile.clone(), transport.clone()),
-                None => Err(ProviderStatusOutcome::from(provider_error(
+                None => Err(ProviderOperationFailure::from(provider_error(
                     ProviderOperationalFailure::ServiceUnavailable,
                     "model transport is not configured",
                 ))),
             };
             let client = match client {
                 Ok(client) => client,
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.record_failure(
                         auth,
                         cluster_id,
@@ -579,10 +582,10 @@ impl ModelGatewayService {
                     .await;
                     return Err(control_plane_provider_rejection(ProviderRejection::SafetyRefusal));
                 }
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.record_failure(
                         auth,
                         cluster_id,
@@ -629,7 +632,7 @@ impl ModelGatewayService {
                         DIAGNOSIS_PROMPT_VERSION,
                         attempt_started_at,
                     ),
-                    Err(ProviderStatusOutcome::Rejected {
+                    Err(ProviderOperationFailure::Rejected {
                         rejection: ProviderRejection::SchemaValidationFailed,
                         ..
                     }) if schema_repairs_used == 0 => {
@@ -722,10 +725,10 @@ impl ModelGatewayService {
                                 .await;
                                 return Err(control_plane_provider_rejection(ProviderRejection::SafetyRefusal));
                             }
-                            Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                            Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                                 return Err(control_plane_provider_rejection(rejection));
                             }
-                            Err(ProviderStatusOutcome::Operational(repair_error)) => {
+                            Err(ProviderOperationFailure::Operational(repair_error)) => {
                                 self.record_repair_failure(
                                     auth,
                                     cluster_id,
@@ -770,10 +773,10 @@ impl ModelGatewayService {
                                 DIAGNOSIS_REPAIR_PROMPT_VERSION,
                                 repair_started_at,
                             ),
-                            Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                            Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                                 return Err(control_plane_provider_rejection(rejection));
                             }
-                            Err(ProviderStatusOutcome::Operational(repair_error)) => {
+                            Err(ProviderOperationFailure::Operational(repair_error)) => {
                                 self.record_invalid_response(
                                     auth,
                                     cluster_id,
@@ -799,10 +802,10 @@ impl ModelGatewayService {
                             }
                         }
                     }
-                    Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                    Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                         return Err(control_plane_provider_rejection(rejection));
                     }
-                    Err(ProviderStatusOutcome::Operational(error)) => {
+                    Err(ProviderOperationFailure::Operational(error)) => {
                         self.record_failure(
                             auth,
                             cluster_id,
@@ -944,7 +947,7 @@ impl ModelGatewayService {
     async fn resolve_credential(
         &self,
         profile: &ProviderProfile,
-    ) -> Result<Option<SecretMaterial>, ProviderStatusOutcome> {
+    ) -> Result<Option<SecretMaterial>, ProviderOperationFailure> {
         let Some(reference) = profile.credential_ref.clone() else {
             return Ok(None);
         };
@@ -973,7 +976,7 @@ impl ModelGatewayService {
         context: &InvocationContext,
         request: &CanonicalModelRequest,
         credential: Option<SecretMaterial>,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         let provider = provider_family_label(profile);
         let correlation = crate::observability::CorrelationContext::from_id(context.correlation_id);
         let span = self.observability.model_invoke_span(correlation, provider, purpose);
@@ -1236,58 +1239,6 @@ impl ModelGatewayService {
             );
         }
     }
-
-    async fn validated_knowledge(
-        &self,
-        auth: &AuthContext,
-        cluster_id: rocketmq_sre_contracts::ClusterId,
-        incident_title: &str,
-        pack_id: &str,
-    ) -> (Vec<Value>, DataClass) {
-        let cluster = match self.repository.get(cluster_id).await {
-            Ok(cluster) if cluster.tenant_id == auth.tenant_id.to_string() => cluster,
-            Ok(_) | Err(_) => return (Vec::new(), DataClass::Public),
-        };
-        let query = KnowledgeSearchQuery {
-            q: format!(
-                "{} {}",
-                pack_id.replace(['.', '-'], " "),
-                bounded_text(incident_title, 200)
-            ),
-            cluster_id,
-            component: pack_component(pack_id).map(ToOwned::to_owned),
-            rocketmq_version: cluster.rocketmq_version,
-            limit: Some(MAX_KNOWLEDGE_CHUNKS),
-            include_unvalidated: false,
-        };
-        let page = match self.knowledge.search(auth, &query).await {
-            Ok(page) => page,
-            Err(error) => {
-                tracing::debug!(error = %error, "validated diagnosis knowledge was unavailable");
-                return (Vec::new(), DataClass::Public);
-            }
-        };
-        let mut data_class = DataClass::Public;
-        let items = page
-            .items
-            .into_iter()
-            .filter(|item| item.eligible_for_diagnosis)
-            .take(MAX_KNOWLEDGE_CHUNKS as usize)
-            .map(|item| {
-                data_class = data_class.max(data_class_for_sensitivity(item.sensitivity));
-                json!({
-                    "knowledge_item_id": item.knowledge_item_id,
-                    "chunk_id": item.id,
-                    "title": bounded_text(&item.title, 300),
-                    "heading": item.heading.as_deref().map(|value| bounded_text(value, 300)),
-                    "source_version": bounded_text(&item.source_version, 200),
-                    "content": bounded_text(&item.content, MAX_KNOWLEDGE_CHARS),
-                    "content_hash": item.chunk_hash,
-                })
-            })
-            .collect();
-        (items, data_class)
-    }
 }
 
 fn build_secret_provider(config: &ModelRuntimeConfig) -> Result<Arc<dyn SecretProvider>, ControlPlaneRequestFailure> {
@@ -1421,7 +1372,7 @@ fn validate_diagnosis_response(
         Box<rocketmq_sre_model_gateway::ModelInvocationResult>,
         StructuredModelDiagnosis,
     ),
-    ProviderStatusOutcome,
+    ProviderOperationFailure,
 > {
     let normalized = normalize_with_router(
         profile,
@@ -1434,9 +1385,9 @@ fn validate_diagnosis_response(
         fallback_attempts,
     )?;
     let diagnosis: StructuredModelDiagnosis = serde_json::from_str(&normalized.response.content)
-        .map_err(|_| ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed))?;
+        .map_err(|_| ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed))?;
     if !diagnosis.validate(allowed_evidence_ids) {
-        return Err(ProviderStatusOutcome::rejected(
+        return Err(ProviderOperationFailure::rejected(
             ProviderRejection::SchemaValidationFailed,
         ));
     }
@@ -1511,7 +1462,7 @@ fn normalize_with_router(
     deadline_unix_ms: u64,
     incident_id: IncidentId,
     fallback_attempts: Vec<FallbackAttempt>,
-) -> Result<Box<rocketmq_sre_model_gateway::ModelInvocationResult>, ProviderStatusOutcome> {
+) -> Result<Box<rocketmq_sre_model_gateway::ModelInvocationResult>, ProviderOperationFailure> {
     let provider = Arc::new(PrecomputedProvider {
         profile_id: profile.profile.id.clone(),
         capabilities: profile.profile.capabilities.clone(),
@@ -1534,11 +1485,11 @@ fn normalize_with_router(
         mark_primary: true,
     };
     match router.invoke(request, &requirements, &metadata)? {
-        ModelInvocationOutcome::Completed(mut result) => {
+        ModelRoutingResult::Completed(mut result) => {
             result.record.fallback_chain = fallback_attempts;
             Ok(result)
         }
-        ModelInvocationOutcome::RulesOnly(_) => Err(provider_error(
+        ModelRoutingResult::RulesOnly(_) => Err(provider_error(
             ProviderOperationalFailure::ServiceUnavailable,
             "model result could not be normalized",
         )
@@ -1570,7 +1521,7 @@ impl ChatModelProvider for PrecomputedProvider {
         &self,
         _context: &InvocationContext,
         _request: &CanonicalModelRequest,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         Ok(self.response.clone())
     }
 }
@@ -1644,6 +1595,14 @@ fn summarize_evidence(evidence: &[EvidenceSnapshot]) -> (Vec<Value>, DataClass) 
 }
 
 fn sanitize_value(value: &Value, depth: usize) -> Value {
+    if value.get("schema_version").and_then(Value::as_str)
+        == Some(rocketmq_sre_contracts::ACTION_PREPARATION_SCHEMA_VERSION)
+    {
+        // The provenance MAC and raw Agent conditions belong to the local
+        // admission verifier. A model receives no proof or authorization claim.
+        return json!({"schema_version": rocketmq_sre_contracts::ACTION_PREPARATION_SCHEMA_VERSION,
+            "record_kind": "readonly_preparation", "action_authorization": false});
+    }
     if depth >= MAX_EVIDENCE_VALUE_DEPTH {
         return Value::String("[TRUNCATED]".to_owned());
     }
@@ -1683,6 +1642,7 @@ fn forbidden_model_key(key: &str) -> bool {
         "secret",
         "password",
         "private_key",
+        "origin_signature",
         "authorization",
         "credential",
         "access_key",
@@ -1789,7 +1749,7 @@ fn provider_family_label(profile: &ProviderProfile) -> ProviderFamilyLabel {
     }
 }
 
-fn model_result_class(result: &Result<CanonicalModelResponse, ProviderStatusOutcome>) -> ResultClass {
+fn model_result_class(result: &Result<CanonicalModelResponse, ProviderOperationFailure>) -> ResultClass {
     match result {
         Ok(response) => match response.finish_reason {
             FinishReason::Length
@@ -1876,7 +1836,7 @@ mod tests {
     use super::*;
 
     struct ScriptedAsyncTransport {
-        response: Mutex<Option<Result<TransportResponse, ProviderStatusOutcome>>>,
+        response: Mutex<Option<Result<TransportResponse, ProviderOperationFailure>>>,
     }
 
     impl ScriptedAsyncTransport {
@@ -2004,6 +1964,23 @@ mod tests {
     }
 
     #[test]
+    fn model_preparation_summary_never_contains_origin_seal_or_raw_agent_state() {
+        let prepared = json!({"schema_version": rocketmq_sre_contracts::ACTION_PREPARATION_SCHEMA_VERSION,
+            "origin_signature": "private-origin-marker", "candidate_binding": {"actor_subject": "private-actor-marker"},
+            "agent_result": {"precondition_hash": "private-state-marker", "resource_conditions": {"private-condition": true}}});
+        let summary = sanitize_value(&prepared, 0);
+        assert_eq!(summary["record_kind"], "readonly_preparation");
+        assert_eq!(summary["action_authorization"], false);
+        assert!(!summary.to_string().contains("private-"));
+        let generic = sanitize_value(
+            &json!({"signature": "public-format", "origin_signature": "private-origin-marker"}),
+            0,
+        );
+        assert_eq!(generic["signature"], "public-format");
+        assert!(generic.get("origin_signature").is_none());
+    }
+
+    #[test]
     fn fallback_is_limited_to_network_rate_and_availability_failures() {
         for code in [
             ProviderOperationalFailure::Timeout,
@@ -2018,11 +1995,11 @@ mod tests {
             "redacted",
         )));
         assert_eq!(
-            ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied).fallback_decision(),
+            ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied).fallback_decision(),
             rocketmq_sre_model_gateway::ProviderFallbackDecision::DoNotFallback
         );
         assert_eq!(
-            ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed).fallback_decision(),
+            ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed).fallback_decision(),
             rocketmq_sre_model_gateway::ProviderFallbackDecision::DoNotFallback
         );
     }

@@ -28,12 +28,12 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::ProductionBrokerConfigPatchClient;
-use crate::ConfigWriteClient;
 use crate::DriverFuture;
 use crate::LoggerLevelControlClient;
 use crate::LoggerLevelState;
 use crate::LoggerLevelTtlRestore;
 use crate::LoggerLevelTtlWrite;
+use crate::LoggerLevelTtlWriter;
 use crate::error::AgentStoreFailure;
 
 const COMPONENT: &str = "broker";
@@ -248,7 +248,7 @@ impl ProductionBrokerConfigPatchClient {
     }
 }
 
-impl ConfigWriteClient for ProductionBrokerConfigPatchClient {
+impl LoggerLevelTtlWriter for ProductionBrokerConfigPatchClient {
     fn set_logger_level_ttl<'a>(&'a self, request: &'a LoggerLevelTtlWrite) -> DriverFuture<'a, ()> {
         Box::pin(async move {
             require_scope(&request.component, &request.broker_addr, &request.logger)?;
@@ -400,6 +400,13 @@ fn logger_state(state: BrokerLogFilterState) -> Result<LoggerLevelState, crate::
         return Err(crate::ExecutionAgentRequestFailure::DriverFailed);
     }
     Ok(LoggerLevelState {
+        target_identity: state
+            .target_identity
+            .map(|target| rocketmq_sre_contracts::LoggerTargetIdentity {
+                instance_id: target.instance_id,
+                generation: target.generation,
+                software_version: target.software_version,
+            }),
         level: state
             .level
             .ok_or(crate::ExecutionAgentRequestFailure::DriverFailed)?

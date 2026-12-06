@@ -31,7 +31,9 @@ use futures_util::StreamExt;
 use rocketmq_error::SharedError;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::RemotingCommandType;
+use rocketmq_runtime::heap_future;
 use rocketmq_runtime::BlockingExecutor;
+use rocketmq_runtime::CancellationObserver;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::OperationContext;
 use rocketmq_runtime::RuntimeError;
@@ -49,16 +51,18 @@ use crate::admission::AdmissionClass;
 use crate::admission::AdmissionController;
 use crate::admission::AdmissionResource;
 use crate::admission::AdmissionScope;
-use crate::admission::AdmissionScopeHandle;
 use crate::admission::PartialFramePermit;
 use crate::codec::remoting_command_codec::FrameLimits;
+use crate::config::SessionIoModel;
 use crate::config::SocketOptions;
 use crate::config::TlsConfig;
 use crate::config::TlsMode;
 use crate::connection::Connection;
 use crate::connection::ConnectionId;
 use crate::connection::ConnectionState;
+use crate::connection::QueuedWriterParts;
 use crate::connection::SessionLifecycle;
+use crate::connection::SessionSendLease;
 use crate::connection::SessionWriterDiagnostics;
 use crate::connection::SessionWriterSnapshot;
 use crate::dispatch::reserve_session_owner;
@@ -79,6 +83,9 @@ use crate::proxy_protocol::ProxyProtocolMetadata;
 use crate::request_ordering::RequestOrdering;
 use crate::security::TransportSecurity;
 use crate::session_executor::SessionExecutorDrainReport;
+use crate::session_turn::join_shared_task;
+use crate::session_turn::ReadTurn;
+use crate::session_turn::TurnHandoff;
 use crate::session_view::SessionView;
 use crate::telemetry::TransportTelemetry;
 use crate::tls::NegotiatedConnection;
@@ -89,6 +96,8 @@ use crate::writer_runtime::WriterLanes;
 use crate::writer_runtime::WriterQueueConfig;
 
 const SESSION_RETIREMENT_TIMEOUT: Duration = Duration::from_secs(5);
+const TRANSPORT_LISTENER: rocketmq_runtime::RuntimeOperation =
+    rocketmq_runtime::RuntimeOperation::external("transport-listener");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SessionWriterCompletionHealth {
@@ -210,8 +219,10 @@ impl SessionCloseCause {
     }
 }
 
-pub(crate) struct ServerOutboundLease {
+pub(crate) struct ServerOutboundLease<'a> {
     admission: Arc<ServerOutboundAdmission>,
+    // Released after Drop decrements the outbound count, allowing writer retirement to proceed.
+    _send_lease: SessionSendLease<'a>,
 }
 
 impl ServerOutboundAdmission {
@@ -222,14 +233,16 @@ impl ServerOutboundAdmission {
         })
     }
 
-    fn acquire(self: &Arc<Self>) -> Option<ServerOutboundLease> {
+    fn acquire<'a>(self: &Arc<Self>, lifecycle: &'a SessionLifecycle) -> Option<ServerOutboundLease<'a>> {
         if self.close_cause.load(Ordering::Acquire) != 0 {
             return None;
         }
+        let send_lease = lifecycle.begin_send()?;
         self.active.fetch_add(1, Ordering::AcqRel);
         if self.close_cause.load(Ordering::Acquire) == 0 {
             Some(ServerOutboundLease {
                 admission: Arc::clone(self),
+                _send_lease: send_lease,
             })
         } else {
             self.active.fetch_sub(1, Ordering::AcqRel);
@@ -255,7 +268,7 @@ impl ServerOutboundAdmission {
     }
 }
 
-impl Drop for ServerOutboundLease {
+impl Drop for ServerOutboundLease<'_> {
     fn drop(&mut self) {
         self.admission.active.fetch_sub(1, Ordering::AcqRel);
     }
@@ -438,6 +451,8 @@ pub struct SessionIoPolicy {
     pub idle_timeout: Duration,
     /// Queue, fairness, batching, and socket-stall bounds for the sole writer owner.
     pub writer_queue: WriterQueueConfig,
+    /// Whether the session task also runs the writer or the writer runs as its own task.
+    pub io_model: SessionIoModel,
 }
 
 impl Default for SessionIoPolicy {
@@ -445,6 +460,7 @@ impl Default for SessionIoPolicy {
         Self {
             idle_timeout: Duration::from_secs(120),
             writer_queue: WriterQueueConfig::default(),
+            io_model: SessionIoModel::SharedTask,
         }
     }
 }
@@ -493,19 +509,50 @@ struct SessionSendHandle {
     frame_limits: FrameLimits,
     writer: WriterLanes,
     writer_diagnostics: Arc<SessionWriterDiagnostics>,
-    admission: AdmissionScopeHandle,
+    /// The writer, its diagnostics, the session's admission scope and lifecycle, shared by
+    /// every [`Connection`] this session builds for a response.
+    queued_writer: Arc<QueuedWriterParts>,
     state_tx: tokio::sync::watch::Sender<ConnectionState>,
     state_rx: tokio::sync::watch::Receiver<ConnectionState>,
     session_closed_tx: tokio::sync::watch::Sender<bool>,
     session_view: SessionView,
     task_group: TaskGroup,
     reader_cancellation: CancellationToken,
+    /// Stops the session's requests. It is a child of the session task group's token and is
+    /// cancelled wherever this handle publishes the session closed, so a request needs to wait on
+    /// this token alone. A writer failure publishes the close itself and stops the reader, whose
+    /// exit then closes the session through [`SessionHandle::request_close`].
+    ///
+    /// Every request checks and waits on it, so they read it through an observer instead of the
+    /// token's lock.
+    request_stop: CancellationObserver,
+    /// Cancels `request_stop` when the handle, and with it the session's close publisher, is dropped.
+    _request_stop_on_drop: tokio_util::sync::DropGuard,
     server_outbound: Arc<ServerOutboundAdmission>,
     close_coordinator: SessionCloseCoordinator,
     writer_operation: OperationContext,
     lifecycle: Arc<SessionLifecycle>,
-    writer_task_id: TaskId,
+    /// The writer's own task under [`SessionIoModel::SeparateTasks`]; `None` when the session
+    /// task polls the writer.
+    writer_task_id: Option<TaskId>,
+    writer_exit: SessionWriterExit,
     telemetry: TransportTelemetry,
+}
+
+/// Completes once the session writer stops, whether it runs as its own task or inside the
+/// session task, and also when its future is dropped without completing.
+#[derive(Clone)]
+struct SessionWriterExit(CancellationToken);
+
+impl SessionWriterExit {
+    fn new() -> (Self, tokio_util::sync::DropGuard) {
+        let stopped = CancellationToken::new();
+        (Self(stopped.clone()), stopped.drop_guard())
+    }
+
+    async fn wait(&self, timeout: Duration) -> bool {
+        tokio::time::timeout(timeout, self.0.cancelled()).await.is_ok()
+    }
 }
 
 #[derive(Clone)]
@@ -571,15 +618,12 @@ impl SessionHandle {
 
     pub fn connection(&self) -> Connection {
         Connection::new_queued(
-            self.send.writer.clone(),
-            self.send.writer_diagnostics.clone(),
-            self.send.admission.clone(),
+            Arc::clone(&self.send.queued_writer),
             self.send.state_tx.clone(),
             self.send.state_rx.clone(),
             self.send.connection_id.clone(),
             self.send.frame_limits,
             self.response_class,
-            self.send.lifecycle.clone(),
             self.send.telemetry.clone(),
         )
         .with_response_drop(
@@ -587,6 +631,11 @@ impl SessionHandle {
                 .as_ref()
                 .map(ResponseDeliveryContext::transport_drop_handle),
         )
+    }
+
+    /// Returns the session's transport telemetry without building a [`Connection`].
+    pub(crate) fn telemetry(&self) -> TransportTelemetry {
+        self.send.telemetry.clone()
     }
 
     pub fn task_group(&self) -> &TaskGroup {
@@ -613,6 +662,11 @@ impl SessionHandle {
         self.original_request_identity
     }
 
+    /// Returns the token that stops this session's requests; see [`SessionSendHandle`].
+    pub(crate) fn request_stop(&self) -> &CancellationObserver {
+        &self.send.request_stop
+    }
+
     pub(crate) fn is_same_session(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.send, &other.send)
     }
@@ -622,27 +676,40 @@ impl SessionHandle {
         let _ = self.send.session_closed_tx.send(true);
         let _ = self.send.state_tx.send(ConnectionState::Closed);
         self.send.reader_cancellation.cancel();
+        self.send.request_stop.token().cancel();
         self.request_operation.cancel();
-        self.send.writer_operation.cancel();
-        self.send.task_group.abort_task(self.send.writer_task_id);
+        self.abort_writer();
     }
 
-    /// Cancels both socket halves and waits for the owned writer task to exit.
+    /// Stops the writer now. Its own task is aborted; a writer polled by the session task stops
+    /// at its next poll, which the cancellation wakes.
+    fn abort_writer(&self) {
+        self.send.writer_operation.cancel();
+        if let Some(writer_task_id) = self.send.writer_task_id {
+            self.send.task_group.abort_task(writer_task_id);
+        }
+    }
+
+    /// Waits up to `timeout` for the writer to stop and returns whether it did.
+    async fn writer_stopped_within(&self, timeout: Duration) -> bool {
+        match self.send.writer_task_id {
+            Some(writer_task_id) => self.send.task_group.wait_task(writer_task_id, timeout).await,
+            None => self.send.writer_exit.wait(timeout).await,
+        }
+    }
+
+    /// Cancels both socket halves and waits for the owned writer to exit.
     /// A stuck writer is force-aborted after the normal retirement deadline.
     pub(crate) async fn terminate(&self) {
         self.send.server_outbound.close(SessionCloseCause::SessionEnded);
         let _ = self.send.session_closed_tx.send(true);
         let _ = self.send.state_tx.send(ConnectionState::Closed);
         self.send.reader_cancellation.cancel();
+        self.send.request_stop.token().cancel();
         self.request_operation.cancel();
         self.send.writer_operation.cancel();
-        if !self
-            .send
-            .task_group
-            .wait_task(self.send.writer_task_id, SESSION_RETIREMENT_TIMEOUT)
-            .await
-        {
-            self.send.task_group.abort_task(self.send.writer_task_id);
+        if !self.writer_stopped_within(SESSION_RETIREMENT_TIMEOUT).await {
+            self.abort_writer();
         }
     }
 
@@ -690,13 +757,14 @@ impl SessionHandle {
         let outcome = self.send.server_outbound.close(cause);
         let _ = self.send.session_closed_tx.send(true);
         self.send.reader_cancellation.cancel();
+        self.send.request_stop.token().cancel();
         outcome
     }
 
-    pub(crate) fn acquire_server_outbound(&self) -> Result<ServerOutboundLease, rocketmq_error::SharedError> {
+    pub(crate) fn acquire_server_outbound(&self) -> Result<ServerOutboundLease<'_>, rocketmq_error::SharedError> {
         self.send
             .server_outbound
-            .acquire()
+            .acquire(&self.send.lifecycle)
             .ok_or_else(|| connection_failed_without_source(TransportStage::Closed))
     }
 
@@ -756,23 +824,18 @@ impl SessionHandle {
             let _ = self.send.session_closed_tx.send(true);
             let _ = self.send.state_tx.send(ConnectionState::Closed);
             self.send.reader_cancellation.cancel();
+            self.send.request_stop.token().cancel();
             self.request_operation.cancel();
-            self.send.writer_operation.cancel();
-            self.send.task_group.abort_task(self.send.writer_task_id);
+            self.abort_writer();
             return Err(connection_failed(TransportStage::Closed, source));
         }
-        let close_result = result
-            .await
-            .unwrap_or_else(|source| Err(connection_failed(TransportStage::Closed, source)));
+        let close_result = self.send.writer.wait_for_close(result).await;
         let _ = self.send.session_closed_tx.send(true);
         let _ = self.send.state_tx.send(ConnectionState::Closed);
         self.send.reader_cancellation.cancel();
+        self.send.request_stop.token().cancel();
         self.request_operation.cancel();
-        let _ = self
-            .send
-            .task_group
-            .wait_task(self.send.writer_task_id, SESSION_RETIREMENT_TIMEOUT)
-            .await;
+        let _ = self.writer_stopped_within(SESSION_RETIREMENT_TIMEOUT).await;
         close_result
     }
 
@@ -824,20 +887,16 @@ pub trait ConnectionHandler: Send + Sync + 'static {
 ///
 /// The associated state makes per-session capabilities generation-specific
 /// without a runtime mode tag or a processor trait object.
-pub(crate) trait AuthorizedFrameRoute: Send + Sync + 'static {
+#[trait_variant::make(Send)]
+pub(crate) trait AuthorizedFrameRoute: Sync + 'static {
     type SessionState: Send + Sync + 'static;
 
-    fn connected(&self, session: SessionHandle) -> impl Future<Output = Option<Self::SessionState>> + Send;
+    async fn connected(&self, session: SessionHandle) -> Option<Self::SessionState>;
 
-    fn response(
-        &self,
-        state: &Self::SessionState,
-        session: SessionHandle,
-        command: RemotingCommand,
-    ) -> impl Future<Output = ()> + Send;
+    async fn response(&self, state: &Self::SessionState, session: SessionHandle, command: RemotingCommand);
 
     #[allow(clippy::too_many_arguments)]
-    fn request(
+    async fn request(
         &self,
         state: &Self::SessionState,
         authorized_session: &AuthorizedDispatchSession,
@@ -847,11 +906,11 @@ pub(crate) trait AuthorizedFrameRoute: Send + Sync + 'static {
         received_at: std::time::Instant,
         retained_bytes: usize,
         partial_frame_permit: Option<PartialFramePermit>,
-    ) -> impl Future<Output = bool> + Send;
+    ) -> bool;
 
     fn close_pending(&self, state: &Self::SessionState, session: SessionHandle) -> DeferredSessionCleanupReport;
 
-    fn disconnected(&self, state: Self::SessionState, session: SessionHandle) -> impl Future<Output = usize> + Send;
+    async fn disconnected(&self, state: Self::SessionState, session: SessionHandle) -> usize;
 }
 
 struct HandlerFrameRoute<H> {
@@ -1040,6 +1099,13 @@ impl TransportListener {
         self
     }
 
+    /// Selects how accepted sessions schedule their reads and writes.
+    #[must_use]
+    pub fn with_session_io_model(mut self, io_model: SessionIoModel) -> Self {
+        self.io_policy.io_model = io_model;
+        self
+    }
+
     /// Applies one symmetric frame profile to plaintext/TLS readers and writers.
     #[allow(
         dead_code,
@@ -1174,7 +1240,7 @@ impl TransportListener {
                 return Err(connection_failed_without_source(TransportStage::Closed));
             };
             let scope = AdmissionScope::new(remote_addr.ip()).with_session(session_id);
-            let crate::admission::AdmissionOutcome::Acquired(connection_permit) = admission.try_acquire(
+            let crate::admission::AdmissionDecision::Acquired(connection_permit) = admission.try_acquire(
                 AdmissionResource::Connection,
                 scope,
                 crate::admission::estimated_connection_retained_bytes(),
@@ -1209,8 +1275,11 @@ impl TransportListener {
             #[cfg(test)]
             let test_request_deadline = self.test_request_deadline;
             let spawn_group = session_group.clone();
+            // A service entrypoint may poll this accept loop on its process main thread. The
+            // session future holds the whole connection state machine, so it is built on the
+            // heap: neither this loop's frame nor the spawn path then keeps a copy of it.
             if spawn_group
-                .spawn_service("rocketmq.transport.session", async move {
+                .spawn_service("rocketmq.transport.session", heap_future(move || async move {
                     let _connection_permit = connection_permit;
                     let handshake_cancellation = session_group.cancellation_token();
                     let mut stream = stream;
@@ -1276,7 +1345,7 @@ impl TransportListener {
                         route,
                     )
                     .await;
-                })
+                }))
                 .is_err()
             {
                 return Ok(());
@@ -1447,6 +1516,7 @@ async fn run_authorized_framed_session_with_request_sequence<R>(
     let (session_closed_tx, session_closed_rx) = tokio::sync::watch::channel(false);
     let lifecycle = Arc::new(SessionLifecycle::new());
     let (writer, writes) = writer_lanes(io_policy.writer_queue);
+    let shares_task = io_policy.io_model == SessionIoModel::SharedTask;
     let writer_diagnostics = Arc::new(SessionWriterDiagnostics::new(io_policy.writer_queue.total_capacity()));
     let writer_task_diagnostics = Arc::clone(&writer_diagnostics);
     let writer_state = state_tx.clone();
@@ -1454,6 +1524,7 @@ async fn run_authorized_framed_session_with_request_sequence<R>(
     let request_operation = executor.operation_context().clone();
     let reader_cancellation = CancellationToken::new();
     let reader_shutdown = reader_cancellation.clone();
+    let request_stop = CancellationObserver::new(task_group.cancellation_token().child_token());
     let writer_group = task_group.clone();
     let writer_cancellation = writer_operation.cancellation_token();
     let writer_loop = run_session_writer(
@@ -1463,175 +1534,218 @@ async fn run_authorized_framed_session_with_request_sequence<R>(
         writer_state,
         reader_shutdown,
         telemetry.clone(),
+        shares_task.then(|| executor.request_activity()),
     );
-    let writer_task_id = match writer_group.spawn("rocketmq.transport.session.writer", TaskKind::Worker, async move {
+    let writer_stop = writer_operation.cancellation_token();
+    let (writer_exit, writer_exit_guard) = SessionWriterExit::new();
+    let writer_future = async move {
+        let _exit = writer_exit_guard;
         tokio::select! {
             biased;
             () = writer_cancellation.cancelled() => {}
             () = writer_loop => {}
         }
-    }) {
-        Ok(writer_task_id) => writer_task_id,
-        Err(_) => return,
     };
-    let session_view = SessionView::network(
-        session_id,
-        local_addr,
-        remote_addr,
-        transport_peer_addr,
-        proxy_protocol.as_deref(),
-        state_rx.clone(),
-        session_closed_rx,
-    );
-    let session = SessionHandle {
-        send: Arc::new(SessionSendHandle {
+    let (writer_task_id, shared_writer) = if shares_task {
+        (None, Some(writer_future))
+    } else {
+        match writer_group.spawn("rocketmq.transport.session.writer", TaskKind::Worker, writer_future) {
+            Ok(writer_task_id) => (Some(writer_task_id), None),
+            Err(_) => return,
+        }
+    };
+    let turn_handoff = shares_task.then(TurnHandoff::default);
+    let reader_handoff = turn_handoff.clone();
+    let session_body = async move {
+        let session_view = SessionView::network(
             session_id,
-            request_sequence,
             local_addr,
             remote_addr,
             transport_peer_addr,
-            proxy_protocol,
-            connection_id,
-            frame_limits,
-            writer: writer.clone(),
-            writer_diagnostics,
-            admission: admission_scope,
-            state_tx: state_tx.clone(),
-            state_rx,
-            session_closed_tx,
-            session_view,
-            task_group: task_group.clone(),
-            reader_cancellation: reader_cancellation.clone(),
-            server_outbound: ServerOutboundAdmission::new(),
-            close_coordinator: SessionCloseCoordinator::new(),
-            writer_operation,
-            lifecycle,
-            writer_task_id,
-            telemetry,
-        }),
-        request_operation: request_operation.clone(),
-        response_class: None,
-        original_request_identity: None,
-        response_context: None,
-    };
-    let mut close_completion = SessionCloseCompletionGuard::new(session.clone());
+            proxy_protocol.as_deref(),
+            state_rx.clone(),
+            session_closed_rx,
+        );
+        let session = SessionHandle {
+            send: Arc::new(SessionSendHandle {
+                session_id,
+                request_sequence,
+                local_addr,
+                remote_addr,
+                transport_peer_addr,
+                proxy_protocol,
+                connection_id,
+                frame_limits,
+                queued_writer: QueuedWriterParts::new(
+                    writer.clone(),
+                    Arc::clone(&writer_diagnostics),
+                    admission_scope,
+                    Arc::clone(&lifecycle),
+                ),
+                writer: writer.clone(),
+                writer_diagnostics,
+                state_tx: state_tx.clone(),
+                state_rx,
+                session_closed_tx,
+                session_view,
+                task_group: task_group.clone(),
+                reader_cancellation: reader_cancellation.clone(),
+                _request_stop_on_drop: request_stop.token().clone().drop_guard(),
+                request_stop,
+                server_outbound: ServerOutboundAdmission::new(),
+                close_coordinator: SessionCloseCoordinator::new(),
+                writer_operation,
+                lifecycle,
+                writer_task_id,
+                writer_exit,
+                telemetry,
+            }),
+            request_operation: request_operation.clone(),
+            response_class: None,
+            original_request_identity: None,
+            response_context: None,
+        };
+        let mut close_completion = SessionCloseCompletionGuard::new(session.clone());
 
-    let Some(route_state) = route.connected(session.clone()).await else {
+        let Some(route_state) = route.connected(session.clone()).await else {
+            session.request_close(SessionCloseCause::SessionEnded);
+            executor.begin_close();
+            let request_deadline = task_group
+                .shutdown_deadline()
+                .unwrap_or_else(|| ShutdownDeadline::after(SESSION_RETIREMENT_TIMEOUT));
+            let report = SessionCloseReport {
+                executor: executor.drain_report_until(request_deadline).await,
+                deferred_cleanup: DeferredSessionCleanupReport::empty_completed(),
+                remaining_wait_permits: 0,
+                writer: SessionWriterCompletionReport::new(
+                    session.retire_writer_owned().await,
+                    session.writer_snapshot(),
+                ),
+                remaining_server_outbound_leases: session.send.server_outbound.active(),
+                disconnected_panicked: false,
+            };
+            report.log(session.session_id());
+            close_completion.complete(&report);
+            return;
+        };
+        let cancellation = task_group.cancellation_token();
+        let mut read_turn = ReadTurn::new(reader_handoff);
+        loop {
+            if let Some(end_turn) = read_turn.take_exhausted() {
+                end_turn.await;
+            }
+            let next = tokio::select! {
+                () = cancellation.cancelled() => break,
+                () = reader_cancellation.cancelled() => break,
+                next = tokio::time::timeout(io_policy.idle_timeout, stream.next()) => next,
+            };
+            let decoded = match next {
+                Ok(Some(Ok(decoded))) => decoded,
+                Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+            };
+            read_turn.record(decoded.retained_frame_bytes);
+            let received_at = std::time::Instant::now();
+            let command = decoded.command;
+            session
+                .send
+                .telemetry
+                .record_inbound_decoded_plaintext_bytes(decoded.retained_frame_bytes);
+
+            if command.get_type() == RemotingCommandType::RESPONSE {
+                route.response(&route_state, session.clone(), command).await;
+                continue;
+            }
+
+            let Some(original_request_identity) =
+                OriginalRequestIdentity::capture(session_id, &session.send.request_sequence, &command)
+            else {
+                #[cfg(test)]
+                if let Some(signal) = request_identity_exhausted.take() {
+                    let _ = signal.send(());
+                }
+                tracing::error!(
+                    reason = "sequence_exhausted",
+                    "transport session stopped accepting because request identity allocation is exhausted"
+                );
+                break;
+            };
+            let partial_frame_permit = decoded.partial_frame_permit;
+            let class = AdmissionClass::for_request_code(original_request_identity.original_code());
+            let bytes = decoded.retained_frame_bytes;
+            #[cfg(test)]
+            let request_deadline = test_request_deadline.map(crate::deadline::RequestDeadline::after);
+            #[cfg(not(test))]
+            let request_deadline = None;
+            let context = RequestContext::network_with_security_profile(
+                PeerInfo::new(remote_addr, peer_is_tls),
+                principal.clone(),
+                request_deadline,
+                dispatch.security_profile(),
+            );
+            let request_session = session
+                .clone()
+                .with_response_class(class)
+                .with_original_request_identity(Some(original_request_identity));
+            if !route
+                .request(
+                    &route_state,
+                    &executor,
+                    request_session,
+                    context,
+                    command,
+                    received_at,
+                    bytes,
+                    partial_frame_permit,
+                )
+                .await
+            {
+                break;
+            }
+        }
+        // Request dispatchers may still be draining accepted work, but the reader
+        // no longer accepts frames. Publish the session-close transition now so
+        // read-only views observe shutdown without closing the response writer.
         session.request_close(SessionCloseCause::SessionEnded);
         executor.begin_close();
+        let deferred_cleanup = route.close_pending(&route_state, session.clone());
         let request_deadline = task_group
             .shutdown_deadline()
             .unwrap_or_else(|| ShutdownDeadline::after(SESSION_RETIREMENT_TIMEOUT));
+        let executor_drain = executor.drain_report_until(request_deadline).await;
+        let disconnected = std::panic::AssertUnwindSafe(route.disconnected(route_state, session.clone()))
+            .catch_unwind()
+            .await;
+        let (remaining_wait_permits, disconnected_panicked) = match disconnected {
+            Ok(remaining_wait_permits) => (remaining_wait_permits, false),
+            Err(_) => (0, true),
+        };
+        let writer_completion =
+            SessionWriterCompletionReport::new(session.retire_writer_owned().await, session.writer_snapshot());
         let report = SessionCloseReport {
-            executor: executor.drain_report_until(request_deadline).await,
-            deferred_cleanup: DeferredSessionCleanupReport::empty_completed(),
-            remaining_wait_permits: 0,
+            executor: executor_drain,
+            deferred_cleanup,
+            remaining_wait_permits,
             remaining_server_outbound_leases: session.send.server_outbound.active(),
-            disconnected_panicked: false,
-            writer: SessionWriterCompletionReport::new(session.retire_writer_owned().await, session.writer_snapshot()),
+            disconnected_panicked,
+            writer: writer_completion,
         };
         report.log(session.session_id());
         close_completion.complete(&report);
-        return;
     };
-    let cancellation = task_group.cancellation_token();
-    loop {
-        let next = tokio::select! {
-            () = cancellation.cancelled() => break,
-            () = reader_cancellation.cancelled() => break,
-            next = tokio::time::timeout(io_policy.idle_timeout, stream.next()) => next,
-        };
-        let decoded = match next {
-            Ok(Some(Ok(decoded))) => decoded,
-            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
-        };
-        let received_at = std::time::Instant::now();
-        let command = decoded.command;
-        session
-            .send
-            .telemetry
-            .record_inbound_decoded_plaintext_bytes(decoded.retained_frame_bytes);
-
-        if command.get_type() == RemotingCommandType::RESPONSE {
-            route.response(&route_state, session.clone(), command).await;
-            continue;
+    match shared_writer {
+        Some(writer) => {
+            // Every path of the body that starts the writer also retires it; stopping it once the
+            // body ends keeps a path that does not from holding the session task open.
+            let body = async move {
+                session_body.await;
+                writer_stop.cancel();
+            };
+            // The reader ends turns only when it holds this handoff, which a shared task always
+            // gives it.
+            join_shared_task(turn_handoff.unwrap_or_default(), body, writer).await;
         }
-
-        let Some(original_request_identity) =
-            OriginalRequestIdentity::capture(session_id, &session.send.request_sequence, &command)
-        else {
-            #[cfg(test)]
-            if let Some(signal) = request_identity_exhausted.take() {
-                let _ = signal.send(());
-            }
-            tracing::error!(
-                reason = "sequence_exhausted",
-                "transport session stopped accepting because request identity allocation is exhausted"
-            );
-            break;
-        };
-        let partial_frame_permit = decoded.partial_frame_permit;
-        let class = AdmissionClass::for_request_code(original_request_identity.original_code());
-        let bytes = decoded.retained_frame_bytes;
-        #[cfg(test)]
-        let request_deadline = test_request_deadline.map(crate::deadline::RequestDeadline::after);
-        #[cfg(not(test))]
-        let request_deadline = None;
-        let context = RequestContext::network_with_security_profile(
-            PeerInfo::new(remote_addr, peer_is_tls),
-            principal.clone(),
-            request_deadline,
-            dispatch.security_profile(),
-        );
-        let request_session = session
-            .clone()
-            .with_response_class(class)
-            .with_original_request_identity(Some(original_request_identity));
-        if !route
-            .request(
-                &route_state,
-                &executor,
-                request_session,
-                context,
-                command,
-                received_at,
-                bytes,
-                partial_frame_permit,
-            )
-            .await
-        {
-            break;
-        }
+        None => session_body.await,
     }
-    // Request dispatchers may still be draining accepted work, but the reader
-    // no longer accepts frames. Publish the session-close transition now so
-    // read-only views observe shutdown without closing the response writer.
-    session.request_close(SessionCloseCause::SessionEnded);
-    executor.begin_close();
-    let deferred_cleanup = route.close_pending(&route_state, session.clone());
-    let request_deadline = task_group
-        .shutdown_deadline()
-        .unwrap_or_else(|| ShutdownDeadline::after(SESSION_RETIREMENT_TIMEOUT));
-    let executor_drain = executor.drain_report_until(request_deadline).await;
-    let disconnected = std::panic::AssertUnwindSafe(route.disconnected(route_state, session.clone()))
-        .catch_unwind()
-        .await;
-    let (remaining_wait_permits, disconnected_panicked) = match disconnected {
-        Ok(remaining_wait_permits) => (remaining_wait_permits, false),
-        Err(_) => (0, true),
-    };
-    let writer_completion =
-        SessionWriterCompletionReport::new(session.retire_writer_owned().await, session.writer_snapshot());
-    let report = SessionCloseReport {
-        executor: executor_drain,
-        deferred_cleanup,
-        remaining_wait_permits,
-        remaining_server_outbound_leases: session.send.server_outbound.active(),
-        disconnected_panicked,
-        writer: writer_completion,
-    };
-    report.log(session.session_id());
-    close_completion.complete(&report);
 }
 
 /// Runs an already-connected socket through the canonical framed session
@@ -1706,8 +1820,12 @@ pub(crate) async fn run_connected_session_authorized<R>(
         dispatch,
         principal,
         false,
+        // A client connection mostly writes requests and reads small responses, the reverse of a
+        // server session. Its writer then needs a core of its own: on one task with the reader,
+        // a client sending async against a Java Broker lost about 15% of its throughput.
         SessionIoPolicy {
             idle_timeout,
+            io_model: SessionIoModel::SeparateTasks,
             ..SessionIoPolicy::default()
         },
         #[cfg(test)]
@@ -2052,7 +2170,7 @@ impl SessionTransportServer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
-            .ok_or_else(|| RuntimeError::context_unavailable(rocketmq_runtime::RuntimeOperation::TransportListener))?;
+            .ok_or_else(|| RuntimeError::context_unavailable(TRANSPORT_LISTENER))?;
         let server = self.clone();
         let cancellation = self.service_context.task_group().cancellation_token();
         self.service_context.spawn_service("transport.accept", async move {
@@ -2077,7 +2195,7 @@ impl SessionTransportServer {
                     break;
                 };
                 let scope = AdmissionScope::new(remote_addr.ip()).with_session(session_id);
-                let crate::admission::AdmissionOutcome::Acquired(connection_permit) =
+                let crate::admission::AdmissionDecision::Acquired(connection_permit) =
                     server.dispatch.admission_controller().try_acquire(
                         AdmissionResource::Connection,
                         scope,
@@ -2426,7 +2544,7 @@ mod retirement_tests {
                             RemotingCommand::create_response_command_with_code(0).set_opaque(command.opaque())
                         )
                         .await,
-                    crate::dispatch::ResponseSendOutcome::Written
+                    crate::dispatch::ResponseSendResult::Written
                 ));
             })
         }
@@ -3009,7 +3127,7 @@ mod retirement_tests {
             .expect("server result");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn retirement_waits_for_a_checked_send_before_closing_the_writer() {
         let runtime = RuntimeContext::from_current("transport-retirement-interleaving-test");
         let service = runtime.service_context("transport-retirement-interleaving");
@@ -3032,6 +3150,7 @@ mod retirement_tests {
             handler,
         ));
         let session = session_rx.await.expect("session capture");
+        let outbound = session.acquire_server_outbound().expect("outbound admission");
         let checked = Arc::new(Notify::new());
         let resume_enqueue = Arc::new(Notify::new());
         let mut checked_connection = session.connection_with_enqueue_gate(checked.clone(), resume_enqueue.clone());
@@ -3056,6 +3175,13 @@ mod retirement_tests {
 
         resume_enqueue.notify_one();
         checked_send.await.unwrap().expect("checked send completes");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut retirement)
+                .await
+                .is_err(),
+            "retirement must wait for the outbound caller to release its lease"
+        );
+        drop(outbound);
         retirement.await.unwrap().expect("retirement completes");
 
         let mut post_retirement = session.connection();

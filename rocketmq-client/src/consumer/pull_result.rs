@@ -13,20 +13,17 @@
 // limitations under the License.
 
 use crate::consumer::pull_status::PullStatus;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
-/// Owned, runtime-neutral pull result used across crate boundaries.
-pub type PullOutcome = rocketmq_model::result::PullOutcome<MessageExt>;
-
-/// Compatibility name for the now-infallible owned pull result adapter.
-pub type PullOutcomeAdapterError = std::convert::Infallible;
+/// Immutable, runtime-neutral pull response with status, offsets, and optional owned messages.
+pub type PullResponse = rocketmq_model::result::PullResponse<StoredMessage>;
 
 pub struct PullResult {
     pub(crate) pull_status: PullStatus,
     pub(crate) next_begin_offset: u64,
     pub(crate) min_offset: u64,
     pub(crate) max_offset: u64,
-    pub(crate) msg_found_list: Option<Vec<MessageExt>>,
+    pub(crate) msg_found_list: Option<Vec<StoredMessage>>,
 }
 
 impl PullResult {
@@ -35,7 +32,7 @@ impl PullResult {
         next_begin_offset: u64,
         min_offset: u64,
         max_offset: u64,
-        msg_found_list: Option<Vec<MessageExt>>,
+        msg_found_list: Option<Vec<StoredMessage>>,
     ) -> Self {
         Self {
             pull_status,
@@ -67,17 +64,17 @@ impl PullResult {
     }
 
     #[inline]
-    pub fn msg_found_list(&self) -> Option<&[MessageExt]> {
+    pub fn msg_found_list(&self) -> Option<&[StoredMessage]> {
         self.msg_found_list.as_deref()
     }
 
     #[inline]
-    pub fn set_msg_found_list(&mut self, msg_found_list: Option<Vec<MessageExt>>) {
+    pub fn set_msg_found_list(&mut self, msg_found_list: Option<Vec<StoredMessage>>) {
         self.msg_found_list = msg_found_list;
     }
 }
 
-impl From<&PullResult> for PullOutcome {
+impl From<&PullResult> for PullResponse {
     fn from(value: &PullResult) -> Self {
         let messages = value.msg_found_list.clone();
         Self::new(
@@ -90,8 +87,8 @@ impl From<&PullResult> for PullOutcome {
     }
 }
 
-impl From<PullOutcome> for PullResult {
-    fn from(value: PullOutcome) -> Self {
+impl From<PullResponse> for PullResult {
+    fn from(value: PullResponse) -> Self {
         let pull_status = value.pull_status();
         let next_begin_offset = value.next_begin_offset();
         let min_offset = value.min_offset();
@@ -131,19 +128,19 @@ mod tests {
 
     #[test]
     fn pull_outcome_round_trip_preserves_non_empty_owned_messages() {
-        let mut first = MessageExt::default();
-        first.set_queue_offset(10);
-        let mut second = MessageExt::default();
-        second.set_queue_offset(11);
+        let mut first = StoredMessage::default();
+        first.meta.queue_offset = 10;
+        let mut second = StoredMessage::default();
+        second.meta.queue_offset = 11;
         let result = PullResult::new(PullStatus::Found, 12, 1, 20, Some(vec![first, second]));
 
-        let round_trip = PullResult::from(PullOutcome::from(&result));
+        let round_trip = PullResult::from(PullResponse::from(&result));
 
         let offsets = round_trip
             .msg_found_list()
             .expect("non-empty messages should remain present")
             .iter()
-            .map(|message| message.queue_offset)
+            .map(|message| message.meta.queue_offset)
             .collect::<Vec<_>>();
         assert_eq!(offsets, vec![10, 11]);
     }

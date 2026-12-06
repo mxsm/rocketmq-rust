@@ -31,14 +31,11 @@ use dashmap::DashMap;
 use parking_lot::Mutex;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::key_builder::KeyBuilder;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+
 #[cfg(feature = "rocksdb_store")]
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::utils::data_converter::DataConverter;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::TaskGroup;
@@ -526,9 +523,7 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         }
 
         for (key, expected_wrapper) in remove_candidates {
-            if let Some((_, point_wrapper)) = self.buffer.remove_if(&key, |_, current_wrapper| {
-                Arc::ptr_eq(current_wrapper, &expected_wrapper)
-            }) {
+            if let Some(point_wrapper) = self.retire_checkpoint(&key, &expected_wrapper) {
                 if let Err(error) = self.delete_pop_records_for_checkpoint(point_wrapper.get_ck()) {
                     warn!(
                         "[PopBuffer]delete Pop KV records for removed checkpoint failed: {}",
@@ -573,6 +568,29 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         } else {
             self.scan_times.store(next_scan_times, Ordering::Release);
         }
+    }
+
+    fn retire_checkpoint(
+        &self,
+        key: &CheetahString,
+        expected_wrapper: &Arc<PopCheckPointWrapper>,
+    ) -> Option<Arc<PopCheckPointWrapper>> {
+        self.buffer
+            .remove_if(key, |_, current_wrapper| {
+                // add_ack holds this entry's shared guard while publishing its
+                // bits. Recheck under exclusive removal so a newly received,
+                // unpersisted ACK cannot be lost between scan and retirement.
+                let ready = current_wrapper.is_just_offset() && current_wrapper.is_ck_stored()
+                    || is_ck_done(current_wrapper)
+                    || is_ck_done_for_finish(current_wrapper) && current_wrapper.is_ck_stored();
+                if Arc::ptr_eq(current_wrapper, expected_wrapper) && ready {
+                    current_wrapper.retired.store(true, Ordering::Release);
+                    true
+                } else {
+                    false
+                }
+            })
+            .map(|(_, wrapper)| wrapper)
     }
     fn scan_garbage(&self) {
         let current_millis = current_millis();
@@ -648,10 +666,7 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         }
 
         this.shutdown_requested.store(false, Ordering::Release);
-        let Some(task_group) = this.context.task_group() else {
-            this.running.store(false, Ordering::Release);
-            return;
-        };
+        let task_group = this.context.task_group();
         let cancellation_token = task_group.cancellation_token();
         let service = this.clone();
 
@@ -760,7 +775,9 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
                 let point_wrapper = point_wrapper.unwrap();
                 if point_wrapper.is_just_offset() && point_wrapper.is_ck_stored()
                     || is_ck_done(point_wrapper)
-                    || is_ck_done_for_finish(point_wrapper) && point_wrapper.is_ck_stored()
+                    || point_wrapper.retired.load(Ordering::Acquire)
+                        && is_ck_done_for_finish(point_wrapper)
+                        && point_wrapper.is_ck_stored()
                 {
                     if self.commit_offset(point_wrapper.as_ref()).await {
                         queue.pop_front();
@@ -885,12 +902,14 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         if point_wrapper.get_revive_queue_offset() >= 0 {
             return;
         }
-        let msg_inner = PopMessageProcessor::<MS>::build_ck_msg(
+        let Ok(msg_inner) = PopMessageProcessor::<MS>::build_ck_msg(
             self.context.policy.snapshot().store_host,
             point_wrapper.get_ck(),
             point_wrapper.revive_queue_id,
             self.revive_topic.clone(),
-        );
+        ) else {
+            return;
+        };
         let Ok(put_message_result) = self.context.store.put_specific(msg_inner).await else {
             return;
         };
@@ -969,6 +988,7 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
             topic: point.topic.clone(),
             queue_id: point.queue_id,
             pop_time: point.pop_time,
+            broker_name: point.broker_name.clone().unwrap_or_default(),
             ..Default::default()
         };
         let mut batch_ack_msg = BatchAckMsg {
@@ -978,22 +998,20 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
         for index in index_list {
             batch_ack_msg.ack_offset_list.push(point.ack_offset_by_index(*index));
         }
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(self.revive_topic.clone());
-        msg.set_body(Bytes::from(batch_ack_msg.serialize_json().unwrap()));
-        msg.message_ext_inner.queue_id = point_wrapper.revive_queue_id;
-        msg.set_tags(CheetahString::from_static_str(PopAckConstants::BATCH_ACK_TAG));
-        msg.message_ext_inner.born_timestamp = current_millis() as i64;
-        let store_host = self.context.policy.snapshot().store_host;
-        msg.message_ext_inner.born_host = store_host;
-        msg.message_ext_inner.store_host = store_host;
-        msg.set_delay_time_ms(point.get_revive_time() as u64);
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_string(PopMessageProcessor::<MS>::gen_batch_ack_unique_id(&batch_ack_msg)),
-        );
-        msg.properties_string = MessageDecoder::message_properties_to_string(msg.get_properties());
-
+        let Ok(body) = batch_ack_msg.serialize_json() else {
+            return false;
+        };
+        let Ok(msg) = crate::processor::pop_message_processor::revive_append(
+            self.revive_topic.clone(),
+            point_wrapper.revive_queue_id,
+            self.context.policy.snapshot().store_host,
+            Bytes::from(body),
+            PopAckConstants::BATCH_ACK_TAG,
+            point.get_revive_time() as u64,
+            PopMessageProcessor::<MS>::gen_batch_ack_unique_id(&batch_ack_msg),
+        ) else {
+            return false;
+        };
         let Ok(put_message_result) = self.context.store.put_specific(msg).await else {
             return false;
         };
@@ -1014,24 +1032,22 @@ impl<MS: BrokerReadWriteStore> PopBufferMergeService<MS> {
             topic: point.topic.clone(),
             queue_id: point.queue_id,
             pop_time: point.pop_time,
-            ..Default::default()
+            broker_name: point.broker_name.clone().unwrap_or_default(),
         };
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(self.revive_topic.clone());
-        msg.set_body(Bytes::from(ack_msg.serialize_json().unwrap()));
-        msg.message_ext_inner.queue_id = point_wrapper.revive_queue_id;
-        msg.set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-        msg.message_ext_inner.born_timestamp = current_millis() as i64;
-        let store_host = self.context.policy.snapshot().store_host;
-        msg.message_ext_inner.born_host = store_host;
-        msg.message_ext_inner.store_host = store_host;
-        msg.set_delay_time_ms(point.get_revive_time() as u64);
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_string(PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg)),
-        );
-        msg.properties_string = MessageDecoder::message_properties_to_string(msg.get_properties());
-
+        let Ok(body) = ack_msg.serialize_json() else {
+            return false;
+        };
+        let Ok(msg) = crate::processor::pop_message_processor::revive_append(
+            self.revive_topic.clone(),
+            point_wrapper.revive_queue_id,
+            self.context.policy.snapshot().store_host,
+            Bytes::from(body),
+            PopAckConstants::ACK_TAG,
+            point.get_revive_time() as u64,
+            PopMessageProcessor::<MS>::gen_ack_unique_id(&ack_msg),
+        ) else {
+            return false;
+        };
         let Ok(put_message_result) = self.context.store.put_specific(msg).await else {
             return false;
         };
@@ -1161,9 +1177,10 @@ fn is_ck_done(point_wrapper: &PopCheckPointWrapper) -> bool {
 
 fn is_ck_done_for_finish(point_wrapper: &PopCheckPointWrapper) -> bool {
     let num = point_wrapper.ck.num;
-    let bits = point_wrapper.bits.load(Ordering::Acquire) | point_wrapper.to_store_bits.load(Ordering::Acquire);
+    let received = point_wrapper.bits.load(Ordering::Acquire);
+    let stored = point_wrapper.to_store_bits.load(Ordering::Acquire);
     for i in 0..num {
-        if !DataConverter::get_bit(bits, i as usize) {
+        if DataConverter::get_bit(received, i as usize) && !DataConverter::get_bit(stored, i as usize) {
             return false;
         }
     }
@@ -1205,6 +1222,9 @@ pub struct PopCheckPointWrapper {
     bits: AtomicI32,
     // bit for stored buffer ak
     to_store_bits: AtomicI32,
+    // Published only by exclusive buffer retirement. Queue insertion precedes
+    // buffer insertion, so map absence alone cannot authorize offset progress.
+    retired: AtomicBool,
     next_begin_offset: i64,
     lock_key: CheetahString,
     merge_key: CheetahString,
@@ -1255,6 +1275,7 @@ impl PopCheckPointWrapper {
             ck,
             bits: AtomicI32::new(0),
             to_store_bits: AtomicI32::new(0),
+            retired: AtomicBool::new(false),
             next_begin_offset,
             lock_key,
             merge_key,
@@ -1277,6 +1298,7 @@ impl PopCheckPointWrapper {
             ck,
             bits: AtomicI32::new(0),
             to_store_bits: AtomicI32::new(0),
+            retired: AtomicBool::new(false),
             next_begin_offset,
             lock_key,
             merge_key,
@@ -1382,6 +1404,9 @@ impl PopCheckPointWrapper {
         self.ck_stored.store(ck_stored, Ordering::SeqCst);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod retirement_tests;
 
 #[cfg(test)]
 mod tests {

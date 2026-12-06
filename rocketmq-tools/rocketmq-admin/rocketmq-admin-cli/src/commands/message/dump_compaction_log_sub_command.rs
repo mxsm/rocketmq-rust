@@ -44,7 +44,7 @@ impl CommandExecute for DumpCompactionLogSubCommand {
         }
 
         for message in result.messages {
-            println!("{}", message);
+            println!("{} {:?}", message.offset_msg_id(), message);
         }
 
         Ok(())

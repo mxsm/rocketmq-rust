@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #![recursion_limit = "256"]
+#![cfg(feature = "admin-full")]
 
 use std::collections::HashSet;
 

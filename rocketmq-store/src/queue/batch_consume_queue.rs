@@ -18,10 +18,10 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_store_local::consume_queue::batch::correct_batch_min_offsets;
 use rocketmq_store_local::consume_queue::batch::find_batch_record_in_files;
 use rocketmq_store_local::consume_queue::batch::find_first_batch_record;
@@ -37,7 +37,7 @@ use rocketmq_store_local::consume_queue::batch::INVALID_COMPACTED_OFFSET as INVA
 use rocketmq_store_local::consume_queue::root::drive_consume_queue_dispatch;
 use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchMetadata;
 use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchMode;
-use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchOutcome;
+use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchResult;
 use rocketmq_store_local::consume_queue::single::ConsumeQueueTimeBoundary;
 use rocketmq_store_local::mapped_file::ManagedLifecycleRuntime;
 use rocketmq_store_local::mapped_file::ManagedMappedFileQueueGeneration;
@@ -53,6 +53,7 @@ use crate::filter::MessageFilter;
 use crate::log_file::mapped_file::default_mapped_file_impl::DefaultMappedFile;
 use crate::log_file::mapped_file::MappedFile;
 use crate::queue::consume_queue::ConsumeQueueTrait;
+use crate::queue::queue_offset_operator::topic_queue_key;
 use crate::queue::queue_offset_operator::QueueOffsetOperator;
 use crate::queue::CqUnit;
 use crate::queue::FileQueueLifeCycle;
@@ -705,15 +706,15 @@ impl ConsumeQueueTrait for BatchConsumeQueue {
             },
         );
         match outcome {
-            ConsumeQueueDispatchOutcome::Appended { .. } => return,
-            ConsumeQueueDispatchOutcome::InvalidBatch => {
+            ConsumeQueueDispatchResult::Appended { .. } => return,
+            ConsumeQueueDispatchResult::InvalidBatch => {
                 warn!(
                     "unexpected dispatch request in batch consume queue topic={} queue={} commit_log_offset={}",
                     self.topic, self.queue_id, request.commit_log_offset
                 );
                 return;
             }
-            ConsumeQueueDispatchOutcome::NotWriteable | ConsumeQueueDispatchOutcome::Exhausted { .. } => {}
+            ConsumeQueueDispatchResult::NotWriteable | ConsumeQueueDispatchResult::Exhausted { .. } => {}
         }
 
         warn!(
@@ -726,23 +727,16 @@ impl ConsumeQueueTrait for BatchConsumeQueue {
     fn increase_queue_offset(
         &self,
         queue_offset_assigner: &QueueOffsetOperator,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         message_num: i16,
     ) {
-        queue_offset_assigner.increase_batch_queue_offset(
-            &CheetahString::from_string(format!("{}-{}", msg.topic(), msg.queue_id())),
-            message_num,
-        );
+        queue_offset_assigner.increase_batch_queue_offset(&topic_queue_key(msg.topic(), msg.queue_id()), message_num);
     }
 
     #[inline]
-    fn assign_queue_offset(&self, queue_offset_operator: &QueueOffsetOperator, msg: &mut MessageExtBrokerInner) {
-        let queue_offset = queue_offset_operator.get_batch_queue_offset(&CheetahString::from_string(format!(
-            "{}-{}",
-            msg.topic(),
-            msg.queue_id()
-        )));
-        msg.message_ext_inner.queue_offset = queue_offset;
+    fn assign_queue_offset(&self, queue_offset_operator: &QueueOffsetOperator, msg: &mut AppendMessage) {
+        let queue_offset = queue_offset_operator.get_batch_queue_offset(&topic_queue_key(msg.topic(), msg.queue_id()));
+        msg.set_queue_offset(queue_offset);
     }
 
     #[inline]

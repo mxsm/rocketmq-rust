@@ -64,7 +64,6 @@ impl RocksDbIndexDispatch for DispatchRequest {
         self.properties_map
             .as_ref()
             .and_then(|properties| properties.get(MessageConst::PROPERTY_TAGS))
-            .map(|tag| tag.as_str())
     }
 }
 

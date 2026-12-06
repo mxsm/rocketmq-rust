@@ -83,9 +83,9 @@ pub enum Severity {
     Critical,
 }
 
-/// Rule outcome used to distinguish healthy conclusions from faults.
+/// The evidence-based verdict for one diagnostic finding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FindingOutcome {
+pub enum FindingVerdict {
     Healthy,
     Fault,
     Inconclusive,
@@ -134,7 +134,7 @@ pub struct RuleMatch {
     pub reason_code: &'static str,
     pub root_cause: String,
     pub severity: Severity,
-    pub outcome: FindingOutcome,
+    pub outcome: FindingVerdict,
     pub supporting_evidence: Vec<RuleEvidence>,
     pub counter_evidence: Vec<RuleEvidence>,
     pub missing_evidence: Vec<String>,
@@ -148,7 +148,7 @@ impl RuleMatch {
         reason_code: &'static str,
         root_cause: impl Into<String>,
         severity: Severity,
-        outcome: FindingOutcome,
+        outcome: FindingVerdict,
     ) -> Self {
         Self {
             reason_code,
@@ -197,7 +197,7 @@ pub struct DiagnosticFinding {
     pub reason_code: String,
     pub root_cause: String,
     pub severity: Severity,
-    pub outcome: FindingOutcome,
+    pub outcome: FindingVerdict,
     pub confidence: ConfidenceScore,
     pub supporting_evidence: Vec<DiagnosticEvidence>,
     pub counter_evidence: Vec<DiagnosticEvidence>,
@@ -226,6 +226,17 @@ pub struct DiagnosticReport {
     pub follow_up_queries: Vec<FollowUpQuery>,
 }
 
+/// Version-owned interpretation of a source's temporal capabilities.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EvidenceTemporalPolicy {
+    /// Evidence must establish the requested window or a point within it.
+    #[default]
+    RequestedWindow,
+    /// A current, validated observation may be saved as partial context only.
+    /// It never establishes historical coverage or a conclusive whole-pack result.
+    CurrentContextOnly,
+}
+
 /// Versioned, implementation-neutral diagnostic pack.
 pub trait DiagnosticPack: fmt::Debug + Send + Sync {
     /// Stable base ID without the `.vN` major suffix.
@@ -242,6 +253,55 @@ pub trait DiagnosticPack: fmt::Debug + Send + Sync {
 
     /// Evidence that improves attribution or provides counter-evidence.
     fn optional_evidence(&self) -> &'static [EvidenceRequirement];
+
+    /// The compiled version's temporal contract. Only an explicit override may
+    /// interpret a current read outside an ended investigation window as context.
+    fn temporal_evidence_policy(&self) -> EvidenceTemporalPolicy {
+        EvidenceTemporalPolicy::RequestedWindow
+    }
+
+    /// Primitive fields required by the compiled predicates for this evidence key.
+    ///
+    /// An empty contract means field-level sufficiency is unknown. It must not
+    /// be interpreted as a requirement that can be satisfied without evidence.
+    fn evidence_fields(&self, _requirement_key: &str) -> Vec<rocketmq_sre_contracts::EvidenceFieldContract> {
+        Vec::new()
+    }
+
+    /// Missing semantic facts that primitive field shapes cannot establish.
+    ///
+    /// The engine and quality projections apply these constraints even when a
+    /// saved snapshot claims complete coverage. Returning a fact prevents a
+    /// partial observation from becoming a conclusive or verified whole-pack
+    /// result. The default preserves existing pack contracts.
+    fn missing_evidence_facts(&self, _requirement_key: &str, _snapshot: &EvidenceSnapshot) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether this exact compiled version can interpret a bounded partial
+    /// snapshot as context. The planner also requires real missing facts, valid
+    /// scope/hash and current quality, so context never grants completeness.
+    /// Existing packs keep their qualified-input-only behavior.
+    fn accepts_partial_context(
+        &self,
+        _requirement_key: &str,
+        _snapshot: &EvidenceSnapshot,
+        _as_of_unix_ms: i64,
+    ) -> bool {
+        false
+    }
+
+    /// Optional version-owned semantic digest for no-progress detection.
+    /// Capture metadata may be excluded only while actual measurements and
+    /// policy remain represented. Clock-derived eligibility is checked separately
+    /// at rule-input admission and finalization; expiry is not new progress.
+    /// The evidence content hash and immutable replay identities remain unchanged.
+    ///
+    /// # Errors
+    /// Returns a contract error if the semantic material cannot be canonicalized.
+    fn semantic_evidence_fingerprint(&self, _snapshot: &EvidenceSnapshot) -> Result<Option<String>, SreContractError> {
+        Ok(None)
+    }
 
     /// Stable reason codes emitted by this pack.
     fn rule_codes(&self) -> &'static [&'static str];

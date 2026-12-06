@@ -38,12 +38,11 @@ use criterion::Throughput;
 use dashmap::DashMap;
 use futures_util::future::join_all;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReplicationStore;
 use rocketmq_store::BrokerStorePort;
@@ -255,24 +254,23 @@ fn bench_bounded_bulk_read(c: &mut Criterion) {
     group.finish();
 }
 
-fn create_test_message(topic: &str, queue_id: i32, body_size: usize, key_seed: u64) -> MessageExtBrokerInner {
+fn create_test_message(topic: &str, queue_id: i32, body_size: usize, key_seed: u64) -> AppendMessage {
     let body = vec![b'X'; body_size];
     let mut message = Message::builder()
         .topic(CheetahString::from(topic))
         .body(body)
         .build_unchecked();
-    message.set_tags(CheetahString::from_static_str("BenchTag"));
-    message.set_keys(CheetahString::from(format!("bench-key-{key_seed}")));
+    message.set_tags("BenchTag").unwrap();
+    message.set_keys(format!("bench-key-{key_seed}")).unwrap();
 
-    let mut inner = MessageExtBrokerInner {
-        message_ext_inner: MessageExt {
-            message,
+    AppendMessage::from_request(
+        message,
+        rocketmq_store::append::AppendMetadata {
+            queue_id,
             ..Default::default()
         },
-        ..Default::default()
-    };
-    inner.message_ext_inner.set_queue_id(queue_id);
-    inner
+    )
+    .unwrap()
 }
 
 fn workspace_root() -> PathBuf {

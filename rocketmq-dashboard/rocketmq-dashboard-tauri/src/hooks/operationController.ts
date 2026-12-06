@@ -1,6 +1,7 @@
-import { dashboardErrorMessage } from '../services/invoke';
+import { displayFeedback, localizedSnapshot, type Feedback } from '../i18n/feedback';
+import { dashboardFeedback } from '../services/invoke';
 
-interface OperationState { operation: 'read' | 'write' | null; contextChanged: boolean; error: string; }
+interface OperationState { operation: 'read' | 'write' | null; contextChanged: boolean; error: Feedback; }
 
 /** A dialog owns its writes until acknowledgement; only current-context reads may update a draft. */
 export function createOperationController(isCurrent: () => boolean) {
@@ -14,7 +15,7 @@ export function createOperationController(isCurrent: () => boolean) {
         if (state.operation === 'read') generation++;
         publish({ contextChanged: true, ...(state.operation === 'read' ? { operation: null } : {}) });
     };
-    const run = async <T>(operation: 'read' | 'write', task: () => Promise<T>, fallback: string): Promise<T | null> => {
+    const run = async <T>(operation: 'read' | 'write', task: () => Promise<T>, fallback: Feedback): Promise<T | null> => {
         observeContext();
         if (!active || state.operation || state.contextChanged) return null;
         const request = ++generation;
@@ -30,7 +31,7 @@ export function createOperationController(isCurrent: () => boolean) {
             return active && generation === request && (operation === 'write' || !state.contextChanged) ? result : null;
         } catch (error) {
             observeContext();
-            if (active && generation === request) publish({ error: dashboardErrorMessage(error, fallback) });
+            if (active && generation === request) publish({ error: dashboardFeedback(error, fallback) });
             return null;
         } finally {
             if (active && generation === request) publish({ operation: null });
@@ -39,12 +40,13 @@ export function createOperationController(isCurrent: () => boolean) {
     return {
         start: () => { active = true; },
         stop: () => { active = false; generation++; state = { ...state, operation: null }; },
-        getSnapshot: () => state,
+        getSnapshot: localizedSnapshot(() => state, value => ({ ...value, error: displayFeedback(value.error) })),
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         observeContext,
         isCurrent: () => active && !state.contextChanged && isCurrent(),
-        validationError: (error: string) => { if (!state.operation) publish({ error }); },
-        read: <T>(task: () => Promise<T>, fallback: string) => run('read', task, fallback),
-        write: <T>(task: () => Promise<T>, fallback: string) => run('write', task, fallback),
+        getErrorFeedback: () => state.error,
+        validationError: (error: Feedback) => { if (!state.operation) publish({ error }); },
+        read: <T>(task: () => Promise<T>, fallback: Feedback) => run('read', task, fallback),
+        write: <T>(task: () => Promise<T>, fallback: Feedback) => run('write', task, fallback),
     };
 }

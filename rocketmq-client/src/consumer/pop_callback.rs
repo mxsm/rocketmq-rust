@@ -32,8 +32,8 @@ use crate::consumer::pop_status::PopStatus;
 /// Trait for handling the results of a pop operation.
 ///
 /// This trait defines the methods for handling successful and error results of a pop operation.
-#[trait_variant::make(PopCallback: Send)]
-pub trait PopCallbackInner {
+#[trait_variant::make(Send)]
+pub trait PopCallback {
     /// Called when the pop operation is successful.
     ///
     /// # Arguments
@@ -119,7 +119,7 @@ impl PopCallback for DefaultPopCallback {
         };
 
         let pop_result = push_consumer_impl
-            .process_pop_result(pop_result, &subscription_data)
+            .process_pop_result(pop_result, &message_queue_inner, &subscription_data)
             .await;
         match pop_result.pop_status {
             PopStatus::Found => {
@@ -197,7 +197,7 @@ impl PopCallback for DefaultPopCallback {
 #[cfg(test)]
 mod tests {
     use cheetah_string::CheetahString;
-    use rocketmq_model::common::message::message_ext::MessageExt;
+    use rocketmq_model::message::StoredMessage;
 
     use super::*;
     use crate::base::client_config::ClientConfig;
@@ -278,7 +278,7 @@ mod tests {
         callback.subscription_data = Some(SubscriptionData::default());
         callback.pop_request = Some(pop_request());
         let pop_result = PopResult {
-            msg_found_list: Some(vec![MessageExt::default()]),
+            msg_found_list: Some(vec![StoredMessage::default()]),
             pop_status: PopStatus::Found,
             ..Default::default()
         };

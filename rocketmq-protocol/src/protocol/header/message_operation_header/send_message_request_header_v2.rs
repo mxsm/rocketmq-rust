@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use bytes::BytesMut;
-use cheetah_string::CheetahString;
+use cheetah_string::{CheetahString, CheetahText};
 use rocketmq_macros::RequestHeaderCodec;
 use serde::Deserialize;
 use serde::Serialize;
@@ -84,7 +84,7 @@ pub struct SendMessageRequestHeaderV2 {
     pub g: i64, // bornTimestamp
     #[header(required)]
     pub h: i32, // flag
-    pub i: Option<CheetahString>, // properties
+    pub i: Option<CheetahText>,   // properties
     pub j: Option<i32>,           // reconsumeTimes
     pub k: Option<bool>,          // unitMode
     pub l: Option<i32>,           // consumeRetryTimes
@@ -271,7 +271,7 @@ impl CommandCustomHeader for SendMessageRequestHeaderV2 {
         self.f = parse_required(slots.f, FIELD_F)?;
         self.g = parse_required(slots.g, FIELD_G)?;
         self.h = parse_required(slots.h, FIELD_H)?;
-        self.i = slots.i.cloned();
+        self.i = slots.i.map(CheetahText::from);
         self.j = parse_optional(slots.j, FIELD_J)?;
         self.k = parse_optional(slots.k, FIELD_K)?;
         self.l = parse_optional(slots.l, FIELD_L)?;
@@ -478,6 +478,35 @@ impl SendMessageRequestHeaderV2 {
             unit_mode: this.k,
             batch: this.m,
             max_reconsume_times: this.l,
+            topic_request_header,
+        }
+    }
+
+    /// Converts into the V1 header like [`Self::create_send_message_request_header_v1`], moving the
+    /// strings instead of cloning them.
+    pub fn into_send_message_request_header_v1(self) -> SendMessageRequestHeader {
+        let topic_request_header = self.n.map(|broker_name| TopicRequestHeader {
+            rpc_request_header: Some(RpcRequestHeader {
+                broker_name: Some(broker_name),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        SendMessageRequestHeader {
+            producer_group: self.a,
+            topic: self.b,
+            default_topic: self.c,
+            default_topic_queue_nums: self.d,
+            queue_id: self.e,
+            sys_flag: self.f,
+            born_timestamp: self.g,
+            flag: self.h,
+            properties: self.i,
+            reconsume_times: self.j,
+            unit_mode: self.k,
+            batch: self.m,
+            max_reconsume_times: self.l,
             topic_request_header,
         }
     }
@@ -715,7 +744,7 @@ mod tests {
             f: 0,
             g: 1622547800000,
             h: 0,
-            i: Some(CheetahString::from_static_str("test_properties")),
+            i: Some("test_properties".into()),
             j: Some(3),
             k: Some(true),
             l: Some(5),
@@ -855,6 +884,22 @@ mod tests {
             converted.broker_name().map(CheetahString::as_str),
             Some("broker-from-v2")
         );
+    }
+
+    #[test]
+    fn moving_conversion_to_v1_matches_the_cloning_one() {
+        let mut header = minimal_header_v2();
+        header.i = Some("KEYS\u{1}k\u{2}".into());
+        header.j = Some(2);
+        header.k = Some(true);
+        header.l = Some(5);
+        header.m = Some(false);
+        header.n = Some(CheetahString::from_static_str("broker-a"));
+
+        let cloned = SendMessageRequestHeaderV2::create_send_message_request_header_v1(&header);
+        let moved = header.into_send_message_request_header_v1();
+
+        assert_eq!(format!("{moved:?}"), format!("{cloned:?}"));
     }
 
     #[test]

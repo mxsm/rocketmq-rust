@@ -28,8 +28,8 @@ use tokio::net::TcpListener;
 use super::*;
 use crate::connection::Connection;
 use crate::deadline::RequestDeadline;
-use crate::request_outcome::OutboundRequestOutcome;
 use crate::request_outcome::OutboundRequestRejectionReason;
+use crate::request_outcome::OutboundRequestResult;
 use crate::request_outcome::OutboundRequestStage;
 use crate::request_processor::default_request_processor::DefaultRequestProcessor;
 use crate::runtime::config::client_config::TransportClientConfig;
@@ -40,17 +40,17 @@ use tokio::time;
 
 use self::runtime_test_support::test_service_context;
 
-fn expect_response(outcome: OutboundRequestOutcome) -> RemotingCommand {
+fn expect_response(outcome: OutboundRequestResult) -> RemotingCommand {
     match outcome {
-        OutboundRequestOutcome::Response(response) => response,
-        OutboundRequestOutcome::Rejected(rejection) => {
+        OutboundRequestResult::Response(response) => response,
+        OutboundRequestResult::Rejected(rejection) => {
             panic!(
                 "request was rejected at {:?}: {:?}",
                 rejection.stage(),
                 rejection.reason()
             )
         }
-        OutboundRequestOutcome::Contract(contract) => {
+        OutboundRequestResult::Contract(contract) => {
             panic!(
                 "request contract failed at {:?}: {:?}",
                 contract.stage(),
@@ -954,7 +954,7 @@ async fn deadline_after_response_is_a_response_received_rejection() {
         .expect("response deadline invocation task")
         .expect("post-response deadline is a normal rejection");
     let rejection = match outcome {
-        OutboundRequestOutcome::Rejected(rejection) => rejection,
+        OutboundRequestResult::Rejected(rejection) => rejection,
         other => panic!("expected response deadline rejection, got {other:?}"),
     };
 
@@ -1079,6 +1079,87 @@ async fn timed_out_request_retires_the_cached_session_before_the_next_request() 
         .expect("next request must use a new owner and connection");
     let response = expect_response(response);
     assert_eq!(response.code(), ResponseCode::Success.to_i32());
+
+    server.await.expect("server task");
+    client.shutdown();
+}
+
+#[tokio::test]
+async fn timed_out_request_keeps_a_connection_that_still_responds() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let (slow_received_tx, slow_received_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.expect("accept client");
+        let mut connection = Connection::new(socket);
+        let _slow = connection
+            .receive_command()
+            .await
+            .expect("slow request frame")
+            .expect("slow request");
+        let _ = slow_received_tx.send(());
+        for _ in 0..2 {
+            let request = time::timeout(Duration::from_secs(2), connection.receive_command())
+                .await
+                .expect("later requests arrive on the first connection")
+                .expect("request frame")
+                .expect("request");
+            connection
+                .send_command(
+                    RemotingCommand::create_response_command_with_code(ResponseCode::Success)
+                        .set_opaque(request.opaque()),
+                )
+                .await
+                .expect("send response");
+        }
+        assert!(
+            time::timeout(Duration::from_millis(200), listener.accept())
+                .await
+                .is_err(),
+            "a connection that still responds must not be replaced"
+        );
+    });
+
+    let client = TransportClient::build_for_test(
+        Arc::new(TransportClientConfig::default()),
+        DefaultRequestProcessor,
+        test_service_context("remoting-client-slow-request-test"),
+    );
+    let target = CheetahString::from_string(addr.to_string());
+    let slow = client.invoke_request(
+        Some(&target),
+        RemotingCommand::create_remoting_command(RequestCode::GetBrokerClusterInfo),
+        300,
+    );
+    let answered = async {
+        slow_received_rx.await.expect("server received the slow request");
+        client
+            .invoke_request(
+                Some(&target),
+                RemotingCommand::create_remoting_command(RequestCode::GetBrokerClusterInfo),
+                2_000,
+            )
+            .await
+    };
+    let (slow, answered) = tokio::join!(slow, answered);
+    assert_eq!(
+        slow.expect_err("the unanswered request times out").descriptor(),
+        &rocketmq_error::TRANSPORT_RESPONSE_TIMEOUT
+    );
+    assert_eq!(
+        expect_response(answered.expect("the answered request succeeds")).code(),
+        ResponseCode::Success.to_i32()
+    );
+
+    let next = client
+        .invoke_request(
+            Some(&target),
+            RemotingCommand::create_remoting_command(RequestCode::GetBrokerClusterInfo),
+            2_000,
+        )
+        .await
+        .expect("the next request reuses the responding connection");
+    assert_eq!(expect_response(next).code(), ResponseCode::Success.to_i32());
 
     server.await.expect("server task");
     client.shutdown();
@@ -1444,13 +1525,13 @@ async fn removed_endpoint_rejects_new_work_and_closes_after_drain_timeout() {
 
     assert!(client.get_name_server_address_list().is_empty());
     assert!(!client.connection_registry.contains(&identity));
-    let outcome = time::timeout(Duration::from_secs(1), request)
+    let request_result = time::timeout(Duration::from_secs(1), request)
         .await
         .expect("drained request deadline")
         .expect("drained request task")
         .expect("expected drain is a normal rejection");
-    let rejection = match outcome {
-        OutboundRequestOutcome::Rejected(rejection) => rejection,
+    let rejection = match request_result {
+        OutboundRequestResult::Rejected(rejection) => rejection,
         other => panic!("expected a typed session-close rejection, got {other:?}"),
     };
     assert_eq!(rejection.reason(), OutboundRequestRejectionReason::SessionClosed);

@@ -22,11 +22,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { ApiError } from "@/api/client";
 import type {
   ConversationStreamEvent,
   ConversationTurnStatus,
+  IncidentView,
+  ActionReadinessView,
   InspectionReport,
   InspectionTemplate,
   InvestigationStatus,
@@ -51,19 +54,38 @@ import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
 import { DiagnosisRevisionList } from "@/features/incidents/DiagnosisRevisionList";
 import {
-  IncidentInboxCards,
+  IncidentInboxTimeline,
   IncidentInboxFilters,
 } from "@/features/incidents/IncidentInbox";
+import { useIncidentListTool } from "@/features/incidents/useIncidentListTool";
+import { IncidentHandoffPanel } from "@/features/incidents/IncidentHandoffPanel";
+import { GithubWorkflowPanel, useGithubWorkflowContext } from "@/features/release-management/GithubWorkflowContext";
+import { IncidentSummaryTool } from "@/features/incidents/IncidentSummaryTool";
+import { IncidentRouteHistory } from "@/features/incidents/IncidentRouteHistory";
+import { scopedIncidentTimeline } from "@/features/incidents/notificationAttempt";
+import { useWorkspaceScope } from "@/context/WorkspaceScopeContext";
+import { useAuth } from "@/auth/AuthContext";
+import { useIncidentInboxMessages } from "@/i18n/incidentInboxMessages";
+import { useOperatorPreferences } from "@/preferences/OperatorPreferences";
 import { IncidentTopology } from "@/features/incidents/IncidentTopology";
 import {
-  filterAndSortIncidents,
+  filterIncidentInbox,
+  incidentDateKey,
+  type IncidentFilters,
   incidentOwnerOptions,
   incidentStatusLabels,
 } from "@/features/incidents/incidentPresentation";
+import { InspectionDetailSnapshot, InspectionListSnapshot } from "@/features/reliability/ReliabilitySnapshot";
 import { SupervisedDiagnosisPanel } from "@/features/incidents/SupervisedDiagnosisPanel";
+import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { AnswerPreviewPanel } from "@/features/investigations/AnswerPreviewPanel";
+import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
+import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useClusterScope } from "@/hooks/useClusterScope";
 import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
+import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
 
 const investigationLabels: Record<InvestigationStatus, string> = {
   open: "已开启",
@@ -87,6 +109,9 @@ const templateLabels: Record<InspectionTemplate, string> = {
   security: "Security",
   upgrade: "Upgrade",
   disaster_recovery: "DR",
+  store_pressure_legacy_v1: "Store v1（历史布尔契约）",
+  send_latency_legacy_v1: "发送延迟 v1（历史布尔契约）",
+  namesrv_route_legacy_v1: "NameServer 路由 v1（历史布尔契约）",
 };
 
 export function AskSrePage() {
@@ -98,6 +123,8 @@ export function AskSrePage() {
   const [resourcePath, setResourcePath] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string>();
+  const submitAbort = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => submitAbort.current?.abort(), []);
   const load = useCallback(
     (signal: AbortSignal) =>
       scope.clusterId
@@ -112,6 +139,13 @@ export function AskSrePage() {
   );
   const resource = useAsyncResource(load);
   const progress = useWorkflowProgress(scope.clusterId, resource.reload);
+  const page = readySnapshot(resource);
+  usePageSnapshot("list_visible_conversations", "List up to 25 saved conversation IDs and update times in the selected cluster.",
+    scope.clusterId || undefined, scope.cluster && page?.items.every(view => belongsToCluster(view.conversation, scope.cluster)) ? {
+      observed_at: page.observed_at, partial: page.partial,
+      has_more: page.items.length > 25 || Boolean("next_cursor" in page && page.next_cursor),
+      items: page.items.slice(0, 25).map(({ conversation }) => ({ id: conversation.id, updated_at: conversation.updated_at })),
+    } : undefined);
   useEffect(() => {
     const context = scope.urlContext;
     if (!context?.resourceKind || !context.resourceKey) {
@@ -127,32 +161,35 @@ export function AskSrePage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!scope.clusterId || !question.trim()) {
+    if (!scope.clusterId || !question.trim() || submitting) {
       return;
     }
     setSubmitting(true);
     setSubmitError(undefined);
+    const controller = new AbortController();
+    submitAbort.current = controller;
     try {
       const result = await api.createConversation({
         cluster_id: scope.clusterId,
         question: question.trim(),
         resource: resourcePath.trim() || undefined,
         persist_investigation: true,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       navigate(`/conversations/${result.conversation.id}`);
     } catch {
+      if (controller.signal.aborted) return;
       setSubmitError(
         "无法创建只读会话。请确认 diagnose scope 与集群范围。",
       );
     } finally {
-      setSubmitting(false);
+      if (!controller.signal.aborted) setSubmitting(false);
     }
   };
 
   return (
     <div className="page">
       <PageHeader
-        eyebrow="ASK ROCKETMQ SRE"
         title="Ask SRE"
         description="把运维问题转换为集群范围内的只读调查；AI 只能请求证据和生成诊断，不能触发副作用。"
         actions={
@@ -309,7 +346,7 @@ export function AskSrePage() {
 
 export function ConversationDetailPage() {
   const { conversationId = "" } = useParams();
-  const { api } = useSreData();
+  const { api, demoMode } = useSreData();
   const loadConversation = useCallback(
     (signal: AbortSignal) => api.getConversation(conversationId, signal),
     [api, conversationId],
@@ -320,6 +357,33 @@ export function ConversationDetailPage() {
   );
   const conversation = useAsyncResource(loadConversation);
   const turns = useAsyncResource(loadTurns);
+  const current = readySnapshot(conversation)?.conversation;
+  const history = readySnapshot(turns);
+  const [previewParams, setPreviewParams] = useSearchParams();
+  const answerId = previewParams.get("answer_revision_id");
+  const parentId = previewParams.get("answer_parent_id") ?? undefined;
+  const selected = useMemo(() => {
+    if (demoMode || !answerId || answerId.length > 36 || (parentId && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(parentId))) return undefined;
+    const row = history?.items.find(({turn, answer}) => current && turn.conversation_id === current.id &&
+      turn.tenant_id === current.tenant_id && turn.cluster_id === current.cluster_id && turn.completed_at &&
+      ["answered","needs_scope","needs_evidence"].includes(turn.status) && answer?.id === answerId &&
+      answer.conversation_id === current.id && answer.turn_id === turn.id);
+    return row ? {id: answerId, turn: row.turn.id, parent: parentId} : undefined;
+  }, [answerId, parentId, history, current, demoMode]);
+  const chooseAnswer = (id: string, parent?: string) => {
+    const params = new URLSearchParams(previewParams);
+    params.set("answer_revision_id",id);
+    if (parent) params.set("answer_parent_id",parent);
+    else params.delete("answer_parent_id");
+    setPreviewParams(params, {replace: true});
+  };
+  const loadPreview = useCallback(async (signal: AbortSignal) => selected
+    ? api.getAnswerPreview(conversationId, selected.id, selected.parent, signal) : undefined, [api,conversationId,selected]);
+  const previewResource = useAsyncResource(loadPreview);
+  const candidate = readySnapshot(previewResource);
+  const preview = candidate && selected && candidate.conversation_id === current?.id && candidate.tenant_id === current.tenant_id &&
+    candidate.cluster_id === current.cluster_id && candidate.turn_id === selected.turn && candidate.answer_revision_id === selected.id &&
+    (!selected.parent || candidate.investigation_id === selected.parent) ? candidate : undefined;
   const [question, setQuestion] = useState("");
   const [resourcePath, setResourcePath] = useState("");
   const [windowSeconds, setWindowSeconds] = useState(900);
@@ -402,6 +466,26 @@ export function ConversationDetailPage() {
   };
 
   return (
+    <ObjectScopeBoundary object={conversation.data?.conversation}>
+    <WorkflowSnapshot
+      name="get_conversation_status"
+      description="Read the selected conversation's saved status and turn count without starting a query."
+      binding={conversationId}
+      snapshot={(!selected || preview) && current?.id === conversationId && history?.items.every(({ turn }) =>
+        turn.conversation_id === conversationId && turn.tenant_id === current.tenant_id && turn.cluster_id === current.cluster_id,
+      ) ? {
+        id: current.id, status: current.status, turn_count: history.items.length,
+        observed_at: history.observed_at, updated_at: current.updated_at,
+        investigation_preview: preview ? {
+          answer_revision_id: preview.answer_revision_id, turn_id: preview.turn_id, revision: preview.revision, mode: preview.mode,
+          investigation_id: preview.investigation_id, continuation_run_id: preview.continuation_run_id ?? null, resource_kind: preview.resource?.kind ?? null, window: preview.window,
+          window_state: preview.window_state, available_evidence_count: preview.evidence.filter(e => e.state === "available").length,
+          expired_evidence_count: preview.evidence.filter(e => e.state === "expired").length,
+          unavailable_evidence_count: preview.evidence.filter(e => e.state === "unavailable").length,
+          evidence_truncated: preview.evidence_truncated, partial: preview.partial, observed_at: preview.observed_at,
+        } : null,
+      } : undefined}
+    />
     <div className="page conversation-page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/ask">
@@ -410,7 +494,6 @@ export function ConversationDetailPage() {
         </Link>
       </Button>
       <PageHeader
-        eyebrow="CONVERSATION"
         title="对话式指标诊断"
         description="自然语言只会映射到已注册的只读工具；回答必须引用真实 Evidence。"
         actions={
@@ -610,6 +693,15 @@ export function ConversationDetailPage() {
                             )}
                           </div>
                           <p>{answer.answer}</p>
+                          {!demoMode && ["answered","needs_scope","needs_evidence"].includes(turn.status) && turn.completed_at &&
+                            answer.conversation_id === conversationId && answer.turn_id === turn.id && (
+                            selected?.id === answer.id ? <AnswerPreviewPanel key={answer.id}
+                              preview={preview} loading={previewResource.loading} error={!!previewResource.error || (!preview && !previewResource.loading)}
+                              cluster={turn.cluster_id} tenant={turn.tenant_id} bound={!!current?.investigation_id} parent={selected.parent}
+                              source={turn.resource ?? current?.resource ?? undefined}
+                              choose={parent => chooseAnswer(selected.id,parent)} reload={previewResource.reload} /> :
+                            <Button variant="outline" onClick={() => chooseAnswer(answer.id)}>预览调查范围</Button>
+                          )}
                           {answer.citations.length > 0 && (
                             <div className="conversation-citations">
                               {answer.citations.map((citation) => (
@@ -734,6 +826,7 @@ export function ConversationDetailPage() {
         </div>
       )}
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
@@ -784,6 +877,8 @@ export function InvestigationDetailPage() {
   );
   const [promoting, setPromoting] = useState(false);
   const [promotionError, setPromotionError] = useState<string>();
+  const promotionAbort = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => promotionAbort.current?.abort(), []);
   const load = useCallback(
     (signal: AbortSignal) =>
       api.getInvestigation(investigationId, signal),
@@ -793,33 +888,38 @@ export function InvestigationDetailPage() {
   const progress = useWorkflowProgress(
     resource.data?.investigation.cluster_id ?? "",
     resource.reload,
+    { aggregateType: "investigation", aggregateId: investigationId },
   );
   const promote = async (event: FormEvent) => {
     event.preventDefault();
-    if (!promotionReason.trim()) {
+    if (!promotionReason.trim() || promoting) {
       return;
     }
     setPromoting(true);
     setPromotionError(undefined);
+    const controller = new AbortController();
+    promotionAbort.current = controller;
     try {
       const incident = await api.promoteInvestigation(investigationId, {
         title: promotionTitle.trim() || undefined,
         reason: promotionReason.trim(),
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       navigate(`/incidents/${incident.incident.id}`);
     } catch {
+      if (controller.signal.aborted) return;
       setPromotionError(
         "调查升级失败；工作流状态未改变，也没有修改 RocketMQ 资源。",
       );
     } finally {
-      setPromoting(false);
+      if (!controller.signal.aborted) setPromoting(false);
     }
   };
 
   return (
+    <ObjectScopeBoundary object={resource.data?.investigation}>
     <div className="page">
       <PageHeader
-        eyebrow="INVESTIGATION"
         title={resource.data?.investigation.title ?? "调查详情"}
         description="展示只读采集、规则诊断、缺失证据与 Incident 关联。"
         actions={<LiveTransport transport={progress.transport} />}
@@ -1029,108 +1129,174 @@ export function InvestigationDetailPage() {
         </>
       )}
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
 export function IncidentsPage() {
   const { api } = useSreData();
+  const { status: authStatus, session } = useAuth();
   const scope = useClusterScope();
-  const [severity, setSeverity] = useState("all");
-  const [status, setStatus] = useState("all");
-  const [owner, setOwner] = useState("all");
-  const [query, setQuery] = useState("");
+  const workspace = useWorkspaceScope();
+  const m = useIncidentInboxMessages();
+  const { locale, timeZone } = useOperatorPreferences();
+  const [filters, setFilters] = useState<IncidentFilters>({
+    severity: "all",
+    status: "all",
+    owner: "all",
+    query: "",
+  });
+  const [day, setDay] = useState("");
+  const calendar = useMemo(
+    () =>
+      new Intl.DateTimeFormat("sv-SE", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }),
+    [timeZone],
+  );
+  const dateLabel = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, { timeZone: "UTC", dateStyle: "long" }),
+    [locale],
+  );
+  const tenantId = session?.tenantId;
+  const allowed =
+    authStatus === "authenticated" &&
+    !!tenantId &&
+    !!scope.clusterId &&
+    !!session?.clusterIds.includes(scope.clusterId) &&
+    !workspace.invalid;
   const load = useCallback(
-    (signal: AbortSignal) =>
-      scope.clusterId
-        ? api.listIncidents(scope.clusterId, signal)
-        : Promise.resolve({
-            items: [],
-            partial: false,
-            warnings: [],
-            observed_at: new Date().toISOString(),
-          }),
-    [api, scope.clusterId],
+    async (signal: AbortSignal) => {
+      if (!allowed) {
+        throw new ApiError(403, "cluster_not_allowed", "Incident scope is unavailable.");
+      }
+      const result = await api.listIncidents(scope.clusterId, signal);
+      const items = result.items.filter(
+        ({ incident }) =>
+          incident.tenant_id === tenantId &&
+          incident.cluster_id === scope.clusterId,
+      );
+      return {
+        ...result,
+        items,
+        partial: result.partial || items.length !== result.items.length,
+      };
+    },
+    [allowed, api, scope.clusterId, tenantId],
   );
   const resource = useAsyncResource(load);
-  const progress = useWorkflowProgress(scope.clusterId, resource.reload);
+  const envelope = resource.error ? undefined : resource.data;
+  const progress = useWorkflowProgress(allowed ? scope.clusterId : "", resource.reload);
+  const selectVisible = useCallback(
+    (items: IncidentView[]) =>
+      filterIncidentInbox(items, filters, day, calendar),
+    [filters, day, calendar],
+  );
+  useIncidentListTool(
+    allowed ? workspace.scopeKey : undefined,
+    load,
+    selectVisible,
+  );
   const incidents = useMemo(
-    () =>
-      filterAndSortIncidents(resource.data?.items ?? [], {
-        severity,
-        status,
-        owner,
-        query,
-      }),
-    [owner, query, resource.data?.items, severity, status],
+    () => selectVisible(envelope?.items ?? []),
+    [envelope, selectVisible],
   );
   const owners = useMemo(
-    () => incidentOwnerOptions(resource.data?.items ?? []),
-    [resource.data?.items],
+    () => incidentOwnerOptions(envelope?.items ?? []),
+    [envelope],
   );
+  const days = useMemo(
+    () =>
+      [
+        ...new Set(
+          (envelope?.items ?? [])
+            .map(({ incident }) =>
+              incidentDateKey(incident.updated_at, calendar),
+            )
+            .filter(Boolean),
+        ),
+      ]
+        .sort()
+        .reverse(),
+    [envelope, calendar],
+  );
+  const visibleDays = incidents
+    .map(({ incident }) => incidentDateKey(incident.updated_at, calendar))
+    .filter(Boolean)
+    .sort();
+  const firstDay = visibleDays[0];
+  const lastDay = visibleDays.at(-1);
+  const dateRange =
+    firstDay && lastDay
+      ? dateLabel.formatRange(
+          new Date(firstDay + "T00:00:00Z"),
+          new Date(lastDay + "T00:00:00Z"),
+        )
+      : undefined;
   const now = useMemo(
-    () => new Date(resource.data?.observed_at ?? Date.now()),
-    [resource.data?.observed_at],
+    () => new Date(envelope?.observed_at ?? Date.now()),
+    [envelope?.observed_at],
   );
 
   return (
-    <div className="page">
-      <PageHeader
-        eyebrow="INCIDENT WORKSPACE"
-        title="Incident"
-        description="按状态跟踪已确认的运维事件、诊断 revision 和证据缺口。"
-        actions={
+    <div className="page incident-inbox-page">
+      <header className="incident-inbox-heading">
+        <h1>{m.incidents}</h1>
+        {dateRange && (
+          <div className="incident-inbox-heading-date">
+            <small>{m.dates}</small>
+            <strong>{dateRange}</strong>
+            <span>/ {timeZone}</span>
+          </div>
+        )}
+      </header>
+      <IncidentInboxFilters
+        filters={filters}
+        change={(key, value) =>
+          setFilters((current) => ({ ...current, [key]: value }))
+        }
+        owners={owners}
+        day={day}
+        days={days}
+        setDay={setDay}
+        clusterSelect={
+          <ClusterScopeSelect
+            clusters={scope.clusters}
+            value={scope.clusterId}
+            onChange={scope.setClusterId}
+          />
+        }
+        meta={
           <>
+            {envelope && <span>{incidents.length} / {envelope.items.length} {m.matched}</span>}
             <LiveTransport transport={progress.transport} />
-            <ClusterScopeSelect
-              clusters={scope.clusters}
-              value={scope.clusterId}
-              onChange={scope.setClusterId}
-            />
           </>
         }
       />
-      <ReadOnlyBoundary compact />
-      <PartialNotice envelope={resource.data} />
-      <DataSurface
-        title="事件列表"
-        description="严重度优先、最近更新次之；终态事件不可重新进入运行态。"
-        meta={
-          <span>
-            {incidents.length} / {resource.data?.items.length ?? 0} 个
-          </span>
-        }
-      >
-        <IncidentInboxFilters
-          severity={severity}
-          status={status}
-          owner={owner}
-          query={query}
-          owners={owners}
-          onSeverityChange={setSeverity}
-          onStatusChange={setStatus}
-          onOwnerChange={setOwner}
-          onQueryChange={setQuery}
-        />
-        <DataState
-          loading={resource.loading}
-          error={resource.error}
-          empty={!resource.loading && (resource.data?.items.length ?? 0) === 0}
-          onRetry={resource.reload}
-          emptyTitle="当前没有 Incident"
-          emptyDescription="可从 Ask SRE 调查或 Inspection recommendation 升级为 Incident。"
-        />
-        {resource.data &&
-          resource.data.items.length > 0 &&
-          incidents.length === 0 && (
-            <div className="empty-state compact">
-              <h3>没有匹配当前筛选的 Incident</h3>
-              <p>调整严重度、状态、Owner 或关键词后重试。</p>
-            </div>
-          )}
-        {incidents.length > 0 && (
-          <IncidentInboxCards incidents={incidents} now={now} />
+      <PartialNotice envelope={envelope} />
+      <DataState
+        loading={resource.loading && !envelope}
+        error={resource.error}
+        empty={!resource.loading && (envelope?.items.length ?? 0) === 0}
+        onRetry={resource.reload}
+        emptyTitle={m.empty}
+        emptyDescription={m.emptyHint}
+      />
+      {envelope &&
+        envelope.items.length > 0 &&
+        incidents.length === 0 && (
+          <div className="empty-state compact">
+            <h3>{m.noMatch}</h3>
+            <p>{m.clearHint}</p>
+          </div>
         )}
-      </DataSurface>
+      {incidents.length > 0 && (
+        <IncidentInboxTimeline incidents={incidents} now={now} />
+      )}
     </div>
   );
 }
@@ -1138,8 +1304,10 @@ export function IncidentsPage() {
 export function IncidentDetailPage() {
   const { incidentId = "" } = useParams();
   const { api } = useSreData();
+  const readinessMessages = useActionReadinessMessages();
   const [dispatch, setDispatch] = useState<string>();
   const [dispatching, setDispatching] = useState(false);
+  const [candidateReadiness, setCandidateReadiness] = useState<ActionReadinessView>();
   const load = useCallback(
     (signal: AbortSignal) => api.getIncident(incidentId, signal),
     [api, incidentId],
@@ -1151,15 +1319,28 @@ export function IncidentDetailPage() {
     [api, incidentId],
   );
   const topology = useAsyncResource(topologyLoad);
+  const { session } = useAuth();
+  const handoffScope = JSON.stringify([incidentId, session?.tenantId, session?.subject, session?.clusterIds, session?.roles]);
+  const [cursor, setCursor] = useState<{scope: string; before?: string; newerHandoffs: Set<string>}>();
+  const before = cursor?.scope === handoffScope ? cursor.before : undefined;
+  const loadHandoffs = useCallback(async (signal: AbortSignal) => api.getIncidentHandoffs(incidentId, before, signal), [api, incidentId, before]);
+  const handoffs = useAsyncResource(loadHandoffs);
+  const incident = resource.data?.incident;
+  const loadedView = incident?.id === incidentId && !resource.error && !resource.loading ? resource.data : undefined;
+  const github = useGithubWorkflowContext("incident", incident?.id === incidentId ? incident : undefined);
+  const page = !handoffs.loading && !handoffs.error && handoffs.data?.incident_id === incidentId &&
+    handoffs.data.tenant_id === incident?.tenant_id && handoffs.data.cluster_id === incident?.cluster_id ? handoffs.data : undefined;
+  const handoffDenied = handoffs.error instanceof ApiError && [401, 403].includes(handoffs.error.status);
+  const timeline = resource.data ? scopedIncidentTimeline(resource.data) : [];
   const reloadIncident = resource.reload;
   const reloadTopology = topology.reload;
-  const reload = useCallback(() => {
-    reloadIncident();
-    reloadTopology();
+  const reload = useCallback(async () => {
+    await Promise.all([reloadIncident(), reloadTopology()]);
   }, [reloadIncident, reloadTopology]);
   const progress = useWorkflowProgress(
     resource.data?.incident.cluster_id ?? "",
     reload,
+    { aggregateType: "incident", aggregateId: incidentId },
   );
 
   const diagnose = async () => {
@@ -1179,6 +1360,7 @@ export function IncidentDetailPage() {
   };
 
   return (
+    <ObjectScopeBoundary object={resource.data?.incident}>
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
@@ -1187,7 +1369,6 @@ export function IncidentDetailPage() {
         </Link>
       </Button>
       <PageHeader
-        eyebrow="INCIDENT DETAIL"
         title={resource.data?.incident.title ?? "Incident 详情"}
         description="诊断 revision、假设、反证和时间线均绑定稳定 Evidence 引用。"
         actions={
@@ -1243,18 +1424,30 @@ export function IncidentDetailPage() {
               value={String(resource.data.incident.occurrence_count)}
             />
             <Summary
-              label="执行资格"
-              value={String(
-                resource.data.diagnosis_revisions.at(-1)
-                  ?.execution_eligible ?? false,
-              )}
-              safe={Boolean(
-                resource.data.diagnosis_revisions.at(-1)
-                  ?.execution_eligible,
-              )}
+              label={readinessMessages.diagnosisBasis}
+              value={resource.data.diagnosis_revisions.at(-1)?.status === "confirmed" &&
+                resource.data.diagnosis_revisions.at(-1)?.execution_eligible
+                ? readinessMessages.diagnosisBasisConfirmed : readinessMessages.diagnosisBasisUnconfirmed}
             />
           </section>
+          {loadedView && <IncidentRouteHistory incident={loadedView.incident}>
+            {(routeHistory) => !handoffs.loading && !handoffDenied && !topology.loading &&
+              !(topology.error instanceof ApiError && [401, 403].includes(topology.error.status)) &&
+              <IncidentSummaryTool view={loadedView} routeHistory={routeHistory} github={github.page} handoffs={page}
+                readiness={candidateReadiness?.binding.actor_subject === session?.subject ? candidateReadiness : undefined}
+                topology={topology.error ? undefined : topology.data} timeline={timeline} />}
+          </IncidentRouteHistory>}
+          <GithubWorkflowPanel context={github} />
+          <IncidentHandoffPanel key={handoffScope} page={page} loading={handoffs.loading} before={before}
+            newerHandoffs={cursor?.scope === handoffScope ? cursor.newerHandoffs : undefined}
+            onPage={(next) => {
+              if (!next) { setCursor(undefined); return; }
+              const newerHandoffs = new Set(cursor?.scope === handoffScope ? cursor.newerHandoffs : []);
+              for (const row of page?.versions ?? []) newerHandoffs.add(row.handoff_id);
+              setCursor({scope: handoffScope, before: next, newerHandoffs});
+            }} reload={handoffs.reload} />
           <SupervisedDiagnosisPanel
+            onReadiness={setCandidateReadiness}
             incident={resource.data.incident}
             onChanged={resource.reload}
             revisions={resource.data.diagnosis_revisions}
@@ -1271,8 +1464,9 @@ export function IncidentDetailPage() {
             <DataSurface
               title="Incident 时间线"
               description="SSE 与持久事件读取使用相同 cluster scope。"
+              meta={<Link to={`/changes/integrations?cluster_id=${resource.data.incident.cluster_id}&incident_id=${resource.data.incident.id}#notification-attempts`}>查看通知尝试</Link>}
             >
-              <Timeline events={resource.data.timeline} />
+              <Timeline events={timeline} />
             </DataSurface>
           </div>
           <DataSurface
@@ -1292,6 +1486,7 @@ export function IncidentDetailPage() {
         </>
       )}
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
@@ -1351,7 +1546,6 @@ export function InspectionsPage() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="READ-ONLY INSPECTIONS"
         title="检查与建议"
         description="运行有界只读检查，并把发现转成可分派、可升级的建议；不提供自动修复。"
         actions={
@@ -1366,6 +1560,7 @@ export function InspectionsPage() {
         }
       />
       <ReadOnlyBoundary compact />
+      <InspectionListSnapshot clusterId={scope.clusterId} page={resource.loading || resource.error ? undefined : resource.data} />
       <div className="inspection-toolbar">
         <label>
           <span>检查模板</span>
@@ -1532,6 +1727,7 @@ export function InspectionDetailPage() {
   const progress = useWorkflowProgress(
     resource.data?.run.cluster_id ?? "",
     resource.reload,
+    { aggregateType: "inspection", aggregateId: inspectionId },
   );
   const run = async () => {
     setRunning(true);
@@ -1574,6 +1770,8 @@ export function InspectionDetailPage() {
   };
 
   return (
+    <ObjectScopeBoundary object={resource.data?.run}>
+    <InspectionDetailSnapshot inspectionId={inspectionId} view={resource.loading || resource.error ? undefined : resource.data} reportAvailable={!!report} />
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/inspections">
@@ -1582,7 +1780,6 @@ export function InspectionDetailPage() {
         </Link>
       </Button>
       <PageHeader
-        eyebrow="INSPECTION DETAIL"
         title={
           resource.data
             ? `${templateLabels[resource.data.run.template]}检查`
@@ -1745,6 +1942,7 @@ export function InspectionDetailPage() {
         </>
       )}
     </div>
+    </ObjectScopeBoundary>
   );
 }
 

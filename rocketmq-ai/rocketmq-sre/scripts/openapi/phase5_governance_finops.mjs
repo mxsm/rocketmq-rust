@@ -1,6 +1,8 @@
 // Copyright 2026 The RocketMQ Rust Authors
 // Licensed under the Apache License, Version 2.0.
 
+import { extendInvestigationMeasurements } from "./investigation_measurements.mjs";
+
 const dateTime = { type: "string", format: "date-time" };
 const boundedText = (maxLength = 512) => ({
   type: "string",
@@ -1127,6 +1129,7 @@ export function extendPhase5GovernanceAndFinOps({
   addFinOpsSchemas({ schemas, uuid });
   addGovernancePaths({ document, operation, pathParameter, uuid });
   addFinOpsPaths({ document, operation, uuid });
+  extendInvestigationMeasurements({ document, operation, pathParameter, uuid });
   document["x-rocketmq-governance-schema"] =
     "rocketmq-sre.governance.v1";
   document["x-rocketmq-finops-schema"] = "rocketmq-sre.finops.v1";

@@ -13,71 +13,55 @@
 // limitations under the License.
 
 use super::*;
-#[cfg(feature = "observability")]
-use tracing::Instrument;
 #[allow(unused_must_use)]
 #[allow(unused_assignments)]
 impl DefaultMQProducerImpl {
     #[inline]
-    pub(super) fn request_correlation_id<M: MessageTrait>(msg: &M) -> crate::ClientResult<CheetahString> {
-        msg.property(&CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID))
+    pub(super) fn request_correlation_id(msg: &Message) -> crate::ClientResult<CheetahString> {
+        msg.property(MessageConst::PROPERTY_CORRELATION_ID)
+            .map(CheetahString::from_slice)
             .ok_or_else(|| mq_client_err!("Request correlation id was not set before sending request message"))
     }
 
     #[inline]
-    pub async fn send_with_timeout<T>(&self, msg: &mut T, timeout: u64) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    pub async fn send_with_timeout(&self, mut msg: Outgoing, timeout: u64) -> crate::ClientResult<Option<SendResult>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
-        self.send_default_impl(msg, CommunicationMode::Sync, None, deadline)
+        self.send_default_impl(&mut msg, CommunicationMode::Sync, None, deadline)
             .await
     }
 
     #[inline]
-    pub async fn send<T>(&self, msg: &mut T) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    pub async fn send(&self, mut msg: Outgoing) -> crate::ClientResult<Option<SendResult>> {
         let runtime = self.runtime_snapshot();
         let deadline = RequestDeadline::from_timeout_millis(runtime.producer_config.send_msg_timeout() as u64);
-        self.send_default_impl_with_runtime(msg, CommunicationMode::Sync, None, deadline, &runtime)
+        self.send_default_impl_with_runtime(&mut msg, CommunicationMode::Sync, None, deadline, &runtime)
             .await
     }
 
     #[inline]
-    pub async fn async_send_with_callback<T>(
+    pub async fn async_send_with_callback(
         &self,
-        msg: T,
+        msg: Outgoing,
         send_callback: Option<ArcSendCallback>,
-    ) -> crate::ClientResult<()>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<()> {
         let runtime = self.runtime_snapshot();
         self.async_send_with_callback_timeout(msg, send_callback, runtime.producer_config.send_msg_timeout() as u64)
             .await
     }
 
     #[inline]
-    pub async fn sync_send_with_message_queue<T>(
+    pub async fn sync_send_with_message_queue(
         &self,
-        msg: T,
+        msg: Outgoing,
         mq: MessageQueue,
-    ) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<Option<SendResult>> {
         let runtime = self.runtime_snapshot();
         self.sync_send_with_message_queue_timeout(msg, mq, runtime.producer_config.send_msg_timeout() as u64)
             .await
     }
 
     #[inline]
-    pub async fn send_oneway<T>(&self, mut msg: T) -> crate::ClientResult<()>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    pub async fn send_oneway(&self, mut msg: Outgoing) -> crate::ClientResult<()> {
         let runtime = self.runtime_snapshot();
         let deadline = RequestDeadline::from_timeout_millis(runtime.producer_config.send_msg_timeout() as u64);
         self.send_default_impl_with_runtime(&mut msg, CommunicationMode::Oneway, None, deadline, &runtime)
@@ -85,14 +69,11 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn send_oneway_with_message_queue<T>(&self, mut msg: T, mq: MessageQueue) -> crate::ClientResult<()>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    pub async fn send_oneway_with_message_queue(&self, mut msg: Outgoing, mq: MessageQueue) -> crate::ClientResult<()> {
         self.make_sure_state_ok()?;
         let runtime = self.runtime_snapshot();
         let deadline = RequestDeadline::from_timeout_millis(runtime.producer_config.send_msg_timeout() as u64);
-        Validators::check_message(Some(&msg), runtime.producer_config.as_ref())?;
+        Self::validate_outgoing(&msg, runtime.producer_config.as_ref())?;
 
         self.send_kernel_impl_with_runtime(&mut msg, &mq, CommunicationMode::Oneway, None, None, deadline, &runtime)
             .await
@@ -125,7 +106,7 @@ impl DefaultMQProducerImpl {
     /// ```
     pub async fn send_oneway_batch<T>(&self, msgs: impl IntoIterator<Item = T>) -> crate::ClientResult<usize>
     where
-        T: MessageTrait + Send + Sync + 'static,
+        T: Into<Outgoing> + Send + Sync,
     {
         self.make_sure_state_ok()?;
 
@@ -133,14 +114,15 @@ impl DefaultMQProducerImpl {
         let timeout = runtime.producer_config.send_msg_timeout() as u64;
         let mut sent_count = 0;
 
-        for mut msg in msgs {
+        for msg in msgs {
+            let mut msg: Outgoing = msg.into();
             // Validate each message
-            if let Err(e) = Validators::check_message(Some(&msg), runtime.producer_config.as_ref()) {
+            if let Err(e) = Self::validate_outgoing(&msg, runtime.producer_config.as_ref()) {
                 tracing::debug!("Message validation failed in batch oneway: {:?}", e);
                 continue;
             }
 
-            let topic = msg.topic().clone();
+            let topic = msg.message().topic().clone();
             let topic_publish_info = self.try_to_find_topic_publish_info_with_runtime(&topic, &runtime).await;
 
             if let Some(info) = topic_publish_info {
@@ -158,19 +140,19 @@ impl DefaultMQProducerImpl {
                         );
                         let mq_client_api = client_instance.get_mq_client_api_impl()?;
                         let command_factory = mq_client_api.remoting_command_factory();
-                        let send_config = runtime.send_config.clone();
-                        let namespace = runtime.client_config.namespace.clone();
+
                         let retained_bytes = Self::message_body_len_for_backpressure(&msg).saturating_add(4 * 1024);
                         let deadline = rocketmq_transport::api::RequestDeadline::from_timeout_millis(timeout);
                         let admission = self.oneway_egress()?.try_admit(retained_bytes, deadline, || {
-                            let request = build_oneway_request_internal(
-                                &mut msg,
-                                &mq,
-                                &broker_name,
-                                &send_config,
-                                command_factory,
-                                namespace.as_deref(),
-                            )?;
+                            let plan = self.prepare_plan(&mut msg, &runtime)?;
+                            let header = plan.header(
+                                send_plan::Attempt {
+                                    queue: &mq,
+                                    broker_name: &broker_name,
+                                },
+                                &runtime.send_config,
+                            );
+                            let request = plan.build_request(header, command_factory);
                             Ok(OnewayEnvelope {
                                 broker_addr,
                                 deadline,
@@ -184,8 +166,8 @@ impl DefaultMQProducerImpl {
                             })
                         })?;
                         match admission {
-                            OnewayAdmissionOutcome::Accepted => sent_count += 1,
-                            OnewayAdmissionOutcome::Rejected(rejection) => {
+                            OnewayAdmissionDecision::Accepted => sent_count += 1,
+                            OnewayAdmissionDecision::Rejected(rejection) => {
                                 let _ = rejection;
                             }
                         }
@@ -198,21 +180,18 @@ impl DefaultMQProducerImpl {
     }
 
     #[inline]
-    pub async fn sync_send_with_message_queue_timeout<T>(
+    pub async fn sync_send_with_message_queue_timeout(
         &self,
-        mut msg: T,
+        mut msg: Outgoing,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<Option<SendResult>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         self.make_sure_state_ok()?;
         let runtime = self.runtime_snapshot();
-        Validators::check_message(Some(&msg), runtime.producer_config.as_ref())?;
+        Self::validate_outgoing(&msg, runtime.producer_config.as_ref())?;
 
-        if msg.topic() != mq.topic_str() {
+        if msg.message().topic() != mq.topic_str() {
             return Err(mq_client_err!("message's topic not equal mq's topic"));
         }
         if deadline.is_expired() {
@@ -224,15 +203,12 @@ impl DefaultMQProducerImpl {
     }
 
     #[inline]
-    pub async fn async_send_with_message_queue_callback<T>(
+    pub async fn async_send_with_message_queue_callback(
         &self,
-        msg: T,
+        msg: Outgoing,
         mq: MessageQueue,
         send_callback: Option<ArcSendCallback>,
-    ) -> crate::ClientResult<()>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<()> {
         let runtime = self.runtime_snapshot();
         self.async_send_batch_to_queue_with_callback_timeout(
             msg,
@@ -243,17 +219,16 @@ impl DefaultMQProducerImpl {
         .await
     }
 
-    pub async fn send_with_selector_callback_timeout<M, S, T>(
+    pub async fn send_with_selector_callback_timeout<S, T>(
         &self,
-        msg: M,
+        msg: Outgoing,
         selector: S,
         arg: T,
         send_callback: Option<ArcSendCallback>,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync + 'static,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
@@ -281,10 +256,9 @@ impl DefaultMQProducerImpl {
             .await
     }
 
-    pub async fn send_oneway_with_selector<M, S, T>(&self, msg: M, selector: S, arg: T) -> crate::ClientResult<()>
+    pub async fn send_oneway_with_selector<S, T>(&self, msg: Outgoing, selector: S, arg: T) -> crate::ClientResult<()>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync,
     {
         let runtime = self.runtime_snapshot();
@@ -294,9 +268,9 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn send_select_impl<M, S, T>(
+    pub async fn send_select_impl<S, T>(
         &self,
-        mut msg: M,
+        mut msg: Outgoing,
         selector: S,
         arg: T,
         communication_mode: CommunicationMode,
@@ -304,15 +278,14 @@ impl DefaultMQProducerImpl {
         deadline: RequestDeadline,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync,
     {
         let runtime = self.runtime_snapshot();
         self.make_sure_state_ok()?;
-        Validators::check_message(Some(&msg), runtime.producer_config.as_ref())?;
+        Self::validate_outgoing(&msg, runtime.producer_config.as_ref())?;
         let topic_publish_info = self
-            .try_to_find_topic_publish_info_with_runtime(msg.topic(), &runtime)
+            .try_to_find_topic_publish_info_with_runtime(msg.message().topic(), &runtime)
             .await;
         if let Some(topic_publish_info) = topic_publish_info {
             if topic_publish_info.ok() {
@@ -323,7 +296,7 @@ impl DefaultMQProducerImpl {
                 let message_queue = Self::select_message_queue_with_user_message(
                     &runtime.client_config,
                     &message_queue_list,
-                    &mut msg,
+                    msg.message(),
                     &selector,
                     &arg,
                 );
@@ -348,20 +321,20 @@ impl DefaultMQProducerImpl {
             }
         }
         self.validate_name_server_setting()?;
-        Err(mq_client_err!(format!("No route info for this topic, {}", msg.topic())))
+        Err(mq_client_err!(format!(
+            "No route info for this topic, {}",
+            msg.message().topic()
+        )))
     }
 
     #[inline]
-    pub async fn async_send_batch_to_queue_with_callback_timeout<T>(
+    pub async fn async_send_batch_to_queue_with_callback_timeout(
         &self,
-        mut msg: T,
+        mut msg: Outgoing,
         mq: MessageQueue,
         send_callback: Option<ArcSendCallback>,
         timeout: u64,
-    ) -> crate::ClientResult<()>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<()> {
         let producer_impl = self.self_reference()?;
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         let send_callback_inner = send_callback.clone();
@@ -372,11 +345,11 @@ impl DefaultMQProducerImpl {
                 return;
             }
             let runtime = producer_impl.runtime_snapshot();
-            if let Err(err) = Validators::check_message(Some(&msg), runtime.producer_config.as_ref()) {
+            if let Err(err) = Self::validate_outgoing(&msg, runtime.producer_config.as_ref()) {
                 Self::notify_callback_exception(&send_callback_inner, &err);
                 return;
             }
-            if msg.topic() != mq.topic_str() {
+            if msg.message().topic() != mq.topic_str() {
                 let err = mq_client_err!("Topic of the message does not match its target message queue");
                 Self::notify_callback_exception(&send_callback_inner, &err);
                 return;
@@ -410,15 +383,12 @@ impl DefaultMQProducerImpl {
             .await
     }
 
-    pub async fn async_send_with_callback_timeout<T>(
+    pub async fn async_send_with_callback_timeout(
         &self,
-        mut msg: T,
+        mut msg: Outgoing,
         send_callback: Option<ArcSendCallback>,
         timeout: u64,
-    ) -> crate::ClientResult<()>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<()> {
         let producer_impl = self.self_reference()?;
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         let send_callback_inner = send_callback.clone();
@@ -509,7 +479,7 @@ impl DefaultMQProducerImpl {
                 .timeout(
                     self.semaphore_async_send_size
                         .clone()
-                        .acquire_many_owned(msg_len as u32),
+                        .acquire_many_owned(u32::try_from(msg_len).unwrap_or(u32::MAX)),
                 )
                 .await;
             let acquire_value_size = match result {
@@ -548,36 +518,67 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub(super) async fn send_default_impl<T>(
+    pub(super) async fn send_default_impl(
         &self,
-        msg: &mut T,
+        msg: &mut Outgoing,
         communication_mode: CommunicationMode,
         send_callback: Option<ArcSendCallback>,
         deadline: RequestDeadline,
-    ) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<Option<SendResult>> {
         let runtime = self.runtime_snapshot();
         self.send_default_impl_with_runtime(msg, communication_mode, send_callback, deadline, &runtime)
             .await
     }
 
-    pub(super) async fn send_default_impl_with_runtime<T>(
+    pub(super) async fn send_default_impl_with_runtime(
         &self,
-        msg: &mut T,
+        msg: &mut Outgoing,
         communication_mode: CommunicationMode,
         send_callback: Option<ArcSendCallback>,
         deadline: RequestDeadline,
         runtime: &ProducerRuntimeSnapshot,
-    ) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
-        self.make_sure_state_ok()?;
-        Validators::check_message(Some(&*msg), runtime.producer_config.as_ref())?;
+    ) -> crate::ClientResult<Option<SendResult>> {
+        #[cfg(feature = "observability")]
+        let stage = if communication_mode == CommunicationMode::Sync {
+            self.client_instance().ok().map(|client| {
+                rocketmq_observability::trace::send_stage::span(
+                    client.telemetry_handle(),
+                    rocketmq_observability::trace::send_stage::SendStage::ProducerSync,
+                    msg.message().topic().as_str(),
+                )
+            })
+        } else {
+            None
+        };
+        let send = self.send_default_call(msg, communication_mode, send_callback, deadline, runtime);
+        #[cfg(feature = "observability")]
+        if let Some(span) = stage.filter(|span| !span.is_disabled()) {
+            let result = tracing::Instrument::instrument(send, span.clone()).await;
+            span.record(
+                "rocketmq.send.outcome",
+                match &result {
+                    Ok(_) => "completed",
+                    Err(e) if e.descriptor().class() == rocketmq_error::ErrorClass::TIMEOUT => "timeout",
+                    Err(_) => "error",
+                },
+            );
+            return result;
+        }
+        send.await
+    }
 
-        let topic = msg.topic().clone();
+    async fn send_default_call(
+        &self,
+        msg: &mut Outgoing,
+        communication_mode: CommunicationMode,
+        send_callback: Option<ArcSendCallback>,
+        deadline: RequestDeadline,
+        runtime: &ProducerRuntimeSnapshot,
+    ) -> crate::ClientResult<Option<SendResult>> {
+        self.make_sure_state_ok()?;
+        Self::validate_outgoing(msg, runtime.producer_config.as_ref())?;
+
+        let topic = msg.message().topic().clone();
         if communication_mode == CommunicationMode::Oneway {
             if let Some(topic_publish_info) = self.try_to_find_topic_publish_info_with_runtime(&topic, runtime).await {
                 if topic_publish_info.ok() {
@@ -611,71 +612,45 @@ impl DefaultMQProducerImpl {
 #[allow(unused_must_use)]
 #[allow(unused_assignments)]
 impl DefaultMQProducerImpl {
-    pub(super) async fn send_kernel_impl<T>(
+    pub(super) async fn send_kernel_impl_with_runtime(
         &self,
-        msg: &mut T,
+        msg: &mut Outgoing,
         mq: &MessageQueue,
         communication_mode: CommunicationMode,
         send_callback: Option<ArcSendCallback>,
-        topic_publish_info: Option<&TopicPublishInfo>,
-        timeout: u64,
-    ) -> crate::ClientResult<Option<SendResult>>
-    where
-        T: MessageTrait + Send + Sync,
-    {
-        let deadline = RequestDeadline::from_timeout_millis(timeout);
-        let runtime = self.runtime_snapshot();
-        #[cfg(feature = "observability")]
-        {
-            let client_instance = self.client_instance()?;
-            let span = rocketmq_observability::trace::client::producer_send_span(client_instance.telemetry_handle());
-            return self
-                .send_kernel_impl_with_runtime(
-                    msg,
-                    mq,
-                    communication_mode,
-                    send_callback,
-                    topic_publish_info,
-                    deadline,
-                    &runtime,
-                )
-                .instrument(span)
-                .await
-                .map_err(|input| producer_retry_input_error(input, None));
-        }
-
-        #[cfg(not(feature = "observability"))]
-        self.send_kernel_impl_with_runtime(
+        topic_publish_info: Option<&TopicPublishInfoSnapshot>,
+        deadline: RequestDeadline,
+        runtime: &ProducerRuntimeSnapshot,
+    ) -> Result<Option<SendResult>, RetryInput> {
+        let plan = self.prepare_plan(msg, runtime)?;
+        self.send_prepared_attempt(
             msg,
+            &plan,
             mq,
             communication_mode,
             send_callback,
             topic_publish_info,
             deadline,
-            &runtime,
+            runtime,
         )
         .await
-        .map_err(|input| producer_retry_input_error(input, None))
     }
 
-    pub(super) async fn send_kernel_impl_with_runtime<T>(
+    pub(super) async fn send_prepared_attempt(
         &self,
-        msg: &mut T,
+        outgoing: &Outgoing,
+        plan: &SendPlan,
         mq: &MessageQueue,
         communication_mode: CommunicationMode,
         send_callback: Option<ArcSendCallback>,
-        topic_publish_info: Option<&TopicPublishInfo>,
+        topic_publish_info: Option<&TopicPublishInfoSnapshot>,
         deadline: RequestDeadline,
         runtime: &ProducerRuntimeSnapshot,
-    ) -> Result<Option<SendResult>, RetryInput>
-    where
-        T: MessageTrait + Send + Sync,
-    {
+    ) -> Result<Option<SendResult>, RetryInput> {
+        let msg = outgoing.message();
         let begin_start_time = Instant::now();
 
         let client_instance = self.client_instance()?;
-        #[cfg(feature = "observability")]
-        let telemetry_handle = client_instance.telemetry_handle();
 
         let mut broker_name = client_instance.get_broker_name_from_message_queue(mq).await;
         let mut broker_addr = client_instance.find_broker_address_in_publish(broker_name.as_ref());
@@ -694,39 +669,8 @@ impl DefaultMQProducerImpl {
         };
         broker_addr = mix_all::broker_vip_channel(runtime.client_config.vip_channel_enabled, broker_addr.as_str());
 
-        let batch = msg.as_any().downcast_ref::<MessageBatch>().is_some();
-        if !batch {
-            MessageClientIDSetter::set_uniq_id(msg);
-        }
-        #[cfg(feature = "observability")]
-        rocketmq_observability::trace::record_current_message_properties_with_handle(
-            telemetry_handle,
-            msg.get_properties(),
-            msg.get_body().map(|body| body.len()),
-        );
-
         let namespace = runtime.client_config.resolved_namespace();
-        let mut topic_with_namespace = false;
-        if let Some(ref ns) = namespace {
-            msg.set_instance_id(ns.clone());
-            topic_with_namespace = true;
-        }
-
-        let mut sys_flag = 0i32;
-        if self.try_to_compress_message(msg, &runtime.send_config) {
-            sys_flag |= MessageSysFlag::COMPRESSED_FLAG;
-            sys_flag |= runtime.send_config.compress_type.get_compression_flag();
-        }
-
-        let tran_msg_property = msg.property_ref(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED,
-        ));
-        let is_transaction_prepared = tran_msg_property.and_then(|v| v.parse().ok()).unwrap_or(false);
-
-        if is_transaction_prepared {
-            sys_flag |= MessageSysFlag::TRANSACTION_PREPARED_TYPE;
-        }
-
+        let is_transaction_prepared = plan.sys_flag & MessageSysFlag::TRANSACTION_PREPARED_TYPE != 0;
         if self.has_check_forbidden_hook() {
             let check_forbidden_context = CheckForbiddenContext {
                 name_srv_addr: runtime.client_config.get_namesrv_addr(),
@@ -741,125 +685,48 @@ impl DefaultMQProducerImpl {
             self.execute_check_forbidden_hook(&check_forbidden_context)?;
         }
 
-        // Build send message request header
-        #[cfg(feature = "observability")]
-        {
-            let mut properties = msg.get_properties().clone();
-            rocketmq_observability::inject_current_context_with_handle(telemetry_handle, &mut properties);
-            msg.set_properties(properties);
-        }
-
         let producer_group = &runtime.send_config.producer_group;
-        let topic = msg.topic();
-        let create_topic_key = &runtime.send_config.create_topic_key;
+        let request_header = plan.header(
+            send_plan::Attempt {
+                queue: mq,
+                broker_name: &broker_name,
+            },
+            &runtime.send_config,
+        );
 
-        let mut request_header = SendMessageRequestHeader {
-            producer_group: producer_group.clone(),
-            topic: topic.clone(),
-            default_topic: create_topic_key.clone(),
-            default_topic_queue_nums: runtime.send_config.default_topic_queue_nums,
-            queue_id: mq.queue_id(),
-            sys_flag,
-            born_timestamp: current_millis() as i64,
-            flag: msg.get_flag(),
-            properties: Some(MessageDecoder::message_properties_to_string(msg.get_properties())),
-            reconsume_times: Some(0),
-            unit_mode: Some(runtime.send_config.unit_mode),
-            batch: Some(batch),
-            topic_request_header: Some(TopicRequestHeader {
-                rpc_request_header: Some(RpcRequestHeader {
-                    broker_name: Some(broker_name.clone()),
-                    ..Default::default()
-                }),
+        let mut send_message_context = if self.has_send_message_hook() {
+            let mut context = SendMessageContext {
+                producer_group: Some(producer_group.clone()),
+                communication_mode: Some(communication_mode),
+                born_host: runtime.client_config.client_ip.clone(),
+                broker_addr: Some(broker_addr.clone()),
+                message: Some(msg),
+                message_trace_snapshot: Some(SendMessageTraceSnapshot::from_message(msg)),
+                mq: Some(mq),
+                namespace,
+                trace_start_time: Some(current_millis()),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
-
-        if request_header.topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX) {
-            let reconsume_times = MessageAccessor::get_reconsume_time(msg);
-            if let Some(value) = reconsume_times {
-                request_header.reconsume_times = value.parse::<i32>().map_or(Some(0), Some);
-                MessageAccessor::clear_property(msg, MessageConst::PROPERTY_RECONSUME_TIME);
-            }
-
-            let max_reconsume_times = MessageAccessor::get_max_reconsume_times(msg);
-            if let Some(value) = max_reconsume_times {
-                request_header.max_reconsume_times = value.parse::<i32>().map_or(Some(0), Some);
-                MessageAccessor::clear_property(msg, MessageConst::PROPERTY_MAX_RECONSUME_TIMES);
-            }
-        }
-
-        // Helper macro to create send_message_context for a message
-        macro_rules! create_send_context {
-            ($msg_ref:expr) => {
-                if self.has_send_message_hook() {
-                    let born_host = runtime.client_config.client_ip.clone();
-
-                    // Check all delay message properties (aligned with Java implementation)
-                    let has_delay_property = $msg_ref
-                        .property_ref(&CheetahString::from_static_str(
-                            MessageConst::PROPERTY_STARTDE_LIVER_TIME,
-                        ))
-                        .is_some()
-                        || $msg_ref
-                            .property_ref(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_DELAY_TIME_LEVEL,
-                            ))
-                            .is_some()
-                        || $msg_ref
-                            .property_ref(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_TIMER_DELIVER_MS,
-                            ))
-                            .is_some()
-                        || $msg_ref
-                            .property_ref(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_TIMER_DELAY_SEC,
-                            ))
-                            .is_some()
-                        || $msg_ref
-                            .property_ref(&CheetahString::from_static_str(
-                                MessageConst::PROPERTY_TIMER_DELAY_MS,
-                            ))
-                            .is_some();
-
-                    let mut send_message_context = SendMessageContext {
-                        producer_group: Some(producer_group.clone()),
-                        communication_mode: Some(communication_mode),
-                        born_host,
-                        broker_addr: Some(broker_addr.clone()),
-                        message: None, // Don't store message reference to avoid borrow conflicts
-                        message_trace_snapshot: Some(SendMessageTraceSnapshot::from_message($msg_ref)),
-                        mq: Some(mq),
-                        namespace: namespace.clone(),
-                        trace_start_time: Some(current_millis()),
-                        ..Default::default()
-                    };
-
-                    if is_transaction_prepared {
-                        send_message_context.msg_type = Some(MessageType::TransMsgHalf);
-                    } else if has_delay_property {
-                        send_message_context.msg_type = Some(MessageType::DelayMsg);
-                    }
-
-                    let send_message_context = Some(send_message_context);
-                    self.execute_send_message_hook_before(&send_message_context);
-                    send_message_context
-                } else {
-                    None
-                }
             };
-        }
-
-        let mut send_message_context = create_send_context!(msg);
-        if topic_with_namespace {
-            // Restore original topic without namespace
-            let origin_topic = NamespaceUtil::without_namespace_with_namespace(
-                msg.topic(),
-                runtime.client_config.resolved_namespace().unwrap_or_default().as_str(),
-            );
-            msg.set_topic(origin_topic.into());
-        }
+            if is_transaction_prepared {
+                context.msg_type = Some(MessageType::TransMsgHalf);
+            } else if [
+                MessageConst::PROPERTY_STARTDE_LIVER_TIME,
+                MessageConst::PROPERTY_DELAY_TIME_LEVEL,
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                MessageConst::PROPERTY_TIMER_DELAY_SEC,
+                MessageConst::PROPERTY_TIMER_DELAY_MS,
+            ]
+            .iter()
+            .any(|key| msg.property(key).is_some())
+            {
+                context.msg_type = Some(MessageType::DelayMsg);
+            }
+            let context = Some(context);
+            self.execute_send_message_hook_before(&context);
+            context
+        } else {
+            None
+        };
 
         let send_result = match communication_mode {
             CommunicationMode::Async => {
@@ -871,7 +738,8 @@ impl DefaultMQProducerImpl {
                     .send_message(
                         &broker_addr,
                         &broker_name,
-                        msg,
+                        outgoing,
+                        plan,
                         request_header,
                         deadline,
                         communication_mode,
@@ -893,7 +761,8 @@ impl DefaultMQProducerImpl {
                     .send_message_simple(
                         &broker_addr,
                         &broker_name,
-                        msg,
+                        outgoing,
+                        plan,
                         request_header,
                         deadline,
                         communication_mode,
@@ -908,7 +777,8 @@ impl DefaultMQProducerImpl {
 
         match send_result {
             Ok(result) => {
-                if self.has_send_message_hook() {
+                // Async completion owns the terminal hook and the route that produced its receipt.
+                if communication_mode != CommunicationMode::Async && self.has_send_message_hook() {
                     if let Some(smc) = send_message_context.as_mut() {
                         smc.send_result = result.as_ref();
                     }
@@ -926,7 +796,6 @@ impl DefaultMQProducerImpl {
                 Err(err)
             }
         }
-        // Message state is guaranteed to be restored before function returns
     }
 
     pub fn execute_send_message_hook_before(&self, context: &Option<SendMessageContext<'_>>) {
@@ -950,7 +819,7 @@ impl DefaultMQProducerImpl {
 
     #[inline]
     pub fn has_send_message_hook(&self) -> bool {
-        !self.send_message_hook_list.read().is_empty()
+        self.has_send_message_hooks.load(Ordering::Acquire)
     }
 
     pub(super) fn context_error(message: String) -> Arc<ClientError> {
@@ -959,12 +828,12 @@ impl DefaultMQProducerImpl {
 
     #[inline]
     pub fn has_check_forbidden_hook(&self) -> bool {
-        !self.check_forbidden_hook_list.read().is_empty()
+        self.has_check_forbidden_hooks.load(Ordering::Acquire)
     }
 
     #[inline]
     pub fn has_end_transaction_hook(&self) -> bool {
-        !self.end_transaction_hook_list.read().is_empty()
+        self.has_end_transaction_hooks.load(Ordering::Acquire)
     }
 
     pub fn execute_check_forbidden_hook(&self, context: &CheckForbiddenContext) -> crate::ClientResult<()> {
@@ -973,52 +842,6 @@ impl DefaultMQProducerImpl {
             hook.check_forbidden(context)?;
         }
         Ok(())
-    }
-
-    pub(super) fn try_to_compress_message<T: MessageTrait>(
-        &self,
-        msg: &mut T,
-        send_config: &ProducerSendConfigSnapshot,
-    ) -> bool {
-        if msg.as_any().downcast_ref::<MessageBatch>().is_some() {
-            return false;
-        }
-
-        if let Some(message) = msg.as_any_mut().downcast_mut::<Message>() {
-            let body_len = message.body_slice().len();
-            if body_len < send_config.compress_msg_body_over_howmuch {
-                return false;
-            }
-
-            let Some(compressor) = send_config.compressor else {
-                if self
-                    .compressor_missing_logged
-                    .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-                    .is_ok()
-                {
-                    tracing::warn!("tryToCompressMessage skipped: compressor is not configured");
-                } else {
-                    tracing::debug!("tryToCompressMessage skipped: compressor is not configured");
-                }
-                return false;
-            };
-            match compressor.compress(message.body_slice(), send_config.compress_level) {
-                Ok(data) => {
-                    // Store the compressed data to compressed_body field
-                    // (Rust design: preserve original body + store compressed separately)
-                    msg.set_compressed_body_mut(data);
-                    return true;
-                }
-                Err(e) => {
-                    tracing::error!("tryToCompressMessage exception: {:?}", e);
-                    if tracing::enabled!(tracing::Level::DEBUG) {
-                        tracing::debug!("Message: {:?}", msg);
-                    }
-                }
-            }
-        }
-
-        false
     }
 
     #[inline]
@@ -1125,6 +948,7 @@ impl DefaultMQProducerImpl {
                 let hooks: Arc<[Arc<dyn SendMessageHook>]> = send_hooks.into();
                 tracing::info!("Frozen {} send message hooks", hooks.len());
                 *self.send_message_hook_list.write() = hooks;
+                self.has_send_message_hooks.store(true, Ordering::Release);
             }
         }
 
@@ -1133,6 +957,7 @@ impl DefaultMQProducerImpl {
                 let hooks: Arc<[Arc<dyn EndTransactionHook>]> = end_hooks.into();
                 tracing::info!("Frozen {} end transaction hooks", hooks.len());
                 *self.end_transaction_hook_list.write() = hooks;
+                self.has_end_transaction_hooks.store(true, Ordering::Release);
             }
         }
 
@@ -1141,6 +966,7 @@ impl DefaultMQProducerImpl {
                 let hooks: Arc<[Arc<dyn CheckForbiddenHook>]> = forbidden_hooks.into();
                 tracing::info!("Frozen {} check forbidden hooks", hooks.len());
                 *self.check_forbidden_hook_list.write() = hooks;
+                self.has_check_forbidden_hooks.store(true, Ordering::Release);
             }
         }
     }
@@ -1156,22 +982,21 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn invoke_message_queue_selector<M, S, T>(
+    pub async fn invoke_message_queue_selector<S, T>(
         &self,
-        msg: &mut M,
+        msg: &Message,
         selector: S,
         arg: &T,
         timeout: u64,
     ) -> crate::ClientResult<MessageQueue>
     where
-        M: MessageTrait,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send,
     {
         let begin_start_time = Instant::now();
         let runtime = self.runtime_snapshot();
         self.make_sure_state_ok()?;
-        Validators::check_message(Some(msg), runtime.producer_config.as_ref())?;
+        Validators::check_message(msg, runtime.producer_config.as_ref())?;
         let topic_publish_info = self
             .try_to_find_topic_publish_info_with_runtime(msg.topic(), &runtime)
             .await;
@@ -1202,16 +1027,15 @@ impl DefaultMQProducerImpl {
         Err(mq_client_err!("select message queue return null."))
     }
 
-    pub async fn send_with_selector_timeout<M, S, T>(
+    pub async fn send_with_selector_timeout<S, T>(
         &self,
-        msg: M,
+        msg: Outgoing,
         selector: S,
         arg: T,
         timeout: u64,
     ) -> crate::ClientResult<Option<SendResult>>
     where
-        M: MessageTrait + Send + Sync,
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync,
         T: Send + Sync,
     {
         self.send_select_impl(
@@ -1308,7 +1132,7 @@ impl DefaultMQProducerImpl {
             .await
     }
 
-    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn query_message_by_uniq_key(&self, topic: &str, uniq_key: &str) -> crate::ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
         let begin = current_millis().saturating_sub(QUERY_UNIQ_KEY_LOOKBACK_MILLIS);
         let result = self
@@ -1323,22 +1147,21 @@ impl DefaultMQProducerImpl {
             .ok_or_else(|| mq_client_err!("query message by uniq key finished, but no message."))
     }
 
-    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn view_message(&self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         self.make_sure_state_ok()?;
         self.client_instance()?.mq_admin_impl.view_message(topic, msg_id).await
     }
 
-    pub async fn request_with_selector<M, S, T>(
+    pub async fn request_with_selector<S, T>(
         &self,
-        mut msg: M,
+        mut msg: Message,
         selector: S,
         arg: T,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
+    ) -> crate::ClientResult<Box<StoredMessage>>
     where
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync,
-        M: MessageTrait + Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         let begin_timestamp = Instant::now();
@@ -1363,7 +1186,7 @@ impl DefaultMQProducerImpl {
         let topic = msg.topic().clone();
         let send_result = self
             .send_select_impl(
-                msg,
+                Outgoing::Single(msg),
                 selector,
                 arg,
                 CommunicationMode::Async,
@@ -1391,18 +1214,17 @@ impl DefaultMQProducerImpl {
         result
     }
 
-    pub async fn request_with_selector_callback<M, S, T>(
+    pub async fn request_with_selector_callback<S, T>(
         &self,
-        mut msg: M,
+        mut msg: Message,
         selector: S,
         arg: T,
         request_callback: RequestCallbackFn,
         timeout: u64,
     ) -> crate::ClientResult<()>
     where
-        S: Fn(&[MessageQueue], &M, &T) -> Option<MessageQueue> + Send + Sync + 'static,
+        S: Fn(&[MessageQueue], &Message, &T) -> Option<MessageQueue> + Send + Sync + 'static,
         T: Send + Sync,
-        M: MessageTrait + Send + Sync,
     {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         self.prepare_send_request(&mut msg, timeout).await?;
@@ -1428,7 +1250,7 @@ impl DefaultMQProducerImpl {
         };
         let _ = self
             .send_select_impl(
-                msg,
+                Outgoing::Single(msg),
                 selector,
                 arg,
                 CommunicationMode::Async,
@@ -1439,15 +1261,12 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn request_to_queue<M>(
+    pub async fn request_to_queue(
         &self,
-        mut msg: M,
+        mut msg: Message,
         mq: MessageQueue,
         timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
@@ -1472,7 +1291,7 @@ impl DefaultMQProducerImpl {
         let runtime = self.runtime_snapshot();
         let send_result = self
             .send_kernel_impl_with_runtime(
-                &mut msg,
+                &mut Outgoing::Single(msg),
                 &mq,
                 CommunicationMode::Async,
                 Some(Arc::new(send_callback)),
@@ -1502,16 +1321,13 @@ impl DefaultMQProducerImpl {
         result
     }
 
-    pub async fn request_to_queue_with_callback<M>(
+    pub async fn request_to_queue_with_callback(
         &self,
-        mut msg: M,
+        mut msg: Message,
         mq: MessageQueue,
         request_callback: RequestCallbackFn,
         timeout: u64,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
@@ -1537,7 +1353,7 @@ impl DefaultMQProducerImpl {
         let runtime = self.runtime_snapshot();
         let _ = self
             .send_kernel_impl_with_runtime(
-                &mut msg,
+                &mut Outgoing::Single(msg),
                 &mq,
                 CommunicationMode::Async,
                 Some(Arc::new(send_callback)),
@@ -1550,15 +1366,12 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn request_with_callback<M>(
+    pub async fn request_with_callback(
         &self,
-        mut msg: M,
+        mut msg: Message,
         request_callback: RequestCallbackFn,
         timeout: u64,
-    ) -> crate::ClientResult<()>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    ) -> crate::ClientResult<()> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         self.prepare_send_request(&mut msg, timeout).await?;
         let correlation_id = Self::request_correlation_id(&msg)?;
@@ -1583,7 +1396,7 @@ impl DefaultMQProducerImpl {
             }
         };
         self.send_default_impl(
-            &mut msg,
+            &mut Outgoing::Single(msg),
             CommunicationMode::Async,
             Some(Arc::new(send_callback)),
             deadline,
@@ -1592,10 +1405,7 @@ impl DefaultMQProducerImpl {
         Ok(())
     }
 
-    pub async fn request<M>(&self, mut msg: M, timeout: u64) -> crate::ClientResult<Box<dyn MessageTrait + Send>>
-    where
-        M: MessageTrait + Send + Sync,
-    {
+    pub async fn request(&self, mut msg: Message, timeout: u64) -> crate::ClientResult<Box<StoredMessage>> {
         let deadline = RequestDeadline::from_timeout_millis(timeout);
         let begin_timestamp = Instant::now();
         self.prepare_send_request(&mut msg, timeout).await?;
@@ -1619,7 +1429,7 @@ impl DefaultMQProducerImpl {
         };
         let send_result = self
             .send_default_impl(
-                &mut msg,
+                &mut Outgoing::Single(msg),
                 CommunicationMode::Async,
                 Some(Arc::new(send_callback)),
                 deadline,
@@ -1653,7 +1463,7 @@ impl DefaultMQProducerImpl {
         timeout: u64,
         request_response_future: Arc<RequestResponseFuture>,
         remaining_timeout: u64,
-    ) -> crate::ClientResult<Box<dyn MessageTrait + Send>> {
+    ) -> crate::ClientResult<Box<StoredMessage>> {
         let response_message = request_response_future
             .wait_response_message(Duration::from_millis(remaining_timeout))
             .await;
@@ -1673,28 +1483,22 @@ impl DefaultMQProducerImpl {
         }
     }
 
-    pub(super) async fn prepare_send_request<M>(&self, msg: &mut M, timeout: u64) -> crate::ClientResult<()>
-    where
-        M: MessageTrait,
-    {
+    pub(super) async fn prepare_send_request(&self, msg: &mut Message, timeout: u64) -> crate::ClientResult<()> {
         let correlation_id = CorrelationIdUtil::create_correlation_id();
         let client_instance = self.client_instance()?;
         let request_client_id = client_instance.client_id.clone();
-        MessageAccessor::put_property(
-            msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID),
-            CheetahString::from_string(correlation_id),
-        );
-        MessageAccessor::put_property(
-            msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
-            request_client_id,
-        );
-        MessageAccessor::put_property(
-            msg,
-            CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_TTL),
-            CheetahString::from_string(timeout.to_string()),
-        );
+        for (key, value) in [
+            (MessageConst::PROPERTY_CORRELATION_ID, correlation_id.as_str()),
+            (
+                MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT,
+                request_client_id.as_str(),
+            ),
+            (MessageConst::PROPERTY_MESSAGE_TTL, &timeout.to_string()),
+        ] {
+            msg.properties_mut()
+                .set(key, value)
+                .map_err(Validators::invalid_properties)?;
+        }
         let has_route_data = client_instance.topic_route_table.contains_key(msg.topic().as_str());
         if !has_route_data {
             let begin_timestamp = Instant::now();
@@ -1788,7 +1592,7 @@ pub(crate) struct DefaultServiceDetector {
     pub(super) topic_publish_info_table: Arc<DashMap<CheetahString /* topic */, TopicPublishInfoSnapshot>>,
 }
 
-impl ServiceDetector for DefaultServiceDetector {
+impl BrokerReachabilityProbe for DefaultServiceDetector {
     async fn detect(&self, endpoint: &str, timeout_millis: u64) -> bool {
         let topic = match self
             .topic_publish_info_table
@@ -1817,68 +1621,11 @@ impl ServiceDetector for DefaultServiceDetector {
     }
 }
 
-/// Helper function to build oneway request (simplified version for performance).
-///
-/// This is used internally by batch oneway to avoid code duplication.
-pub(super) fn build_oneway_request_internal<T>(
-    msg: &mut T,
-    mq: &MessageQueue,
-    broker_name: &CheetahString,
-    send_config: &ProducerSendConfigSnapshot,
-    command_factory: rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory,
-    _namespace: Option<&str>,
-) -> crate::ClientResult<RemotingCommand>
-where
-    T: MessageTrait,
-{
-    use rocketmq_protocol::code::request_code::RequestCode;
-    use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
-
-    // Set message ID
-    MessageClientIDSetter::set_uniq_id(msg);
-
-    // Build request header (simplified for oneway)
-    let request_header = SendMessageRequestHeader {
-        producer_group: send_config.producer_group.clone(),
-        topic: msg.topic().clone(),
-        default_topic: send_config.create_topic_key.clone(),
-        default_topic_queue_nums: send_config.default_topic_queue_nums,
-        queue_id: mq.queue_id(),
-        sys_flag: 0,
-        born_timestamp: current_millis() as i64,
-        flag: msg.get_flag(),
-        properties: Some(MessageDecoder::message_properties_to_string(msg.get_properties())),
-        reconsume_times: Some(0),
-        unit_mode: Some(send_config.unit_mode),
-        batch: Some(false),
-        topic_request_header: Some(TopicRequestHeader {
-            rpc_request_header: Some(RpcRequestHeader {
-                broker_name: Some(broker_name.clone()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-
-    // Build command
-    let mut request = command_factory.create_request_command(RequestCode::SendMessage, request_header);
-
-    // Set body (zero-copy: Bytes is reference-counted)
-    if let Some(body) = msg.get_body() {
-        request.set_body_mut_ref(body.clone());
-    } else {
-        return Err(mq_client_err!(-1, "Message body is None"));
-    }
-
-    Ok(request)
-}
-
 pub(crate) struct DefaultResolver {
     pub(super) client_instance: Weak<MQClientInstance>,
 }
 
-impl Resolver for DefaultResolver {
+impl BrokerEndpointResolver for DefaultResolver {
     async fn resolve(&self, name: &CheetahString) -> Option<CheetahString> {
         self.client_instance
             .upgrade()

@@ -35,20 +35,21 @@ use rocketmq_store::CqExtUnit;
 use rocketmq_store::MessageFilter;
 use rocketmq_transport::api::AdmissionController;
 use rocketmq_transport::api::AdmissionLimits;
+use rocketmq_transport::api::ClaimedDeferred;
 use rocketmq_transport::api::DeferredAdmission;
-use rocketmq_transport::api::DeferredClaimOutcome;
+use rocketmq_transport::api::DeferredClaimResult;
 use rocketmq_transport::api::DeferredExpiryMargins;
 use rocketmq_transport::api::DeferredId;
-use rocketmq_transport::api::DeferredResumeOutcome;
+use rocketmq_transport::api::DeferredResumeResult;
 use rocketmq_transport::api::DeferredWaitLimits;
 use rocketmq_transport::api::DeferredWakeReason;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::RequestOrdering;
 use rocketmq_transport::api::RequestOrderingKey;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ServerConfig;
 use rocketmq_transport::api::TransportServer;
 use rocketmq_transport::test_support::Connection;
@@ -59,8 +60,9 @@ use tokio::sync::Notify;
 
 use super::super::*;
 use crate::long_polling::pop_deferred::index::PopArrivalView;
+use crate::long_polling::pop_deferred::service::PopArrivalLatchStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredWakeupObserver;
-use crate::long_polling::pop_deferred::service::PopPendingArrivalOutcome;
+use crate::long_polling::pop_deferred::service::ResumePop;
 
 const SENTINEL_CODE: i32 = 98_281;
 const ORDERING_KEY: u64 = 9_828;
@@ -73,6 +75,18 @@ mod provenance_tests;
 
 fn nonzero(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).expect("test value is non-zero")
+}
+
+async fn claim_arrival(service: &PopDeferredService, arrival: &PopArrival) -> Option<ClaimedDeferred<ResumePop>> {
+    let candidate = service.reserve_arrival_candidate(arrival.view(), PopSelectionOrder::Oldest)?;
+    match service
+        .claim_candidate(candidate, DeferredWakeReason::MessageArrived)
+        .await
+        .expect("claim reserved arrival candidate")
+    {
+        DeferredClaimResult::Claimed(claimed) => Some(claimed),
+        _ => panic!("reserved fixture candidate must be claimable"),
+    }
 }
 
 fn assert_clean_shutdown(owner: &str, report: &ShutdownReport) {
@@ -184,13 +198,13 @@ struct DeferredTestProcessor {
 }
 
 impl RequestProcessor for DeferredTestProcessor {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         if request.command().code() == SENTINEL_CODE {
             self.barrier.commit_observed.notify_one();
             return RemotingResponse::command(RemotingCommand::create_response_command_with_code(
                 ResponseCode::Success,
             ))
-            .map(HandlerOutcome::Reply)
+            .map(ResponseAction::Reply)
             .map_err(|error| crate::broker_error::invalid_argument(error.to_string()));
         }
 
@@ -215,8 +229,8 @@ impl RequestProcessor for DeferredTestProcessor {
             .map_err(|error| {
                 crate::broker_error::from_shared(Arc::new(CanonicalError::caused_by(&CORE_ARGUMENT_INVALID, error)))
             })? {
-            PopDeferredPrepareOutcome::Prepared(prepared) => *prepared,
-            PopDeferredPrepareOutcome::Rejected(_) => {
+            PopDeferredPreparationStatus::Prepared(prepared) => *prepared,
+            PopDeferredPreparationStatus::Rejected(_) => {
                 return Err(crate::broker_error::invalid_argument(
                     "unexpected POP preparation rejection",
                 ));
@@ -225,8 +239,8 @@ impl RequestProcessor for DeferredTestProcessor {
         let registration = match self.service.register(prepared, request).map_err(|error| {
             crate::broker_error::from_shared(Arc::new(CanonicalError::caused_by(&CORE_ARGUMENT_INVALID, error)))
         })? {
-            PopDeferredRegisterOutcome::Registered(registration) => *registration,
-            PopDeferredRegisterOutcome::Rejected(_) => {
+            PopDeferredRegistrationStatus::Registered(registration) => *registration,
+            PopDeferredRegistrationStatus::Rejected(_) => {
                 return Err(crate::broker_error::invalid_argument(
                     "unexpected POP registration rejection",
                 ));
@@ -246,7 +260,7 @@ impl RequestProcessor for DeferredTestProcessor {
             self.barrier.before_outcome.notify_one();
             self.barrier.release_outcome.notified().await;
         }
-        Ok(HandlerOutcome::Deferred(registration))
+        Ok(ResponseAction::Deferred(registration))
     }
 
     fn request_ordering(&self, _ingress: rocketmq_transport::api::IngressRequestView<'_>) -> RequestOrdering {
@@ -385,7 +399,7 @@ async fn prepared_arrival_and_timeout_reexecute_then_write_one_bound_frame() {
             _ = tokio::task::yield_now() => {}
         }
         barrier.release_outcome.notify_one();
-        let DeferredClaimOutcome::Claimed(claim) = pending_claim.await.expect("prepared wake replays after commit")
+        let DeferredClaimResult::Claimed(claim) = pending_claim.await.expect("prepared wake replays after commit")
         else {
             panic!("prepared wake must retain the claimed POP request");
         };
@@ -446,11 +460,11 @@ async fn prepared_arrival_and_timeout_reexecute_then_write_one_bound_frame() {
                 .await
                 .expect("resume receipt channel")
                 .expect("accepted POP resume drains through canonical writing"),
-            DeferredResumeOutcome::Completed(_)
+            DeferredResumeResult::Completed(_)
         ));
         assert_eq!(
             completion.await.expect("POP wake completion"),
-            crate::long_polling::pop_deferred::service::PopWakeupOutcome::ProcessingCompleted
+            crate::long_polling::pop_deferred::service::PopWakeupCompletionStatus::ProcessingCompleted
         );
 
         let response = client
@@ -496,7 +510,7 @@ async fn legacy_route_rearms_a_real_waiter_for_the_next_tick_without_a_new_arriv
     let topic = CheetahString::from_static_str("TopicA");
     assert!(matches!(
         service.latch_arrival(&topic, 0, None, 0, None, None, service.fanout_cursor()),
-        Ok(PopPendingArrivalOutcome::Latched)
+        Ok(PopArrivalLatchStatus::Latched)
     ));
     let mut first_tick = service
         .pending_arrival_reservations()
@@ -541,7 +555,7 @@ async fn legacy_route_rearms_a_real_waiter_for_the_next_tick_without_a_new_arriv
         .expect("rewound tick reaches the same real waiter");
     assert_eq!(next_candidate.id(), registered.id);
     assert!(next_tick.finish_if_clean());
-    let DeferredClaimOutcome::Claimed(claimed) = service
+    let DeferredClaimResult::Claimed(claimed) = service
         .claim_candidate(next_candidate, DeferredWakeReason::MessageArrived)
         .await
         .expect("transitioned New route can claim the retained waiter")
@@ -596,16 +610,14 @@ async fn provisional_oldest_claim_does_not_hide_active_second_waiter() {
     commit_barrier(&mut second_client, &second_barrier, 83).await;
 
     let arrival = PopArrival::new("TopicA".into(), "GroupA".into(), 0);
-    let mut pending_first = Box::pin(service.claim_message(&arrival, PopSelectionOrder::Oldest));
+    let mut pending_first = Box::pin(claim_arrival(&service, &arrival));
     tokio::select! {
         biased;
         _ = &mut pending_first => panic!("provisional oldest claim completed before commit"),
         _ = tokio::task::yield_now() => {}
     }
-    let second_claim = service
-        .claim_message(&arrival, PopSelectionOrder::Oldest)
+    let second_claim = claim_arrival(&service, &arrival)
         .await
-        .expect("second arrival remains claimable")
         .expect("active second waiter is not hidden by the provisional candidate");
     assert_eq!(second_claim.deferred_id(), second.id);
     drop(second_claim);
@@ -613,10 +625,8 @@ async fn provisional_oldest_claim_does_not_hide_active_second_waiter() {
     drop(pending_first);
     first_barrier.release_outcome.notify_one();
     commit_barrier(&mut first_client, &first_barrier, 84).await;
-    let first_claim = service
-        .claim_message(&arrival, PopSelectionOrder::Oldest)
+    let first_claim = claim_arrival(&service, &arrival)
         .await
-        .expect("cancelled provisional candidate reopens")
         .expect("oldest waiter remains claimable after commit");
     assert_eq!(first_claim.deferred_id(), first.id);
     drop(first_claim);
@@ -646,7 +656,7 @@ async fn service_shutdown_drains_accepted_resume_to_parent_cancelled_without_a_f
         .expect("send deferred POP request");
     let registered = registrations.recv().await.expect("observe POP registration");
     commit_barrier(&mut client, &barrier, 9_824).await;
-    let DeferredClaimOutcome::Claimed(claim) = service
+    let DeferredClaimResult::Claimed(claim) = service
         .claim(registered.id, DeferredWakeReason::MessageArrived)
         .await
         .expect("claim active POP waiter")
@@ -688,14 +698,14 @@ async fn service_shutdown_drains_accepted_resume_to_parent_cancelled_without_a_f
     assert_eq!(service.admission_snapshot().waiting_count(), 0);
     assert!(matches!(
         service.shutdown(),
-        rocketmq_transport::api::DeferredRegistryShutdownOutcome::Completed(_)
+        rocketmq_transport::api::DeferredRegistryShutdownStatus::Completed(_)
     ));
     handler_release.notify_one();
     let outcome = receipt_rx
         .await
         .expect("resume cancellation result channel")
         .expect("cancellation is a normal deferred resume outcome");
-    assert!(matches!(outcome, DeferredResumeOutcome::Cancelled));
+    assert!(matches!(outcome, DeferredResumeResult::Cancelled));
     assert_eq!(handler_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_released(&service);
 
@@ -739,29 +749,23 @@ async fn matching_skips_filter_miss_then_advances_oldest_exact_wildcard_and_retr
     commit_barrier(&mut client, &barrier, 4).await;
 
     let miss = PopArrival::new("TopicA".into(), "GroupA".into(), 0).with_filter_metadata(Some(6), 0, None, None);
-    let first = service
-        .claim_message(&miss, PopSelectionOrder::Oldest)
+    let first = claim_arrival(&service, &miss)
         .await
-        .expect("filter miss is not a claim error")
         .expect("wildcard waiter remains eligible after the oldest filter miss");
     assert_eq!(first.deferred_id(), wildcard.id);
     drop(first);
 
     let matching = PopArrival::new("TopicA".into(), "GroupA".into(), 0).with_filter_metadata(Some(7), 0, None, None);
-    let second = service
-        .claim_message(&matching, PopSelectionOrder::Oldest)
+    let second = claim_arrival(&service, &matching)
         .await
-        .expect("matching arrival")
         .expect("oldest filtered exact waiter");
     assert_eq!(second.deferred_id(), filtered.id);
     drop(second);
 
     let retry_topic = rocketmq_model::common::key_builder::KeyBuilder::build_pop_retry_topic_v2("TopicA", "GroupA");
     let retry = PopArrival::from_retry_topic(retry_topic.into(), "GroupA".into(), 0);
-    let third = service
-        .claim_message(&retry, PopSelectionOrder::Oldest)
+    let third = claim_arrival(&service, &retry)
         .await
-        .expect("retry arrival")
         .expect("retry topic normalizes to the remaining exact waiter");
     assert_eq!(third.deferred_id(), second_exact.id);
     drop(third);
@@ -797,9 +801,7 @@ async fn topic_fanout_and_forced_refresh_bypass_filter_then_cleanup() {
     );
     let arrival = PopArrival::new("TopicA".into(), "GroupA".into(), 0).with_filter_metadata(Some(99), 0, None, None);
     assert!(service
-        .claim_message(&arrival, PopSelectionOrder::Oldest)
-        .await
-        .expect("normal filter miss")
+        .reserve_arrival_candidate(arrival.view(), PopSelectionOrder::Oldest)
         .is_none());
     let target = service
         .forced_target_batch(&"TopicA".into(), &"GroupA".into())
@@ -812,7 +814,7 @@ async fn topic_fanout_and_forced_refresh_bypass_filter_then_cleanup() {
     let candidate = service
         .reserve_target_arrival_candidate(&target, forced_arrival, PopSelectionOrder::Oldest)
         .expect("forced target bypasses the filter");
-    let DeferredClaimOutcome::Claimed(forced) = service
+    let DeferredClaimResult::Claimed(forced) = service
         .claim_forced_candidate(candidate)
         .await
         .expect("forced refresh claim")
@@ -849,7 +851,7 @@ async fn duplicate_claim_and_session_close_never_execute_or_write() {
     let registered = registrations.recv().await.expect("registration");
     commit_barrier(&mut client, &barrier, 12).await;
 
-    let DeferredClaimOutcome::Claimed(first) = service
+    let DeferredClaimResult::Claimed(first) = service
         .claim(registered.id, DeferredWakeReason::MessageArrived)
         .await
         .expect("first claim")
@@ -860,12 +862,12 @@ async fn duplicate_claim_and_session_close_never_execute_or_write() {
         .claim(registered.id, DeferredWakeReason::Timeout)
         .await
         .expect("a duplicate claim is normal lifecycle control flow");
-    assert!(matches!(&duplicate, DeferredClaimOutcome::AlreadyClaimed));
+    assert!(matches!(&duplicate, DeferredClaimResult::AlreadyClaimed));
     let (observer, completion) = PopDeferredWakeupObserver::new();
     observer.complete_claim_result(&Ok(duplicate));
     assert_eq!(
         completion.await.expect("duplicate wake completion"),
-        crate::long_polling::pop_deferred::service::PopWakeupOutcome::AlreadyCompleted
+        crate::long_polling::pop_deferred::service::PopWakeupCompletionStatus::AlreadyCompleted
     );
     drop(first);
     assert_released(&service);
@@ -881,11 +883,11 @@ async fn duplicate_claim_and_session_close_never_execute_or_write() {
         service.claim(timeout_first.id, DeferredWakeReason::Timeout),
     );
     match (message, timeout) {
-        (Ok(DeferredClaimOutcome::Claimed(winner)), Ok(DeferredClaimOutcome::AlreadyClaimed)) => {
+        (Ok(DeferredClaimResult::Claimed(winner)), Ok(DeferredClaimResult::AlreadyClaimed)) => {
             assert_eq!(winner.reason(), DeferredWakeReason::MessageArrived);
             drop(winner);
         }
-        (Ok(DeferredClaimOutcome::AlreadyClaimed), Ok(DeferredClaimOutcome::Claimed(winner))) => {
+        (Ok(DeferredClaimResult::AlreadyClaimed), Ok(DeferredClaimResult::Claimed(winner))) => {
             assert_eq!(winner.reason(), DeferredWakeReason::Timeout);
             drop(winner);
         }
@@ -914,7 +916,7 @@ async fn duplicate_claim_and_session_close_never_execute_or_write() {
         .expect("closed session is a normal lifecycle outcome");
     assert!(matches!(
         closed_claim,
-        DeferredClaimOutcome::SessionClosed | DeferredClaimOutcome::AlreadyCompleted | DeferredClaimOutcome::NotFound
+        DeferredClaimResult::SessionClosed | DeferredClaimResult::AlreadyCompleted | DeferredClaimResult::NotFound
     ));
     running.finish().await;
     assert!(

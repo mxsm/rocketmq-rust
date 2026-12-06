@@ -52,7 +52,6 @@ impl RocksDbTimerDispatch for DispatchRequest {
         self.properties_map
             .as_ref()?
             .get(MessageConst::PROPERTY_TIMER_OUT_MS)?
-            .as_str()
             .parse::<i64>()
             .ok()
     }
@@ -67,7 +66,6 @@ impl RocksDbTimerDispatch for DispatchRequest {
                     .as_ref()?
                     .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                     .filter(|uniq_key| !uniq_key.is_empty())
-                    .map(|uniq_key| uniq_key.as_str())
             })
     }
 
@@ -76,7 +74,6 @@ impl RocksDbTimerDispatch for DispatchRequest {
             .as_ref()?
             .get(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY)
             .filter(|key| !key.is_empty())
-            .map(|key| key.as_str())
     }
 
     fn is_roll_update(&self) -> bool {

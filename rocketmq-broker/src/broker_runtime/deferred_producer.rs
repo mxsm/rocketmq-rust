@@ -17,19 +17,20 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::Weak;
 use std::time::Duration;
 
 use cheetah_string::CheetahString;
 use parking_lot::RwLock;
+use rocketmq_model::message::Properties;
 use rocketmq_runtime::RuntimeResult;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_runtime::TaskId;
 use rocketmq_runtime::TaskKind;
 use rocketmq_store::BrokerReadWriteStore;
-use rocketmq_transport::api::DeferredClaimOutcome;
+use rocketmq_transport::api::DeferredClaimResult;
 use rocketmq_transport::api::DeferredResumeRetainedSize;
-use rocketmq_transport::api::DeferredWakeReason;
 use tracing::warn;
 
 use crate::deferred_generation_handoff::DeferredGenerationHandoff;
@@ -37,14 +38,14 @@ use crate::deferred_generation_handoff::RoutePermit;
 use crate::lite::lite_event_dispatcher::DeferredEventObserver;
 use crate::lite::lite_event_dispatcher::LiteEventDispatcher;
 use crate::long_polling::notification_deferred::index::NotificationArrivalView;
+use crate::long_polling::notification_deferred::service::NotificationArrivalLatchStatus;
 use crate::long_polling::notification_deferred::service::NotificationDeferredService;
-use crate::long_polling::notification_deferred::service::NotificationPendingArrivalOutcome;
-use crate::long_polling::pending_arrival_latch::PendingArrivalInsertOutcome;
+use crate::long_polling::pending_arrival_latch::PendingArrivalAdmissionStatus;
 use crate::long_polling::pop_deferred::index::PopArrivalView;
 use crate::long_polling::pop_deferred::index::PopSelectionOrder;
+use crate::long_polling::pop_deferred::service::PopArrivalLatchStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredService;
 use crate::long_polling::pop_deferred::service::PopDeferredWakeupObserver;
-use crate::long_polling::pop_deferred::service::PopPendingArrivalOutcome;
 use crate::long_polling::pop_deferred::service::PopWakeupCompletion;
 use crate::long_polling::pop_lite_deferred::service::PopLiteDeferredService;
 use crate::long_polling::pop_lite_deferred::service::PopLiteReplayObservation;
@@ -82,6 +83,7 @@ pub(crate) struct BrokerDeferredProducer<MS: BrokerReadWriteStore> {
     pop_lag_refresh_callback: Arc<PopLagRefreshCallback>,
     pull_processor: Weak<PullMessageProcessor<MS>>,
     pop_processor: Weak<PopMessageProcessor<MS>>,
+    embedded_pop: Arc<OnceLock<crate::long_polling::embedded_pop::EmbeddedPopArrivals>>,
     notification_processor: Weak<NotificationProcessor<MS>>,
     pop_lite_processor: Weak<PopLiteMessageProcessor<MS>>,
     task_group: TaskGroup,
@@ -149,9 +151,9 @@ where
         let producer = Arc::new_cyclic(|weak_producer: &Weak<Self>| {
             let weak_lite = weak_producer.clone();
             let lite_observer: Arc<DeferredEventObserver> = Arc::new(move |client_id| {
-                weak_lite
-                    .upgrade()
-                    .is_some_and(|producer| producer.notify_pop_lite_event(client_id))
+                if let Some(producer) = weak_lite.upgrade() {
+                    producer.notify_pop_lite_event(client_id);
+                }
             });
             let weak_pop = weak_producer.clone();
             let pop_lag_refresh_callback: Arc<PopLagRefreshCallback> = Arc::new(move |topic, consumer_group| {
@@ -170,6 +172,7 @@ where
                 pop_lag_refresh_callback,
                 pull_processor: Arc::downgrade(pull_processor),
                 pop_processor: Arc::downgrade(pop_processor),
+                embedded_pop: Arc::clone(&pop_processor.embedded_arrivals),
                 notification_processor: Arc::downgrade(notification_processor),
                 pop_lite_processor: Arc::downgrade(pop_lite_processor),
                 task_group,
@@ -278,14 +281,14 @@ where
         _tags_code: Option<i64>,
         _message_store_time: i64,
         _filter_bitmap: Option<&[u8]>,
-        _properties: Option<&HashMap<CheetahString, CheetahString>>,
+        _properties: Option<&Properties>,
     ) {
         let Ok(route) = self.handoff.acquire_pull_candidate(topic.clone(), queue_id) else {
             return;
         };
         match self.pull.latch_offset(topic, queue_id, logic_offset) {
-            Ok(PendingArrivalInsertOutcome::Inserted) => self.produce_pending_pull_offsets(),
-            Ok(PendingArrivalInsertOutcome::Rejected(_)) => {}
+            Ok(PendingArrivalAdmissionStatus::Accepted) => self.produce_pending_pull_offsets(),
+            Ok(PendingArrivalAdmissionStatus::Rejected(_)) => {}
             Err(error) => warn!(?error, "failed to retain deferred Pull arrival replay"),
         }
         drop(route);
@@ -304,6 +307,9 @@ where
         filter_bitmap: Option<&[u8]>,
         properties: Option<&HashMap<CheetahString, CheetahString>>,
     ) {
+        if let Some(embedded) = self.embedded_pop.get() {
+            embedded.arriving(topic, Some(queue_id), None);
+        }
         match self.pop.latch_arrival(
             topic,
             queue_id,
@@ -313,8 +319,8 @@ where
             properties,
             self.pop.fanout_cursor(),
         ) {
-            Ok(PopPendingArrivalOutcome::Latched) => self.produce_pending_pop_arrivals(),
-            Ok(PopPendingArrivalOutcome::Rejected(_)) => {}
+            Ok(PopArrivalLatchStatus::Latched) => self.produce_pending_pop_arrivals(),
+            Ok(PopArrivalLatchStatus::Rejected(_)) => {}
             Err(error) => warn!(?error, "failed to retain deferred POP arrival replay"),
         }
     }
@@ -331,11 +337,14 @@ where
         _tags_code: Option<i64>,
         _message_store_time: i64,
         _filter_bitmap: Option<&[u8]>,
-        _properties: Option<&HashMap<CheetahString, CheetahString>>,
+        _properties: Option<&Properties>,
     ) {
+        if let Some(embedded) = self.embedded_pop.get() {
+            embedded.arriving(topic, Some(queue_id), None);
+        }
         match self.pop.latch_offset(topic, queue_id, logic_offset) {
-            Ok(PendingArrivalInsertOutcome::Inserted) => self.produce_pending_pop_offsets(),
-            Ok(PendingArrivalInsertOutcome::Rejected(_)) => {}
+            Ok(PendingArrivalAdmissionStatus::Accepted) => self.produce_pending_pop_offsets(),
+            Ok(PendingArrivalAdmissionStatus::Rejected(_)) => {}
             Err(error) => warn!(?error, "failed to retain deferred POP offset replay"),
         }
     }
@@ -363,8 +372,8 @@ where
             .notification
             .latch_arrival(arrival, self.notification.arrival_cursor(arrival))
         {
-            Ok(NotificationPendingArrivalOutcome::Latched) => self.produce_pending_notification_arrivals(),
-            Ok(NotificationPendingArrivalOutcome::Rejected(_)) => {}
+            Ok(NotificationArrivalLatchStatus::Latched) => self.produce_pending_notification_arrivals(),
+            Ok(NotificationArrivalLatchStatus::Rejected(_)) => {}
             Err(error) => warn!(?error, "failed to retain deferred Notification arrival replay"),
         }
     }
@@ -381,11 +390,11 @@ where
         _tags_code: Option<i64>,
         _message_store_time: i64,
         _filter_bitmap: Option<&[u8]>,
-        _properties: Option<&HashMap<CheetahString, CheetahString>>,
+        _properties: Option<&Properties>,
     ) {
         match self.notification.latch_offset(topic, queue_id, logic_offset) {
-            Ok(PendingArrivalInsertOutcome::Inserted) => self.produce_pending_notification_offsets(),
-            Ok(PendingArrivalInsertOutcome::Rejected(_)) => {}
+            Ok(PendingArrivalAdmissionStatus::Accepted) => self.produce_pending_notification_offsets(),
+            Ok(PendingArrivalAdmissionStatus::Rejected(_)) => {}
             Err(error) => warn!(?error, "failed to retain deferred Notification offset replay"),
         }
     }
@@ -395,6 +404,9 @@ where
         topic: &CheetahString,
         consumer_group: &CheetahString,
     ) -> Option<PopWakeupCompletion> {
+        if let Some(embedded) = self.embedded_pop.get() {
+            embedded.arriving(topic, None, Some(consumer_group));
+        }
         for key in self.pop.forced_target_batch(topic, consumer_group) {
             let Ok(route) =
                 self.handoff
@@ -416,22 +428,21 @@ where
         None
     }
 
-    fn notify_pop_lite_event(&self, client_id: &CheetahString) -> bool {
+    fn notify_pop_lite_event(&self, client_id: &CheetahString) {
         let Ok(route) = self.handoff.acquire_pop_lite_candidate(client_id.clone()) else {
-            return true;
+            return;
         };
         match self.pop_lite.observe_pending_replay(client_id) {
-            PopLiteReplayObservation::NoEvent | PopLiteReplayObservation::AlreadyObserved => true,
+            PopLiteReplayObservation::NoEvent | PopLiteReplayObservation::AlreadyObserved => {}
             PopLiteReplayObservation::NewlyObserved => {
                 self.spawn_pop_lite_client(client_id.clone(), route);
-                true
             }
         }
     }
 
     fn produce_pending_pop_lite_events(&self) {
         for client_id in self.pop_lite.take_pending_replays(NonZeroUsize::MIN) {
-            let _ = self.notify_pop_lite_event(&client_id);
+            self.notify_pop_lite_event(&client_id);
         }
     }
 
@@ -456,10 +467,10 @@ where
                 .pull
                 .latch_max_offset_range(key.topic(), key.queue_id(), max_offset)
             {
-                Ok(PendingArrivalInsertOutcome::Inserted) => {
+                Ok(PendingArrivalAdmissionStatus::Accepted) => {
                     self.produce_pending_pull_offsets();
                 }
-                Ok(PendingArrivalInsertOutcome::Rejected(_)) => {}
+                Ok(PendingArrivalAdmissionStatus::Rejected(_)) => {}
                 Err(error) => warn!(?error, "failed to retain deferred Pull short-poll replay"),
             }
         }
@@ -525,62 +536,6 @@ where
         }
     }
 
-    fn spawn_pull_candidates(
-        &self,
-        candidates: Vec<crate::long_polling::pull_deferred::PullCandidateReservation>,
-        reason: DeferredWakeReason,
-    ) {
-        for candidate in candidates {
-            let key = candidate.key();
-            let Ok(route) = self.handoff.acquire_pull_candidate(key.topic().clone(), key.queue_id()) else {
-                continue;
-            };
-            self.spawn_pull_candidate(candidate, reason, route);
-        }
-    }
-
-    fn spawn_pull_candidate(
-        &self,
-        candidate: crate::long_polling::pull_deferred::PullCandidateReservation,
-        reason: DeferredWakeReason,
-        route: RoutePermit,
-    ) {
-        let service = Arc::clone(&self.pull);
-        let processor = self.pull_processor.clone();
-        let spawn = self
-            .task_group
-            .spawn("broker.deferred.pull-arrival", TaskKind::Worker, async move {
-                let _route = route;
-                if let Ok(DeferredClaimOutcome::Claimed(claimed)) = service.claim_candidate(candidate, reason).await {
-                    submit_pull(service, processor, claimed);
-                }
-            });
-        if let Err(error) = spawn {
-            warn!(%error, "failed to submit deferred Pull arrival");
-        }
-    }
-
-    fn spawn_pop_candidate(
-        &self,
-        candidate: crate::long_polling::pop_deferred::index::PopCandidateReservation,
-        reason: DeferredWakeReason,
-        route: RoutePermit,
-    ) {
-        let service = Arc::clone(&self.pop);
-        let processor = self.pop_processor.clone();
-        let spawn = self
-            .task_group
-            .spawn("broker.deferred.pop-arrival", TaskKind::Worker, async move {
-                let _route = route;
-                if let Ok(DeferredClaimOutcome::Claimed(claimed)) = service.claim_candidate(candidate, reason).await {
-                    submit_pop(service, processor, claimed);
-                }
-            });
-        if let Err(error) = spawn {
-            warn!(%error, "failed to submit deferred POP arrival");
-        }
-    }
-
     fn spawn_observed_pop_candidate(
         &self,
         candidate: crate::long_polling::pop_deferred::index::PopCandidateReservation,
@@ -594,7 +549,7 @@ where
             .spawn("broker.deferred.pop-lag", TaskKind::Worker, async move {
                 let _route = route;
                 match service.claim_forced_candidate(candidate).await {
-                    Ok(DeferredClaimOutcome::Claimed(claimed)) => {
+                    Ok(DeferredClaimResult::Claimed(claimed)) => {
                         let Some(processor) = processor.upgrade() else {
                             drop(observer);
                             return;
@@ -613,26 +568,6 @@ where
             });
         if let Err(error) = spawn {
             warn!(%error, "failed to submit deferred POP lag refresh");
-        }
-    }
-
-    fn spawn_notification_candidate(
-        &self,
-        candidate: crate::long_polling::notification_deferred::index::NotificationCandidateReservation,
-        route: RoutePermit,
-    ) {
-        let service = Arc::clone(&self.notification);
-        let processor = self.notification_processor.clone();
-        let spawn = self
-            .task_group
-            .spawn("broker.deferred.notification-arrival", TaskKind::Worker, async move {
-                let _route = route;
-                if let Ok(DeferredClaimOutcome::Claimed(claimed)) = service.claim_arrival_candidate(candidate).await {
-                    submit_notification(service, processor, claimed);
-                }
-            });
-        if let Err(error) = spawn {
-            warn!(%error, "failed to submit deferred Notification arrival");
         }
     }
 

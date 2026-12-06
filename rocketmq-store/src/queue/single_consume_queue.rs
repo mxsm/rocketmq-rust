@@ -17,11 +17,11 @@ use std::sync::atomic::AtomicI64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::attribute::cq_type::CQType;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::mix_all::is_lmq;
 use rocketmq_model::common::mix_all::LMQ_QUEUE_ID;
@@ -32,7 +32,7 @@ pub use rocketmq_store_local::consume_queue::record::MSG_TAG_OFFSET_INDEX;
 use rocketmq_store_local::consume_queue::root::drive_consume_queue_dispatch;
 use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchMetadata;
 use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchMode;
-use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchOutcome;
+use rocketmq_store_local::consume_queue::root::ConsumeQueueDispatchResult;
 use rocketmq_store_local::consume_queue::single::find_min_offset_record;
 use rocketmq_store_local::consume_queue::single::plan_truncate_records;
 use rocketmq_store_local::consume_queue::single::scan_recovery_records;
@@ -41,6 +41,7 @@ use rocketmq_store_local::consume_queue::single::ConsumeQueueTimeBoundary;
 use rocketmq_store_local::consume_queue::single::ConsumeQueueTruncatePlan;
 use rocketmq_store_local::mapped_file::ManagedLifecycleRuntime;
 use rocketmq_store_local::mapped_file::ManagedMappedFileQueueGeneration;
+use rocketmq_store_local::mapped_file::ResidencyCheck;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -58,6 +59,7 @@ use crate::queue::consume_queue_ext::ConsumeQueueExt;
 use crate::queue::local_file_consume_queue_store::ConsumeQueueLookupHandle;
 use crate::queue::local_file_consume_queue_store::ConsumeQueueStoreContext;
 use crate::queue::multi_dispatch_utils::check_multi_dispatch_queue;
+use crate::queue::queue_offset_operator::topic_queue_key;
 use crate::queue::queue_offset_operator::QueueOffsetOperator;
 use crate::queue::CqUnit;
 use crate::queue::FileQueueLifeCycle;
@@ -393,19 +395,34 @@ impl ConsumeQueue {
 
     #[inline]
     pub fn get_index_buffer(&self, start_index: i64) -> Option<SelectMappedBufferResult> {
-        let mapped_file_size = self.mapped_file_size;
+        self.get_index_units(start_index, i32::MAX)
+    }
+
+    /// Selects at most `max_units` index units from `start_index`, and at least one when any is
+    /// readable.
+    ///
+    /// The file being appended to is copied under its write-state lock, so an unbounded read
+    /// copies the rest of the file, up to its whole 6 MB, for a pull that reads 32 units. Nothing
+    /// reads the in-cache flag of index units, so the read also skips the residency probe, a
+    /// `mincore` over every selected page.
+    fn get_index_units(&self, start_index: i64, max_units: i32) -> Option<SelectMappedBufferResult> {
         let offset = start_index * CQ_STORE_UNIT_SIZE as i64;
-        if offset >= self.get_min_logic_offset() {
-            if let Some(mapped_file) = self.mapped_file_queue.find_mapped_file_by_offset(offset, false) {
-                let mut result =
-                    mapped_file.select_mapped_buffer_with_position((offset % mapped_file_size as i64) as i32);
-                if let Some(ref mut result) = result {
-                    result.try_attach_mapped_file(mapped_file);
-                }
-                return result;
-            }
+        if offset < self.get_min_logic_offset() {
+            return None;
         }
-        None
+        let mapped_file = self.mapped_file_queue.find_mapped_file_by_offset(offset, false)?;
+        let mut result = mapped_file
+            .try_select_readable_with(
+                (offset % self.mapped_file_size as i64) as i32,
+                max_units.max(1).saturating_mul(CQ_STORE_UNIT_SIZE),
+                ResidencyCheck::AssumeResident,
+            )
+            .ok()
+            .flatten();
+        if let Some(ref mut result) = result {
+            result.try_attach_mapped_file(mapped_file);
+        }
+        result
     }
 
     fn multi_dispatch_lmq_queue(&self, request: &DispatchRequest, _max_retries: i32) {
@@ -419,8 +436,8 @@ impl ConsumeQueue {
             return;
         };
 
-        let queues: Vec<&str> = multi_dispatch_queue.split_str(MULTI_DISPATCH_QUEUE_SPLITTER).collect();
-        let queue_offsets: Vec<&str> = multi_queue_offset.split_str(MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+        let queues: Vec<&str> = multi_dispatch_queue.split(MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+        let queue_offsets: Vec<&str> = multi_queue_offset.split(MULTI_DISPATCH_QUEUE_SPLITTER).collect();
         if queues.len() != queue_offsets.len() {
             error!(
                 "[BUG] queues length mismatches queueOffsets length for topic {}",
@@ -738,7 +755,7 @@ impl ConsumeQueueTrait for ConsumeQueue {
 
     #[inline]
     fn get(&self, index: i64) -> Option<CqUnit> {
-        self.iterate_from(index).and_then(|mut iter| iter.next())
+        self.iterate_from_with_count(index, 1).and_then(|mut iter| iter.next())
     }
 
     #[inline]
@@ -963,7 +980,7 @@ impl ConsumeQueueTrait for ConsumeQueue {
                 appended
             },
         );
-        if matches!(outcome, ConsumeQueueDispatchOutcome::Appended { .. }) {
+        if matches!(outcome, ConsumeQueueDispatchResult::Appended { .. }) {
             let message_store_config = self.context.message_store_config();
             let store_checkpoint = self.context.store_checkpoint();
             if message_store_config.broker_role == BrokerRole::Slave || message_store_config.enable_dledger_commit_log {
@@ -984,23 +1001,16 @@ impl ConsumeQueueTrait for ConsumeQueue {
     fn increase_queue_offset(
         &self,
         queue_offset_assigner: &QueueOffsetOperator,
-        msg: &MessageExtBrokerInner,
+        msg: &AppendMessage,
         message_num: i16,
     ) {
-        queue_offset_assigner.increase_queue_offset(
-            CheetahString::from_string(format!("{}-{}", msg.topic(), msg.queue_id())),
-            message_num,
-        );
+        queue_offset_assigner.increase_queue_offset(topic_queue_key(msg.topic(), msg.queue_id()), message_num);
     }
 
     #[inline]
-    fn assign_queue_offset(&self, queue_offset_operator: &QueueOffsetOperator, msg: &mut MessageExtBrokerInner) {
-        let queue_offset = queue_offset_operator.get_queue_offset(CheetahString::from_string(format!(
-            "{}-{}",
-            msg.topic(),
-            msg.queue_id()
-        )));
-        msg.message_ext_inner.queue_offset = queue_offset;
+    fn assign_queue_offset(&self, queue_offset_operator: &QueueOffsetOperator, msg: &mut AppendMessage) {
+        let queue_offset = queue_offset_operator.get_queue_offset(topic_queue_key(msg.topic(), msg.queue_id()));
+        msg.set_queue_offset(queue_offset);
     }
 
     #[inline]
@@ -1052,7 +1062,7 @@ impl ConsumeQueueTrait for ConsumeQueue {
         start_index: i64,
         count: i32,
     ) -> Option<Box<dyn Iterator<Item = CqUnit> + Send + '_>> {
-        self.get_index_buffer(start_index).map(|value| {
+        self.get_index_units(start_index, count).map(|value| {
             Box::new(ConsumeQueueIterator {
                 smbr: Some(value),
                 counter: 0,
@@ -1387,6 +1397,42 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn consume_queue_bounded_reads_select_only_the_requested_units() {
+        let temp_dir = tempdir().unwrap();
+        let topic = CheetahString::from_static_str("single-cq-bounded-selection-topic");
+        let mut consume_queue = new_test_consume_queue(&temp_dir, &topic, (8 * CQ_STORE_UNIT_SIZE) as usize);
+
+        for queue_offset in 0_i64..5 {
+            consume_queue.put_message_position_info_wrapper(&DispatchRequest {
+                topic: topic.clone(),
+                queue_id: 0,
+                commit_log_offset: queue_offset * 32,
+                msg_size: 32,
+                consume_queue_offset: queue_offset,
+                success: true,
+                ..DispatchRequest::default()
+            });
+        }
+
+        let unit = CQ_STORE_UNIT_SIZE;
+        let selected_size = |start_index, max_units| {
+            consume_queue
+                .get_index_units(start_index, max_units)
+                .expect("readable units")
+                .size()
+        };
+        assert_eq!(selected_size(1, 2), 2 * unit);
+        assert_eq!(selected_size(1, 0), unit, "a read selects at least one unit");
+        assert_eq!(selected_size(3, 32), 2 * unit, "a read stops at the written units");
+        assert_eq!(consume_queue.get_index_buffer(1).expect("tail").size(), 4 * unit);
+        assert!(consume_queue.get_index_units(5, 1).is_none());
+
+        let unit_at_three = consume_queue.get(3).expect("unit at queue offset 3");
+        assert_eq!(unit_at_three.queue_offset, 3);
+        assert_eq!(unit_at_three.pos, 96);
     }
 
     #[test]

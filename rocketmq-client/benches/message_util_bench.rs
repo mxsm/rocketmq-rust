@@ -28,7 +28,7 @@ use rocketmq_client_rust::MessageUtil;
 use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::Properties;
 use rocketmq_protocol::common::message::message_decoder::NAME_VALUE_SEPARATOR;
 use rocketmq_protocol::common::message::message_decoder::PROPERTY_SEPARATOR;
 
@@ -42,22 +42,26 @@ fn create_test_message_with_all_properties() -> Message {
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         CheetahString::from_static_str("DefaultCluster"),
-    );
+    )
+    .unwrap();
     MessageAccessor::put_property(
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
         CheetahString::from_static_str("client-123"),
-    );
+    )
+    .unwrap();
     MessageAccessor::put_property(
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_CORRELATION_ID),
         CheetahString::from_static_str("correlation-456"),
-    );
+    )
+    .unwrap();
     MessageAccessor::put_property(
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_TTL),
         CheetahString::from_static_str("60000"),
-    );
+    )
+    .unwrap();
     msg
 }
 
@@ -67,7 +71,8 @@ fn create_test_message_without_cluster() -> Message {
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_MESSAGE_REPLY_TO_CLIENT),
         CheetahString::from_static_str("client-123"),
-    );
+    )
+    .unwrap();
     msg
 }
 
@@ -77,7 +82,8 @@ fn create_test_message_minimal() -> Message {
         &mut msg,
         CheetahString::from_static_str(MessageConst::PROPERTY_CLUSTER),
         CheetahString::from_static_str("DefaultCluster"),
-    );
+    )
+    .unwrap();
     msg
 }
 
@@ -303,7 +309,7 @@ fn bench_message_properties_to_string(c: &mut Criterion) {
             BenchmarkId::new("optimized", property_count),
             &properties,
             |b, properties| {
-                b.iter(|| black_box(MessageDecoder::message_properties_to_string(black_box(properties))));
+                b.iter(|| black_box(Properties::encode_map(black_box(properties))));
             },
         );
     }

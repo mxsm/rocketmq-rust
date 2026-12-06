@@ -57,6 +57,7 @@ impl FakeLoggerClient {
     fn new(level: &str) -> Self {
         Self {
             state: Mutex::new(LoggerLevelState {
+                target_identity: None,
                 level: level.to_owned(),
                 active_operation_id: None,
                 last_completed_operation_id: None,
@@ -116,6 +117,13 @@ impl LoggerLevelControlClient for FakeLoggerClient {
             Ok(())
         })
     }
+}
+
+#[test]
+fn config_write_client_alias_implements_logger_level_ttl_writer() {
+    fn assert_writer<T: crate::LoggerLevelTtlWriter>() {}
+
+    assert_writer::<FakeLoggerClient>();
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use bytes::Bytes;
@@ -24,6 +25,7 @@ use serde::Deserialize;
 use serde::Deserializer;
 
 use super::private::FieldSourceSealed;
+use super::text_runs::TextRuns;
 use super::HeaderFieldSource;
 use crate::HeaderMap;
 
@@ -80,6 +82,19 @@ impl JsonHeaderFields {
         }
     }
 
+    /// Total decoded key and value bytes when the framing has a fixed size per pair.
+    pub(crate) fn text_len_from_framing(&self) -> Option<usize> {
+        let framing = match self.encoding {
+            JsonFieldEncoding::LengthPrefixed => self.entry_count.checked_mul(2 * FIELD_LENGTH_BYTES)?,
+            JsonFieldEncoding::CanonicalUnescapedObject => {
+                // Four quotes and a colon per pair, with a comma between adjacent pairs.
+                self.entry_count.checked_mul(6)?.saturating_sub(1)
+            }
+            JsonFieldEncoding::UnescapedObject => return None,
+        };
+        self.payload.len().checked_sub(framing)
+    }
+
     pub(crate) fn materialize(&self) -> HeaderMap {
         let mut map = HeaderMap::with_capacity(self.entry_count.min(MAX_INITIAL_MAP_CAPACITY));
         for (key, value) in self.iter() {
@@ -88,12 +103,31 @@ impl JsonHeaderFields {
         map
     }
 
+    fn remove_nullified_fields(self, null_offsets: &HashMap<CheetahString, usize>) -> Self {
+        let mut payload = Vec::with_capacity(self.payload.len());
+        let mut entry_count = 0usize;
+        let mut fields = self.iter();
+        loop {
+            let start = fields.cursor;
+            let Some((key, _)) = fields.next_length_prefixed() else {
+                break;
+            };
+            if null_offsets.get(key).is_some_and(|offset| start < *offset) {
+                continue;
+            }
+            payload.extend_from_slice(&self.payload[start..fields.cursor]);
+            entry_count += 1;
+        }
+        Self::from_length_prefixed(payload, entry_count)
+    }
+
     #[inline]
     fn iter(&self) -> JsonHeaderFieldIter<'_> {
         JsonHeaderFieldIter {
             payload: &self.payload,
             cursor: 0,
             encoding: self.encoding,
+            text: TextRuns::new(&self.payload),
         }
     }
 }
@@ -113,7 +147,7 @@ impl<'de> Visitor<'de> for JsonHeaderFieldsVisitor {
     type Value = JsonHeaderFields;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON object whose extension-field values are strings")
+        formatter.write_str("a JSON object whose extension-field values are scalars or null")
     }
 
     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
@@ -128,20 +162,39 @@ impl<'de> Visitor<'de> for JsonHeaderFieldsVisitor {
             .max(MIN_INITIAL_PAYLOAD_CAPACITY);
         let mut payload = Vec::with_capacity(initial_capacity);
         let mut entry_count = 0usize;
+        let mut null_offsets = None;
 
-        while map
-            .next_key_seed(JsonFieldTextSeed { payload: &mut payload })?
-            .is_some()
-        {
-            map.next_value_seed(JsonFieldTextSeed { payload: &mut payload })?;
-            entry_count = entry_count.saturating_add(1);
+        loop {
+            let entry_start = payload.len();
+            if map
+                .next_key_seed(JsonFieldTextSeed { payload: &mut payload })?
+                .is_none()
+            {
+                break;
+            }
+            let key_end = payload.len();
+            if map
+                .next_value_seed(JsonFieldValueSeed { payload: &mut payload })?
+                .is_some()
+            {
+                entry_count = entry_count.saturating_add(1);
+            } else {
+                let key = std::str::from_utf8(&payload[entry_start + FIELD_LENGTH_BYTES..key_end])
+                    .map_err(serde::de::Error::custom)?;
+                null_offsets
+                    .get_or_insert_with(HashMap::new)
+                    .insert(CheetahString::from_slice(key), entry_start);
+                payload.truncate(entry_start);
+            }
         }
 
-        Ok(JsonHeaderFields {
-            payload: Bytes::from(payload),
-            entry_count,
-            encoding: JsonFieldEncoding::LengthPrefixed,
-        })
+        let fields = JsonHeaderFields::from_length_prefixed(payload, entry_count);
+        if let Some(null_offsets) = null_offsets {
+            // A null clears earlier duplicates, while later non-null values still win.
+            Ok(fields.remove_nullified_fields(&null_offsets))
+        } else {
+            Ok(fields)
+        }
     }
 }
 
@@ -156,7 +209,24 @@ impl<'de> DeserializeSeed<'de> for JsonFieldTextSeed<'_> {
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_str(JsonFieldTextVisitor { payload: self.payload })
+        deserializer
+            .deserialize_str(JsonFieldTextVisitor { payload: self.payload })
+            .map(|_| ())
+    }
+}
+
+struct JsonFieldValueSeed<'a> {
+    payload: &'a mut Vec<u8>,
+}
+
+impl<'de> DeserializeSeed<'de> for JsonFieldValueSeed<'_> {
+    type Value = Option<()>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(JsonFieldTextVisitor { payload: self.payload })
     }
 }
 
@@ -165,7 +235,7 @@ struct JsonFieldTextVisitor<'a> {
 }
 
 impl JsonFieldTextVisitor<'_> {
-    fn append<E>(self, value: &str) -> Result<(), E>
+    fn append<E>(self, value: &str) -> Result<Option<()>, E>
     where
         E: serde::de::Error,
     {
@@ -176,15 +246,15 @@ impl JsonFieldTextVisitor<'_> {
         self.payload.reserve(additional);
         self.payload.extend_from_slice(&length.to_be_bytes());
         self.payload.extend_from_slice(value.as_bytes());
-        Ok(())
+        Ok(Some(()))
     }
 }
 
 impl<'de> Visitor<'de> for JsonFieldTextVisitor<'_> {
-    type Value = ();
+    type Value = Option<()>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON extension-field string")
+        formatter.write_str("a JSON extension-field string, number, boolean, or null")
     }
 
     #[inline]
@@ -209,6 +279,78 @@ impl<'de> Visitor<'de> for JsonFieldTextVisitor<'_> {
         E: serde::de::Error,
     {
         self.append(&value)
+    }
+
+    #[inline]
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.append(&value.to_string())
+    }
+
+    #[inline]
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.append(&value.to_string())
+    }
+
+    #[inline]
+    fn visit_i128<E>(self, value: i128) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.append(&value.to_string())
+    }
+
+    #[inline]
+    fn visit_u128<E>(self, value: u128) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.append(&value.to_string())
+    }
+
+    #[inline]
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.append(&value.to_string())
+    }
+
+    #[inline]
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.append(if value { "true" } else { "false" })
+    }
+
+    #[inline]
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(None)
+    }
+
+    #[inline]
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(None)
+    }
+
+    #[inline]
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
     }
 }
 
@@ -253,6 +395,7 @@ struct JsonHeaderFieldIter<'a> {
     payload: &'a [u8],
     cursor: usize,
     encoding: JsonFieldEncoding,
+    text: TextRuns<'a>,
 }
 
 impl<'a> JsonHeaderFieldIter<'a> {
@@ -273,7 +416,11 @@ impl<'a> JsonHeaderFieldIter<'a> {
 
     #[inline]
     fn read_utf8(&mut self, length: usize) -> Option<&'a str> {
-        std::str::from_utf8(self.take(length)?).ok()
+        let start = self.cursor;
+        let end = start.checked_add(length)?;
+        let text = self.text.text(start, end)?;
+        self.cursor = end;
+        Some(text)
     }
 
     #[inline]
@@ -293,7 +440,7 @@ impl<'a> JsonHeaderFieldIter<'a> {
         let start = self.cursor;
         let relative_end = memchr(b'"', self.payload.get(start..)?)?;
         let end = start.checked_add(relative_end)?;
-        let value = std::str::from_utf8(self.payload.get(start..end)?).ok()?;
+        let value = self.text.text(start, end)?;
         self.cursor = end.checked_add(1)?;
         Some(value)
     }
@@ -347,10 +494,9 @@ impl<'a> JsonHeaderFieldIter<'a> {
         self.cursor = self.cursor.checked_add(value_length)?;
         let value_end = self.cursor;
         self.cursor = self.cursor.checked_add(1)?;
-        Some((
-            std::str::from_utf8(self.payload.get(key_start..key_end)?).ok()?,
-            std::str::from_utf8(self.payload.get(value_start..value_end)?).ok()?,
-        ))
+        let key = self.text.text(key_start, key_end)?;
+        let value = self.text.text(value_start, value_end)?;
+        Some((key, value))
     }
 
     #[inline(always)]
@@ -390,6 +536,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nulls_clear_prior_duplicates_and_preserve_later_values() {
+        for (object, expected) in [
+            (r#"{"key":"old","key":null,"after":""}"#, vec![("after", "")]),
+            (r#"{"key":null,"key":"new"}"#, vec![("key", "new")]),
+            (
+                r#"{"key":"first","other":"kept","key":null,"key":"last","unused":null}"#,
+                vec![("other", "kept"), ("key", "last")],
+            ),
+            (
+                r#"{"k\u0065y":"old","key":null,"after":"retained"}"#,
+                vec![("after", "retained")],
+            ),
+            (
+                r#"{"key":"first","key":null,"other":"kept","key":"last","key":null}"#,
+                vec![("other", "kept")],
+            ),
+            (r#"{"key":null,"other":null}"#, vec![]),
+        ] {
+            let fields: JsonHeaderFields = serde_json::from_str(object).unwrap();
+            assert_eq!(fields.iter().collect::<Vec<_>>(), expected, "{object}");
+            assert_eq!(fields.len(), expected.len(), "{object}");
+            let map = fields.materialize();
+            assert_eq!(map.len(), expected.len(), "{object}");
+            for (key, value) in expected {
+                assert_eq!(map.get(key).map(CheetahString::as_str), Some(value), "{object}");
+            }
+        }
+    }
+
+    #[test]
     fn iterates_all_valid_internal_encodings() {
         let mut length_prefixed = Vec::new();
         length_prefixed.extend_from_slice(&3u32.to_be_bytes());
@@ -404,6 +580,27 @@ mod tests {
 
         for fields in fields {
             assert_eq!(fields.iter().collect::<Vec<_>>(), vec![("key", "value")]);
+        }
+    }
+
+    #[test]
+    fn multibyte_and_empty_text_survive_every_internal_encoding() {
+        let key = "主题";
+        let value = "RocketMQ-🚀";
+        let mut length_prefixed = Vec::new();
+        for text in [key, value, "next", ""] {
+            length_prefixed.extend_from_slice(&(text.len() as u32).to_be_bytes());
+            length_prefixed.extend_from_slice(text.as_bytes());
+        }
+        let object = format!("\"{key}\":\"{value}\",\"next\":\"\"");
+        let fields = [
+            JsonHeaderFields::from_length_prefixed(length_prefixed, 2),
+            JsonHeaderFields::from_unescaped_object(Bytes::from(format!(" {object} ")), 2),
+            JsonHeaderFields::from_canonical_unescaped_object(Bytes::from(object), 2),
+        ];
+
+        for fields in fields {
+            assert_eq!(fields.iter().collect::<Vec<_>>(), vec![(key, value), ("next", "")]);
         }
     }
 

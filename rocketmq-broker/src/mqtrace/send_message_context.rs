@@ -15,7 +15,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 
-use cheetah_string::CheetahString;
+use cheetah_string::{CheetahString, CheetahText};
 use rocketmq_model::common::message::message_enum::MessageType;
 use rocketmq_store::StatsType;
 
@@ -33,7 +33,7 @@ pub struct SendMessageContext {
     pub body_length: i32,
     pub code: i32,
     pub error_msg: CheetahString,
-    pub msg_props: CheetahString,
+    pub msg_props: CheetahText,
     pub mq_trace_context: Option<Box<dyn Any + Send + 'static>>,
     pub ext_props: HashMap<String, String>,
     pub broker_region_id: CheetahString,
@@ -67,7 +67,7 @@ impl SendMessageContext {
         self.body_length = body_length;
     }
 
-    pub fn msg_props(&mut self, msg_props: CheetahString) {
+    pub fn msg_props(&mut self, msg_props: CheetahText) {
         self.msg_props = msg_props;
     }
 

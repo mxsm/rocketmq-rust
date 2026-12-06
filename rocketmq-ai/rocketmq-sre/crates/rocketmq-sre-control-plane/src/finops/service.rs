@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use chrono::Datelike;
@@ -40,6 +41,9 @@ use rocketmq_sre_contracts::FinOpsReport;
 use rocketmq_sre_contracts::FinOpsWorkClass;
 use rocketmq_sre_contracts::TenantId;
 
+use super::measurements::{
+    MeasurementHistory, MeasurementReceipt, MeasurementReport, MeasurementWindow, RecordMeasurement,
+};
 use super::model::CreateFinOpsAllocationPolicyRequest;
 use super::model::CreateFinOpsBudgetRequest;
 use super::model::EvaluateFinOpsBudgetRequest;
@@ -63,12 +67,52 @@ const MAX_CLOCK_SKEW_MINUTES: i64 = 5;
 #[derive(Clone)]
 pub(crate) struct FinOpsService {
     repository: FinOpsRepository,
+    clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
 }
 
 impl FinOpsService {
+    pub(crate) async fn record_measurement(
+        &self,
+        auth: &AuthContext,
+        request: &RecordMeasurement,
+    ) -> Result<MeasurementReceipt, ControlPlaneRequestFailure> {
+        require_finops_writer(auth)?;
+        require_cluster(auth, Some(request.cluster_id))?;
+        self.repository.record_measurement(auth, request, (self.clock)()).await
+    }
+
+    pub(crate) async fn measured_report(
+        &self,
+        auth: &AuthContext,
+        window: &MeasurementWindow,
+    ) -> Result<MeasurementReport, ControlPlaneRequestFailure> {
+        require_finops_read(auth)?;
+        require_cluster(auth, Some(window.cluster_id))?;
+        self.repository.measured_report(auth, window, (self.clock)()).await
+    }
+
+    pub(crate) async fn measurement_history(
+        &self,
+        auth: &AuthContext,
+        cluster: rocketmq_sre_contracts::ClusterId,
+        case: rocketmq_sre_contracts::InvestigationId,
+    ) -> Result<MeasurementHistory, ControlPlaneRequestFailure> {
+        require_finops_read(auth)?;
+        require_cluster(auth, Some(cluster))?;
+        self.repository.measurement_history(auth, cluster, case).await
+    }
+
     pub(crate) fn new(repository: PostgresRepository) -> Self {
+        Self::new_with_clock(repository, Arc::new(Utc::now))
+    }
+
+    pub(super) fn new_with_clock(
+        repository: PostgresRepository,
+        clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    ) -> Self {
         Self {
             repository: FinOpsRepository::new(repository.pool),
+            clock,
         }
     }
 
@@ -79,8 +123,8 @@ impl FinOpsService {
     ) -> Result<FinOpsCostEntry, ControlPlaneRequestFailure> {
         require_finops_writer(auth)?;
         require_cluster(auth, request.cluster_id)?;
-        validate_cost_request(request)?;
-        let now = Utc::now();
+        let now = (self.clock)();
+        validate_cost_request(request, now)?;
         let entry = FinOpsCostEntry {
             id: FinOpsCostEntryId::new(),
             idempotency_key: request.idempotency_key.trim().to_owned(),
@@ -154,7 +198,7 @@ impl FinOpsService {
                 hard_limit_micros: request.hard_limit_micros,
                 owner: request.owner.trim().to_owned(),
                 active: true,
-                created_at: Utc::now(),
+                created_at: (self.clock)(),
             })
             .await
     }
@@ -188,11 +232,11 @@ impl FinOpsService {
             ));
         }
         validate_budget_cluster_scope(auth, &budget, request.cluster_id)?;
-        let now = Utc::now();
+        let now = (self.clock)();
         let (from, to) = period_window(budget.period, now)?;
         let (observed, _) = self.repository.budget_cost(&budget, from, to).await?;
         let projected = observed.saturating_add(request.requested_cost_micros);
-        let (allowed, degradation, reason_code) = budget_outcome(&budget, request.work_class, projected);
+        let (allowed, degradation, reason_code) = decide_budget_admission(&budget, request.work_class, projected);
         let decision = FinOpsBudgetDecision {
             id: FinOpsDecisionId::new(),
             tenant_id: auth.tenant_id,
@@ -238,7 +282,7 @@ impl FinOpsService {
                 organization_confirmed: request.organization_confirmed,
                 owner: request.owner.trim().to_owned(),
                 active: true,
-                created_at: Utc::now(),
+                created_at: (self.clock)(),
             })
             .await?;
         Ok(FinOpsAllocationPolicyView {
@@ -289,7 +333,7 @@ impl FinOpsService {
             )
             .await?
             .0;
-        let now = Utc::now();
+        let now = (self.clock)();
         let mut forecasts = Vec::with_capacity(budgets.len());
         for budget in budgets {
             forecasts.push(self.forecast(&budget, now).await?);
@@ -372,7 +416,7 @@ impl FinOpsService {
     }
 }
 
-fn budget_outcome(
+fn decide_budget_admission(
     budget: &FinOpsBudget,
     work_class: FinOpsWorkClass,
     projected: u64,
@@ -435,7 +479,10 @@ fn period_window(
     Ok((start, end))
 }
 
-fn validate_cost_request(request: &RecordFinOpsCostRequest) -> Result<(), ControlPlaneRequestFailure> {
+fn validate_cost_request(
+    request: &RecordFinOpsCostRequest,
+    now: DateTime<Utc>,
+) -> Result<(), ControlPlaneRequestFailure> {
     validate_text("FinOps idempotency key", &request.idempotency_key, 256)?;
     if request.source == FinOpsCostSource::ModelInvocation {
         return Err(ControlPlaneRequestFailure::validation(
@@ -455,7 +502,7 @@ fn validate_cost_request(request: &RecordFinOpsCostRequest) -> Result<(), Contro
             "FinOps error count cannot exceed request count",
         ));
     }
-    if request.occurred_at > Utc::now() + Duration::minutes(MAX_CLOCK_SKEW_MINUTES) {
+    if request.occurred_at > now + Duration::minutes(MAX_CLOCK_SKEW_MINUTES) {
         return Err(ControlPlaneRequestFailure::validation(
             "invalid_finops_cost",
             "FinOps occurrence time is too far in the future",
@@ -710,7 +757,7 @@ mod tests {
             FinOpsWorkClass::Rollback,
         ] {
             assert_eq!(
-                budget_outcome(&budget(), work_class, u64::MAX),
+                decide_budget_admission(&budget(), work_class, u64::MAX),
                 (true, FinOpsDegradation::None, "cost_protected_capacity")
             );
         }
@@ -719,11 +766,11 @@ mod tests {
     #[test]
     fn background_work_is_softly_then_hardly_degraded() {
         assert_eq!(
-            budget_outcome(&budget(), FinOpsWorkClass::Background, 150),
+            decide_budget_admission(&budget(), FinOpsWorkClass::Background, 150),
             (true, FinOpsDegradation::ReduceSampling, "soft_budget_pressure")
         );
         assert_eq!(
-            budget_outcome(&budget(), FinOpsWorkClass::Background, 250),
+            decide_budget_admission(&budget(), FinOpsWorkClass::Background, 250),
             (false, FinOpsDegradation::DenyLowPriority, "hard_budget_exceeded")
         );
     }

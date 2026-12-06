@@ -27,18 +27,17 @@ pub struct EnumAttribute {
 }
 
 impl EnumAttribute {
-    /// Create a new enum attribute with the specified properties
+    /// Creates an enum attribute and stores its default value without checking membership.
+    ///
+    /// To check whether the stored default belongs to the allowed set, call
+    /// `attribute.verify(attribute.default_value())` with [`Attribute`] in scope.
     ///
     /// # Arguments
     ///
     /// * `name` - The name of the attribute
     /// * `changeable` - Whether the attribute can be changed after creation
     /// * `universe` - Set of valid values this attribute can take
-    /// * `default_value` - Default value for this attribute (must be in universe)
-    ///
-    /// # Returns
-    ///
-    /// A new EnumAttribute instance, or an error if the default value is not in the universe
+    /// * `default_value` - The value returned by `default_value()`
     pub fn new(
         name: CheetahString,
         changeable: bool,

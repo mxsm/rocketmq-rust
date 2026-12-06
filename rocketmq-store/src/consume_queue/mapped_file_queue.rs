@@ -17,10 +17,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::utils::store_util::offset_to_file_name;
 use arc_swap::ArcSwap;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all::offset_to_file_name;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_local::flush::queue::commit_mapped_file_queue;
 use rocketmq_store_local::flush::queue::try_flush_mapped_file_queue;
@@ -39,7 +39,7 @@ use rocketmq_store_local::mapped_file::queue_io::create_mapped_file_for_queue;
 use rocketmq_store_local::mapped_file::queue_io::create_mapped_file_for_queue_without_preallocation;
 use rocketmq_store_local::mapped_file::queue_io::load_mapped_file_queue_files;
 use rocketmq_store_local::mapped_file::queue_io::load_mapped_file_queue_path;
-use rocketmq_store_local::mapped_file::queue_io::MappedFileQueueLoadOutcome;
+use rocketmq_store_local::mapped_file::queue_io::MappedFileQueueLoadReport;
 use rocketmq_store_local::mapped_file::queue_lifecycle::clean_swapped_mapped_file_queue;
 use rocketmq_store_local::mapped_file::queue_lifecycle::delete_expired_mapped_files_by_offset;
 use rocketmq_store_local::mapped_file::queue_lifecycle::delete_expired_mapped_files_by_time_before;
@@ -77,6 +77,7 @@ use rocketmq_store_local::mapped_file::ManagedMappedFileQueueGeneration;
 use rocketmq_store_local::mapped_file::ManagedRetirementReason;
 use rocketmq_store_local::mapped_file::MappedFileQueueGeneration;
 use rocketmq_store_local::mapped_file::MappedFileQueueSnapshot;
+use rocketmq_store_local::mapped_file::ResidencyCheck;
 use tracing::error;
 use tracing::warn;
 
@@ -137,6 +138,30 @@ impl MappedFileGeneration {
             MappedFileGenerationState::Legacy(generation) => generation.snapshot(),
             MappedFileGenerationState::Managed { generation, .. } => generation.snapshot(),
         }
+    }
+
+    fn find_by_offset(
+        &self,
+        mapped_file_size: u64,
+        offset: i64,
+        return_first_on_not_found: bool,
+    ) -> Option<Arc<DefaultMappedFile>> {
+        let files = self.snapshot();
+        let first = files.first()?;
+        let index = file_index_by_offset(
+            files.as_ref(),
+            mapped_file_size,
+            offset,
+            return_first_on_not_found,
+            first.get_file_from_offset(),
+            files.last()?.get_file_from_offset(),
+            |file| file.get_file_from_offset(),
+        )?;
+        let file = match index {
+            MappedFileQueueIndex::First => first,
+            MappedFileQueueIndex::Indexed(index) => &files[index],
+        };
+        Some(Arc::clone(file))
     }
 
     fn allows_legacy_namespace_mutation(&self) -> bool {
@@ -255,22 +280,8 @@ impl MappedFileQueueReadHandle {
         offset: i64,
         return_first_on_not_found: bool,
     ) -> Option<Arc<DefaultMappedFile>> {
-        let files = self.mapped_files.snapshot();
-        let first = files.first()?.clone();
-        let last = files.last()?.clone();
-        match file_index_by_offset(
-            files.as_ref(),
-            self.mapped_file_size,
-            offset,
-            return_first_on_not_found,
-            first.get_file_from_offset(),
-            last.get_file_from_offset(),
-            |file| file.get_file_from_offset(),
-        ) {
-            Some(MappedFileQueueIndex::First) => Some(first),
-            Some(MappedFileQueueIndex::Indexed(index)) => Some(files[index].clone()),
-            None => None,
-        }
+        self.mapped_files
+            .find_by_offset(self.mapped_file_size, offset, return_first_on_not_found)
     }
 
     pub(crate) fn get_max_offset(&self) -> i64 {
@@ -333,7 +344,36 @@ impl MappedFileQueueReadHandle {
             return None;
         }
         let size = usize::try_from(readable).ok()?.min(max_bytes).min(i32::MAX as usize) as i32;
-        let mut result = mapped_file.select_mapped_buffer(position, size);
+        // Reput and record walks parse the bytes and never read the in-cache flag, so the read
+        // skips the residency probe: a `mincore` over up to `max_bytes` under the write-state lock
+        // of the file being appended to.
+        let mut result = mapped_file
+            .try_select_mapped_buffer_with(position, size, ResidencyCheck::AssumeResident)
+            .ok()
+            .flatten();
+        if let Some(result) = result.as_mut() {
+            result.try_attach_mapped_file(mapped_file);
+        }
+        result
+    }
+
+    /// [`Self::get_data_bounded`] for append-only queues: the selection borrows committed bytes of
+    /// the active file instead of copying them under its writer lock.
+    pub(crate) fn get_committed_data_bounded(&self, offset: i64, max_bytes: usize) -> Option<SelectMappedBufferResult> {
+        if max_bytes == 0 {
+            return None;
+        }
+        let mapped_file = self.find_mapped_file_by_offset(offset, offset == 0)?;
+        let position = (offset % self.mapped_file_size as i64) as i32;
+        let readable = mapped_file.get_read_position().checked_sub(position)?;
+        if readable <= 0 {
+            return None;
+        }
+        let size = usize::try_from(readable).ok()?.min(max_bytes).min(i32::MAX as usize) as i32;
+        let mut result = mapped_file
+            .try_select_committed_range(position, size, ResidencyCheck::AssumeResident)
+            .ok()
+            .flatten();
         if let Some(result) = result.as_mut() {
             result.try_attach_mapped_file(mapped_file);
         }
@@ -348,18 +388,6 @@ impl MappedFileQueueReadHandle {
             result.try_attach_mapped_file(mapped_file);
         }
         result
-    }
-
-    pub(crate) fn get_message_for_transfer(&self, offset: i64, size: i32) -> Option<SelectMappedBufferResult> {
-        if offset < 0 || size <= 0 {
-            return None;
-        }
-        let mapped_file = self.find_mapped_file_by_offset(offset, offset == 0)?;
-        let position = usize::try_from(offset % self.mapped_file_size as i64).ok()?;
-        mapped_file
-            .try_file_range_selection(position, size as usize)
-            .ok()
-            .flatten()
     }
 
     pub(crate) fn get_bulk_data(&self, offset: i64, size: i32) -> Option<Vec<SelectMappedBufferResult>> {
@@ -414,7 +442,18 @@ impl MappedFileQueueReadHandle {
                 return None;
             }
             let take = readable.min(remaining);
-            let result = mapped_file.try_file_range_selection(position, take).ok().flatten()?;
+            // Committed bytes are borrowed from the mapping, so a vectored write sends them
+            // without first copying the range on a blocking thread; the selection still carries
+            // the file range for sendfile.
+            let mut result = mapped_file
+                .try_select_committed_range(
+                    i32::try_from(position).ok()?,
+                    i32::try_from(take).ok()?,
+                    ResidencyCheck::AssumeResident,
+                )
+                .ok()
+                .flatten()?;
+            result.try_attach_mapped_file(mapped_file);
             results.push(result);
             current_offset = current_offset.checked_add(take as i64)?;
             remaining -= take;
@@ -439,6 +478,12 @@ pub(crate) struct MappedFileQueueAppendHandle {
 }
 
 impl MappedFileQueueAppendHandle {
+    /// Cuts the queue back to `offset`, and says whether all of it went.
+    pub(crate) fn truncate_tail(&self, offset: i64) -> bool {
+        let _guard = self.runtime_state.commit_lock().lock();
+        truncate_mapped_files(&self.mapped_files, self.mapped_file_size, offset)
+    }
+
     pub(crate) fn fence_writes(&self) {
         let _guard = self.runtime_state.commit_lock().lock();
         self.runtime_state.begin_close();
@@ -446,15 +491,7 @@ impl MappedFileQueueAppendHandle {
 
     /// Returns the current absolute append position without exposing the mapped-file generation.
     pub(crate) fn current_append_offset(&self) -> u64 {
-        self.mapped_files
-            .snapshot()
-            .last()
-            .map(|mapped_file| {
-                mapped_file
-                    .get_file_from_offset()
-                    .saturating_add(mapped_file.get_wrote_position().max(0) as u64)
-            })
-            .unwrap_or_default()
+        current_append_offset(&self.mapped_files)
     }
 
     pub(crate) fn get_last_mapped_file(&self, start_offset: u64, need_create: bool) -> Option<Arc<DefaultMappedFile>> {
@@ -469,6 +506,19 @@ impl MappedFileQueueAppendHandle {
             need_create,
         )
     }
+}
+
+/// The absolute offset just past the last written byte of the newest mapped file.
+fn current_append_offset(mapped_files: &MappedFileGeneration) -> u64 {
+    mapped_files
+        .snapshot()
+        .last()
+        .map(|mapped_file| {
+            mapped_file
+                .get_file_from_offset()
+                .saturating_add(mapped_file.get_wrote_position().max(0) as u64)
+        })
+        .unwrap_or_default()
 }
 
 fn get_last_mapped_file_for_append(
@@ -499,7 +549,9 @@ fn get_last_mapped_file_for_append(
         let last_file =
             MappedFileQueueLastFile::new(file.get_file_from_offset(), file.get_wrote_position(), file.is_full());
         if mapped_files.allows_legacy_namespace_mutation() {
-            if let Some(next_offset) = plan_mapped_file_queue_preallocation(mapped_file_size, last_file) {
+            if let Some(next_offset) = plan_mapped_file_queue_preallocation(mapped_file_size, last_file)
+                .filter(|next_offset| !runtime_state.preallocation_requested_for(*next_offset))
+            {
                 trigger_mapped_file_preallocation(
                     mapped_files,
                     store_path,
@@ -544,6 +596,8 @@ fn trigger_mapped_file_preallocation(
         return;
     }
     let Some(service) = allocate_mapped_file_service else {
+        // Nothing preallocates segments of this queue; later appends need not ask again.
+        runtime_state.record_preallocation_requested(next_offset);
         return;
     };
     if !service.is_started() {
@@ -562,6 +616,9 @@ fn trigger_mapped_file_preallocation(
     };
     let next_file_path = root.join(offset_to_file_name(next_offset));
     service.submit_request_in_background(next_file_path.to_string_lossy().to_string(), mapped_file_size);
+    // One request per segment, as in Java. If the background allocation fails, the append that
+    // fills the current segment still creates the next one synchronously.
+    runtime_state.record_preallocation_requested(next_offset);
 }
 
 fn create_and_publish_mapped_file(
@@ -676,12 +733,12 @@ where
 
 /// Submission and namespace completion are distinct cleanup outcomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CleanupOutcome {
+pub(crate) enum MappedFileCleanupReport {
     ManagedSubmitted { selected: usize, submitted: i32 },
     LegacyCompleted { namespace_removed: i32 },
 }
 
-impl CleanupOutcome {
+impl MappedFileCleanupReport {
     // Compatibility only: managed counts mean accepted tickets, never physical deletion.
     fn compatibility_count(self) -> i32 {
         match self {
@@ -755,7 +812,7 @@ impl MappedFileQueueCleanupHandle {
         clean_immediately: bool,
         delete_file_batch_max: i32,
         pinned_file_offset: Option<u64>,
-    ) -> CleanupOutcome {
+    ) -> MappedFileCleanupReport {
         let _maintenance_guard = self.runtime_state.commit_lock().lock();
         let files = self.mapped_files.snapshot();
         self.check_self();
@@ -771,7 +828,7 @@ impl MappedFileQueueCleanupHandle {
             let selected = candidates.len();
             let submitted =
                 submit_managed_retirements(&runtime, &generation, candidates, ManagedRetirementReason::TtlExpired);
-            return CleanupOutcome::ManagedSubmitted { selected, submitted };
+            return MappedFileCleanupReport::ManagedSubmitted { selected, submitted };
         }
         let deletion = delete_expired_mapped_files_by_time_before(
             files.as_ref(),
@@ -783,7 +840,7 @@ impl MappedFileQueueCleanupHandle {
             pinned_file_offset,
             || i64::try_from(current_millis()).unwrap_or(i64::MAX),
         );
-        CleanupOutcome::LegacyCompleted {
+        MappedFileCleanupReport::LegacyCompleted {
             namespace_removed: self.mapped_files.apply_legacy_namespace_removal(deletion),
         }
     }
@@ -853,22 +910,8 @@ impl MappedFileQueueFlushHandle {
         offset: i64,
         return_first_on_not_found: bool,
     ) -> Option<Arc<DefaultMappedFile>> {
-        let files = self.mapped_files.snapshot();
-        let first = files.first()?.clone();
-        let last = files.last()?.clone();
-        match file_index_by_offset(
-            files.as_ref(),
-            self.mapped_file_size,
-            offset,
-            return_first_on_not_found,
-            first.get_file_from_offset(),
-            last.get_file_from_offset(),
-            |file| file.get_file_from_offset(),
-        ) {
-            Some(MappedFileQueueIndex::First) => Some(first),
-            Some(MappedFileQueueIndex::Indexed(index)) => Some(files[index].clone()),
-            None => None,
-        }
+        self.mapped_files
+            .find_by_offset(self.mapped_file_size, offset, return_first_on_not_found)
     }
 
     #[inline]
@@ -946,6 +989,79 @@ impl MappedFileQueueFlushHandle {
         self.runtime_state.set_store_timestamp(progress.store_timestamp);
         Ok(progress)
     }
+}
+
+/// Moves each file's positions back, stopping at the first file whose committed bytes are still
+/// borrowed by readers; that file and the ones after it keep their positions.
+fn truncate_positions(position_updates: &[(Arc<DefaultMappedFile>, i32)]) -> bool {
+    for (mapped_file, position) in position_updates {
+        if let Err(error) = mapped_file.try_truncate_positions(*position) {
+            warn!(
+                file_name = %mapped_file.get_file_name(),
+                position,
+                %error,
+                "mapped-file positions were not truncated"
+            );
+            return false;
+        }
+    }
+    true
+}
+
+/// Cuts `mapped_files` back to `offset`, and says whether all of it went. The caller holds the
+/// queue's commit lock.
+fn truncate_mapped_files(mapped_files: &MappedFileGeneration, mapped_file_size: u64, offset: i64) -> bool {
+    let is_managed = !mapped_files.allows_legacy_namespace_mutation();
+    let mut removal_candidates = Vec::new();
+    let mut position_updates = Vec::new();
+
+    let current_files = mapped_files.snapshot();
+    for mapped_file in current_files.iter() {
+        match mapped_file_queue_truncate_action(offset, mapped_file_size, mapped_file.get_file_from_offset()) {
+            MappedFileQueueTruncateAction::Retain => {}
+            MappedFileQueueTruncateAction::Truncate(position) => {
+                position_updates.push((Arc::clone(mapped_file), position));
+            }
+            MappedFileQueueTruncateAction::Remove => {
+                removal_candidates.push(mapped_file.clone());
+            }
+        }
+    }
+
+    if is_managed && removal_candidates.is_empty() {
+        return truncate_positions(&position_updates);
+    }
+    if let Some((runtime, generation)) = mapped_files.managed_runtime_generation() {
+        let ordered_candidates: Vec<_> = removal_candidates.into_iter().rev().collect();
+        let expected = ordered_candidates.len();
+        let submitted = submit_managed_retirements(
+            &runtime,
+            &generation,
+            ordered_candidates,
+            ManagedRetirementReason::OffsetTruncate,
+        );
+        if usize::try_from(submitted).ok() != Some(expected) {
+            warn!(
+                offset,
+                expected, submitted, "managed tail retirement remains pending; retained positions were not truncated"
+            );
+            return false;
+        }
+        return truncate_positions(&position_updates);
+    }
+    if is_managed {
+        return false;
+    }
+    if !truncate_positions(&position_updates) {
+        return false;
+    }
+
+    // Tail deletion runs newest-to-oldest. If one attempt is deferred, any already removed
+    // candidates still form a contiguous suffix and the remaining identities stay tracked.
+    let ordered_candidates: Vec<_> = removal_candidates.into_iter().rev().collect();
+    let (deletion, complete) = destroy_mapped_files_in_order(&ordered_candidates, 1000);
+    mapped_files.apply_legacy_namespace_removal(deletion);
+    complete
 }
 
 pub struct MappedFileQueue {
@@ -1039,7 +1155,7 @@ impl MappedFileQueue {
         if !self.storage.mapped_files().allows_legacy_namespace_mutation() {
             return false;
         }
-        let outcome = if let Some(paths) = self.commit_log_paths.as_ref() {
+        let load_report = if let Some(paths) = self.commit_log_paths.as_ref() {
             match paths.scan_segments(self.storage.mapped_file_size()) {
                 Ok(segments) => load_mapped_file_queue_files(
                     segments.into_iter().map(|segment| segment.path).collect(),
@@ -1054,7 +1170,7 @@ impl MappedFileQueue {
         } else {
             load_mapped_file_queue_path(self.storage.store_path(), self.storage.mapped_file_size())
         };
-        let loaded = self.apply_load_outcome(outcome);
+        let loaded = self.apply_queue_load_report(load_report);
         if !loaded && self.is_multipath_commit_log() {
             self.fence_writes();
         }
@@ -1068,7 +1184,8 @@ impl MappedFileQueue {
     /// * `commit_least_pages` - Minimum pages to commit
     ///
     /// # Returns
-    /// Returns true if commit succeeded
+    /// Returns `true` when the committed offset stays the same, including when
+    /// the segment lookup finds no file. Returns `false` when the offset changes.
     #[inline]
     pub fn commit(&self, commit_least_pages: i32) -> bool {
         self.flush_handle().commit(commit_least_pages)
@@ -1100,13 +1217,13 @@ impl MappedFileQueue {
         if !self.storage.mapped_files().allows_legacy_namespace_mutation() {
             return false;
         }
-        let outcome = load_mapped_file_queue_files(files, self.storage.mapped_file_size());
-        self.apply_load_outcome(outcome)
+        let load_report = load_mapped_file_queue_files(files, self.storage.mapped_file_size());
+        self.apply_queue_load_report(load_report)
     }
 
-    fn apply_load_outcome(&mut self, outcome: MappedFileQueueLoadOutcome) -> bool {
-        let success = outcome.is_success();
-        let loaded_files = outcome.into_mapped_files();
+    fn apply_queue_load_report(&mut self, load_report: MappedFileQueueLoadReport) -> bool {
+        let success = load_report.is_success();
+        let loaded_files = load_report.into_mapped_files();
         self.storage
             .mapped_files()
             .extend_legacy_recovery_generation(loaded_files)
@@ -1210,6 +1327,13 @@ impl MappedFileQueue {
         }
     }
 
+    /// Returns the current absolute append position, as an append handle would, without
+    /// building one: a handle clones the allocation service and allocates its store path.
+    #[inline]
+    pub(crate) fn current_append_offset(&self) -> u64 {
+        current_append_offset(self.storage.mapped_files())
+    }
+
     #[inline]
     pub(crate) fn append_handle(&self) -> MappedFileQueueAppendHandle {
         MappedFileQueueAppendHandle {
@@ -1307,74 +1431,7 @@ impl MappedFileQueue {
         if began_in_legacy_mode && self.is_managed() {
             return false;
         }
-        let mut removal_candidates = Vec::new();
-        let mut position_updates = Vec::new();
-
-        let current_files = self.storage.mapped_files().snapshot();
-        for mapped_file in current_files.iter() {
-            match mapped_file_queue_truncate_action(
-                offset,
-                self.storage.mapped_file_size(),
-                mapped_file.get_file_from_offset(),
-            ) {
-                MappedFileQueueTruncateAction::Retain => {}
-                MappedFileQueueTruncateAction::Truncate(position) => {
-                    position_updates.push((Arc::clone(mapped_file), position));
-                }
-                MappedFileQueueTruncateAction::Remove => {
-                    removal_candidates.push(mapped_file.clone());
-                }
-            }
-        }
-
-        if self.is_managed() && removal_candidates.is_empty() {
-            for (mapped_file, position) in position_updates {
-                mapped_file.set_wrote_position(position);
-                mapped_file.set_committed_position(position);
-                mapped_file.set_flushed_position(position);
-            }
-            return true;
-        }
-        if let Some((runtime, generation)) = self.storage.mapped_files().managed_runtime_generation() {
-            let ordered_candidates: Vec<_> = removal_candidates.into_iter().rev().collect();
-            let expected = ordered_candidates.len();
-            let submitted = submit_managed_retirements(
-                &runtime,
-                &generation,
-                ordered_candidates,
-                ManagedRetirementReason::OffsetTruncate,
-            );
-            if usize::try_from(submitted).ok() != Some(expected) {
-                warn!(
-                    offset,
-                    expected,
-                    submitted,
-                    "managed tail retirement remains pending; retained positions were not truncated"
-                );
-                return false;
-            }
-            for (mapped_file, position) in position_updates {
-                mapped_file.set_wrote_position(position);
-                mapped_file.set_committed_position(position);
-                mapped_file.set_flushed_position(position);
-            }
-            return true;
-        }
-        if self.is_managed() {
-            return false;
-        }
-        for (mapped_file, position) in position_updates {
-            mapped_file.set_wrote_position(position);
-            mapped_file.set_committed_position(position);
-            mapped_file.set_flushed_position(position);
-        }
-
-        // Tail deletion runs newest-to-oldest. If one attempt is deferred, any already removed
-        // candidates still form a contiguous suffix and the remaining identities stay tracked.
-        let ordered_candidates: Vec<_> = removal_candidates.into_iter().rev().collect();
-        let (deletion, complete) = destroy_mapped_files_in_order(&ordered_candidates, 1000);
-        self.apply_namespace_removal_under_maintenance_lock(deletion);
-        complete
+        truncate_mapped_files(self.storage.mapped_files(), self.storage.mapped_file_size(), offset)
     }
 
     #[inline]
@@ -1576,10 +1633,7 @@ impl MappedFileQueue {
                 return false;
             }
             if let Some((index, position)) = plan.target() {
-                let mapped_file = &current_files[index];
-                mapped_file.set_flushed_position(position);
-                mapped_file.set_wrote_position(position);
-                mapped_file.set_committed_position(position);
+                return truncate_positions(&[(Arc::clone(&current_files[index]), position)]);
             }
             return true;
         }
@@ -1593,10 +1647,7 @@ impl MappedFileQueue {
         }
 
         if let Some((index, position)) = plan.target() {
-            let mapped_file = &current_files[index];
-            mapped_file.set_flushed_position(position);
-            mapped_file.set_wrote_position(position);
-            mapped_file.set_committed_position(position);
+            return truncate_positions(&[(Arc::clone(&current_files[index]), position)]);
         }
         true
     }
@@ -1875,26 +1926,6 @@ impl MappedFileQueue {
 
     // ============ Additional Helper Methods ============
 
-    /// Copy mapped files to array
-    ///
-    /// Internal method to create a snapshot of files, optionally reserving
-    /// some files from the copy.
-    ///
-    /// # Arguments
-    /// * `reserved_mapped_files` - Number of files to exclude from the end
-    ///
-    /// # Returns
-    /// Vector of mapped files, or None if insufficient files
-    fn copy_mapped_files(&self, reserved_mapped_files: usize) -> Option<Vec<Arc<DefaultMappedFile>>> {
-        let files = self.storage.mapped_files().snapshot();
-
-        if files.len() <= reserved_mapped_files {
-            return None;
-        }
-
-        Some(files.as_ref().to_vec())
-    }
-
     /// Stream access to mapped files
     ///
     /// Returns an iterator that can be used with standard iterator combinators.
@@ -1977,22 +2008,9 @@ impl MappedFileQueue {
         offset: i64,
         return_first_on_not_found: bool,
     ) -> Option<Arc<DefaultMappedFile>> {
-        let first = self.get_first_mapped_file()?;
-        let last = self.get_last_mapped_file()?;
-        let files = self.storage.mapped_files().snapshot();
-        match file_index_by_offset(
-            files.as_ref(),
-            self.storage.mapped_file_size(),
-            offset,
-            return_first_on_not_found,
-            first.get_file_from_offset(),
-            last.get_file_from_offset(),
-            |file| file.get_file_from_offset(),
-        ) {
-            Some(MappedFileQueueIndex::First) => Some(first),
-            Some(MappedFileQueueIndex::Indexed(index)) => Some(files[index].clone()),
-            None => None,
-        }
+        self.storage
+            .mapped_files()
+            .find_by_offset(self.storage.mapped_file_size(), offset, return_first_on_not_found)
     }
 
     #[inline]
@@ -2351,6 +2369,62 @@ mod tests {
         service.shutdown().await;
     }
 
+    /// Counts how often a CommitLog path set is asked for preallocation candidates.
+    #[derive(Debug, Default)]
+    struct CountingPreallocateInjector {
+        preallocate_checks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl crate::log_file::commit_log_path_set::StoreFaultInjector for CountingPreallocateInjector {
+        fn should_fail(&self, point: StoreFaultPoint, _root: &Path) -> bool {
+            if point == StoreFaultPoint::Preallocate {
+                self.preallocate_checks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn appends_past_the_preallocation_threshold_request_the_next_segment_once() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let mapped_file_size = 1024;
+        let injector = Arc::new(CountingPreallocateInjector::default());
+        let path_set = Arc::new(
+            CommitLogPathSet::try_new_with_fault_injector([temp_dir.path().to_path_buf()], [], 0, injector.clone())
+                .expect("path set"),
+        );
+        let root = path_set.primary_writable_root().to_path_buf();
+        let first_file = Arc::new(
+            DefaultMappedFile::try_new(
+                CheetahString::from_string(root.join(offset_to_file_name(0)).to_string_lossy().to_string()),
+                mapped_file_size,
+            )
+            .expect("first mapped file"),
+        );
+        first_file.set_wrote_position(820);
+        let service = AllocateMappedFileService::new_with_config(
+            None,
+            false,
+            false,
+            crate::runtime::test_scope("mapped-file-preallocation-once-test").mapped_file_allocation_budget(),
+        );
+        service.start();
+        let mut queue = MappedFileQueue::new_commit_log(path_set, mapped_file_size, Some(service.clone()));
+        queue.replace_mapped_files_exclusive(vec![first_file]);
+
+        for _ in 0..100 {
+            assert!(queue.get_last_mapped_file_mut_start_offset(0, true).is_some());
+        }
+
+        assert_eq!(
+            injector.preallocate_checks.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the free-space scan for the next segment runs once, not once per append"
+        );
+        service.shutdown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn preallocation_rechecks_closing_under_the_maintenance_lock() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -2471,6 +2545,8 @@ mod tests {
 
         assert_eq!(read_handle.get_max_offset(), mapped_file.get_read_position() as i64);
         assert_eq!(append_handle.current_append_offset(), 512);
+        // The queue reads the same offset without building an append handle.
+        assert_eq!(queue.current_append_offset(), 512);
         assert!(Arc::ptr_eq(
             queue.get_mapped_files().first().expect("published file"),
             &mapped_file

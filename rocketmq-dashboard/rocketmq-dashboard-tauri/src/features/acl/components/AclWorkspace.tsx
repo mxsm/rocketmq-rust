@@ -1,3 +1,4 @@
+import { getFormatLocale, useTranslation } from '../../../i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Plus } from 'lucide-react';
 import { AclService } from '../../../services/acl.service';
@@ -14,10 +15,12 @@ import { AclUsers } from './AclUsers';
 import { AclPolicies, AclPolicyResources } from './AclPolicies';
 
 export function AclWorkspace({ scope, context, scopeReady, scopePending, refreshScope }: { scope: AclScope; context: AclContext; scopeReady: boolean; scopePending: boolean; refreshScope: () => Promise<boolean> }) {
+    const t = useTranslation();
     const users = useAclRead(() => AclService.listUsers(scope), context, 'Unable to read ACL users.');
     const policies = useAclRead(() => AclService.listPolicies(scope), context, 'Unable to read ACL policies.');
     const { open, receipt } = useAclActions();
     const [tab, setTab] = useState('users');
+    const tabLabel = t(tab === 'users' ? 'users' : 'policies');
     const [query, setQuery] = useState('');
     const [selectedName, setSelectedName] = useState('');
     const policiesTab = useRef<HTMLButtonElement>(null);
@@ -46,19 +49,19 @@ export function AclWorkspace({ scope, context, scopeReady, scopePending, refresh
     const directory = tab === 'users' ? users : policies;
     return <>
         <section className="ops-acl-panel"><Tabs value={tab} onValueChange={value => { setTab(value); setQuery(''); }}>
-            <div className="ops-acl-toolbar"><TabsList aria-label="ACL sections"><TabsTrigger value="users">Users</TabsTrigger><TabsTrigger value="policies" ref={policiesTab}>Policies</TabsTrigger></TabsList>
-                <Button icon={Plus} disabled={!scopeReady || !directory.ready} onClick={() => open(tab === 'users' ? { kind: 'user_create' } : { kind: 'policy_create' }, scope, context)}>Create {tab === 'users' ? 'user' : 'policy'}</Button></div>
-            <div className="ops-acl-filter"><Input aria-label={tab === 'users' ? 'Search ACL users' : 'Search ACL policies'} placeholder={tab === 'users' ? 'Search username' : 'Search subject, type or resource'} value={query} onChange={event => setQuery(event.target.value)} />
-                <p className="ops-acl-note">{directory.data?.length ?? '—'} {tab} · {directory.observedAt ? `Observed ${new Date(directory.observedAt).toLocaleTimeString()}` : 'No observation'}</p></div>
-            {directory.loading && <PageState kind="loading" title={`Reading ACL ${tab}`} description="Actions become available after the current directory is loaded." />}
-            {directory.error && <PageState kind="error" title={`ACL ${tab} could not be refreshed`} description={directory.error} action={<Button variant="outline" disabled={!scopeReady} onClick={() => { void directory.refresh(); }}>Retry {tab}</Button>} />}
+            <div className="ops-acl-toolbar"><TabsList aria-label={t('ACL sections')}><TabsTrigger value="users">{t('Users')}</TabsTrigger><TabsTrigger value="policies" ref={policiesTab}>{t('Policies')}</TabsTrigger></TabsList>
+                <Button icon={Plus} disabled={!scopeReady || !directory.ready} onClick={() => open(tab === 'users' ? { kind: 'user_create' } : { kind: 'policy_create' }, scope, context)}>{t('Create {tab}', { tab: t(tab === 'users' ? 'user' : 'policy') })}</Button></div>
+            <div className="ops-acl-filter"><Input aria-label={tab === 'users' ? t('Search ACL users') : t('Search ACL policies')} placeholder={tab === 'users' ? t('Search username') : t('Search subject, type or resource')} value={query} onChange={event => setQuery(event.target.value)} />
+                <p className="ops-acl-note">{directory.data?.length ?? '—'} {tabLabel} · {directory.observedAt ? t('Observed {value}', { value: new Date(directory.observedAt).toLocaleTimeString(getFormatLocale()) }) : t('No observation')}</p></div>
+            {directory.loading && <PageState kind="loading" title={t('Reading ACL {tab}', { tab: tabLabel })} description={t('Actions become available after the current directory is loaded.')} />}
+            {directory.error && <PageState kind="error" title={t('ACL {tab} could not be refreshed', { tab: tabLabel })} description={directory.error} action={<Button variant="outline" disabled={!scopeReady} onClick={() => { void directory.refresh(); }}>{t('Retry {tab}', { tab: tabLabel })}</Button>} />}
             <TabsContent value="users"><AclUsers scope={scope} context={context} users={shownUsers} selected={visibleUser} onSelect={user => setSelectedName(user.username)} disabled={!scopeReady || !users.ready} showEmpty={users.ready} /></TabsContent>
             <TabsContent value="policies"><AclPolicies scope={scope} context={context} policies={shownPolicies} disabled={!scopeReady || !policies.ready} showEmpty={policies.ready} /></TabsContent>
         </Tabs></section>
-        {tab === 'users' && <section className="ops-acl-panel"><header className="ops-section-header"><div><h2>Resource policies</h2><p>{visibleUser ? `Resource access policies for ${visibleUser.username}.` : 'Select a user to inspect related resource policies.'}</p></div>
-            <Button variant="ghost" icon={ArrowRight} onClick={() => { setTab('policies'); setQuery(subject ?? ''); policiesTab.current?.focus(); }}>Manage policies</Button></header>
-            {policies.loading && <PageState kind="loading" title="Reading resource policies" />}
-            {policies.error && <PageState kind="error" title="Resource policies could not be refreshed" description={policies.error} action={<Button variant="outline" disabled={!scopeReady} onClick={() => { void policies.refresh(); }}>Retry policies</Button>} />}
+        {tab === 'users' && <section className="ops-acl-panel"><header className="ops-section-header"><div><h2>{t('Resource policies')}</h2><p>{visibleUser ? t('Resource access policies for {username}.', { username: visibleUser.username }) : t('Select a user to inspect related resource policies.')}</p></div>
+            <Button variant="ghost" icon={ArrowRight} onClick={() => { setTab('policies'); setQuery(subject ?? ''); policiesTab.current?.focus(); }}>{t('Manage policies')}</Button></header>
+            {policies.loading && <PageState kind="loading" title={t('Reading resource policies')} />}
+            {policies.error && <PageState kind="error" title={t('Resource policies could not be refreshed')} description={policies.error} action={<Button variant="outline" disabled={!scopeReady} onClick={() => { void policies.refresh(); }}>{t('Retry policies')}</Button>} />}
             {visibleUser && policies.data && <AclPolicyResources scope={scope} context={context} policies={related} disabled={!scopeReady || !users.ready || !policies.ready} />}
         </section>}
     </>;

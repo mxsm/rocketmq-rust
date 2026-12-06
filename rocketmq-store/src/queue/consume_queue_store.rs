@@ -16,10 +16,10 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::append::AppendMessage;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::boundary_type::BoundaryType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 
 use crate::base::dispatch_request::DispatchRequest;
 use crate::queue::consume_queue::ConsumeQueueTrait;
@@ -27,8 +27,8 @@ use crate::queue::ArcConsumeQueue;
 use crate::queue::ConsumeQueueTable;
 use crate::queue::CqUnit;
 
-#[trait_variant::make(ConsumeQueueStoreTrait: Send)]
-pub trait ConsumeQueueStoreInterface: Sync + Any {
+#[trait_variant::make(Send)]
+pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// Start the consume queue store
     fn start(&self);
 
@@ -51,7 +51,7 @@ pub trait ConsumeQueueStoreInterface: Sync + Any {
     ///
     /// The compatibility default invokes the legacy recovery hook but fails closed because an
     /// implementation without an explicit outcome cannot prove that every repair completed.
-    fn recover_with_outcome(&self) -> impl std::future::Future<Output = bool> {
+    async fn recover_with_outcome(&self) -> bool {
         async {
             self.recover().await;
             false
@@ -233,6 +233,10 @@ pub trait ConsumeQueueStoreInterface: Sync + Any {
 
     /// Get the consume queue table
     ///
+    /// The table is for reading and iteration. Queues are added and removed only through the
+    /// store, which keeps its lookup index in step with the table; a queue inserted directly into
+    /// the returned table is not found by the store's lookups.
+    ///
     /// # Returns
     /// The consume queue table mapping topics to queues
     fn get_consume_queue_table(&self) -> Arc<ConsumeQueueTable>;
@@ -244,14 +248,14 @@ pub trait ConsumeQueueStoreInterface: Sync + Any {
     ///
     /// # Returns
     /// Result indicating success or failure
-    fn assign_queue_offset(&self, msg: &mut MessageExtBrokerInner);
+    fn assign_queue_offset(&self, msg: &mut AppendMessage);
 
     /// Increase queue offset
     ///
     /// # Parameters
     /// * `msg` - The message
     /// * `message_num` - Number of messages
-    fn increase_queue_offset(&self, msg: &MessageExtBrokerInner, message_num: i16);
+    fn increase_queue_offset(&self, msg: &AppendMessage, message_num: i16);
 
     /// Increase light message queue offset
     ///

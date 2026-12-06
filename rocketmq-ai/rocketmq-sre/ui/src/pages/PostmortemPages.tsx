@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import type {
@@ -27,7 +27,11 @@ import { ReadOnlyBoundary } from "@/components/ReadOnlyBoundary";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useSreData } from "@/data/SreDataContext";
+import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
 import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { WorkflowSnapshot } from "@/features/investigations/WorkflowSnapshot";
+import { belongsToCluster, readySnapshot } from "@/features/investigations/workspaceSnapshots";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import { useClusterScope } from "@/hooks/useClusterScope";
 
 const statusLabels: Record<string, string> = {
@@ -54,28 +58,52 @@ export function IncidentPostmortemPage() {
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
   const [message, setMessage] = useState<string>();
+  const createAbort = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => createAbort.current?.abort(), []);
   const load = useCallback(
     (signal: AbortSignal) => api.getIncident(incidentId, signal),
     [api, incidentId],
   );
   const resource = useAsyncResource(load);
 
+  const input = readySnapshot(resource);
+  const revisions = input?.diagnosis_revisions;
+
   const create = async () => {
+    if (creating) return;
     setCreating(true);
     setMessage(undefined);
+    const controller = new AbortController();
+    createAbort.current = controller;
     try {
       const postmortem = await api.createPostmortem(incidentId, {
         operator_notes: [],
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       navigate(`/postmortems/${postmortem.postmortem.id}`);
     } catch {
+      if (controller.signal.aborted) return;
       setMessage("复盘草稿生成失败；没有执行任何 RocketMQ 变更。");
     } finally {
-      setCreating(false);
+      if (!controller.signal.aborted) setCreating(false);
     }
   };
 
   return (
+    <ObjectScopeBoundary object={resource.data?.incident}>
+    <WorkflowSnapshot
+      name="get_postmortem_inputs"
+      description="Read the current incident's saved status, evidence and diagnosis revision counts before drafting a postmortem."
+      binding={incidentId}
+      snapshot={input?.incident.id === incidentId && revisions?.every(revision => revision.incident_id === incidentId) ? {
+        id: incidentId,
+        status: input.incident.status,
+        evidence_count: new Set(revisions.flatMap(revision => revision.evidence_ids)).size,
+        diagnosis_revision_count: revisions.length,
+        partial: revisions.length ? revisions.some(revision => revision.partial) : null,
+        updated_at: input.incident.updated_at,
+      } : undefined}
+    />
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to={`/incidents/${incidentId}`}>
@@ -84,7 +112,6 @@ export function IncidentPostmortemPage() {
         </Link>
       </Button>
       <PageHeader
-        eyebrow="POSTMORTEM"
         title="生成证据化复盘草稿"
         description="AI 只整理 Incident、Evidence、诊断 Revision 和时间线；草稿必须经人工确认才能发布为知识。"
       />
@@ -148,6 +175,7 @@ export function IncidentPostmortemPage() {
         </div>
       )}
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
@@ -167,6 +195,7 @@ export function PostmortemDetailPage() {
   );
   const resource = useAsyncResource(load);
   const latest = resource.data?.revisions.at(-1);
+  const detail = readySnapshot(resource);
 
   useEffect(() => {
     if (latest) {
@@ -220,6 +249,21 @@ export function PostmortemDetailPage() {
   };
 
   return (
+    <ObjectScopeBoundary object={resource.data?.postmortem}>
+    <WorkflowSnapshot
+      name="get_postmortem_status"
+      description="Read the current postmortem's saved revision, publication status and action item count."
+      binding={postmortemId}
+      snapshot={detail?.postmortem.id === postmortemId && detail.action_items.every(item =>
+        item.postmortem_id === postmortemId && item.tenant_id === detail.postmortem.tenant_id && item.cluster_id === detail.postmortem.cluster_id,
+      ) ? {
+        id: postmortemId,
+        status: detail.postmortem.status,
+        revision: detail.postmortem.current_revision,
+        action_item_count: detail.action_items.length,
+        updated_at: detail.postmortem.updated_at,
+      } : undefined}
+    />
     <div className="page">
       <Button asChild className="back-link" variant="ghost">
         <Link to="/incidents">
@@ -228,7 +272,6 @@ export function PostmortemDetailPage() {
         </Link>
       </Button>
       <PageHeader
-        eyebrow="POSTMORTEM WORKSPACE"
         title={latest?.summary ?? "复盘工作区"}
         description="AI 草稿、人工 Revision、Action Item、复发关联和知识发布位于独立 SRE 元数据边界。"
         actions={
@@ -429,6 +472,7 @@ export function PostmortemDetailPage() {
         </>
       )}
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
@@ -448,10 +492,16 @@ export function ActionItemsPage() {
   );
   const resource = useAsyncResource(load);
 
+  const page = readySnapshot(resource);
+  usePageSnapshot("list_visible_action_items", "List up to 25 saved action item IDs, states and due dates in the selected cluster.",
+    scope.clusterId || undefined, scope.cluster && page?.items.every(item => belongsToCluster(item, scope.cluster)) ? {
+      observed_at: page.observed_at, partial: page.partial, has_more: page.items.length > 25,
+      items: page.items.slice(0, 25).map(item => ({ id: item.id, status: item.status, due_at: item.due_at ?? null })),
+    } : undefined);
+
   return (
     <div className="page">
       <PageHeader
-        eyebrow="CONTINUOUS IMPROVEMENT"
         title="Action Items"
         description="分派、开始、阻塞、完成和重新打开均记录为 SRE 元数据事件；完成必须提供验证或 Evidence。"
         actions={

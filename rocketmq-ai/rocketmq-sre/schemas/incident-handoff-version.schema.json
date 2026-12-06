@@ -1,0 +1,201 @@
+{
+  "$defs": {
+    "EvidenceId": {
+      "description": "Stable identifier for an evidence snapshot.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "HandoffEventKind": {
+      "enum": [
+        "created",
+        "accepted",
+        "corrected"
+      ],
+      "type": "string"
+    },
+    "HandoffNotes": {
+      "additionalProperties": false,
+      "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+      "properties": {
+        "next_check_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "open_questions": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "ruled_out": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "next_check_at",
+        "open_questions",
+        "ruled_out"
+      ],
+      "type": "object"
+    },
+    "HandoffRevision": {
+      "properties": {
+        "evidence_ids": {
+          "description": "Scoped identifiers only. Evidence contents require a fresh authorized read.",
+          "items": {
+            "$ref": "#/$defs/EvidenceId"
+          },
+          "type": "array"
+        },
+        "evidence_partial": {
+          "type": "boolean"
+        },
+        "investigation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InvestigationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/HandoffRevisionKind"
+        },
+        "recorded_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "revision_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InvestigationRunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "revision_id",
+        "recorded_at",
+        "evidence_ids",
+        "evidence_partial"
+      ],
+      "type": "object"
+    },
+    "HandoffRevisionKind": {
+      "description": "Origin of the latest saved diagnosis available for this incident.",
+      "enum": [
+        "incident",
+        "conversation",
+        "run"
+      ],
+      "type": "string"
+    },
+    "InvestigationId": {
+      "description": "Stable identifier for a multi-step investigation.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "InvestigationRunId": {
+      "description": "Stable identifier for one bounded investigation run.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "NotificationDeliveryId": {
+      "description": "Stable identifier for one notification delivery.",
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Immutable version in an incident's handoff history.",
+  "properties": {
+    "accepted_at": {
+      "format": "date-time",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "accepted_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "actor": {
+      "type": "string"
+    },
+    "basis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffRevision"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A missing revision records that the incident had no saved diagnosis at handoff."
+    },
+    "correction_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "delivery_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotificationDeliveryId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A queued notification reference. Transport and receiver receipts are read independently."
+    },
+    "event_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "handoff_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/HandoffEventKind"
+    },
+    "notes": {
+      "$ref": "#/$defs/HandoffNotes"
+    },
+    "occurred_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "version": {
+      "format": "int32",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "handoff_id",
+    "event_id",
+    "version",
+    "kind",
+    "actor",
+    "occurred_at",
+    "notes"
+  ],
+  "title": "IncidentHandoffVersion",
+  "type": "object"
+}

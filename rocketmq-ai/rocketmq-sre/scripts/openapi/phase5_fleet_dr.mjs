@@ -749,6 +749,10 @@ function addFleetSchemas({ schemas, uuid }) {
       "generated_at",
     ],
     properties: {
+      pause_event: {
+        type:"object", additionalProperties:false, required:["event_id","reason_code","operator_reason","occurred_at"],
+        properties:{ event_id:uuid, reason_code:{type:"string"}, operator_reason:{type:["string","null"]}, occurred_at:{type:"string",format:"date-time"} }
+      },
       schema_version: { const: "rocketmq-sre.fleet-release-report.v1" },
       release: ref("FleetRelease"),
       targets: {
@@ -1556,7 +1560,7 @@ function addFleetPaths({ document, operation, pathParameter, uuid }) {
       operationId: "getFleetReleaseReportV1",
       summary: "Read the bounded Fleet release outcome report",
       responseSchema: "FleetReleaseReport",
-      parameters: [pathParameter("id")],
+      parameters: [pathParameter("id"), queryParameter("include_pause", {type:"boolean"})],
     }),
   };
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod answer_preview;
 mod conversation_query;
 mod conversation_query_service;
 mod conversation_repository;
@@ -24,6 +25,8 @@ mod event_entry_repository;
 mod event_entry_repository_tests;
 mod event_entry_service;
 mod events;
+mod investigation_run_repository;
+mod investigation_run_service;
 mod model;
 mod repository;
 mod service;
@@ -44,6 +47,8 @@ use event_entry_model::UnifiedEventPayload;
 pub(crate) use event_entry_service::UnifiedEventEntryService;
 pub(crate) use events::WorkflowEventBus;
 pub(crate) use events::WorkflowStreamEvent;
+pub(crate) use investigation_run_service::InvestigationRunService;
+pub(crate) use investigation_run_service::routes as investigation_run_routes;
 pub(crate) use model::ConversationCreateRequest;
 pub(crate) use model::ConversationView;
 pub(crate) use model::IncidentCreateRequest;

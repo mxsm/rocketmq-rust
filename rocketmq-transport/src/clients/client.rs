@@ -39,16 +39,18 @@ use tokio::sync::broadcast;
 use crate::admission::AdmissionController;
 use crate::admission::AdmissionLimits;
 use crate::base::connection_net_event::ConnectionNetEvent;
-use crate::base::pending_request_table::materialize_and_estimate_remoting_command_retained_bytes;
-use crate::base::pending_request_table::PendingRegistrationOutcome;
+use crate::base::pending_request_table::estimate_wire_remoting_command_retained_bytes;
 use crate::base::pending_request_table::PendingRequestCompletion;
 use crate::base::pending_request_table::PendingRequestOwner;
+use crate::base::pending_request_table::PendingRequestRegistrationResult;
 use crate::base::pending_request_table::PendingRequestTable;
-use crate::base::pending_request_table::PendingResponseOutcome;
+use crate::base::pending_request_table::PendingResponseDisposition;
 use crate::codec::remoting_command_codec::FrameLimits;
-use crate::connection::CommandSendOutcome;
+use crate::connection::request_write_failure;
+use crate::connection::CommandWriteResult;
 use crate::connection::Connection;
 use crate::connection::ConnectionStateHandle;
+use crate::connection::RequestEnqueueResult;
 use crate::deadline::RequestDeadline;
 use crate::dispatch::WriteProgress;
 use crate::error::RequestOperation;
@@ -62,8 +64,8 @@ use crate::error_helpers::response_timeout_caused_by_for_remote;
 use crate::error_helpers::TransportStage;
 use crate::net::channel::Channel;
 use crate::net::channel::ChannelInner;
-use crate::request_outcome::OutboundRequestOutcome;
 use crate::request_outcome::OutboundRequestRejection;
+use crate::request_outcome::OutboundRequestResult;
 use crate::request_outcome::OutboundRequestStage;
 use crate::runtime::processor::RequestProcessor;
 use crate::runtime::RPCHook;
@@ -267,19 +269,19 @@ where
             .pending_requests
             .complete_response_for_owner(&state.pending_owner, opaque, command)
         {
-            PendingResponseOutcome::Completed => {}
+            PendingResponseDisposition::Completed => {}
             // The caller already has its answer, because the request timed out,
             // was cancelled, or was retired with its session while the response
             // was still in flight. That is ordinary client behaviour, not a
             // fault, and it happens systematically while a connection drains.
-            PendingResponseOutcome::Late => {
+            PendingResponseDisposition::Late => {
                 tracing::debug!(
                     code,
                     session_id = session.session_id(),
                     "late client response for a request that already settled",
                 );
             }
-            PendingResponseOutcome::ForeignOwner => {
+            PendingResponseDisposition::ForeignOwner => {
                 tracing::warn!(
                     code,
                     session_id = session.session_id(),
@@ -454,8 +456,10 @@ fn connect(
             process_budget,
             ready,
         )?;
+        // The accepted session must observe owner cancellation itself so its
+        // deferred cleanup and writer retirement can publish their close report.
         task_group
-            .spawn_operation(&operation, "rocketmq.transport.client-session", session_runner)
+            .spawn_draining_operation(&operation, "rocketmq.transport.client-session", session_runner)
             .map_err(|source| connection_failed(TransportStage::Connect, source))?;
         let (channel, pending_request_owner, session) = deadline
             .timeout(connected_session)
@@ -678,17 +682,17 @@ impl<PR> TransportSession<PR> {
         &mut self,
         mut request: RemotingCommand,
         deadline: RequestDeadline,
-    ) -> Result<OutboundRequestOutcome, TransportError> {
+    ) -> Result<OutboundRequestResult, TransportError> {
         const REMOTE_ADDR_PRESENT: bool = true;
 
         if !self.accepting_requests.load(Ordering::Acquire) {
-            return Ok(OutboundRequestOutcome::Rejected(
+            return Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::session_closed(OutboundRequestStage::BeforeWrite, REMOTE_ADDR_PRESENT),
             ));
         }
         self.last_used_millis.store(current_millis(), Ordering::Release);
         if deadline.is_expired() {
-            return Ok(OutboundRequestOutcome::Rejected(
+            return Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::deadline_expired(
                     OutboundRequestStage::BeforeWrite,
                     deadline.budget_millis(),
@@ -696,16 +700,15 @@ impl<PR> TransportSession<PR> {
                 ),
             ));
         }
-        let target = self.peer.address().to_string();
         if let Err(source) = self.transport_security.sign(&mut request, Some(&self.peer)) {
             return Err(TransportError::request(
                 RequestOperation::BeforeHook,
                 OutboundRequestStage::BeforeWrite,
-                connection_failed_for_remote(&target, TransportStage::Connect, source),
+                connection_failed_for_remote(self.peer.address().to_string(), TransportStage::Connect, source),
             ));
         }
         if deadline.is_expired() {
-            return Ok(OutboundRequestOutcome::Rejected(
+            return Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::deadline_expired(
                     OutboundRequestStage::BeforeWrite,
                     deadline.budget_millis(),
@@ -714,19 +717,18 @@ impl<PR> TransportSession<PR> {
             ));
         }
 
-        let (tx, rx) = tokio::sync::oneshot::channel::<PendingRequestCompletion>();
         let opaque = request.opaque();
-        let retained_bytes = materialize_and_estimate_remoting_command_retained_bytes(&mut request);
-        let guard = match self.pending_requests.register_for_owner_with_bytes(
-            &self.pending_request_owner,
-            opaque,
-            deadline,
-            retained_bytes,
-            tx,
-        ) {
-            PendingRegistrationOutcome::Registered(guard) => guard,
-            PendingRegistrationOutcome::DeadlineExpired => {
-                return Ok(OutboundRequestOutcome::Rejected(
+        let retained_bytes = estimate_wire_remoting_command_retained_bytes(&mut request);
+        // A full table waits for capacity within the request deadline, like the async semaphore
+        // of the Java client, instead of failing a burst that only briefly exceeds the limit.
+        let (registration, rx) = self
+            .pending_requests
+            .register_for_owner_waiting(&self.pending_request_owner, opaque, deadline, retained_bytes)
+            .await;
+        let guard = match registration {
+            PendingRequestRegistrationResult::Registered(guard) => guard,
+            PendingRequestRegistrationResult::DeadlineExpired => {
+                return Ok(OutboundRequestResult::Rejected(
                     OutboundRequestRejection::deadline_expired(
                         OutboundRequestStage::BeforeWrite,
                         deadline.budget_millis(),
@@ -734,17 +736,17 @@ impl<PR> TransportSession<PR> {
                     ),
                 ));
             }
-            PendingRegistrationOutcome::QueueSaturated => {
-                return Ok(OutboundRequestOutcome::Rejected(
+            PendingRequestRegistrationResult::QueueSaturated => {
+                return Ok(OutboundRequestResult::Rejected(
                     OutboundRequestRejection::queue_saturated(OutboundRequestStage::BeforeWrite, REMOTE_ADDR_PRESENT),
                 ));
             }
-            PendingRegistrationOutcome::SessionClosed => {
-                return Ok(OutboundRequestOutcome::Rejected(
+            PendingRequestRegistrationResult::SessionClosed => {
+                return Ok(OutboundRequestResult::Rejected(
                     OutboundRequestRejection::session_closed(OutboundRequestStage::BeforeWrite, REMOTE_ADDR_PRESENT),
                 ));
             }
-            PendingRegistrationOutcome::OperationalFailure(error) => {
+            PendingRequestRegistrationResult::OperationalFailure(error) => {
                 return Err(TransportError::request(
                     RequestOperation::Register,
                     OutboundRequestStage::BeforeWrite,
@@ -753,67 +755,35 @@ impl<PR> TransportSession<PR> {
             }
         };
 
-        match self
+        // The request is only queued here: the writer fails its pending entry if it cannot write
+        // it, so a successful write costs this task no extra wake-up before the response.
+        let write_progress = match self
             .session
             .connection()
-            .send_command_outcome_with_deadline(request, deadline, target)
+            .enqueue_request_with_deadline(request, deadline, &guard)
             .await
         {
-            CommandSendOutcome::Written => {}
-            CommandSendOutcome::DeadlineExpired => {
-                return Ok(OutboundRequestOutcome::Rejected(
-                    OutboundRequestRejection::deadline_expired(
-                        OutboundRequestStage::BeforeWrite,
-                        deadline.budget_millis(),
-                        REMOTE_ADDR_PRESENT,
-                    ),
-                ));
-            }
-            CommandSendOutcome::SessionClosed => {
-                return Ok(OutboundRequestOutcome::Rejected(
-                    OutboundRequestRejection::session_closed(OutboundRequestStage::BeforeWrite, REMOTE_ADDR_PRESENT),
-                ));
-            }
-            CommandSendOutcome::Cancelled => {
-                return Ok(OutboundRequestOutcome::Rejected(OutboundRequestRejection::cancelled(
-                    OutboundRequestStage::BeforeWrite,
-                    REMOTE_ADDR_PRESENT,
-                )));
-            }
-            CommandSendOutcome::QueueSaturated => {
-                return Ok(OutboundRequestOutcome::Rejected(
-                    OutboundRequestRejection::queue_saturated(OutboundRequestStage::BeforeWrite, REMOTE_ADDR_PRESENT),
-                ));
-            }
-            CommandSendOutcome::EncodingFailed(error) => {
-                return Err(TransportError::request(
-                    RequestOperation::Write,
-                    OutboundRequestStage::BeforeWrite,
-                    error,
-                ));
-            }
-            CommandSendOutcome::OperationalFailure { progress, error } => {
-                let stage = match progress {
-                    WriteProgress::NotStarted => OutboundRequestStage::BeforeWrite,
-                    WriteProgress::PossiblyPartial => OutboundRequestStage::Writing,
-                };
-                return Err(TransportError::request(RequestOperation::Write, stage, error));
-            }
-        }
+            RequestEnqueueResult::Queued(progress) => Some(progress),
+            RequestEnqueueResult::Settled(CommandWriteResult::Written) => None,
+            RequestEnqueueResult::Settled(outcome) => return unwritten_request_outcome(outcome, deadline),
+        };
 
         match deadline.timeout(rx).await {
-            Ok(Ok(PendingRequestCompletion::Response(response))) => Ok(OutboundRequestOutcome::Response(response)),
-            Ok(Ok(PendingRequestCompletion::DeadlineExpired)) => Ok(OutboundRequestOutcome::Rejected(
+            Ok(Ok(PendingRequestCompletion::Response(response))) => Ok(OutboundRequestResult::Response(response)),
+            Ok(Ok(PendingRequestCompletion::WriteFailed(failure))) => {
+                unwritten_request_outcome(request_write_failure(failure, deadline), deadline)
+            }
+            Ok(Ok(PendingRequestCompletion::DeadlineExpired)) => Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::deadline_expired(
                     OutboundRequestStage::AwaitingResponse,
                     deadline.budget_millis(),
                     REMOTE_ADDR_PRESENT,
                 ),
             )),
-            Ok(Ok(PendingRequestCompletion::Cancelled)) => Ok(OutboundRequestOutcome::Rejected(
+            Ok(Ok(PendingRequestCompletion::Cancelled)) => Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::cancelled(OutboundRequestStage::AwaitingResponse, REMOTE_ADDR_PRESENT),
             )),
-            Ok(Ok(PendingRequestCompletion::SessionClosed)) => Ok(OutboundRequestOutcome::Rejected(
+            Ok(Ok(PendingRequestCompletion::SessionClosed)) => Ok(OutboundRequestResult::Rejected(
                 OutboundRequestRejection::session_closed(OutboundRequestStage::AwaitingResponse, REMOTE_ADDR_PRESENT),
             )),
             Ok(Ok(PendingRequestCompletion::OperationalFailure(error))) => Err(TransportError::request(
@@ -827,6 +797,17 @@ impl<PR> TransportSession<PR> {
                 connection_failed_for_remote(self.peer.address().to_string(), TransportStage::Closed, source),
             )),
             Err(source) => {
+                // A write the writer had not started is withdrawn, as an awaited send withdraws
+                // it when its deadline passes first.
+                if write_progress.is_some_and(|progress| progress.cancel_before_start()) {
+                    return Ok(OutboundRequestResult::Rejected(
+                        OutboundRequestRejection::deadline_expired(
+                            OutboundRequestStage::BeforeWrite,
+                            deadline.budget_millis(),
+                            REMOTE_ADDR_PRESENT,
+                        ),
+                    ));
+                }
                 let source = response_timeout_caused_by_for_remote(
                     self.peer.address().to_string(),
                     deadline.budget_millis(),
@@ -853,7 +834,7 @@ impl<PR> TransportSession<PR> {
         if self.prepare_transport_request(&mut request, deadline).is_err() {
             return;
         }
-        let retained_bytes = materialize_and_estimate_remoting_command_retained_bytes(&mut request);
+        let retained_bytes = estimate_wire_remoting_command_retained_bytes(&mut request);
         let guard = match self.pending_requests.register_for_owner_with_bytes(
             &self.pending_request_owner,
             request.opaque(),
@@ -861,11 +842,11 @@ impl<PR> TransportSession<PR> {
             retained_bytes,
             tx,
         ) {
-            PendingRegistrationOutcome::Registered(guard) => guard,
-            PendingRegistrationOutcome::DeadlineExpired
-            | PendingRegistrationOutcome::SessionClosed
-            | PendingRegistrationOutcome::QueueSaturated
-            | PendingRegistrationOutcome::OperationalFailure(_) => return,
+            PendingRequestRegistrationResult::Registered(guard) => guard,
+            PendingRequestRegistrationResult::DeadlineExpired
+            | PendingRequestRegistrationResult::SessionClosed
+            | PendingRequestRegistrationResult::QueueSaturated
+            | PendingRequestRegistrationResult::OperationalFailure(_) => return,
         };
         if self.send_prepared_transport(request, deadline).await.is_err() {
             return;
@@ -957,7 +938,7 @@ impl<PR> TransportSession<PR> {
         for mut request in requests {
             self.prepare_transport_request(&mut request, deadline)?;
             let (tx, rx) = tokio::sync::oneshot::channel::<PendingRequestCompletion>();
-            let retained_bytes = materialize_and_estimate_remoting_command_retained_bytes(&mut request);
+            let retained_bytes = estimate_wire_remoting_command_retained_bytes(&mut request);
             let guard = match self.pending_requests.register_for_owner_with_bytes(
                 &self.pending_request_owner,
                 request.opaque(),
@@ -965,18 +946,18 @@ impl<PR> TransportSession<PR> {
                 retained_bytes,
                 tx,
             ) {
-                PendingRegistrationOutcome::Registered(guard) => guard,
-                PendingRegistrationOutcome::DeadlineExpired => return Err(deadline.elapsed_error()),
-                PendingRegistrationOutcome::SessionClosed => {
+                PendingRequestRegistrationResult::Registered(guard) => guard,
+                PendingRequestRegistrationResult::DeadlineExpired => return Err(deadline.elapsed_error()),
+                PendingRequestRegistrationResult::SessionClosed => {
                     return Err(connection_failed_without_source_for_remote(
                         self.peer.address().to_string(),
                         TransportStage::Closed,
                     ));
                 }
-                PendingRegistrationOutcome::QueueSaturated => {
+                PendingRequestRegistrationResult::QueueSaturated => {
                     return Err(crate::error_helpers::admission_queue_saturated("pending_request"));
                 }
-                PendingRegistrationOutcome::OperationalFailure(error) => {
+                PendingRequestRegistrationResult::OperationalFailure(error) => {
                     return Err(error);
                 }
             };
@@ -999,6 +980,9 @@ impl<PR> TransportSession<PR> {
                     ))
                 }
                 Ok(Ok(PendingRequestCompletion::OperationalFailure(error))) => Err(error),
+                Ok(Ok(PendingRequestCompletion::WriteFailed(failure))) => {
+                    Err(PendingRequestCompletion::write_failure_error(failure))
+                }
                 Ok(Err(source)) => Err(connection_failed_for_remote(
                     self.peer.address().to_string(),
                     TransportStage::Closed,
@@ -1105,6 +1089,20 @@ impl<PR> TransportSession<PR> {
         })
     }
 
+    /// Retires the connection after a request that started at `request_started` timed out,
+    /// unless the connection delivered a response since then. Returns whether it retired.
+    ///
+    /// Retiring recovers from a connection that stopped answering. A connection that still
+    /// answers is only slow for this request, and retiring it would fail every other request in
+    /// flight on it.
+    pub(crate) async fn retire_after_timeout_if_silent(&self, request_started: tokio::time::Instant) -> bool {
+        if self.pending_request_owner.responded_since(request_started) {
+            return false;
+        }
+        self.retire_after_timeout().await;
+        true
+    }
+
     pub(crate) fn begin_drain(&self) {
         self.accepting_requests.store(false, Ordering::Release);
         self.pending_requests.retire_owner(&self.pending_request_owner);
@@ -1128,9 +1126,9 @@ mod inbound_tests {
     use rocketmq_runtime::RuntimeContext;
 
     use super::*;
-    use crate::dispatch::HandlerOutcome;
     use crate::dispatch::RemotingRequest;
     use crate::dispatch::RemotingResponse;
+    use crate::dispatch::ResponseAction;
 
     #[derive(Clone)]
     struct EchoProcessor;
@@ -1139,11 +1137,11 @@ mod inbound_tests {
         async fn process(
             &mut self,
             request: &mut RemotingRequest,
-        ) -> Result<HandlerOutcome, rocketmq_error::SharedError> {
+        ) -> Result<ResponseAction, rocketmq_error::SharedError> {
             let response = RemotingCommand::create_response_command_with_code(request.command().code() + 1);
             let response = RemotingResponse::bytes(response, Bytes::from_static(b"client-inbound"))
                 .map_err(|_| crate::error_helpers::protocol_response_failed("client_inbound_test.remoting_response"))?;
-            Ok(HandlerOutcome::Reply(response))
+            Ok(ResponseAction::Reply(response))
         }
     }
 
@@ -1206,6 +1204,63 @@ mod lifecycle_tests {
     use super::*;
     use crate::base::pending_request_table::PendingRequestTable;
     use crate::request_processor::default_request_processor::DefaultRequestProcessor;
+
+    #[tokio::test]
+    async fn owner_cancellation_drains_the_session_before_repeated_close_reports() {
+        use tokio::io::AsyncReadExt;
+
+        let runtime = RuntimeContext::from_current("client-owner-cancellation");
+        let service = runtime.service_context("client");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+        let address = listener.local_addr().expect("listener address");
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept client");
+            let mut byte = [0];
+            assert_eq!(socket.read(&mut byte).await.expect("read until local close"), 0);
+        });
+        let pending = PendingRequestTable::new();
+        let handler = Arc::new(ProcessorClientInboundOwner::new(
+            DefaultRequestProcessor,
+            pending.clone(),
+            &service.process_budget(),
+        ));
+        let client = TransportSession::<DefaultRequestProcessor>::connect_with_service_context_until(
+            &service,
+            address.to_string(),
+            handler,
+            None,
+            TlsConfig::default(),
+            RequestDeadline::after(Duration::from_secs(1)),
+        )
+        .await
+        .expect("connect client");
+
+        service.task_group().cancel();
+        let report = client.close_with_report(Duration::from_secs(1)).await;
+        assert!(report.is_healthy(), "{}", report.to_json());
+        let completion = client
+            .session
+            .close_completion_snapshot()
+            .await
+            .expect("ordered close publishes completion");
+        assert!(completion.healthy);
+        assert!(completion.writer_healthy);
+        assert_eq!(completion.remaining_inline_tasks, 0);
+        assert_eq!(completion.remaining_resume_tasks, 0);
+        assert_eq!(completion.remaining_wait_permits, 0);
+        assert_eq!(completion.remaining_server_outbound_leases, 0);
+        assert_eq!(completion.writer_queued_items, 0);
+        assert_eq!(completion.writer_queued_bytes, 0);
+        assert_eq!(client.task_lifecycle.operation.active_task_count(), 0);
+        assert_eq!(pending.usage().count, 0);
+        assert_eq!(pending.usage().bytes, 0);
+        let repeated = client.close_with_report(Duration::from_secs(1)).await;
+        assert!(repeated.is_healthy(), "{}", repeated.to_json());
+        time::timeout(Duration::from_secs(1), peer)
+            .await
+            .expect("peer observes closed socket")
+            .expect("peer task completes");
+    }
 
     #[tokio::test]
     async fn request_timeout_cancels_only_the_connection_operation() {
@@ -1399,7 +1454,7 @@ mod lifecycle_tests {
 
         let mut retained_client = client.clone();
         let mut retained_request = RemotingCommand::create_remoting_command(105).set_body(vec![7_u8; 4096]);
-        let expected_retained_bytes = materialize_and_estimate_remoting_command_retained_bytes(&mut retained_request);
+        let expected_retained_bytes = estimate_wire_remoting_command_retained_bytes(&mut retained_request);
         let retained_invocation = tokio::spawn(async move {
             retained_client
                 .send_read(retained_request, RequestDeadline::from_timeout_millis(100))
@@ -1427,5 +1482,50 @@ mod lifecycle_tests {
 
         assert_eq!(service.task_group().component_count(), baseline_components);
         server.abort();
+    }
+}
+
+/// The outcome of a request that was not written: rejected before or during the write, or failed
+/// by the writer. A failure after the write started may have reached the peer.
+fn unwritten_request_outcome(
+    outcome: CommandWriteResult,
+    deadline: RequestDeadline,
+) -> Result<OutboundRequestResult, TransportError> {
+    const REMOTE_ADDR_PRESENT: bool = true;
+    let rejected = |rejection| Ok(OutboundRequestResult::Rejected(rejection));
+    match outcome {
+        // Callers handle `Written` before this point, and a writer failure never classifies as
+        // written; it is reported like an expired deadline rather than trusted as a send.
+        CommandWriteResult::Written | CommandWriteResult::DeadlineExpired => {
+            rejected(OutboundRequestRejection::deadline_expired(
+                OutboundRequestStage::BeforeWrite,
+                deadline.budget_millis(),
+                REMOTE_ADDR_PRESENT,
+            ))
+        }
+        CommandWriteResult::SessionClosed => rejected(OutboundRequestRejection::session_closed(
+            OutboundRequestStage::BeforeWrite,
+            REMOTE_ADDR_PRESENT,
+        )),
+        CommandWriteResult::Cancelled => rejected(OutboundRequestRejection::cancelled(
+            OutboundRequestStage::BeforeWrite,
+            REMOTE_ADDR_PRESENT,
+        )),
+        CommandWriteResult::QueueSaturated => rejected(OutboundRequestRejection::queue_saturated(
+            OutboundRequestStage::BeforeWrite,
+            REMOTE_ADDR_PRESENT,
+        )),
+        CommandWriteResult::EncodingFailed(error) => Err(TransportError::request(
+            RequestOperation::Write,
+            OutboundRequestStage::BeforeWrite,
+            error,
+        )),
+        CommandWriteResult::OperationalFailure { progress, error } => {
+            let stage = match progress {
+                WriteProgress::NotStarted => OutboundRequestStage::BeforeWrite,
+                WriteProgress::PossiblyPartial => OutboundRequestStage::Writing,
+            };
+            Err(TransportError::request(RequestOperation::Write, stage, error))
+        }
     }
 }

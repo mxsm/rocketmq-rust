@@ -1,3 +1,4 @@
+import { useTranslation } from '../../../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 import rocketImage from 'rocketmq-rust:asset/rocketmq-rust.png';
 
@@ -52,6 +53,7 @@ const clamp = (value: number, min: number, max: number) => {
 };
 
 export const ConstellationHero = () => {
+  const t = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 500, height: 500 });
   const [pointer, setPointer] = useState<Point | null>(null);
@@ -329,18 +331,12 @@ export const ConstellationHero = () => {
 
       <div className="absolute inset-[14%] rounded-full bg-[radial-gradient(circle_at_center,_rgba(2,6,23,0.04),_rgba(2,6,23,0.3)_68%,_transparent)]" />
       <div className="absolute left-[10%] top-[11%] z-20 h-14 w-14 rounded-full bg-[#040816] shadow-[0_0_28px_18px_rgba(4,8,22,0.96)]" />
-      <div className="absolute top-[11%] right-[8%] rounded-full border border-sky-300/20 bg-slate-950/55 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.35em] text-sky-100/80 shadow-[0_0_24px_rgba(56,189,248,0.12)] backdrop-blur-md">
-        Constellation Drift
-      </div>
-      <div className="absolute bottom-[12%] left-[8%] max-w-[13rem] text-left text-[11px] uppercase tracking-[0.25em] text-sky-100/45">
-        Hover to attract stars.
-        <br />
-        Drag a node to redraw the line.
-      </div>
+      <div className="absolute top-[11%] right-[8%] rounded-full border border-sky-300/20 bg-slate-950/55 px-3 py-1 text-[10px] font-medium uppercase tracking-[0.35em] text-sky-100/80 shadow-[0_0_24px_rgba(56,189,248,0.12)] backdrop-blur-md">{t('Constellation Drift')}</div>
+      <div className="absolute bottom-[12%] left-[8%] max-w-[13rem] text-left text-[11px] uppercase tracking-[0.25em] text-sky-100/45">{t('Hover to attract stars.')}<br />{t('Drag a node to redraw the line.')}</div>
 
       <img
         src={rocketImage}
-        alt="RocketMQ Rust"
+        alt={t('RocketMQ Rust')}
         className="relative z-10 h-full w-full object-contain px-[12%] drop-shadow-[0_0_50px_rgba(56,189,248,0.22)]"
       />
     </div>

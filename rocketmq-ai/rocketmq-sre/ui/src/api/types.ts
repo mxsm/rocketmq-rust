@@ -1,9 +1,42 @@
 import type { components as GeneratedComponents } from "./generated";
 
 type ApiSchemas = GeneratedComponents["schemas"];
+export type AnswerInvestigationPreview = ApiSchemas["AnswerInvestigationPreview"];
+export type CreateInvestigationRequest = ApiSchemas["CreateInvestigationRequest"];
+export type IncidentHandoffPage = ApiSchemas["IncidentHandoffPage"];
+export type IncidentHandoffVersion = ApiSchemas["IncidentHandoffVersion"];
+export type IncidentHandoffCommand = ApiSchemas["IncidentHandoffCommand"];
+export type NameserverRouteHistory = ApiSchemas["NameserverRouteHistory"];
+
+
+// Run transport is exposed through OpenAPI; this UI adds no run controls.
+export type SavedInvestigationRunRevision = ApiSchemas["SavedInvestigationRunRevision"];
+export type InvestigationPackResult = ApiSchemas["InvestigationPackResult"];
+export type InvestigationRun = ApiSchemas["InvestigationRun"];
+export type InvestigationRunListPage = ApiSchemas["InvestigationRunListPage"];
+export type InvestigationRunControls = ApiSchemas["InvestigationRunControls"];
+export type InvestigationRunSummary = InvestigationRunListPage["items"][number];
+export type InvestigationRunCreationOptions = InvestigationRunListPage["creation"];
+export type InvestigationRunCommandAvailability = InvestigationRunControls["commands"][number];
+export type InvestigationRunCommandKind = InvestigationRunCommandAvailability["kind"];
+export type InvestigationRunControlBlockReason = NonNullable<InvestigationRunCommandAvailability["blocked_reason"]>;
+export type InvestigationRunBudgetUsage = InvestigationRunControls["budget_usage"];
+export type CreateInvestigationRunRequest = ApiSchemas["CreateInvestigationRunRequest"];
+export type CreateInvestigationRunResponse = ApiSchemas["CreateInvestigationRunResponse"];
+export type InvestigationCommandRequest = ApiSchemas["InvestigationCommandRequest"];
+export type InvestigationCommandReceipt = ApiSchemas["InvestigationCommandReceipt"];
+export type InvestigationStep = ApiSchemas["InvestigationStep"];
+export type InvestigationStepResult = ApiSchemas["InvestigationStepResult"];
+export type HypothesisAssessment = ApiSchemas["HypothesisAssessment"];
+export type InvestigationRunFailure = ApiSchemas["InvestigationRunFailure"];
+export type InvestigationRunEvent = ApiSchemas["InvestigationRunEvent"];
+export type InvestigationRunEventPage = ApiSchemas["InvestigationRunEventPage"];
 
 export type Phase2ContractManifest =
   ApiSchemas["Phase2ContractManifest"];
+export type FleetReleasePage = ApiSchemas["FleetReleasePage"];
+export type FleetReleaseView = ApiSchemas["FleetReleaseView"];
+export type FleetReleaseReport = ApiSchemas["FleetReleaseReport"];
 export type ClusterHealthReport = ApiSchemas["ClusterHealthReport"];
 export type FleetHealthReport = ApiSchemas["FleetHealthReport"];
 export type ClusterForecastReport =
@@ -57,6 +90,9 @@ export type PrepareExecutionPreconditionRequest =
   ApiSchemas["PrepareExecutionPreconditionRequest"];
 export type ExecutionPreconditionEvidenceView =
   ApiSchemas["ExecutionPreconditionEvidenceView"];
+export type ActionReadinessRequest = ApiSchemas["ActionReadinessRequest"];
+export type ActionReadinessView = ApiSchemas["ActionReadinessView"];
+export type ActionPreparationEvidence = ApiSchemas["ActionPreparationEvidence"];
 export type CreatePlanRequest = ApiSchemas["CreatePlanRequest"];
 export type CreatePlanResponse = ApiSchemas["CreatePlanResponse"];
 export type ActionPlanView = ApiSchemas["ActionPlanView"];
@@ -70,6 +106,10 @@ export type SubmitExecutionRequest =
   ApiSchemas["SubmitExecutionRequest"];
 export type ExecutionSubmissionView =
   ApiSchemas["ExecutionSubmissionView"];
+export type ExecutionObservationView = ApiSchemas["ExecutionObservationView"];
+export type ExecutionLookupRequest = ApiSchemas["ExecutionLookupRequest"];
+export type ExecutionLookupView = ApiSchemas["ExecutionLookupView"];
+export type PlanExecutionPage = ApiSchemas["PlanExecutionPage"];
 export type AuditPage = ApiSchemas["AuditPage"];
 export type QuarantinePage = ApiSchemas["QuarantinePage"];
 export type ClearQuarantineRequest =
@@ -111,6 +151,9 @@ export type IntegrationTargetPage =
   ApiSchemas["IntegrationTargetPage"];
 export type IntegrationDelivery =
   ApiSchemas["IntegrationDelivery"];
+export type NotificationAcknowledgement = ApiSchemas["NotificationAcknowledgement"];
+export type GithubWorkflowPage = ApiSchemas["GithubWorkflowPage"];
+export type NotificationAttemptPage = ApiSchemas["NotificationAttemptPage"];
 export type IntegrationDeliveryPage =
   ApiSchemas["IntegrationDeliveryPage"];
 export type RegisterIntegrationTargetRequest =
@@ -262,7 +305,19 @@ export interface CoverageMatrix {
     status: CoverageCellStatus;
     requirements: CoverageRequirement[];
   };
+  quality?: CapabilityQualityProjection;
 }
+
+export type CapabilityQualityProjection = ApiSchemas["CapabilityQualityProjection"];
+export type DiagnosticPackQuality = ApiSchemas["CapabilityQualityProjection__DiagnosticPackQuality"];
+export type DiagnosticRequirementQuality = ApiSchemas["CapabilityQualityProjection__DiagnosticRequirementQuality"];
+export type DiagnosticEvidenceQuality = ApiSchemas["CapabilityQualityProjection__DiagnosticEvidenceQuality"];
+export type CapabilityFact = ApiSchemas["CapabilityQualityProjection__CapabilityFact"];
+export type CapabilityLayers = ApiSchemas["CapabilityQualityProjection__CapabilityLayers"];
+export type DiagnosticScenarioCoverage = ApiSchemas["CapabilityQualityProjection__DiagnosticScenarioCoverage"];
+export interface CoverageRevisionBinding { investigationId: string; revisionId: string }
+export type EvidenceTaskPage = ApiSchemas["EvidenceTaskPage"];
+export type EvidenceTaskStoredRead = ApiSchemas["EvidenceTaskStoredRead"];
 
 export interface CapabilityCatalogResponse {
   schema_version: string;
@@ -289,7 +344,12 @@ export interface CollectionEnvelope<T> {
   partial: boolean;
   warnings: string[];
   observed_at: string;
-  next_cursor?: string;
+  next_cursor?: string | null;
+}
+
+export interface WorkflowListOptions {
+  cursor?: string;
+  limit?: number;
 }
 
 export interface WorkflowActor {
@@ -331,6 +391,7 @@ export type ConversationQueryKind =
   | "topic_describe"
   | "consumer_lag"
   | "broker_runtime"
+  | "component_counters"
   | "metric_instant"
   | "metric_range";
 
@@ -534,7 +595,7 @@ export interface DiagnosisRevision {
   id: string;
   incident_id: string;
   revision: number;
-  status: IncidentStatus;
+  status: IncidentStatus | "confirmed";
   rule_result: Record<string, unknown>;
   hypotheses: Array<{
     title: string;
@@ -555,18 +616,7 @@ export interface IncidentView {
   diagnosis_revisions: DiagnosisRevision[];
 }
 
-export type InspectionTemplate =
-  | "cluster_health"
-  | "consumer"
-  | "broker"
-  | "telemetry"
-  | "full_cluster"
-  | "producer_consumer"
-  | "store_ha"
-  | "routing_proxy"
-  | "security"
-  | "upgrade"
-  | "disaster_recovery";
+export type InspectionTemplate = ApiSchemas["InspectionTemplate"];
 
 export type InspectionStatus =
   | "scheduled"
@@ -694,31 +744,16 @@ export type EvidenceRecord = ApiSchemas["EvidenceSnapshot"];
 export type MessageJourneyHop = ApiSchemas["MessageJourneyHop"];
 export type MessageJourney = ApiSchemas["MessageJourney"];
 
-export type KnowledgeReviewStatus =
-  | "draft"
-  | "in_review"
-  | "validated"
-  | "deprecated"
-  | "expired";
-
-export interface KnowledgeItem {
-  id: string;
-  tenant_id: string;
-  cluster_id?: string;
-  title: string;
-  component: string;
-  rocketmq_version_range: string;
-  source_uri: string;
-  source_version: string;
-  owner: string;
-  review_status: KnowledgeReviewStatus;
-  review_due_at: string;
-  sensitivity: string;
-  content_hash: string;
-  conflict: boolean;
-  summary: string;
-  updated_at: string;
-}
+export type KnowledgeReviewStatus = ApiSchemas["KnowledgeReviewStatus"];
+export type KnowledgeItem = ApiSchemas["KnowledgeItem"];
+export type KnowledgePage = ApiSchemas["KnowledgePage"];
+export type KnowledgeSearchPage = ApiSchemas["KnowledgeSearchPage"];
+export type KnowledgeChunkView = ApiSchemas["KnowledgeChunkView"];
+export type KnowledgeHistoryPage = ApiSchemas["KnowledgeHistoryPage"];
+export type ImportKnowledgeRequest = ApiSchemas["ImportKnowledgeRequest"];
+export type KnowledgeImportResult = ApiSchemas["KnowledgeImportResult"];
+export type KnowledgeReviewRequest = ApiSchemas["KnowledgeReviewRequest"];
+export type KnowledgeFeedbackRequest = ApiSchemas["KnowledgeFeedbackRequest"];
 
 export type ModelProfile = ApiSchemas["ModelProfileStatus"];
 export type ModelCapabilitiesResponse =
@@ -1162,7 +1197,7 @@ export interface OnboardClusterRequest {
   actor_subject: string;
 }
 
-export interface OnboardOutcome {
+export interface ClusterOnboardingResponse {
   cluster: ClusterSummary;
   created: boolean;
 }

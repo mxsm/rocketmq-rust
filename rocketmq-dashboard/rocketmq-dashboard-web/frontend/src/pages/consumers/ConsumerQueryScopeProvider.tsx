@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../../i18n';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { configApi } from '../../api/config_api';
@@ -19,7 +20,11 @@ interface ConsumerQueryScopeContextValue {
 const ConsumerQueryScopeContext = createContext<ConsumerQueryScopeContextValue | null>(null);
 
 function readStoredMode(): ConsumerQueryMode {
-  return window.localStorage.getItem(STORAGE_KEY) === 'proxy' ? 'proxy' : 'nameServer';
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) === 'proxy' ? 'proxy' : 'nameServer';
+  } catch {
+    return 'nameServer';
+  }
 }
 
 export function ConsumerQueryScopeProvider({ children }: { children: ReactNode }) {
@@ -27,7 +32,7 @@ export function ConsumerQueryScopeProvider({ children }: { children: ReactNode }
   const [currentProxy, setCurrentProxy] = useState<string | null>(null);
   const [proxyList, setProxyList] = useState<string[]>([]);
   const [configLoading, setConfigLoading] = useState(true);
-  const [configError, setConfigError] = useState<string | null>(null);
+  const [configError, setConfigError] = useFeedback<string | null>(null);
   const [revision, setRevision] = useState(0);
   const requestToken = useRef(0);
   const mountedRef = useRef(false);
@@ -59,7 +64,7 @@ export function ConsumerQueryScopeProvider({ children }: { children: ReactNode }
       );
     } catch (error) {
       if (token === requestToken.current) {
-        setConfigError(userErrorMessage(error, 'Unable to load consumer query configuration.'));
+        setConfigError(() => userErrorMessage(error, t('Unable to load consumer query configuration.')));
       }
     } finally {
       if (token === requestToken.current) setConfigLoading(false);
@@ -83,7 +88,11 @@ export function ConsumerQueryScopeProvider({ children }: { children: ReactNode }
 
   const setMode = useCallback((next: ConsumerQueryMode) => {
     setModeState(next);
-    window.localStorage.setItem(STORAGE_KEY, next);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, next);
+    } catch {
+      // The selected scope remains available in this tab when storage is disabled.
+    }
   }, []);
 
   const refreshProxyConfig = useCallback(async () => {

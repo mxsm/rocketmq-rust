@@ -35,19 +35,21 @@ use parking_lot::Mutex;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::key_builder::KeyBuilder;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::pop_retry_policy::PopRetryPolicy;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
+use rocketmq_protocol::message::frame::{encode_frame, FrameView, ReadPolicy};
 use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::TaskGroup;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::AckMessage;
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BatchAckMsg;
@@ -60,7 +62,6 @@ use tokio::select;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Notify;
 use tokio::sync::RwLock;
-use tracing::error;
 use tracing::info;
 use tracing::warn;
 
@@ -78,7 +79,6 @@ use crate::processor::pop_message_processor::capability::PopMessageProcessorCont
 use crate::processor::pop_message_processor::resume::PopCallerHost;
 use crate::processor::processor_service::pop_buffer_merge_service::PopBufferMergeService;
 
-const BORN_TIME: &str = "bornTime";
 const QUEUE_LOCK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(feature = "rocksdb_store")]
 const POP_CONSUMER_PROFILE_CAPACITY: usize = 100_000;
@@ -93,10 +93,79 @@ pub struct PopMessageProcessor<MS: BrokerReadWriteStore> {
     revive_topic: CheetahString,
     context: Arc<PopMessageProcessorContext<MS>>,
     pop_deferred_service: OnceLock<Arc<PopDeferredService>>,
+    pub(crate) embedded_arrivals: Arc<OnceLock<crate::long_polling::embedded_pop::EmbeddedPopArrivals>>,
     lag_refresh_producer: Mutex<Option<Arc<PopLagRefreshProducer>>>,
     #[cfg(feature = "rocksdb_store")]
     profile_store: Option<Arc<PopConsumerProfileStore>>,
     lifecycle: AsyncMutex<()>,
+}
+
+pub(crate) fn revive_append(
+    topic: CheetahString,
+    queue_id: i32,
+    store_host: SocketAddr,
+    body: Bytes,
+    tag: &'static str,
+    deliver_time_ms: u64,
+    unique_id: CheetahString,
+) -> crate::broker_error::BrokerResult<AppendMessage> {
+    let mut message = Message::default();
+    message.set_topic(topic);
+    message.set_body(Some(body));
+    message
+        .set_tags(tag)
+        .and_then(|()| {
+            message.put_property(
+                MessageConst::PROPERTY_TIMER_DELIVER_MS,
+                cheetah_from_integer(deliver_time_ms),
+            )
+        })
+        .and_then(|()| message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, unique_id))
+        .map_err(crate::broker_error::invalid_argument_source)?;
+    AppendMessage::from_request(
+        message,
+        AppendMetadata {
+            queue_id,
+            born_timestamp: current_millis() as i64,
+            born_host: store_host.into(),
+            store_host: store_host.into(),
+            ..Default::default()
+        },
+    )
+    .map_err(crate::broker_error::invalid_argument_source)
+}
+
+fn rewrite_retry_buffers(
+    selected: &[SelectMappedBufferResult],
+    topic: &CheetahString,
+    checkpoint: impl Fn(&StoredMessage) -> String,
+) -> Option<Vec<SelectMappedBufferResult>> {
+    let mut output = Vec::with_capacity(selected.len());
+    for buffer in selected {
+        buffer.try_get_buffer().ok()?;
+        let mut bytes = buffer.get_bytes()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        while !bytes.is_empty() {
+            let view = FrameView::parse(&bytes).ok()?;
+            let frame_len = usize::try_from(view.meta().store_size).ok()?;
+            let mut message = view.materialize(ReadPolicy::default()).ok()?;
+            bytes = bytes.slice(frame_len..);
+            if message.properties.get(MessageConst::PROPERTY_POP_CK).is_none() {
+                let value = checkpoint(&message);
+                message.properties.set(MessageConst::PROPERTY_POP_CK, &value).ok()?;
+            }
+            message.topic = topic.clone();
+            let mut encoded = bytes::BytesMut::new();
+            encode_frame(&message, &mut encoded).ok()?;
+            output.push(SelectMappedBufferResult::from_bytes(
+                buffer.start_offset(),
+                encoded.freeze(),
+            )?);
+        }
+    }
+    Some(output)
 }
 
 impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
@@ -147,6 +216,7 @@ impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
             revive_topic,
             context,
             pop_deferred_service: OnceLock::new(),
+            embedded_arrivals: Arc::new(OnceLock::new()),
             lag_refresh_producer: Mutex::new(None),
             #[cfg(feature = "rocksdb_store")]
             profile_store,
@@ -550,6 +620,36 @@ where
                 atomic_rest_num.store(num, Ordering::Release);
             }
             Some(result_inner) => {
+                // Prepare the entire retry response before advancing the checkpoint or composing
+                // offset tables. A rejected frame must leave every selected message available.
+                let rewritten = if !policy.pop_response_return_actual_retry_topic && is_retry {
+                    let result =
+                        rewrite_retry_buffers(result_inner.message_mapped_list(), &request_header.topic, |message| {
+                            ExtraInfoUtil::build_extra_info_with_offset_and_retry_policy(
+                                final_offset,
+                                pop_time as i64,
+                                request_header.invisible_time as i64,
+                                revive_qid,
+                                &message.topic,
+                                policy.broker_name.as_str(),
+                                message.meta.queue_id,
+                                message.meta.queue_offset,
+                                &retry_policy,
+                            )
+                        });
+                    let Some(buffers) = result else {
+                        warn!(
+                            queue_id,
+                            "cannot encode POP retry response; leaving the checkpoint unchanged"
+                        );
+                        self.queue_lock_manager().unlock_with_key(lock_key).await;
+                        return atomic_rest_num.load(Ordering::Acquire) + i64::from(result_inner.message_count());
+                    };
+                    Some(buffers)
+                } else {
+                    None
+                };
+
                 if !result_inner.message_mapped_list().is_empty() {
                     let broker_stats = &self.context.stats;
                     broker_stats.inc_broker_get_nums(request_header.topic.as_str(), result_inner.message_count());
@@ -655,50 +755,10 @@ where
                     result_inner.max_offset() - result_inner.next_begin_offset(),
                     Ordering::AcqRel,
                 );
-                let broker_name = policy.broker_name.as_str();
                 let message_count = result_inner.message_count();
-                for maped_buffer in result_inner.message_mapped_vec() {
-                    if policy.pop_response_return_actual_retry_topic || !is_retry {
-                        get_message_result.add_message_inner(maped_buffer);
-                    } else {
-                        let mut bytes = maped_buffer.get_bytes().unwrap_or_default();
-                        let message_ext_list = MessageDecoder::decodes_batch(&mut bytes, true, false);
-                        //maped_buffer.release();
-                        for mut message_ext in message_ext_list {
-                            let ck_info = ExtraInfoUtil::build_extra_info_with_offset_and_retry_policy(
-                                final_offset,
-                                pop_time as i64,
-                                request_header.invisible_time as i64,
-                                revive_qid,
-                                message_ext.topic(),
-                                broker_name,
-                                message_ext.queue_id(),
-                                message_ext.queue_offset(),
-                                &retry_policy,
-                            );
-                            message_ext
-                                .message
-                                .properties_mut()
-                                .as_map_mut()
-                                .entry(CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                                .or_insert(ck_info.into());
-
-                            message_ext.set_topic(request_header.topic.clone());
-                            message_ext.set_store_size(0);
-
-                            let encode = MessageDecoder::encode(&message_ext, false).unwrap();
-                            let Some(tmp_result) =
-                                SelectMappedBufferResult::from_bytes(maped_buffer.start_offset(), encode)
-                            else {
-                                error!(
-                                    start_offset = maped_buffer.start_offset(),
-                                    "encoded POP response message exceeds the supported selection size"
-                                );
-                                continue;
-                            };
-                            get_message_result.add_message_inner(tmp_result);
-                        }
-                    }
+                let buffers = rewritten.unwrap_or_else(|| result_inner.message_mapped_vec());
+                for buffer in buffers {
+                    get_message_result.add_message_inner(buffer);
                 }
                 self.context.inflight.increment_in_flight_message_num(
                     topic,
@@ -964,86 +1024,105 @@ where
 }
 
 impl<MS: BrokerReadWriteStore> PopMessageProcessor<MS> {
-    pub fn gen_ack_unique_id(ack_msg: &dyn AckMessage) -> String {
-        format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}{}",
+    /// Returns `topic@queueId@ackOffset@group@popTime@brokerName@ack`, the Java ack message key.
+    pub fn gen_ack_unique_id(ack_msg: &dyn AckMessage) -> CheetahString {
+        let queue_id = cheetah_from_integer(ack_msg.queue_id());
+        let ack_offset = cheetah_from_integer(ack_msg.ack_offset());
+        let pop_time = cheetah_from_integer(ack_msg.pop_time());
+        CheetahString::concat(&[
             ack_msg.topic(),
             PopAckConstants::SPLIT,
-            ack_msg.queue_id(),
+            &queue_id,
             PopAckConstants::SPLIT,
-            ack_msg.ack_offset(),
+            &ack_offset,
             PopAckConstants::SPLIT,
             ack_msg.consumer_group(),
             PopAckConstants::SPLIT,
-            ack_msg.pop_time(),
+            &pop_time,
             PopAckConstants::SPLIT,
             ack_msg.broker_name(),
             PopAckConstants::SPLIT,
-            PopAckConstants::ACK_TAG
-        )
+            PopAckConstants::ACK_TAG,
+        ])
     }
 
-    pub fn gen_batch_ack_unique_id(batch_ack_msg: &BatchAckMsg) -> String {
-        format!(
-            "{}{}{}{}{:?}{}{}{}{}{}{}",
-            batch_ack_msg.ack_msg.topic,
+    /// Returns `topic@queueId@[offset, ...]@group@popTime@bAck`; the offset list is written as
+    /// Java's `List.toString()` writes it.
+    pub fn gen_batch_ack_unique_id(batch_ack_msg: &BatchAckMsg) -> CheetahString {
+        let mut offsets = String::with_capacity(2 + batch_ack_msg.ack_offset_list.len() * 12);
+        offsets.push('[');
+        for (index, offset) in batch_ack_msg.ack_offset_list.iter().enumerate() {
+            if index > 0 {
+                offsets.push_str(", ");
+            }
+            offsets.push_str(&cheetah_from_integer(*offset));
+        }
+        offsets.push(']');
+        let queue_id = cheetah_from_integer(batch_ack_msg.ack_msg.queue_id);
+        let pop_time = cheetah_from_integer(batch_ack_msg.ack_msg.pop_time);
+        CheetahString::concat(&[
+            &batch_ack_msg.ack_msg.topic,
             PopAckConstants::SPLIT,
-            batch_ack_msg.ack_msg.queue_id,
+            &queue_id,
             PopAckConstants::SPLIT,
-            batch_ack_msg.ack_offset_list,
+            &offsets,
             PopAckConstants::SPLIT,
-            batch_ack_msg.ack_msg.consumer_group,
+            &batch_ack_msg.ack_msg.consumer_group,
             PopAckConstants::SPLIT,
-            batch_ack_msg.ack_msg.pop_time,
+            &pop_time,
             PopAckConstants::SPLIT,
-            PopAckConstants::BATCH_ACK_TAG
-        )
+            PopAckConstants::BATCH_ACK_TAG,
+        ])
     }
 
-    pub fn gen_ck_unique_id(ck: &PopCheckPoint) -> String {
-        format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}{}",
-            ck.topic,
+    /// Returns `topic@queueId@startOffset@cid@popTime@brokerName@ck`, with `null` for a missing
+    /// broker name as Java writes it.
+    pub fn gen_ck_unique_id(ck: &PopCheckPoint) -> CheetahString {
+        let queue_id = cheetah_from_integer(ck.queue_id);
+        let start_offset = cheetah_from_integer(ck.start_offset);
+        let pop_time = cheetah_from_integer(ck.pop_time);
+        CheetahString::concat(&[
+            &ck.topic,
             PopAckConstants::SPLIT,
-            ck.queue_id,
+            &queue_id,
             PopAckConstants::SPLIT,
-            ck.start_offset,
+            &start_offset,
             PopAckConstants::SPLIT,
-            ck.cid,
+            &ck.cid,
             PopAckConstants::SPLIT,
-            ck.pop_time,
+            &pop_time,
             PopAckConstants::SPLIT,
-            ck.broker_name.as_ref().map_or("null".to_string(), |x| x.to_string()),
+            ck.broker_name.as_deref().unwrap_or("null"),
             PopAckConstants::SPLIT,
-            PopAckConstants::CK_TAG
-        )
+            PopAckConstants::CK_TAG,
+        ])
     }
 
     pub fn pop_buffer_merge_service(&self) -> &Arc<PopBufferMergeService<MS>> {
         &self.pop_buffer_merge_service
     }
 
+    /// Builds the timed CommitLog append for a POP checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the checkpoint cannot be serialized or its revive topic or properties
+    /// exceed the CommitLog wire limits.
     pub fn build_ck_msg(
         store_host: SocketAddr,
         ck: &PopCheckPoint,
         revive_qid: i32,
         revive_topic: CheetahString,
-    ) -> MessageExtBrokerInner {
-        let mut msg = MessageExtBrokerInner::default();
-        msg.set_topic(revive_topic);
-        msg.set_body(Bytes::from(ck.serialize_json().unwrap()));
-        msg.message_ext_inner.queue_id = revive_qid;
-        msg.set_tags(CheetahString::from_static_str(PopAckConstants::CK_TAG));
-        msg.message_ext_inner.born_timestamp = current_millis() as i64;
-        msg.message_ext_inner.born_host = store_host;
-        msg.message_ext_inner.store_host = store_host;
-        msg.set_delay_time_ms((ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64);
-        msg.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_string(PopMessageProcessor::<MS>::gen_ck_unique_id(ck)),
-        );
-        msg.properties_string = MessageDecoder::message_properties_to_string(msg.get_properties());
-        msg
+    ) -> crate::broker_error::BrokerResult<AppendMessage> {
+        revive_append(
+            revive_topic,
+            revive_qid,
+            store_host,
+            Bytes::from(ck.encode()?),
+            PopAckConstants::CK_TAG,
+            (ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL) as u64,
+            Self::gen_ck_unique_id(ck),
+        )
     }
 }
 
@@ -1276,6 +1355,34 @@ mod tests {
     use crate::broker_runtime::BrokerRuntime;
 
     #[test]
+    fn retry_response_rewrites_every_frame_or_keeps_the_whole_selection_for_retry() {
+        let mut message = crate::test_support::stored_message("retry".into(), Bytes::from_static(b"body"));
+        let mut first = bytes::BytesMut::new();
+        encode_frame(&message, &mut first).unwrap();
+        let first = first.freeze();
+        let original = SelectMappedBufferResult::from_bytes(0, first.clone()).unwrap();
+        let topic = CheetahString::from_static_str("orders");
+        let checkpoint = |_: &StoredMessage| String::from("checkpoint");
+        let rewritten = rewrite_retry_buffers(std::slice::from_ref(&original), &topic, checkpoint).unwrap();
+        let bytes = rewritten[0].get_bytes().unwrap();
+        let restored = FrameView::parse(&bytes)
+            .unwrap()
+            .materialize(ReadPolicy::default())
+            .unwrap();
+        assert_eq!(restored.topic, topic);
+        assert_eq!(
+            restored.properties.get(MessageConst::PROPERTY_POP_CK),
+            Some("checkpoint")
+        );
+
+        message.properties.set("k", &"v".repeat(i16::MAX as usize - 3)).unwrap();
+        let mut full = bytes::BytesMut::new();
+        encode_frame(&message, &mut full).unwrap();
+        let second = SelectMappedBufferResult::from_bytes(first.len() as u64, full.freeze()).unwrap();
+        assert!(rewrite_retry_buffers(&[original, second], &topic, checkpoint).is_none());
+    }
+
+    #[test]
     fn priority_pop_scans_highest_queue_first_by_default() {
         let queues: Vec<i32> = (0..4).map(|index| pop_queue_id(index, 4, 73, Some(true))).collect();
         assert_eq!(queues, vec![3, 2, 1, 0]);
@@ -1374,6 +1481,91 @@ mod tests {
         let result = PopMessageProcessor::<LocalFileMessageStore>::gen_ck_unique_id(&ck);
         let expected = "test_topic@1@456@test_cid@789@test_broker@ck";
         assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn unique_ids_match_the_formatted_java_text() {
+        type Processor = PopMessageProcessor<LocalFileMessageStore>;
+        for (topic, group, broker, number) in [
+            ("t", "g", "b", 0_i64),
+            ("%RETRY%订单-group_topic", "消费组", "broker-a", -1),
+            ("a-topic-name-longer-than-twenty-three-bytes", "g", "", i64::MAX),
+        ] {
+            let ack_msg = || AckMsg {
+                ack_offset: number,
+                start_offset: number,
+                consumer_group: CheetahString::from(group),
+                topic: CheetahString::from(topic),
+                queue_id: number as i32,
+                pop_time: number,
+                broker_name: CheetahString::from(broker),
+            };
+            assert_eq!(
+                Processor::gen_ack_unique_id(&ack_msg()),
+                format!("{topic}@{}@{number}@{group}@{number}@{broker}@ack", number as i32)
+            );
+            for offsets in [vec![], vec![number], vec![1, -2, number]] {
+                let expected = format!("{topic}@{}@{offsets:?}@{group}@{number}@bAck", number as i32);
+                let batch = BatchAckMsg {
+                    ack_msg: ack_msg(),
+                    ack_offset_list: offsets,
+                };
+                assert_eq!(Processor::gen_batch_ack_unique_id(&batch), expected);
+            }
+            for broker_name in [Some(CheetahString::from(broker)), None] {
+                let expected = format!(
+                    "{topic}@{}@{number}@{group}@{number}@{}@ck",
+                    number as i32,
+                    broker_name.as_deref().unwrap_or("null")
+                );
+                let ck = PopCheckPoint {
+                    topic: CheetahString::from(topic),
+                    queue_id: number as i32,
+                    start_offset: number,
+                    cid: CheetahString::from(group),
+                    pop_time: number,
+                    broker_name,
+                    ..Default::default()
+                };
+                assert_eq!(Processor::gen_ck_unique_id(&ck), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_message_encodes_its_properties_once_and_completely() {
+        let ck = PopCheckPoint {
+            topic: CheetahString::from("test_topic"),
+            queue_id: 1,
+            start_offset: 456,
+            cid: CheetahString::from("test_cid"),
+            pop_time: 1_000,
+            invisible_time: 60_000,
+            broker_name: Some(CheetahString::from("test_broker")),
+            ..Default::default()
+        };
+        let store_host = "127.0.0.1:10911".parse().unwrap();
+        let message = PopMessageProcessor::<LocalFileMessageStore>::build_ck_msg(
+            store_host,
+            &ck,
+            3,
+            CheetahString::from_static_str("rmq_sys_REVIVE_LOG_test"),
+        )
+        .unwrap();
+
+        let property = |name: &str| message.message().property(name).map(|value| value.to_string());
+        assert_eq!(
+            property(MessageConst::PROPERTY_TAGS).as_deref(),
+            Some(PopAckConstants::CK_TAG)
+        );
+        assert_eq!(
+            property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX).as_deref(),
+            Some("test_topic@1@456@test_cid@1000@test_broker@ck")
+        );
+        assert_eq!(
+            property(MessageConst::PROPERTY_TIMER_DELIVER_MS),
+            Some((ck.get_revive_time() - PopAckConstants::ACK_TIME_INTERVAL).to_string())
+        );
     }
 
     #[test]

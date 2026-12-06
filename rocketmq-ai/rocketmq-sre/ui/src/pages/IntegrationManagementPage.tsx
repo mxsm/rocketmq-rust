@@ -1,3 +1,5 @@
+import { useChangeListBinding } from "@/features/change-management/useChangeListBinding";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   ArrowUpRight,
   Cable,
@@ -15,16 +17,18 @@ import {
   useMemo,
   useState,
 } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { createReleaseManagementApi } from "@/api/releaseManagementClient";
 import type {
   IntegrationAdapterKind,
   IntegrationDelivery,
+  NotificationAttemptPage,
   IntegrationDescriptor,
   IntegrationTargetView,
   RegisterIntegrationTargetRequest,
 } from "@/api/types";
+import { NotificationAttemptsPanel, transportLabel } from "@/features/release-management/NotificationAttemptsPanel";
 import { useAuth } from "@/auth/AuthContext";
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
@@ -41,7 +45,6 @@ import { createMockReleaseManagementApi } from "@/data/phase3ReleaseDemo";
 import {
   ChangeClusterSelect,
   ChangeStatePanel,
-  ChangeWorkspaceNav,
 } from "@/features/change-management/ChangeWorkspace";
 import {
   DeliveryStatusBadge,
@@ -69,6 +72,7 @@ interface TargetDraft {
   name: string;
   endpoint: string;
   secretReference: string;
+  notificationTargetId: string;
 }
 
 const emptyDraft: TargetDraft = {
@@ -76,6 +80,7 @@ const emptyDraft: TargetDraft = {
   name: "",
   endpoint: "",
   secretReference: "",
+  notificationTargetId: "",
 };
 
 export function IntegrationManagementPage() {
@@ -90,7 +95,10 @@ export function IntegrationManagementPage() {
         : undefined,
     [auth.requestContext, demoMode],
   );
-  const [clusterId, setClusterId] = useState("");
+  const [params, setParams] = useSearchParams();
+  const incidentId = params.get("incident_id") || undefined;
+  const [clusterId, setClusterId] = useState(params.get("cluster_id") ?? "");
+  const [notifications, setNotifications] = useState<NotificationAttemptPage>();
   const [descriptors, setDescriptors] = useState<
     IntegrationDescriptor[]
   >([]);
@@ -104,6 +112,8 @@ export function IntegrationManagementPage() {
   const [error, setError] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [reloadKey, setReloadKey] = useState(0);
+
+  const { acceptPage, loaded } = useChangeListBinding(clusterId, reloadKey, incidentId ?? "");
 
   useEffect(() => {
     if (!clusterId && clusters[0]) {
@@ -119,6 +129,7 @@ export function IntegrationManagementPage() {
     setLoading(true);
     setError(undefined);
     void Promise.all([
+      api.listNotificationAttempts(clusterId, incidentId, 200, controller.signal),
       api.listIntegrationDescriptors(controller.signal),
       api.listIntegrationTargets(
         clusterId,
@@ -134,7 +145,14 @@ export function IntegrationManagementPage() {
         controller.signal,
       ),
     ])
-      .then(([descriptorItems, targetPage, deliveryPage]) => {
+      .then(([notificationPage, descriptorItems, targetPage, deliveryPage]) => {
+        if (controller.signal.aborted) return;
+        if (notificationPage.tenant_id !== auth.session?.tenantId || notificationPage.cluster_id !== clusterId ||
+            notificationPage.incident_id !== (incidentId ?? null) || notificationPage.items.some(item => incidentId && item.incident_id !== incidentId)) {
+          throw new Error("通知记录与当前事件或集群范围不符。");
+        }
+        acceptPage({partial: deliveryPage.partial || notificationPage.partial || targetPage.partial});
+        setNotifications(notificationPage);
         setDescriptors(descriptorItems);
         setTargets(targetPage.items);
         setDeliveries(deliveryPage.items);
@@ -159,18 +177,24 @@ export function IntegrationManagementPage() {
         }
       });
     return () => controller.abort();
-  }, [api, clusterId, reloadKey]);
+  }, [acceptPage, api, auth.session?.tenantId, clusterId, incidentId, reloadKey]);
 
   const selectedDescriptor = descriptors.find(
     (item) => item.id === draft.descriptorId,
   );
 
+  const channel = selectedDescriptor?.integration_kind === "chat_ops_webhook" ? "signed_webhook" :
+    ["email", "pager"].includes(selectedDescriptor?.integration_kind ?? "") ? selectedDescriptor?.integration_kind : undefined;
+  const currentNotifications = loaded && !error && !loading ? notifications : undefined;
+  const choices = currentNotifications?.targets.filter(target => target.selectable && target.channel === channel) ?? [];
+  const selectedTarget = choices.find(target => target.id === draft.notificationTargetId);
   const registerTarget = async (event: FormEvent) => {
     event.preventDefault();
     if (
       !api ||
       !clusterId ||
       !selectedDescriptor ||
+      (channel && !selectedTarget) ||
       !isAdapterKind(selectedDescriptor.integration_kind)
     ) {
       setError("请选择可用的版本化集成描述符。");
@@ -185,9 +209,9 @@ export function IntegrationManagementPage() {
       descriptor_version: selectedDescriptor.version,
       name: draft.name.trim(),
       adapter_kind: selectedDescriptor.integration_kind,
-      endpoint: draft.endpoint.trim(),
-      secret_reference: draft.secretReference.trim() || null,
-      notification_target_id: null,
+      endpoint: selectedTarget ? undefined : draft.endpoint.trim(),
+      secret_reference: selectedTarget ? null : draft.secretReference.trim() || null,
+      notification_target_id: selectedTarget?.id ?? null,
       enabled: true,
       inbound_approval: selectedDescriptor.inbound,
       outbound_events: defaultEvents,
@@ -229,10 +253,41 @@ export function IntegrationManagementPage() {
     }
   };
 
+  const canAcknowledge = auth.session?.roles.some(role =>
+    ["operator", "diagnose", "sre-admin", "rocketmq:diagnose", "rocketmq:sre"].includes(role));
+  const acknowledge = async (id: string) => {
+    if (!api || !currentNotifications?.items.some(item => item.delivery_id === id && item.can_acknowledge)) return;
+    setSubmitting(true);
+    try {
+      await api.acknowledgeNotificationDelivery(id);
+      setMessage("已接手此通知关联的事件。");
+      setReloadKey(key => key + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "接手失败，请刷新当前事件。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const scopedDeliveries = deliveries.filter(item => item.tenant_id === auth.session?.tenantId && item.cluster_id === clusterId);
+  usePageSnapshot("get_delivery_summary", "Read scoped integration and incident notification attempts, configuration checks, transport, signed receiver receipts and delivery-linked human acknowledgement.", loaded?.key,
+    loaded && !error && !loading ? {
+      partial: loaded.partial || scopedDeliveries.length !== deliveries.length,
+      incident_id: incidentId ?? null,
+      notification_attempts: currentNotifications?.items.map(({delivery_id, event_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at, signed_received_at, human_acknowledged_at}) =>
+        ({delivery_id, event_id, incident_id, transport_status, channel, http_status, attempt_count, observed_at, signed_received_at: signed_received_at ?? null,
+          human_acknowledged_at: human_acknowledged_at ?? null, recipient_acknowledged: human_acknowledged_at ? true : null})) ?? [],
+      notification_targets: currentNotifications?.targets.map(({id, channel, enabled, selectable, last_transport}) => ({id, channel, enabled, selectable, last_transport})) ?? [],
+      configuration_checks: currentNotifications?.config_checks ?? [],
+      deliveries: scopedDeliveries.map(item => {
+        const channel = descriptors.find(d => d.id === item.descriptor_id && d.version === item.descriptor_version)?.integration_kind;
+        return { id: item.id, status: item.status, attempt_count: item.attempt_count,
+          channel: channel && isAdapterKind(channel) ? channel : null, recipient_acknowledged: null };
+      }),
+    } : undefined);
+
   return (
     <div className="page change-page release-page">
       <PageHeader
-        eyebrow="P3-12 · ITSM / CHATOPS / PAGER"
         title="外部协作集成"
         description="管理版本化 adapter、集群范围、outbox 投递和外部审批入口。Secret、token 与目标凭据不会显示在工作台。"
         actions={
@@ -240,7 +295,11 @@ export function IntegrationManagementPage() {
             <ChangeClusterSelect
               clusters={clusters}
               value={clusterId}
-              onValueChange={setClusterId}
+              onValueChange={id => {
+                setClusterId(id);
+                setParams({cluster_id: id});
+                setDraft(emptyDraft);
+              }}
             />
             <Button
               aria-label="刷新集成状态"
@@ -253,7 +312,6 @@ export function IntegrationManagementPage() {
           </div>
         }
       />
-      <ChangeWorkspaceNav />
       <ReleaseSafetyBanner />
 
       {loading && (
@@ -307,14 +365,13 @@ export function IntegrationManagementPage() {
         <section className="integration-target-panel">
           <header>
             <div>
-              <span className="section-kicker">REGISTERED TARGETS</span>
               <h2>集群集成目标</h2>
               <p>页面只展示能力与投递状态，不展示 endpoint 或 Secret 引用。</p>
             </div>
             <Badge variant="secondary">{targets.length} TARGETS</Badge>
           </header>
           <div className="integration-target-list">
-            {targets.map((target) => (
+            {targets.filter(target => target.tenant_id === auth.session?.tenantId && target.cluster_id === clusterId).map((target) => (
               <article key={target.id}>
                 <span
                   className={`target-state-icon ${target.enabled ? "enabled" : "disabled"}`}
@@ -338,6 +395,11 @@ export function IntegrationManagementPage() {
                     {adapterKindLabel(target.adapter_kind)} · v
                     {target.descriptor_version}
                   </span>
+                  {target.notification_target_id && (() => {
+                    const check = currentNotifications?.config_checks.find(item => item.target_id === target.id);
+                    const choice = currentNotifications?.targets.find(item => item.id === target.notification_target_id);
+                    return <span>配置 {check ? check.valid ? "通过" : "异常" : "未检查"} · 传输 {transportLabel(choice?.last_transport)}</span>;
+                  })()}
                   <footer>
                     {target.inbound_approval && (
                       <Badge variant="info">审批输入</Badge>
@@ -373,7 +435,6 @@ export function IntegrationManagementPage() {
               <Plus aria-hidden="true" size={17} />
             </span>
             <div>
-              <span className="section-kicker">VERSIONED ADAPTER</span>
               <h2>登记集成目标</h2>
               <p>只接受结构化字段和 Secret 引用；不接受凭据正文。</p>
             </div>
@@ -387,6 +448,7 @@ export function IntegrationManagementPage() {
                   setDraft((current) => ({
                     ...current,
                     descriptorId: value,
+                    notificationTargetId: "",
                   }))
                 }
               >
@@ -417,6 +479,15 @@ export function IntegrationManagementPage() {
                 value={draft.name}
               />
             </label>
+            {channel ? (
+              <label className="span-2">
+                <span>通知目标</span>
+                <select required aria-label="通知目标" value={selectedTarget?.id ?? ""} onChange={event => setDraft(current => ({...current, notificationTargetId: event.target.value}))}>
+                  <option value="">{choices.length ? "选择已启用的目标" : "此集群没有可用的同渠道目标"}</option>
+                  {choices.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
+                </select>
+              </label>
+            ) : <>
             <label className="span-2">
               <span>Adapter endpoint</span>
               <input
@@ -450,9 +521,10 @@ export function IntegrationManagementPage() {
                 />
               </span>
             </label>
+            </>}
             <Button
               className="span-2"
-              disabled={submitting}
+              disabled={submitting || Boolean(channel && !selectedTarget)}
               type="submit"
             >
               <Cable aria-hidden="true" size={15} />
@@ -462,10 +534,12 @@ export function IntegrationManagementPage() {
         </section>
       </div>
 
+      <NotificationAttemptsPanel key={incidentId ?? ""} page={currentNotifications} incidentId={incidentId}
+        onAcknowledge={canAcknowledge ? acknowledge : undefined} submitting={submitting}
+        onFilter={id => setParams(id ? {cluster_id: clusterId, incident_id: id} : {cluster_id: clusterId})}/>
       <section className="integration-delivery-panel">
         <header>
           <div>
-            <span className="section-kicker">IDEMPOTENT OUTBOX</span>
             <h2>协作事件投递</h2>
             <p>重试只重放同一幂等事件，不会重复审批或执行。</p>
           </div>

@@ -19,6 +19,10 @@ Application RuntimeOwner
 仍然存活的句柄停止记录。SDK 提供程序由守卫持有，初始化不会设置全局 OpenTelemetry
 指标或追踪提供程序。tracing 订阅器及可选的文本映射传播器属于进程级状态。
 
+内部的 `TelemetryBinding::Noop` 始终处于关闭状态；`Shared` 让克隆句柄在关闭后仍绑定同一份
+`SharedTelemetryState`。其中的原子 `TelemetryState::{Active, Closing, Closed}` 独立于绑定控制是否记录。
+守卫仍是提供程序及关闭流程的唯一所有者。
+
 配置、启动函数、句柄及上下文传播辅助函数从 crate 根路径导入。
 `config`、`init`、`logging`、`propagation` 是私有实现模块。
 公开的 `metrics`、`trace`、`logs`、`semantic`、`statistics` 和 `stats`
@@ -125,16 +129,35 @@ Prometheus 必须使用接收作用域的初始化 API，以及 `shutdown_with_s
 
 角色记录器覆盖 Broker、客户端、传输、NameServer、Controller、Proxy、存储、分层存储、
 运行时、Dashboard 和 SRE 组件。标签策略限制主题/消费组的基数。
-使用注入句柄派生的记录器；对于提供相应 API 的模块，也可在启用特性后使用接收 meter 的 SDK 构造器。
+使用注入句柄派生的记录器。接收属性的记录方法使用本 crate 自有的属性集 `MetricAttributes`，
+可一次构建并在重复测量中复用。meter、指标工具和键值对等 OpenTelemetry SDK 类型只在本 crate 内部使用，
+不属于公开 API。
 
-启用 `otel-traces` 后，根路径导出的 `inject_current_context_with_handle`、
-`extract_context_with_handle` 和 `set_span_parent_from_properties_with_handle`
-通过消息属性映射和句柄中的追踪策略传播上下文。
+启用 `otel-traces` 后，根路径导出的 `inject_current_context_with_handle` 和
+`set_span_parent_from_properties_with_handle` 通过消息属性映射和句柄中的追踪策略传播上下文；
+设置父 Span 失败时返回 `SpanParentError`。
 共享常量 `TRACEPARENT` 和 `TRACESTATE` 定义线上属性名称。
 
 `rocketmq-client-rust/observability` 启用客户端追踪，
 `observability-metrics` 启用客户端指标。通过 OTLP 导出客户端指标还需直接依赖
 `rocketmq-observability/otlp-metrics`；客户端没有同名特性。
+
+Dashboard 存储指标标签枚举为 `DashboardStorageEngine`，同时通过
+`rocketmq_observability::DashboardStorageEngine` 与
+`rocketmq_observability::metrics::dashboard::DashboardStorageEngine` 两条公开路径暴露。
+该枚举是 Dashboard 指标记录器接受的固定、低基数的存储引擎分类，
+承载指标标签值，不表示存储连接或后端服务。先前的 `DashboardStorageBackend`
+名称已移除，不提供弃用别名或兼容包装；引用旧枚举的下游导入、类型标注与
+变体限定需要源码更新，指向旧枚举 Rustdoc 页面的外部链接也随之改变。
+
+Dashboard 存储指标使用 `semantic::labels::STORAGE_ENGINE`（`storage_engine`），
+固定值为 `file`、`sqlite`、`mysql` 和 `postgres`。公开常量 `BACKEND` 已移除，
+外部 Rust 导入需要改用 `STORAGE_ENGINE`；五个 `rocketmq_dashboard_storage_*`
+指标的名称和引擎值保持不变。
+
+这些指标的监控消费者需要更新旧 `backend` 标签选择器、分组/聚合与向量匹配标签、
+记录/告警规则，以及 Grafana 变量/图例。已存储的时间序列保留原有标签，滚动升级期间
+新旧实例也会暴露不同的标签结构；查询和规则需要考虑目标数据时间窗口与部署状态。
 
 ## 源码与验证
 

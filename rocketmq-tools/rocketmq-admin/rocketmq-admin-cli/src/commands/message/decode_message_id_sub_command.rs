@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use clap::Parser;
-use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdOutcome;
 use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdRequest;
 use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdResult;
+use rocketmq_admin_core::client_adapter::services::message::MessageIdDecodeStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessageService;
 use rocketmq_error::Result as CanonicalResult;
 
@@ -41,7 +41,7 @@ impl DecodeMessageIdSubCommand {
     fn print_result(result: &DecodeMessageIdResult) {
         for entry in &result.entries {
             match &entry.outcome {
-                DecodeMessageIdOutcome::Decoded {
+                MessageIdDecodeStatus::Decoded {
                     broker_ip,
                     broker_port,
                     commit_log_offset,
@@ -56,7 +56,7 @@ impl DecodeMessageIdSubCommand {
                     println!("  Offset Hex: {}", offset_hex);
                     println!();
                 }
-                DecodeMessageIdOutcome::Invalid { error } => {
+                MessageIdDecodeStatus::Invalid { error } => {
                     eprintln!("Invalid message ID: {}. {}", entry.message_id, error);
                 }
             }
@@ -85,13 +85,13 @@ mod tests {
         let command = DecodeMessageIdSubCommand::try_parse_from([
             "decodeMessageId",
             "-i",
-            " 7F0000010007D8260BF075769D36C348 ",
+            " 7F0000010000D8260BF075769D36C348 ",
             " ",
         ])
         .unwrap();
 
         let request = command.request().unwrap();
 
-        assert_eq!(request.message_ids(), ["7F0000010007D8260BF075769D36C348"]);
+        assert_eq!(request.message_ids(), ["7F0000010000D8260BF075769D36C348"]);
     }
 }

@@ -45,7 +45,7 @@ use rocketmq_sre_execution_agent::AgentEffectStore;
 use rocketmq_sre_execution_agent::AgentEffectStoreOperations;
 use rocketmq_sre_execution_agent::AuthorityFuture;
 use rocketmq_sre_execution_agent::DispatchBarrier;
-use rocketmq_sre_execution_agent::DriverDispatchOutcome;
+use rocketmq_sre_execution_agent::DriverActionReport;
 use rocketmq_sre_execution_agent::DriverFuture;
 use rocketmq_sre_execution_agent::ExecutionAgent;
 use rocketmq_sre_execution_agent::ExecutionAgentError;
@@ -118,6 +118,7 @@ impl AgentActionHandler for BlockingKubernetesDriver {
     fn read_state<'a>(&'a self, request: &'a AgentReadRequest) -> DriverFuture<'a, AgentReadResult> {
         Box::pin(async move {
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: rocketmq_sre_contracts::EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),
@@ -134,7 +135,7 @@ impl AgentActionHandler for BlockingKubernetesDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         let started = Arc::clone(&self.started);
         let release = Arc::clone(&self.release);
         let writes = Arc::clone(&self.writes);
@@ -143,7 +144,7 @@ impl AgentActionHandler for BlockingKubernetesDriver {
             started.notify_one();
             release.notified().await;
             writes.fetch_add(1, Ordering::SeqCst);
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id,
                 outcome_code: "applied".to_owned(),
                 sanitized_summary: "one bounded proxy replica was added".to_owned(),
@@ -171,10 +172,10 @@ impl AgentActionHandler for BlockingKubernetesDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         let operation_id = operation_id.to_owned();
         Box::pin(async move {
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id,
                 outcome_code: "compensated".to_owned(),
                 sanitized_summary: "bounded proxy replica compensation completed".to_owned(),
@@ -477,6 +478,79 @@ async fn seed_execution(pool: &sqlx::PgPool, fixture: &support::Fixture) {
         )
         .await
         .expect("durable execution before Agent effect");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL; exact Agent effect-store fence expiry boundary, no target driver"]
+async fn d21_expired_fence_cannot_create_an_effect_after_a_valid_prepared_control() {
+    let database = std::env::var("ROCKETMQ_SRE_TEST_DATABASE_URL").expect("explicit disposable PostgreSQL");
+    let schema = format!("d21_fence_expiry_{}", Uuid::new_v4().simple());
+    let pool = isolated_pool(&database, &schema).await;
+    sqlx::migrate!("../../migrations").run(&pool).await.unwrap();
+    let fixture = seed_fixture(&pool).await;
+    seed_execution(&pool, &fixture).await;
+    let now = Utc::now();
+    let store = AgentEffectStore::new(pool.clone());
+    let lease = activate_lease(
+        &LeaseCoordinator::new(pool.clone()),
+        &store,
+        &fixture,
+        "d21-expiry-owner",
+        now,
+    )
+    .await;
+    let deadline = now + TimeDelta::seconds(30);
+    let intent = step_intent(
+        &fixture,
+        lease.id,
+        lease.epoch,
+        &lease.owner,
+        deadline,
+        "d21-original-fence-expiry",
+        now + TimeDelta::seconds(1),
+    );
+    let request = AgentStepRequest {
+        intent: intent.clone(),
+        action: intent.step.action,
+        descriptor_version: intent.step.descriptor_version.clone(),
+        target: intent.step.resource.clone(),
+        parameters: intent.step.parameters.clone(),
+    };
+    let valid = store
+        .prepare(fixture.tenant_id, &request, deadline - TimeDelta::microseconds(1))
+        .await
+        .unwrap();
+    assert!(valid.created);
+    assert_eq!(valid.effect.state, rocketmq_sre_contracts::EffectState::Prepared);
+    // Compare persisted snapshots on both sides of the rejected retry; PostgreSQL
+    // stores timestamps at microsecond precision, unlike the returned source value.
+    let persisted_before = store.effect(&intent.idempotency_key).await.unwrap();
+    let at = store.prepare(fixture.tenant_id, &request, deadline).await.unwrap_err();
+    let after = store
+        .prepare(fixture.tenant_id, &request, deadline + TimeDelta::microseconds(1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        at.code(),
+        rocketmq_sre_execution_agent::AgentStoreFailureCode::InvalidInput
+    );
+    assert_eq!(
+        after.code(),
+        rocketmq_sre_execution_agent::AgentStoreFailureCode::InvalidInput
+    );
+    let retained = store.effect(&intent.idempotency_key).await.unwrap();
+    assert_eq!(retained, persisted_before);
+    assert!(retained.dispatched_at.is_none() && retained.confirmed_at.is_none());
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM execution_agent_effects WHERE execution_id=$1")
+        .bind(fixture.request.id.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "the expired retry must not create another prepared effect or identity"
+    );
+    cleanup_schema(&pool, &schema).await;
 }
 
 fn reconcile_grant(lease: &rocketmq_sre_executor::ExecutorLeaseRecord) -> ReconcileGrant {

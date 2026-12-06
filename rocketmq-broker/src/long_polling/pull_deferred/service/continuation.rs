@@ -31,11 +31,6 @@ use crate::long_polling::pull_deferred::index::PullCriteriaIndex;
 use crate::long_polling::pull_deferred::index::PullCriteriaKey;
 use crate::long_polling::pull_deferred::index::PullScanCursor;
 
-enum PullContinuationKind {
-    Arrival(OwnedPullArrival),
-    Forced,
-}
-
 struct OwnedPullArrival {
     topic: CheetahString,
     queue_id: i32,
@@ -50,7 +45,7 @@ struct OwnedPullArrival {
 impl OwnedPullArrival {
     fn retained_bytes(arrival: PullArrivalView<'_>) -> Result<usize, PullContinuationError> {
         retained_arrival_bytes(
-            size_of::<PullArrivalContinuation>(),
+            size_of::<PullPendingArrival>(),
             arrival.topic().len(),
             arrival.filter_bitmap(),
             arrival.properties(),
@@ -90,11 +85,10 @@ impl OwnedPullArrival {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum PullPendingArrivalKey {
     Arrival(u64, PullCriteriaKey),
-    Forced,
 }
 
 pub(crate) struct PullPendingArrival {
-    kind: PullContinuationKind,
+    arrival: OwnedPullArrival,
     cursor: PullScanCursor,
     reason: DeferredWakeReason,
     retained_bytes: usize,
@@ -105,20 +99,11 @@ impl PullPendingArrival {
         let retained_bytes = OwnedPullArrival::retained_bytes(arrival)?;
         let owned = OwnedPullArrival::try_from_view(arrival)?;
         Ok(Self {
-            kind: PullContinuationKind::Arrival(owned),
+            arrival: owned,
             cursor,
             reason: DeferredWakeReason::MessageArrived,
             retained_bytes,
         })
-    }
-
-    pub(super) fn forced(cursor: PullScanCursor) -> Self {
-        Self {
-            kind: PullContinuationKind::Forced,
-            cursor,
-            reason: DeferredWakeReason::ForcedRefresh,
-            retained_bytes: size_of::<Self>().max(1),
-        }
     }
 
     pub(crate) const fn reason(&self) -> DeferredWakeReason {
@@ -131,12 +116,7 @@ impl PullPendingArrival {
         scan_limit: NonZeroUsize,
         candidate_limit: NonZeroUsize,
     ) -> PullCandidateBatch {
-        match &self.kind {
-            PullContinuationKind::Arrival(owned) => {
-                index.reserve_matching_batch(&owned.view(), &mut self.cursor, scan_limit, candidate_limit)
-            }
-            PullContinuationKind::Forced => index.reserve_forced_batch(&mut self.cursor, scan_limit, candidate_limit),
-        }
+        index.reserve_matching_batch(&self.arrival.view(), &mut self.cursor, scan_limit, candidate_limit)
     }
 }
 
@@ -151,59 +131,6 @@ impl PendingArrivalValue for PullPendingArrival {
 
     fn coalesce_refresh(&mut self) {
         self.rewind_from_start();
-    }
-}
-
-#[must_use]
-pub(crate) struct PullArrivalContinuation {
-    pending: PullPendingArrival,
-    _permit: PullContinuationPermit,
-}
-
-#[must_use]
-pub(crate) enum PullContinuationOutcome {
-    Admitted(PullArrivalContinuation),
-    Rejected(PullContinuationRejection),
-}
-
-impl PullArrivalContinuation {
-    pub(super) fn arrival(
-        admission: &Arc<PullContinuationAdmission>,
-        arrival: PullArrivalView<'_>,
-        cursor: PullScanCursor,
-    ) -> Result<PullContinuationOutcome, PullContinuationError> {
-        let pending = PullPendingArrival::arrival(arrival, cursor)?;
-        let retained_bytes = pending.retained_bytes();
-        match admission.reserve(retained_bytes)? {
-            PullContinuationReserveOutcome::Reserved(permit) => Ok(PullContinuationOutcome::Admitted(Self {
-                pending,
-                _permit: permit,
-            })),
-            PullContinuationReserveOutcome::Rejected(rejection) => Ok(PullContinuationOutcome::Rejected(rejection)),
-        }
-    }
-
-    pub(super) fn forced(
-        admission: &Arc<PullContinuationAdmission>,
-        cursor: PullScanCursor,
-    ) -> Result<PullContinuationOutcome, PullContinuationError> {
-        let pending = PullPendingArrival::forced(cursor);
-        match admission.reserve(pending.retained_bytes())? {
-            PullContinuationReserveOutcome::Reserved(permit) => Ok(PullContinuationOutcome::Admitted(Self {
-                pending,
-                _permit: permit,
-            })),
-            PullContinuationReserveOutcome::Rejected(rejection) => Ok(PullContinuationOutcome::Rejected(rejection)),
-        }
-    }
-
-    pub(super) fn reserve_next(
-        &mut self,
-        index: &PullCriteriaIndex,
-        scan_limit: NonZeroUsize,
-        candidate_limit: NonZeroUsize,
-    ) -> PullCandidateBatch {
-        self.pending.reserve_next(index, scan_limit, candidate_limit)
     }
 }
 
@@ -229,12 +156,12 @@ impl PullContinuationAdmission {
     pub(super) fn reserve(
         self: &Arc<Self>,
         bytes: usize,
-    ) -> Result<PullContinuationReserveOutcome, PullContinuationError> {
+    ) -> Result<PullContinuationReservationStatus, PullContinuationError> {
         let count = self.count.fetch_add(1, Ordering::AcqRel);
         if count >= self.max_count {
             self.count.fetch_sub(1, Ordering::AcqRel);
             self.rejected.fetch_add(1, Ordering::Relaxed);
-            return Ok(PullContinuationReserveOutcome::Rejected(
+            return Ok(PullContinuationReservationStatus::Rejected(
                 PullContinuationRejection::CountFull,
             ));
         }
@@ -246,7 +173,7 @@ impl PullContinuationAdmission {
             };
             if next > self.max_bytes {
                 self.reject_count();
-                return Ok(PullContinuationReserveOutcome::Rejected(
+                return Ok(PullContinuationReservationStatus::Rejected(
                     PullContinuationRejection::BytesFull,
                 ));
             }
@@ -258,7 +185,7 @@ impl PullContinuationAdmission {
                 Err(observed) => current = observed,
             }
         }
-        Ok(PullContinuationReserveOutcome::Reserved(PullContinuationPermit {
+        Ok(PullContinuationReservationStatus::Reserved(PullContinuationPermit {
             admission: Arc::clone(self),
             bytes,
         }))
@@ -283,7 +210,7 @@ pub(super) struct PullContinuationPermit {
     bytes: usize,
 }
 
-pub(super) enum PullContinuationReserveOutcome {
+pub(super) enum PullContinuationReservationStatus {
     Reserved(PullContinuationPermit),
     Rejected(PullContinuationRejection),
 }

@@ -1,9 +1,11 @@
+import { useTranslation } from '../i18n';
 import { motion, useReducedMotion } from 'motion/react';
 import { Activity, Database, Radar, ShieldCheck, Waypoints } from 'lucide-react';
 import rocketImage from 'rocketmq-rust:asset/rocketmq-rust.png';
 import '../styles/auth-scene.css';
 
 export function LoginHero() {
+    const t = useTranslation();
     const reduceMotion = useReducedMotion();
     return (
         <motion.div
@@ -14,30 +16,26 @@ export function LoginHero() {
         >
             <div className="auth-hero-copy">
                 <span className="auth-kicker">
-                    <Radar className="auth-kicker-icon" />
-                    RocketMQ Rust Operations
-                </span>
-                <h2><span className="auth-brand-name">RocketMQ-Rust</span>Control Plane</h2>
-                <p>
-                    A dimensional desktop console for brokers, topics, consumers, producers, traces, and access control.
-                </p>
+                    <Radar className="auth-kicker-icon" />{t('RocketMQ Rust Operations')}</span>
+                <h2><span className="auth-brand-name">RocketMQ-Rust</span>{t('Control Plane')}</h2>
+                <p>{t('A dimensional desktop console for brokers, topics, consumers, producers, traces, and access control.')}</p>
             </div>
 
             <div className="auth-signal-grid">
                 <div>
                     <Activity className="auth-signal-icon" />
-                    <span>Broker health</span>
-                    <strong>Monitor</strong>
+                    <span>{t('Broker health')}</span>
+                    <strong>{t('Monitor')}</strong>
                 </div>
                 <div>
                     <Waypoints className="auth-signal-icon" />
-                    <span>Trace query</span>
-                    <strong>Explore</strong>
+                    <span>{t('Trace query')}</span>
+                    <strong>{t('Explore')}</strong>
                 </div>
                 <div>
                     <ShieldCheck className="auth-signal-icon" />
-                    <span>ACL posture</span>
-                    <strong>Manage</strong>
+                    <span>{t('ACL posture')}</span>
+                    <strong>{t('Manage')}</strong>
                 </div>
             </div>
 
@@ -103,7 +101,7 @@ export function LoginHero() {
                     }
                 >
                     <span>TPS</span>
-                    <strong>Monitor</strong>
+                    <strong>{t('Monitor')}</strong>
                 </motion.div>
                 <motion.div
                     className="auth-floating-module auth-floating-module-b"
@@ -118,8 +116,8 @@ export function LoginHero() {
                             : { duration: 6.4, repeat: Infinity, ease: 'easeInOut' }
                     }
                 >
-                    <span>Topics</span>
-                    <strong>Explore</strong>
+                    <span>{t('Topics')}</span>
+                    <strong>{t('Explore')}</strong>
                 </motion.div>
                 <div className="auth-stage-floor" />
             </div>

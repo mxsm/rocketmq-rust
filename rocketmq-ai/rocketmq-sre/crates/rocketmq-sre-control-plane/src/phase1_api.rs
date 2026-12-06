@@ -131,6 +131,10 @@ pub(crate) fn public_routes() -> Router<AppState> {
             "/v1/conversations/{id}/turns/stream",
             post(stream_conversation_turn).layer(DefaultBodyLimit::max(16 * 1024)),
         )
+        .route(
+            "/v1/conversations/{id}/answers/{answer_id}/investigation-preview",
+            get(answer_investigation_preview),
+        )
         .route("/v1/conversations/{id}/cancel", post(cancel_conversation_query))
         .route(
             "/v1/investigations",
@@ -194,6 +198,7 @@ pub(crate) fn public_routes() -> Router<AppState> {
         .route("/v1/knowledge", get(list_knowledge))
         .route("/v1/knowledge/search", get(search_knowledge))
         .route("/v1/knowledge/{id}", get(get_knowledge))
+        .route("/v1/knowledge/{id}/history", get(get_knowledge_history))
         .route("/v1/knowledge/{id}/review", post(review_knowledge))
         .route("/v1/knowledge/{id}/feedback", post(feedback_knowledge))
         .route("/v1/events/stream", get(event_stream))
@@ -391,6 +396,20 @@ async fn stream_conversation_turn(
     ))
 }
 
+async fn answer_investigation_preview(
+    State(state): State<AppState>,
+    Path((conversation, answer)): Path<(ConversationId, rocketmq_sre_contracts::ConversationAnswerRevisionId)>,
+    Query(query): Query<crate::workflow::answer_preview::PreviewQuery>,
+    headers: HeaderMap,
+) -> Result<Json<crate::workflow::answer_preview::AnswerPreview>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state
+        .repository
+        .answer_preview(&auth, conversation, answer, query.investigation_id)
+        .await
+        .map(Json)
+}
+
 async fn list_conversation_turns(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -465,6 +484,15 @@ async fn review_knowledge(
         .review(&auth, parse_knowledge_id(&id)?, &request)
         .await
         .map(Json)
+}
+
+async fn get_knowledge_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<rocketmq_sre_contracts::KnowledgeHistoryPage>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state.knowledge.history(&auth, parse_knowledge_id(&id)?).await.map(Json)
 }
 
 async fn feedback_knowledge(

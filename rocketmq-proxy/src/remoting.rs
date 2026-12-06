@@ -38,17 +38,15 @@ use rocketmq_error::PROXY_REMOTING_REQUEST_INVALID;
 use rocketmq_error::PROXY_UPSTREAM_REQUEST_FAILED;
 use rocketmq_model::common::entity::ClientGroup;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all::IS_SUB_CHANGE;
 use rocketmq_model::common::mix_all::IS_SUPPORT_HEART_BEAT_V2;
+use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_protocol::message::frame::encode_frame;
 use rocketmq_protocol::protocol::body::connection::Connection;
 use rocketmq_protocol::protocol::body::consumer_connection::ConsumerConnection;
 use rocketmq_protocol::protocol::body::get_broker_lite_info_response_body::GetBrokerLiteInfoResponseBody;
@@ -93,32 +91,34 @@ use rocketmq_protocol::protocol::heartbeat::heartbeat_data::HeartbeatData;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
+use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 use rocketmq_protocol::protocol::LanguageCode;
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_proxy_core::identity::ResourceIdentity;
-pub use rocketmq_proxy_core::remoting::ProxyRemotingBackend;
-use rocketmq_proxy_core::remoting::RemotingIngressDispatcher;
-use rocketmq_proxy_core::remoting::RemotingIngressRoute;
-use rocketmq_proxy_core::remoting::RemotingStatusMapper;
+pub use rocketmq_proxy_core::ingress::remoting::ProxyRemotingRequestHandler;
+use rocketmq_proxy_core::ingress::remoting::RemotingIngressDispatcher;
+use rocketmq_proxy_core::ingress::remoting::RemotingIngressRoute;
+use rocketmq_proxy_core::ingress::remoting::RemotingStatusMapper;
 use rocketmq_proxy_core::ProxyDrainController;
 use rocketmq_proxy_core::ProxyDrainError;
 use rocketmq_proxy_core::ProxyDrainPhase;
 use rocketmq_proxy_core::ProxyDrainSnapshot;
 use rocketmq_proxy_core::ProxyPayloadStatus;
+use rocketmq_runtime::heap_future;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::ShutdownReport;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::EmbeddedDispatchOutcome;
-use rocketmq_transport::api::HandlerOutcome;
+use rocketmq_transport::api::EmbeddedDispatchResult;
 use rocketmq_transport::api::RejectRequestDecision;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ServerConfig;
 use rocketmq_transport::api::ServerPushCommand;
-use rocketmq_transport::api::ServerPushOutcome;
+use rocketmq_transport::api::ServerPushResult;
 use rocketmq_transport::api::SessionId;
 use rocketmq_transport::api::SessionRegistry;
 use rocketmq_transport::api::TransportContractViolation;
@@ -138,8 +138,7 @@ use crate::context::ProxyContext;
 use crate::error::canonical;
 use crate::error::ProxyError;
 use crate::error::ProxyResult;
-use crate::message::message_ext_from_core;
-use crate::message::message_to_core;
+use crate::message::remoting_message;
 use crate::processor::ConsumerFilterExpression;
 use crate::processor::GetOffsetRequest;
 use crate::processor::MessageQueueTarget;
@@ -182,8 +181,8 @@ where
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
         auth_runtime: Option<ProxyAuthRuntime>,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
     ) -> Self {
         Self::new_with_remoting_command_factory(
@@ -191,7 +190,7 @@ where
             processor,
             sessions,
             auth_runtime,
-            remoting_backend,
+            broker_remoting_handler,
             application_remoting_command_factory(),
         )
     }
@@ -201,8 +200,8 @@ where
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
         auth_runtime: Option<ProxyAuthRuntime>,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         command_factory: RemotingCommandFactory,
     ) -> Self {
@@ -211,7 +210,7 @@ where
             processor,
             sessions,
             auth_runtime,
-            remoting_backend,
+            broker_remoting_handler,
             ProxyDrainController::default(),
             command_factory,
         )
@@ -222,8 +221,8 @@ where
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
         auth_runtime: Option<ProxyAuthRuntime>,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         drain: ProxyDrainController,
     ) -> Self {
@@ -232,7 +231,7 @@ where
             processor,
             sessions,
             auth_runtime,
-            remoting_backend,
+            broker_remoting_handler,
             drain,
             application_remoting_command_factory(),
         )
@@ -243,8 +242,8 @@ where
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
         auth_runtime: Option<ProxyAuthRuntime>,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         drain: ProxyDrainController,
         command_factory: RemotingCommandFactory,
@@ -255,41 +254,47 @@ where
             processor,
             sessions,
             auth_runtime,
-            remoting_backend,
+            broker_remoting_handler,
             drain,
             command_factory,
             session_binder,
+            None,
         )
     }
 
+    /// `access_endpoint` replaces the endpoint derived from `config`; the listener passes
+    /// the one resolved against its bound address.
     #[allow(
         clippy::too_many_arguments,
-        reason = "assembles the request boundary with its independent session binder"
+        reason = "assembles the request boundary with its independent session binder and access endpoint"
     )]
     fn new_with_session_binder(
         config: Arc<ProxyConfig>,
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
         auth_runtime: Option<ProxyAuthRuntime>,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         drain: ProxyDrainController,
         command_factory: RemotingCommandFactory,
         session_binder: ProxySessionBinder,
+        access_endpoint: Option<CheetahString>,
     ) -> Self {
+        let mut dispatcher = ProxyRemotingDispatcher::new_with_drain_controller_and_remoting_command_factory(
+            config,
+            processor,
+            sessions,
+            broker_remoting_handler,
+            drain.clone(),
+            command_factory,
+        )
+        .with_session_binder(session_binder.clone());
+        if let Some(access_endpoint) = access_endpoint {
+            dispatcher = dispatcher.with_access_endpoint(access_endpoint);
+        }
         Self {
-            dispatcher: Arc::new(
-                ProxyRemotingDispatcher::new_with_drain_controller_and_remoting_command_factory(
-                    config,
-                    processor,
-                    sessions,
-                    remoting_backend,
-                    drain.clone(),
-                    command_factory,
-                )
-                .with_session_binder(session_binder.clone()),
-            ),
+            dispatcher: Arc::new(dispatcher),
             auth_runtime,
             drain,
             session_binder,
@@ -304,7 +309,7 @@ where
     async fn process(
         &mut self,
         request: &mut RemotingRequest,
-    ) -> std::result::Result<HandlerOutcome, rocketmq_error::SharedError> {
+    ) -> std::result::Result<ResponseAction, rocketmq_error::SharedError> {
         let original_code = request.original_identity().original_code();
         let mut auth_command = request.command().clone();
         auth_command.set_code_ref(original_code);
@@ -475,9 +480,9 @@ fn protocol_no_response_contract_error(error: TransportContractViolation) -> Err
     }
 }
 
-fn remoting_response(response: RemotingCommand) -> std::result::Result<HandlerOutcome, rocketmq_error::SharedError> {
+fn remoting_response(response: RemotingCommand) -> std::result::Result<ResponseAction, rocketmq_error::SharedError> {
     RemotingResponse::from_command(response)
-        .map(HandlerOutcome::Reply)
+        .map(ResponseAction::Reply)
         .map_err(|error| {
             Arc::new(owner_error_with_source(
                 &CORE_INTERNAL_FAILURE,
@@ -495,8 +500,8 @@ pub async fn serve_with_service_context<P, F>(
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     shutdown: F,
 ) -> ProxyResult<Option<ShutdownReport>>
@@ -511,7 +516,7 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         application_remoting_command_factory(),
         shutdown,
     )
@@ -530,8 +535,8 @@ pub async fn serve_with_service_context_and_remoting_command_factory<P, F>(
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     command_factory: RemotingCommandFactory,
     shutdown: F,
@@ -547,7 +552,7 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         ProxyDrainController::default(),
         command_factory,
         shutdown,
@@ -564,8 +569,8 @@ pub async fn serve_with_service_context_and_ready<P, F, R>(
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     shutdown: F,
     ready: R,
@@ -582,7 +587,7 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         application_remoting_command_factory(),
         shutdown,
         ready,
@@ -602,8 +607,8 @@ pub async fn serve_with_service_context_and_ready_and_remoting_command_factory<P
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     command_factory: RemotingCommandFactory,
     shutdown: F,
@@ -621,7 +626,7 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         ProxyDrainController::default(),
         command_factory,
         shutdown,
@@ -643,8 +648,8 @@ pub async fn serve_with_service_context_and_ready_and_drain<P, F, R>(
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     drain: ProxyDrainController,
     shutdown: F,
@@ -662,7 +667,7 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         drain,
         application_remoting_command_factory(),
         shutdown,
@@ -683,8 +688,8 @@ pub async fn serve_with_service_context_and_ready_and_drain_and_remoting_command
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     drain: ProxyDrainController,
     command_factory: RemotingCommandFactory,
@@ -703,7 +708,7 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         drain,
         command_factory,
         shutdown,
@@ -719,8 +724,8 @@ async fn serve_with_context<P, F>(
     processor: Arc<P>,
     sessions: ClientSessionRegistry,
     auth_runtime: Option<ProxyAuthRuntime>,
-    remoting_backend: Option<
-        Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+    broker_remoting_handler: Option<
+        Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
     >,
     drain: ProxyDrainController,
     command_factory: RemotingCommandFactory,
@@ -731,10 +736,20 @@ where
     P: MessagingProcessor + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
+    config.remoting.validate()?;
+    let server_config = Arc::new(ServerConfig {
+        tls_config: config.remoting.tls_config.clone(),
+        ..ServerConfig::default()
+    });
     let addr = config.remoting.socket_addr()?;
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
+    let bound_addr = listener
+        .local_addr()
+        .map_err(|error| ProxyError::from(canonical::transport_unavailable_with_source(error)))?;
+    // Fail startup rather than answer route queries with Broker addresses.
+    let access_endpoint = config.remoting.access_endpoint_for(bound_addr)?;
     let proxy_protocol = config.remoting.proxy_protocol.clone();
     let session_binder = Arc::new(ProxySessionBinder::new(sessions.clone()));
     let transport_sessions = Arc::new(SessionRegistry::with_lifecycle_listener(session_binder.clone()));
@@ -748,30 +763,34 @@ where
         processor,
         sessions,
         auth_runtime,
-        remoting_backend,
+        broker_remoting_handler,
         drain,
         command_factory,
         session_binder.as_ref().clone(),
+        Some(CheetahString::from(access_endpoint)),
     );
-    let server = TransportServer::new(Arc::new(ServerConfig::default()), service_context, request_processor)
+    let server = TransportServer::new(server_config, service_context, request_processor)
         .with_telemetry(telemetry)
         .try_with_proxy_protocol(proxy_protocol)?
         .with_session_registry(transport_sessions);
     let (startup_tx, mut startup_rx) = oneshot::channel();
     let readiness_cancellation = CancellationToken::new();
     let server_cancellation = readiness_cancellation.clone();
-    let server_future = server.try_serve_bound_listener_until_with_startup(
-        listener,
-        None,
-        async move {
-            tokio::select! {
-                _ = shutdown => {}
-                _ = server_cancellation.cancelled() => {}
-            }
-        },
-        startup_tx,
-    );
-    tokio::pin!(server_future);
+    // The process entrypoint polls this on its main thread; keep the server's accept loop off
+    // this frame.
+    let mut server_future = heap_future(|| {
+        server.try_serve_bound_listener_until_with_startup(
+            listener,
+            None,
+            async move {
+                tokio::select! {
+                    _ = shutdown => {}
+                    _ = server_cancellation.cancelled() => {}
+                }
+            },
+            startup_tx,
+        )
+    });
     let startup = tokio::select! {
         biased;
         startup = &mut startup_rx => startup
@@ -833,11 +852,15 @@ pub struct ProxyRemotingDispatcher<P> {
     processor: Arc<P>,
     validate_message_type: bool,
     sessions: ClientSessionRegistry,
-    remoting_backend:
-        Option<Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>>,
+    broker_remoting_handler:
+        Option<Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>>,
     drain: ProxyDrainController,
     command_factory: RemotingCommandFactory,
     session_binder: Option<ProxySessionBinder>,
+    /// `host:port` advertised for every Broker in route responses; `None` when the
+    /// configuration cannot produce one, which fails route queries instead of exposing
+    /// Broker addresses.
+    access_endpoint: Option<CheetahString>,
 }
 
 impl<P> ProxyRemotingDispatcher<P>
@@ -848,15 +871,15 @@ where
         config: Arc<ProxyConfig>,
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
     ) -> Self {
         Self::new_with_remoting_command_factory(
             config,
             processor,
             sessions,
-            remoting_backend,
+            broker_remoting_handler,
             application_remoting_command_factory(),
         )
     }
@@ -865,8 +888,8 @@ where
         config: Arc<ProxyConfig>,
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         command_factory: RemotingCommandFactory,
     ) -> Self {
@@ -874,7 +897,7 @@ where
             config,
             processor,
             sessions,
-            remoting_backend,
+            broker_remoting_handler,
             ProxyDrainController::default(),
             command_factory,
         )
@@ -884,8 +907,8 @@ where
         config: Arc<ProxyConfig>,
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         drain: ProxyDrainController,
     ) -> Self {
@@ -893,7 +916,7 @@ where
             config,
             processor,
             sessions,
-            remoting_backend,
+            broker_remoting_handler,
             drain,
             application_remoting_command_factory(),
         )
@@ -903,8 +926,8 @@ where
         config: Arc<ProxyConfig>,
         processor: Arc<P>,
         sessions: ClientSessionRegistry,
-        remoting_backend: Option<
-            Arc<dyn ProxyRemotingBackend<Response = rocketmq_transport::api::EmbeddedDispatchOutcome>>,
+        broker_remoting_handler: Option<
+            Arc<dyn ProxyRemotingRequestHandler<Response = rocketmq_transport::api::EmbeddedDispatchResult>>,
         >,
         drain: ProxyDrainController,
         command_factory: RemotingCommandFactory,
@@ -913,15 +936,21 @@ where
             processor,
             validate_message_type: config.settings.validate_message_type,
             sessions,
-            remoting_backend,
+            broker_remoting_handler,
             drain,
             command_factory,
             session_binder: None,
+            access_endpoint: config.remoting.access_endpoint().ok().map(CheetahString::from),
         }
     }
 
     fn with_session_binder(mut self, session_binder: ProxySessionBinder) -> Self {
         self.session_binder = Some(session_binder);
+        self
+    }
+
+    fn with_access_endpoint(mut self, access_endpoint: CheetahString) -> Self {
+        self.access_endpoint = Some(access_endpoint);
         self
     }
 
@@ -964,7 +993,7 @@ where
             RemotingIngressRoute::GetProxyDrainState => self.dispatch_get_proxy_drain_state(request),
             RemotingIngressRoute::BeginProxyDrain => self.dispatch_begin_proxy_drain(request),
             RemotingIngressRoute::CancelProxyDrain => self.dispatch_cancel_proxy_drain(request),
-            RemotingIngressRoute::ForwardBackend
+            RemotingIngressRoute::ForwardToBroker
             | RemotingIngressRoute::AuthAdminUnsupported
             | RemotingIngressRoute::Unsupported => error_response(
                 PublicErrorView::descriptor_only(&PROTOCOL_REQUEST_UNSUPPORTED),
@@ -980,9 +1009,10 @@ where
         &self,
         context: &ProxyContext,
         request: &mut RemotingRequest,
-    ) -> std::result::Result<HandlerOutcome, rocketmq_error::SharedError> {
-        let route =
-            rocketmq_proxy_core::remoting::classify_remoting_request(request.original_identity().original_code());
+    ) -> std::result::Result<ResponseAction, rocketmq_error::SharedError> {
+        let route = rocketmq_proxy_core::ingress::remoting::classify_remoting_request(
+            request.original_identity().original_code(),
+        );
         if matches!(route, RemotingIngressRoute::UnregisterClient) {
             let mut dispatch_command = request.command().clone();
             dispatch_command.set_code_ref(request.original_identity().original_code());
@@ -994,11 +1024,11 @@ where
         }
         if matches!(
             route,
-            RemotingIngressRoute::ForwardBackend
+            RemotingIngressRoute::ForwardToBroker
                 | RemotingIngressRoute::LockBatchMessageQueue
                 | RemotingIngressRoute::UnlockBatchMessageQueue
         ) {
-            let Some(backend) = self.remoting_backend.as_ref() else {
+            let Some(broker_remoting_handler) = self.broker_remoting_handler.as_ref() else {
                 return remoting_response(error_response(
                     PublicErrorView::descriptor_only(&PROTOCOL_REQUEST_UNSUPPORTED),
                     RemotingErrorTarget::Reply {
@@ -1007,19 +1037,24 @@ where
                     },
                 ));
             };
-            let mut backend_command = request.command().clone();
-            backend_command.set_code_ref(request.original_identity().original_code());
-            backend_command.set_opaque_mut(request.original_identity().original_opaque());
-            return match backend.process(backend_command).await {
-                Ok(EmbeddedDispatchOutcome::Reply(plan)) => Ok(HandlerOutcome::Reply(plan)),
-                Ok(EmbeddedDispatchOutcome::OneWay { .. }) => Ok(HandlerOutcome::Reply(
+            let mut broker_remoting_command = request.command().clone();
+            broker_remoting_command.set_code_ref(request.original_identity().original_code());
+            broker_remoting_command.set_opaque_mut(request.original_identity().original_opaque());
+            // The client address lets an embedded Broker persist the client
+            // as the born host of messages this command writes (recall).
+            return match broker_remoting_handler
+                .process_for_client(broker_remoting_command, context.remote_socket_addr())
+                .await
+            {
+                Ok(EmbeddedDispatchResult::Reply(response)) => Ok(ResponseAction::Reply(response)),
+                Ok(EmbeddedDispatchResult::OneWay { .. }) => Ok(ResponseAction::Reply(
                     RemotingResponse::empty_response(ResponseCode::Success as i32),
                 )),
-                Ok(EmbeddedDispatchOutcome::NoReply { reason, .. }) => request
+                Ok(EmbeddedDispatchResult::NoReply { reason, .. }) => request
                     .protocol_no_response(reason)
-                    .map(HandlerOutcome::NoReply)
+                    .map(ResponseAction::NoReply)
                     .map_err(|error| Arc::new(protocol_no_response_contract_error(error))),
-                Ok(EmbeddedDispatchOutcome::Deferred { .. }) => Err(Arc::new(canonical::internal(
+                Ok(EmbeddedDispatchResult::Deferred { .. }) => Err(Arc::new(canonical::internal(
                     "dispatch_remoting_backend",
                     "terminal Proxy backend route returned an unresolved deferred outcome",
                 ))),
@@ -1160,8 +1195,12 @@ where
                 return proxy_operation_error_response(&self.command_factory, request.opaque(), "query route", error);
             }
         };
+        let Some(access_endpoint) = self.access_endpoint.as_ref() else {
+            let error = owner_error(&CORE_INTERNAL_FAILURE, "resolve remoting access endpoint");
+            return descriptor_error_response(&self.command_factory, request.opaque(), &error);
+        };
 
-        let body = match plan.route.encode() {
+        let body = match proxy_remoting_route(plan.route, access_endpoint).encode() {
             Ok(body) => body,
             Err(error) => {
                 return serialization_error_response(
@@ -1382,7 +1421,7 @@ where
                 opaque: Some(request.opaque()),
             };
             match capability.send(push, Duration::from_millis(10)).await {
-                Ok(ServerPushOutcome::Sent(_)) => {}
+                Ok(ServerPushResult::Sent(_)) => {}
                 Ok(_) => {
                     return response_with_code(
                         &self.command_factory,
@@ -1451,7 +1490,7 @@ where
             opaque: Some(request.opaque()),
         };
         match capability.send(push, Duration::from_millis(100)).await {
-            Ok(ServerPushOutcome::Sent(_)) => {}
+            Ok(ServerPushResult::Sent(_)) => {}
             Ok(_) => {
                 return response_with_code(
                     &self.command_factory,
@@ -1572,8 +1611,7 @@ where
         let body = if plan.messages.is_empty() {
             None
         } else {
-            let messages = plan.messages.iter().map(message_ext_from_core).collect::<Vec<_>>();
-            match encode_message_ext_batch(messages.as_slice()) {
+            match encode_pull_messages(plan.messages) {
                 Ok(body) => Some(body),
                 Err(error) => {
                     return serialization_error_response(
@@ -1984,11 +2022,11 @@ where
         }
 
         let mut body = GetParentTopicInfoResponseBody::new();
-        body.set_topic(CheetahString::from(topic.to_string()));
+        body.set_topic(topic.to_cheetah_string());
         body.set_groups(
             subscriptions
                 .iter()
-                .map(|subscription| CheetahString::from(subscription.group.to_string()))
+                .map(|subscription| subscription.group.to_cheetah_string())
                 .collect(),
         );
         let unique_lite_topics = unique_lite_topics(subscriptions.as_slice());
@@ -2008,7 +2046,7 @@ where
         }
 
         let mut body = GetLiteTopicInfoResponseBody::new();
-        body.with_parent_topic(CheetahString::from(topic.to_string()))
+        body.with_parent_topic(topic.to_cheetah_string())
             .with_lite_topic(CheetahString::from(lite_topic))
             .with_subscriber(
                 subscriptions
@@ -2016,7 +2054,7 @@ where
                     .map(|subscription| {
                         ClientGroup::from_parts(
                             CheetahString::from(subscription.client_id.clone()),
-                            CheetahString::from(subscription.group.to_string()),
+                            subscription.group.to_cheetah_string(),
                         )
                     })
                     .collect(),
@@ -2034,8 +2072,8 @@ where
         let first = subscriptions.first()?;
 
         let mut body = GetLiteGroupInfoResponseBody::new();
-        body.with_group(CheetahString::from(group.to_string()))
-            .with_parent_topic(CheetahString::from(first.topic.to_string()))
+        body.with_group(group.to_cheetah_string())
+            .with_parent_topic(first.topic.to_cheetah_string())
             .with_lite_topic(CheetahString::from(lite_topic))
             .with_total_lag_count(0)
             .with_earliest_unconsumed_timestamp(0);
@@ -2237,10 +2275,42 @@ fn unique_lite_topics(subscriptions: &[crate::session::LiteSubscriptionSnapshot]
         .collect()
 }
 
+/// Builds the route a Remoting client receives from this Proxy.
+///
+/// As in Java Proxy, every Broker id maps to the Proxy's own Remoting endpoint so that
+/// sends, pulls, and offset calls come back through the Proxy, and only queue and Broker
+/// data are returned. Filter servers are keyed by Broker address, and static-topic queue
+/// mappings and ordered-topic configuration would steer clients away from the queue data
+/// the Proxy serves.
+fn proxy_remoting_route(route: TopicRouteData, access_endpoint: &CheetahString) -> TopicRouteData {
+    let TopicRouteData {
+        queue_datas,
+        mut broker_datas,
+        ..
+    } = route;
+    for broker in &mut broker_datas {
+        for address in broker.broker_addrs_mut().values_mut() {
+            address.clone_from(access_endpoint);
+        }
+    }
+    TopicRouteData {
+        queue_datas,
+        broker_datas,
+        ..TopicRouteData::default()
+    }
+}
+
 fn build_send_message_request(
     request: &RemotingCommand,
     header: &SendMessageRequestHeader,
 ) -> crate::error::ProxyResult<SendMessageRequest> {
+    if header
+        .properties
+        .as_ref()
+        .is_some_and(|text| text.len() > u16::MAX as usize)
+    {
+        return Err(canonical::request_body_invalid("sendMessage", "message property text exceeds 65535 bytes").into());
+    }
     let topic = topic_identity(header);
     let body = request.body().cloned().ok_or_else(|| {
         canonical::request_body_invalid(
@@ -2249,11 +2319,14 @@ fn build_send_message_request(
         )
     })?;
     let queue_id = (header.queue_id >= 0).then_some(header.queue_id);
+    // Clients address a queue by Broker name and queue id (`bname`, or `n` in V2 headers).
+    let broker_name = header
+        .broker_name()
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string);
 
     if header.is_batch() {
-        let mut batch_body = body;
-        let messages = MessageDecoder::decode_messages(&mut batch_body);
-        if messages.is_empty() {
+        if body.is_empty() {
             return Err(canonical::request_body_invalid(
                 "sendBatchMessage",
                 format!("sendBatchMessage request body is empty for topic '{}'", header.topic),
@@ -2261,28 +2334,35 @@ fn build_send_message_request(
             .into());
         }
 
-        let entries = messages
-            .into_iter()
+        let topic_name = topic.to_cheetah_string();
+        let entries = rocketmq_protocol::message::batch_codec::decode_batch_members(&body)
             .enumerate()
-            .map(|(index, mut message)| {
-                message.set_topic(CheetahString::from(topic.to_string()));
-                attach_transaction_producer_group(&mut message, header.producer_group.as_str());
+            .map(|(index, member)| {
+                let member =
+                    member.map_err(|error| canonical::request_body_invalid("sendBatchMessage", error.to_string()))?;
+                let message = remoting_message(
+                    topic_name.clone(),
+                    member.flag,
+                    member.body,
+                    member.properties,
+                    &header.producer_group,
+                )
+                .map_err(|error| canonical::request_body_invalid("sendBatchMessage", error.to_string()))?;
                 let client_message_id = message
-                    .property_ref(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-                    ))
+                    .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
                     .map(ToString::to_string)
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| format!("remoting-batch-{}-{index}", request.opaque()));
 
-                SendMessageEntry {
+                Ok::<_, crate::error::ProxyError>(SendMessageEntry {
                     topic: topic.clone(),
                     client_message_id,
-                    message: message_to_core(&message),
+                    message,
                     queue_id,
-                }
+                    broker_name: broker_name.clone(),
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
 
         return Ok(SendMessageRequest {
             messages: entries,
@@ -2291,19 +2371,23 @@ fn build_send_message_request(
         });
     }
 
-    let mut message = Message::builder()
-        .topic(topic.to_string())
-        .body(body)
-        .flag_bits(header.flag)
-        .build_unchecked();
-    let properties = MessageDecoder::string_to_message_properties(header.properties.as_ref());
-    message.set_properties(properties.clone());
-    attach_transaction_producer_group(&mut message, header.producer_group.as_str());
-
-    let client_message_id = properties
-        .get(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ))
+    let properties = header
+        .properties
+        .clone()
+        .map(rocketmq_model::message::Properties::from_frame)
+        .transpose()
+        .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?
+        .unwrap_or_default();
+    let message = remoting_message(
+        topic.to_cheetah_string(),
+        header.flag,
+        body,
+        properties,
+        &header.producer_group,
+    )
+    .map_err(|error| canonical::request_body_invalid("sendMessage", error.to_string()))?;
+    let client_message_id = message
+        .property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
         .map(ToString::to_string)
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| format!("remoting-{}", request.opaque()));
@@ -2312,8 +2396,9 @@ fn build_send_message_request(
         messages: vec![SendMessageEntry {
             topic,
             client_message_id,
-            message: message_to_core(&message),
+            message,
             queue_id,
+            broker_name,
         }],
         timeout: None,
         validate_message_type: true,
@@ -2344,7 +2429,19 @@ fn build_pull_message_request(header: &PullMessageRequestHeader) -> PullMessageR
                 .map(ToString::to_string)
                 .unwrap_or_else(|| "*".to_owned()),
         },
-        long_polling_timeout: std::time::Duration::from_millis(header.suspend_timeout_millis),
+        long_polling_timeout: pull_long_polling_timeout(header),
+    }
+}
+
+/// Long-polls only when the client sets the suspend flag, as the Broker does.
+///
+/// Non-blocking pulls, such as Java `DefaultMQPullConsumer.pull`, still send the default
+/// suspend timeout, which exceeds their own request timeout.
+fn pull_long_polling_timeout(header: &PullMessageRequestHeader) -> std::time::Duration {
+    if PullSysFlag::has_suspend_flag(header.sys_flag as u32) {
+        std::time::Duration::from_millis(header.suspend_timeout_millis)
+    } else {
+        std::time::Duration::ZERO
     }
 }
 
@@ -2405,7 +2502,12 @@ fn build_send_message_response_header(send_result: &SendResult, fallback_queue_i
         .map(|queue| queue.queue_id())
         .unwrap_or(fallback_queue_id);
     SendMessageResponseHeader::new(
-        send_result.msg_id.clone().unwrap_or_default(),
+        send_result
+            .offset_msg_id
+            .as_deref()
+            .map(CheetahString::from_slice)
+            .or_else(|| send_result.msg_id.clone())
+            .unwrap_or_default(),
         queue_id,
         send_result.queue_offset as i64,
         send_result.transaction_id.as_deref().map(CheetahString::from),
@@ -2414,33 +2516,13 @@ fn build_send_message_response_header(send_result: &SendResult, fallback_queue_i
     )
 }
 
-fn encode_message_ext_batch(messages: &[MessageExt]) -> crate::error::ProxyResult<Bytes> {
+fn encode_pull_messages(messages: Vec<rocketmq_proxy_core::ProxyMessageExt>) -> crate::error::ProxyResult<Bytes> {
     let mut encoded = BytesMut::new();
     for message in messages {
-        let body = MessageDecoder::encode(message, false)?;
-        encoded.extend_from_slice(body.as_ref());
+        let stored = message.into_stored();
+        encode_frame(&stored, &mut encoded).map_err(rocketmq_proxy_core::error::canonical::argument_with_source)?;
     }
     Ok(encoded.freeze())
-}
-
-fn attach_transaction_producer_group(message: &mut Message, producer_group: &str) {
-    if !is_transaction_prepared(message) {
-        return;
-    }
-
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
-        CheetahString::from(producer_group),
-    );
-}
-
-fn is_transaction_prepared(message: &Message) -> bool {
-    message
-        .property_ref(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED,
-        ))
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(false)
 }
 
 fn safe_send_status_remark(status: &ProxyPayloadStatus) -> &'static str {
@@ -2674,6 +2756,7 @@ mod tests {
     use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
     use rocketmq_model::common::message::message_single::Message;
     use rocketmq_model::common::message::MessageConst;
+    use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
     use rocketmq_model::result::SendResult;
     use rocketmq_model::result::SendStatus;
     use rocketmq_protocol::code::request_code::RequestCode;
@@ -2734,12 +2817,12 @@ mod tests {
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
-    use rocketmq_transport::api::EmbeddedDispatchOutcome;
-    use rocketmq_transport::api::HandlerOutcome;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::RejectRequestDecision;
     use rocketmq_transport::api::RemotingRequest;
     use rocketmq_transport::api::RemotingResponse;
     use rocketmq_transport::api::RequestProcessor;
+    use rocketmq_transport::api::ResponseAction;
     use rocketmq_transport::api::TransportContractViolation;
     use rocketmq_transport::api::TransportSecurity;
     use rocketmq_transport::test_support::EmbeddedRequestHarness;
@@ -2747,8 +2830,8 @@ mod tests {
     use super::response_with_header;
     use super::ProxyDrainPhase;
     use super::ProxyError;
-    use super::ProxyRemotingBackend;
     use super::ProxyRemotingDispatcher;
+    use super::ProxyRemotingRequestHandler;
     use super::ProxyRequestProcessor;
     use super::TransportTelemetry;
     use crate::auth::ProxyAuthRuntime;
@@ -3228,12 +3311,19 @@ mod tests {
     fn test_dispatcher_with_factory(
         command_factory: RemotingCommandFactory,
     ) -> ProxyRemotingDispatcher<DefaultMessagingProcessor> {
+        test_dispatcher_with_services(command_factory, Arc::new(TestMessageService))
+    }
+
+    fn test_dispatcher_with_services(
+        command_factory: RemotingCommandFactory,
+        message_service: Arc<dyn MessageService>,
+    ) -> ProxyRemotingDispatcher<DefaultMessagingProcessor> {
         let processor = Arc::new(DefaultMessagingProcessor::new(Arc::new(
             LocalServiceManager::with_services(
                 Arc::new(StaticRouteService::default()),
                 Arc::new(StaticMetadataService::default()),
                 Arc::new(DefaultAssignmentService),
-                Arc::new(TestMessageService),
+                message_service,
                 Arc::new(TestConsumerService),
                 Arc::new(DefaultTransactionService),
             ),
@@ -3358,22 +3448,22 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct TestRemotingBackend {
+    struct TestBrokerRemotingHandler {
         seen_requests: Mutex<Vec<RemotingCommand>>,
     }
 
-    impl ProxyRemotingBackend for TestRemotingBackend {
-        type Response = rocketmq_transport::api::EmbeddedDispatchOutcome;
+    impl ProxyRemotingRequestHandler for TestBrokerRemotingHandler {
+        type Response = rocketmq_transport::api::EmbeddedDispatchResult;
         fn process(
             &self,
             request: RemotingCommand,
-        ) -> rocketmq_proxy_core::ProxyServiceFuture<'_, EmbeddedDispatchOutcome> {
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<'_, EmbeddedDispatchResult> {
             Box::pin(async move {
                 self.seen_requests.lock().expect("backend mutex poisoned").push(request);
                 RemotingResponse::command(RemotingCommand::create_response_command_with_code(
                     ResponseCode::Success,
                 ))
-                .map(EmbeddedDispatchOutcome::Reply)
+                .map(EmbeddedDispatchResult::Reply)
                 .map_err(|error| ProxyError::Transport {
                     message: format!("test remoting response: {error}"),
                 })
@@ -3401,7 +3491,7 @@ mod tests {
         async fn process(
             &mut self,
             request: &mut RemotingRequest,
-        ) -> std::result::Result<HandlerOutcome, rocketmq_error::SharedError> {
+        ) -> std::result::Result<ResponseAction, rocketmq_error::SharedError> {
             request.command_mut().set_code_ref(RequestCode::BeginProxyDrain);
             request.command_mut().set_opaque_mut(-9_852);
             self.inner.process(request).await
@@ -3414,7 +3504,7 @@ mod tests {
 
     #[tokio::test]
     async fn embedded_routes_and_bindings_use_original_identity_without_a_channel() {
-        let backend = Arc::new(TestRemotingBackend::default());
+        let broker_remoting_handler = Arc::new(TestBrokerRemotingHandler::default());
         let processor = Arc::new(DefaultMessagingProcessor::new(Arc::new(
             LocalServiceManager::with_services(
                 Arc::new(StaticRouteService::default()),
@@ -3434,7 +3524,7 @@ mod tests {
             processor,
             ClientSessionRegistry::default(),
             None,
-            Some(backend.clone()),
+            Some(broker_remoting_handler.clone()),
             drain.clone(),
         );
         let dispatcher = Arc::new(AuthorizedCommandDispatcher::new(
@@ -3451,19 +3541,19 @@ mod tests {
         let harness =
             EmbeddedRequestHarness::new(dispatcher, service.task_group().clone(), Principal::new("broker-proxy"));
 
-        let response = harness
+        let forwarded_result = harness
             .dispatch(
                 None,
                 RemotingCommand::create_remoting_command(RequestCode::ConsumerSendMsgBack).set_opaque(9_701),
             )
             .await
             .expect("embedded Proxy reply");
-        let EmbeddedDispatchOutcome::Reply(plan) = response else {
+        let EmbeddedDispatchResult::Reply(forwarded_response) = forwarded_result else {
             panic!("forward backend must produce a reply")
         };
-        assert_eq!(plan.response_code(), ResponseCode::Success.to_i32());
+        assert_eq!(forwarded_response.response_code(), ResponseCode::Success.to_i32());
 
-        let local_response = harness
+        let local_result = harness
             .dispatch(
                 None,
                 RemotingCommand::new_request(
@@ -3479,10 +3569,10 @@ mod tests {
             )
             .await
             .expect("embedded non-backend reply");
-        let EmbeddedDispatchOutcome::Reply(plan) = local_response else {
+        let EmbeddedDispatchResult::Reply(local_response) = local_result else {
             panic!("original CheckClientConfig route must produce a reply")
         };
-        assert_eq!(plan.response_code(), ResponseCode::Success.to_i32());
+        assert_eq!(local_response.response_code(), ResponseCode::Success.to_i32());
         assert_eq!(drain.phase(), ProxyDrainPhase::Accepting);
 
         let mut one_way = RemotingCommand::create_remoting_command(RequestCode::ConsumerSendMsgBack).set_opaque(9_702);
@@ -3491,10 +3581,13 @@ mod tests {
             .dispatch(None, one_way)
             .await
             .expect("embedded one-way compatibility mapping");
-        assert!(matches!(one_way_outcome, EmbeddedDispatchOutcome::OneWay { .. }));
+        assert!(matches!(one_way_outcome, EmbeddedDispatchResult::OneWay { .. }));
 
         {
-            let seen = backend.seen_requests.lock().expect("backend mutex poisoned");
+            let seen = broker_remoting_handler
+                .seen_requests
+                .lock()
+                .expect("backend mutex poisoned");
             assert_eq!(seen.len(), 2);
             assert_eq!(seen[0].code(), RequestCode::ConsumerSendMsgBack.to_i32());
             assert_eq!(seen[0].opaque(), 9_701);
@@ -3567,20 +3660,38 @@ mod tests {
         command
     }
 
-    #[tokio::test]
-    async fn dispatch_query_route_returns_success_response() {
+    fn route_dispatcher(remoting: RemotingConfig) -> ProxyRemotingDispatcher<DefaultMessagingProcessor> {
         let route_service = StaticRouteService::default();
         route_service.insert(
             ResourceIdentity::new(String::new(), "TopicA"),
             TopicRouteData {
-                queue_datas: vec![QueueData::new(CheetahString::from("broker-a"), 4, 4, 6, 0)],
-                broker_datas: vec![BrokerData::new(
-                    CheetahString::from("cluster-a"),
-                    CheetahString::from("broker-a"),
-                    HashMap::from([(0_u64, CheetahString::from("127.0.0.1:10911"))]),
-                    None,
-                )],
-                ..Default::default()
+                order_topic_conf: Some(CheetahString::from("broker-a:4;broker-b:4")),
+                queue_datas: vec![
+                    QueueData::new(CheetahString::from("broker-a"), 4, 4, 6, 0),
+                    QueueData::new(CheetahString::from("broker-b"), 4, 4, 6, 0),
+                ],
+                broker_datas: vec![
+                    BrokerData::new(
+                        CheetahString::from("cluster-a"),
+                        CheetahString::from("broker-a"),
+                        HashMap::from([
+                            (0_u64, CheetahString::from("127.0.0.1:10911")),
+                            (1_u64, CheetahString::from("127.0.0.1:10921")),
+                        ]),
+                        None,
+                    ),
+                    BrokerData::new(
+                        CheetahString::from("cluster-a"),
+                        CheetahString::from("broker-b"),
+                        HashMap::from([(0_u64, CheetahString::from("127.0.0.2:10911"))]),
+                        None,
+                    ),
+                ],
+                filter_server_table: HashMap::from([(
+                    CheetahString::from("127.0.0.1:10911"),
+                    vec![CheetahString::from("127.0.0.1:20911")],
+                )]),
+                topic_queue_mapping_by_broker: Some(HashMap::new()),
             },
         );
         let processor = Arc::new(DefaultMessagingProcessor::new(Arc::new(
@@ -3593,25 +3704,96 @@ mod tests {
                 Arc::new(DefaultTransactionService),
             ),
         )));
-        let dispatcher = ProxyRemotingDispatcher::new(
+        ProxyRemotingDispatcher::new(
             Arc::new(ProxyConfig {
                 mode: ProxyMode::Local,
+                remoting,
                 ..ProxyConfig::default()
             }),
             processor,
             ClientSessionRegistry::default(),
             None,
-        );
+        )
+    }
+
+    async fn dispatch_route_query(dispatcher: &ProxyRemotingDispatcher<DefaultMessagingProcessor>) -> RemotingCommand {
         let mut request = RemotingCommand::create_request_command(
             RequestCode::GetRouteinfoByTopic,
             GetRouteInfoRequestHeader::new("TopicA", Some(true)),
         );
         request.make_custom_header_to_net();
+        dispatcher.dispatch(&test_context(), &request).await
+    }
 
-        let response = dispatcher.dispatch(&test_context(), &request).await;
-
+    fn advertised_broker_addresses(response: &RemotingCommand) -> (TopicRouteData, Vec<(String, u64, String)>) {
         assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
-        assert!(response.body().is_some());
+        let route = TopicRouteData::decode(response.body().expect("route body")).expect("route body decodes");
+        let mut addresses = route
+            .broker_datas
+            .iter()
+            .flat_map(|broker| {
+                broker
+                    .broker_addrs()
+                    .iter()
+                    .map(|(id, address)| (broker.broker_name().to_string(), *id, address.to_string()))
+            })
+            .collect::<Vec<_>>();
+        addresses.sort();
+        (route, addresses)
+    }
+
+    #[tokio::test]
+    async fn dispatch_query_route_advertises_proxy_for_every_broker() {
+        let dispatcher = route_dispatcher(RemotingConfig {
+            listen_addr: "127.0.0.1:8080".to_owned(),
+            ..RemotingConfig::default()
+        });
+
+        let (route, addresses) = advertised_broker_addresses(&dispatch_route_query(&dispatcher).await);
+
+        let proxy = "127.0.0.1:8080".to_owned();
+        assert_eq!(
+            addresses,
+            vec![
+                ("broker-a".to_owned(), 0, proxy.clone()),
+                ("broker-a".to_owned(), 1, proxy.clone()),
+                ("broker-b".to_owned(), 0, proxy),
+            ]
+        );
+        assert_eq!(route.queue_datas.len(), 2);
+        // Java Proxy returns only queue and Broker data; the rest names or bypasses Brokers.
+        assert!(route.filter_server_table.is_empty());
+        assert!(route.order_topic_conf.is_none());
+        assert!(route.topic_queue_mapping_by_broker.is_none());
+    }
+
+    #[tokio::test]
+    async fn dispatch_query_route_prefers_configured_access_address() {
+        let dispatcher = route_dispatcher(RemotingConfig {
+            listen_addr: "0.0.0.0:8080".to_owned(),
+            access_addr: Some("proxy.example.com".to_owned()),
+            ..RemotingConfig::default()
+        });
+
+        let (_, addresses) = advertised_broker_addresses(&dispatch_route_query(&dispatcher).await);
+
+        assert!(!addresses.is_empty());
+        assert!(addresses
+            .iter()
+            .all(|(_, _, address)| address == "proxy.example.com:8080"));
+    }
+
+    #[tokio::test]
+    async fn dispatch_query_route_without_access_endpoint_never_returns_broker_addresses() {
+        let dispatcher = route_dispatcher(RemotingConfig {
+            listen_addr: "not-a-socket-address".to_owned(),
+            ..RemotingConfig::default()
+        });
+
+        let response = dispatch_route_query(&dispatcher).await;
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
+        assert!(response.body().is_none());
     }
 
     #[tokio::test]
@@ -3689,10 +3871,10 @@ mod tests {
             )
             .await
             .expect("request should be rejected with a remoting response");
-        let EmbeddedDispatchOutcome::Reply(plan) = outcome else {
+        let EmbeddedDispatchResult::Reply(response) = outcome else {
             panic!("drain authentication rejection must be a reply")
         };
-        assert_eq!(plan.response_code(), ResponseCode::NoPermission.to_i32());
+        assert_eq!(response.response_code(), ResponseCode::NoPermission.to_i32());
 
         let shutdown = service.task_group().shutdown(Duration::from_secs(1)).await;
         assert!(shutdown.is_healthy(), "{}", shutdown.to_json());
@@ -3717,6 +3899,7 @@ mod tests {
             probe_bind_addr: None,
             shutdown_timeout: std::time::Duration::from_secs(45),
             liveness_stale_after: std::time::Duration::from_secs(30),
+            drain_request_methods: rocketmq_runtime::DrainRequestMethods::PostOnly,
         });
         lifecycle.mark_ready().expect("lifecycle should become ready");
         drain
@@ -3828,13 +4011,60 @@ mod tests {
         assert_eq!(decoded.message_queue_assignments.len(), 1);
     }
 
+    #[test]
+    fn remoting_send_preserves_wire_properties_and_uses_last_client_id() {
+        let raw = "broken\x02UNIQ_KEY\x01first\x02tenant\x01blue\x02UNIQ_KEY\x01last";
+        let header = SendMessageRequestHeader {
+            properties: Some(raw.into()),
+            ..Default::default()
+        };
+        let request = RemotingCommand::create_request_command(RequestCode::SendMessage, header.clone())
+            .set_body(Bytes::from_static(b"body"));
+        let send = super::build_send_message_request(&request, &header).unwrap();
+        let entry = &send.messages[0];
+        assert_eq!(entry.client_message_id, "last");
+        assert_eq!(entry.message.property("tenant"), Some("blue"));
+        assert_eq!(entry.message.properties().to_wire_string().as_str(), raw);
+    }
+
+    #[test]
+    fn remoting_batch_preserves_member_text_and_rejects_an_incomplete_next_record() {
+        let wire = "broken\x02UNIQ_KEY\x01first\x02UNIQ_KEY\x01last";
+        let mut message = Message::builder().topic("TopicA").body_slice(b"body").build_unchecked();
+        *message.properties_mut() = rocketmq_model::message::Properties::from_text(wire.into()).unwrap();
+        let mut batch = MessageDecoder::encode_messages(&[message]).unwrap().to_vec();
+        let header = SendMessageRequestHeader {
+            batch: Some(true),
+            ..Default::default()
+        };
+        let request = |body| {
+            RemotingCommand::create_request_command(RequestCode::SendBatchMessage, header.clone()).set_body(body)
+        };
+        let valid = super::build_send_message_request(&request(Bytes::copy_from_slice(&batch)), &header).unwrap();
+        assert_eq!(valid.messages[0].client_message_id, "last");
+        assert_eq!(valid.messages[0].message.properties().to_wire_string().as_str(), wire);
+        batch.extend_from_slice(&[0, 0, 0]);
+        assert!(super::build_send_message_request(&request(Bytes::from(batch)), &header).is_err());
+    }
+
+    #[test]
+    fn oversized_remoting_send_properties_are_rejected_before_normalization() {
+        let header = SendMessageRequestHeader {
+            properties: Some("x".repeat(65_536).into()),
+            ..Default::default()
+        };
+        let request = RemotingCommand::create_request_command(RequestCode::SendMessage, header.clone())
+            .set_body(Bytes::from_static(b"body"));
+        assert!(super::build_send_message_request(&request, &header).is_err());
+    }
+
     #[tokio::test]
     async fn dispatch_send_message_returns_send_response_header() {
         let dispatcher = test_dispatcher();
-        let properties = MessageDecoder::message_properties_to_string(&HashMap::from([(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from("client-msg-id"),
-        )]));
+        let mut properties = rocketmq_model::message::Properties::default();
+        properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "client-msg-id")
+            .unwrap();
         let mut request = RemotingCommand::create_request_command(
             RequestCode::SendMessage,
             SendMessageRequestHeader {
@@ -3846,7 +4076,7 @@ mod tests {
                 sys_flag: 0,
                 born_timestamp: 1,
                 flag: 0,
-                properties: Some(properties),
+                properties: Some(properties.freeze()),
                 reconsume_times: None,
                 unit_mode: Some(false),
                 batch: Some(false),
@@ -3870,15 +4100,15 @@ mod tests {
     #[tokio::test]
     async fn dispatch_send_batch_message_returns_first_batch_response_header() {
         let dispatcher = test_dispatcher();
-        let properties = MessageDecoder::message_properties_to_string(&HashMap::from([(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from("batch-msg-id-1"),
-        )]));
+        let mut properties = rocketmq_model::message::Properties::default();
+        properties
+            .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "batch-msg-id-1")
+            .unwrap();
         let mut first = Message::builder()
             .topic("TopicA")
             .body_slice(b"hello-1")
             .build_unchecked();
-        first.set_properties(MessageDecoder::string_to_message_properties(Some(&properties)));
+        *first.properties_mut() = properties;
         let second = Message::builder()
             .topic("TopicA")
             .body_slice(b"hello-2")
@@ -3905,7 +4135,7 @@ mod tests {
                 topic_request_header: None,
             },
         )
-        .set_body(MessageDecoder::encode_messages(&batch.messages));
+        .set_body(MessageDecoder::encode_messages(&batch.messages).unwrap());
         request.make_custom_header_to_net();
 
         let response = dispatcher.dispatch(&test_context(), &request).await;
@@ -3916,6 +4146,131 @@ mod tests {
             .expect("sendBatchMessage response header should decode");
         assert_eq!(header.msg_id(), "batch-msg-id-1");
         assert_eq!(header.queue_id(), 2);
+    }
+
+    /// Records the Broker and queue each send entry asks for.
+    #[derive(Default)]
+    struct SendTargetCapturingService {
+        targets: Mutex<Vec<(Option<String>, Option<i32>)>>,
+    }
+
+    impl MessageService for SendTargetCapturingService {
+        fn send_message<'a>(
+            &'a self,
+            _context: &'a CoreProxyContext,
+            request: &'a SendMessageRequest,
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<'a, Vec<SendMessageResultEntry>> {
+            self.targets.lock().expect("send target lock poisoned").extend(
+                request
+                    .messages
+                    .iter()
+                    .map(|entry| (entry.broker_name.clone(), entry.queue_id)),
+            );
+            Box::pin(async move {
+                Ok(request
+                    .messages
+                    .iter()
+                    .map(|entry| SendMessageResultEntry {
+                        status: ProxyStatusMapper::ok_payload(),
+                        send_result: Some(SendResult::new(
+                            SendStatus::SendOk,
+                            Some(CheetahString::from(entry.client_message_id.as_str())),
+                            None,
+                            Some(MessageQueue::from_parts(
+                                entry.topic.to_string(),
+                                entry.broker_name.clone().unwrap_or_default(),
+                                entry.queue_id.unwrap_or_default(),
+                            )),
+                            7,
+                        )),
+                    })
+                    .collect())
+            })
+        }
+
+        fn recall_message<'a>(
+            &'a self,
+            _context: &'a CoreProxyContext,
+            _request: &'a RecallMessageRequest,
+        ) -> rocketmq_proxy_core::ProxyServiceFuture<'a, RecallMessagePlan> {
+            Box::pin(async { Err(crate::error::ProxyError::not_implemented("test recall")) })
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_send_message_forwards_the_broker_the_client_picked() {
+        use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
+        use rocketmq_transport::api::RpcRequestHeader;
+        use rocketmq_transport::api::TopicRequestHeader;
+
+        let service = Arc::new(SendTargetCapturingService::default());
+        let dispatcher = test_dispatcher_with_services(super::application_remoting_command_factory(), service.clone());
+        let header = |broker_name: Option<&str>, queue_id: i32, batch: bool| SendMessageRequestHeader {
+            producer_group: CheetahString::from("ProducerA"),
+            topic: CheetahString::from("TopicA"),
+            default_topic: CheetahString::from("TBW102"),
+            default_topic_queue_nums: 4,
+            queue_id,
+            sys_flag: 0,
+            born_timestamp: 1,
+            flag: 0,
+            properties: None,
+            reconsume_times: None,
+            unit_mode: Some(false),
+            batch: Some(batch),
+            max_reconsume_times: None,
+            topic_request_header: Some(TopicRequestHeader {
+                rpc_request_header: Some(RpcRequestHeader {
+                    broker_name: broker_name.map(CheetahString::from),
+                    ..Default::default()
+                }),
+                lo: None,
+            }),
+        };
+
+        // V1 header: the Broker name travels as `bname`.
+        let mut v1 =
+            RemotingCommand::create_request_command(RequestCode::SendMessage, header(Some("broker-b"), 1, false))
+                .set_body(Bytes::from_static(b"v1"));
+        v1.make_custom_header_to_net();
+        // V2 header: the Broker name travels as `n`.
+        let mut v2 = RemotingCommand::create_request_command(
+            RequestCode::SendMessageV2,
+            SendMessageRequestHeaderV2::create_send_message_request_header_v2(&header(Some("broker-c"), 3, false)),
+        )
+        .set_body(Bytes::from_static(b"v2"));
+        v2.make_custom_header_to_net();
+        // Every message in a batch keeps the batch's Broker.
+        let batch = rocketmq_model::common::message::message_batch::MessageBatch::generate_from_vec(vec![
+            Message::builder().topic("TopicA").body_slice(b"one").build_unchecked(),
+            Message::builder().topic("TopicA").body_slice(b"two").build_unchecked(),
+        ])
+        .expect("message batch should build");
+        let mut batch =
+            RemotingCommand::create_request_command(RequestCode::SendBatchMessage, header(Some("broker-b"), 0, true))
+                .set_body(MessageDecoder::encode_messages(&batch.messages).unwrap());
+        batch.make_custom_header_to_net();
+        // An empty Broker name means the client did not pick one.
+        let mut unnamed = RemotingCommand::create_request_command(RequestCode::SendMessage, header(Some(""), 2, false))
+            .set_body(Bytes::from_static(b"unnamed"));
+        unnamed.make_custom_header_to_net();
+
+        for request in [&v1, &v2, &batch, &unnamed] {
+            let response = dispatcher.dispatch(&test_context(), request).await;
+            assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        }
+
+        let targets = service.targets.lock().expect("send target lock poisoned");
+        assert_eq!(
+            targets.as_slice(),
+            [
+                (Some("broker-b".to_owned()), Some(1)),
+                (Some("broker-c".to_owned()), Some(3)),
+                (Some("broker-b".to_owned()), Some(0)),
+                (Some("broker-b".to_owned()), Some(0)),
+                (None, Some(2)),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -4179,6 +4534,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pull_long_polls_only_when_the_client_sets_the_suspend_flag() {
+        let mut header = PullMessageRequestHeader {
+            consumer_group: CheetahString::from("GroupA"),
+            topic: CheetahString::from("TopicA"),
+            queue_offset: 2,
+            max_msg_nums: 32,
+            suspend_timeout_millis: 20_000,
+            ..PullMessageRequestHeader::default()
+        };
+
+        header.sys_flag = PullSysFlag::build_sys_flag(false, false, true, false) as i32;
+        assert!(super::build_pull_message_request(&header)
+            .long_polling_timeout
+            .is_zero());
+
+        header.sys_flag = PullSysFlag::build_sys_flag(true, true, true, false) as i32;
+        assert_eq!(
+            super::build_pull_message_request(&header).long_polling_timeout,
+            Duration::from_millis(20_000)
+        );
+    }
+
     #[tokio::test]
     async fn dispatch_pull_message_returns_header_and_body() {
         let dispatcher = test_dispatcher();
@@ -4215,15 +4593,13 @@ mod tests {
         assert_eq!(header.min_offset, 0);
         assert_eq!(header.max_offset, 1024);
 
-        let messages = MessageDecoder::decodes_batch(
-            &mut response.body().cloned().expect("pull response body should exist"),
-            true,
-            true,
-        );
+        let messages =
+            rocketmq_protocol::message::frame::decode_batch(response.body().expect("pull response body should exist"))
+                .expect("pull response should contain valid frames");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].topic().as_str(), "TopicA");
         assert_eq!(messages[0].queue_offset(), 7);
-        assert_eq!(messages[0].body().as_deref(), Some(&b"hello"[..]));
+        assert_eq!(messages[0].body.as_deref(), Some(&b"hello"[..]));
     }
 
     #[tokio::test]
@@ -4413,7 +4789,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_command_dispatch_rejects_lock_and_unlock_backend_passthrough() {
-        let backend = Arc::new(TestRemotingBackend::default());
+        let broker_remoting_handler = Arc::new(TestBrokerRemotingHandler::default());
         let dispatcher = ProxyRemotingDispatcher::new(
             Arc::new(ProxyConfig {
                 mode: ProxyMode::Local,
@@ -4430,7 +4806,7 @@ mod tests {
                 ),
             ))),
             ClientSessionRegistry::default(),
-            Some(backend.clone()),
+            Some(broker_remoting_handler.clone()),
         );
 
         let mq_set = HashSet::from([MessageQueue::from_parts("TopicA", "broker-a", 0)]);
@@ -4473,12 +4849,16 @@ mod tests {
             ResponseCode::RequestCodeNotSupported
         );
 
-        assert!(backend.seen_requests.lock().expect("backend mutex poisoned").is_empty());
+        assert!(broker_remoting_handler
+            .seen_requests
+            .lock()
+            .expect("backend mutex poisoned")
+            .is_empty());
     }
 
     #[tokio::test]
     async fn command_dispatch_rejects_forward_routes_without_materializing_responses() {
-        let backend = Arc::new(TestRemotingBackend::default());
+        let broker_remoting_handler = Arc::new(TestBrokerRemotingHandler::default());
         let dispatcher = ProxyRemotingDispatcher::new(
             Arc::new(ProxyConfig {
                 mode: ProxyMode::Local,
@@ -4495,7 +4875,7 @@ mod tests {
                 ),
             ))),
             ClientSessionRegistry::default(),
-            Some(backend.clone()),
+            Some(broker_remoting_handler.clone()),
         );
         let codes = [
             RequestCode::ConsumerSendMsgBack,
@@ -4536,7 +4916,11 @@ mod tests {
             );
         }
 
-        assert!(backend.seen_requests.lock().expect("backend mutex poisoned").is_empty());
+        assert!(broker_remoting_handler
+            .seen_requests
+            .lock()
+            .expect("backend mutex poisoned")
+            .is_empty());
     }
 
     #[tokio::test]

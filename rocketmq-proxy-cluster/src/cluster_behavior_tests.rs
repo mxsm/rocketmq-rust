@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use rocketmq_error::Error as CanonicalError;
-use rocketmq_model::result::PullOutcome;
+use rocketmq_model::result::PullResponse;
 use rocketmq_protocol::protocol::header::extra_info_util::ExtraInfoUtil;
 use rocketmq_proxy_core::ConsumerFilterExpression;
 use rocketmq_proxy_core::ProxyMessage;
@@ -37,7 +37,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+#[path = "cluster_behavior_tests/concurrent_send.rs"]
+mod concurrent_send;
+#[path = "cluster_behavior_tests/dead_letter.rs"]
+mod dead_letter;
+
 type EventLog = Arc<Mutex<Vec<&'static str>>>;
+/// Broker address, Broker name, consumer group and delay level of one send-back.
+type SendBackTarget = (String, Option<String>, String, i32);
 type SendScript = Arc<Mutex<VecDeque<Result<Option<SendResult>, CanonicalError>>>>;
 
 fn readiness_cluster() -> ClusterInfo {
@@ -133,9 +140,14 @@ struct ProducerStartControl {
 struct ScriptedClientIo {
     events: EventLog,
     routes: Mutex<VecDeque<Result<Option<TopicRouteData>, CanonicalError>>>,
-    pulls: Mutex<VecDeque<Result<PullOutcome<MessageExt>, CanonicalError>>>,
+    pulls: Mutex<VecDeque<Result<PullResponse<StoredMessage>, CanonicalError>>>,
+    pull_requests: Mutex<Vec<(PullMessageRequestHeader, u64)>>,
+    send_backs: Mutex<VecDeque<Result<(), CanonicalError>>>,
+    send_back_messages: Mutex<Vec<(StoredMessage, u64)>>,
+    send_back_targets: Mutex<Vec<SendBackTarget>>,
     pops: Mutex<VecDeque<Result<PopResult, CanonicalError>>>,
     acks: Mutex<VecDeque<Result<AckResult, CanonicalError>>>,
+    ack_requests: Mutex<Vec<(CheetahString, AckMessageRequestHeader)>>,
     broker_lookup_misses: AtomicUsize,
     route_panics: AtomicUsize,
     route_calls: AtomicUsize,
@@ -152,6 +164,8 @@ struct ScriptedClientIo {
     start_block: Option<Arc<Notify>>,
     pull_entered: Mutex<Option<oneshot::Sender<()>>>,
     pull_block: Option<Arc<Notify>>,
+    pull_delay: Option<Duration>,
+    pull_wait_poll_gate: Option<CancellationToken>,
     shutdown_block: Option<Arc<Notify>>,
 }
 
@@ -161,8 +175,13 @@ impl ScriptedClientIo {
             events,
             routes: Mutex::new(VecDeque::new()),
             pulls: Mutex::new(VecDeque::new()),
+            pull_requests: Mutex::new(Vec::new()),
+            send_backs: Mutex::new(VecDeque::new()),
+            send_back_messages: Mutex::new(Vec::new()),
+            send_back_targets: Mutex::new(Vec::new()),
             pops: Mutex::new(VecDeque::new()),
             acks: Mutex::new(VecDeque::new()),
+            ack_requests: Mutex::new(Vec::new()),
             broker_lookup_misses: AtomicUsize::new(0),
             route_panics: AtomicUsize::new(0),
             route_calls: AtomicUsize::new(0),
@@ -179,6 +198,8 @@ impl ScriptedClientIo {
             start_block: None,
             pull_entered: Mutex::new(None),
             pull_block: None,
+            pull_delay: None,
+            pull_wait_poll_gate: None,
             shutdown_block: None,
         }
     }
@@ -216,11 +237,11 @@ impl ScriptedClientIo {
             .push_back(Ok(Some(route)));
     }
 
-    fn push_pull(&self, outcome: PullOutcome<MessageExt>) {
+    fn push_pull(&self, response: PullResponse<StoredMessage>) {
         self.pulls
             .lock()
             .expect("pull script lock poisoned")
-            .push_back(Ok(outcome));
+            .push_back(Ok(response));
     }
 
     fn push_pop(&self, result: PopResult) {
@@ -349,12 +370,13 @@ impl ClusterClientIo for ScriptedClientIo {
 
     async fn ack_message(
         &self,
-        _broker_addr: &CheetahString,
-        _request: AckMessageRequestHeader,
+        broker_addr: &CheetahString,
+        request: AckMessageRequestHeader,
         _timeout_millis: u64,
     ) -> Result<AckResult, CanonicalError> {
         self.record("client.ack");
         self.ack_calls.fetch_add(1, Ordering::AcqRel);
+        self.ack_requests.lock().unwrap().push((broker_addr.clone(), request));
         Self::scripted(&self.acks, "ack_message")
     }
 
@@ -421,13 +443,17 @@ impl ClusterClientIo for ScriptedClientIo {
         CheetahString::from(queue.broker_name())
     }
 
-    async fn pull_outcome_from_broker(
+    async fn pull_response_from_broker(
         &self,
         _broker_addr: &str,
-        _request: PullMessageRequestHeader,
-        _timeout_millis: u64,
-    ) -> Result<PullOutcome<MessageExt>, CanonicalError> {
+        request: PullMessageRequestHeader,
+        timeout_millis: u64,
+    ) -> Result<PullResponse<StoredMessage>, CanonicalError> {
+        // Subscribe before publishing readiness so a broadcast cannot be lost
+        // between the call count becoming visible and the wait being polled.
+        let released = self.pull_block.as_ref().map(|block| block.notified());
         self.record("client.pull");
+        self.pull_requests.lock().unwrap().push((request, timeout_millis));
         self.pull_calls.fetch_add(1, Ordering::AcqRel);
         if let Some(sender) = self
             .pull_entered
@@ -437,23 +463,40 @@ impl ClusterClientIo for ScriptedClientIo {
         {
             let _ = sender.send(());
         }
-        if let Some(block) = &self.pull_block {
-            block.notified().await;
+        if let Some(gate) = &self.pull_wait_poll_gate {
+            gate.cancelled().await;
         }
-        Self::scripted(&self.pulls, "pull_outcome_from_broker")
+        if let Some(released) = released {
+            released.await;
+        }
+        if let Some(delay) = self.pull_delay {
+            tokio::time::sleep(delay).await;
+        }
+        Self::scripted(&self.pulls, "pull_response_from_broker")
     }
 
     async fn consumer_send_message_back(
         &self,
-        _broker_addr: &str,
-        _broker_name: Option<&str>,
-        _message: &MessageExt,
-        _consumer_group: &str,
-        _delay_level: i32,
-        _timeout_millis: u64,
+        broker_addr: &str,
+        broker_name: Option<&str>,
+        message: &StoredMessage,
+        consumer_group: &str,
+        delay_level: i32,
+        timeout_millis: u64,
         _max_consume_retry_times: i32,
     ) -> Result<(), CanonicalError> {
-        Err(unexpected_client_call("consumer_send_message_back"))
+        self.record("client.send-back");
+        self.send_back_targets.lock().unwrap().push((
+            broker_addr.to_owned(),
+            broker_name.map(ToOwned::to_owned),
+            consumer_group.to_owned(),
+            delay_level,
+        ));
+        self.send_back_messages
+            .lock()
+            .unwrap()
+            .push((message.clone(), timeout_millis));
+        Self::scripted(&self.send_backs, "consumer_send_message_back")
     }
 
     async fn update_consumer_offset(
@@ -792,14 +835,28 @@ where
     result
 }
 
-fn found_message(message_id: &str, body: &'static [u8]) -> MessageExt {
-    let mut message = MessageExt::default();
-    message.set_topic(CheetahString::from("TopicA"));
-    message.set_body(bytes::Bytes::from_static(body));
-    message.set_msg_id(CheetahString::from(message_id));
-    message.set_broker_name(CheetahString::from("broker-a"));
-    message.set_queue_id(0);
-    message
+fn found_message(offset: i64, body: &'static [u8]) -> StoredMessage {
+    let host = rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911);
+    StoredMessage {
+        topic: "TopicA".into(),
+        body: Some(bytes::Bytes::from_static(body)),
+        properties: Default::default(),
+        meta: rocketmq_model::message::StoreMeta {
+            queue_id: 0,
+            queue_offset: 0,
+            commit_log_offset: offset,
+            born_host: host,
+            store_host: host,
+            flag: 0,
+            store_size: 0,
+            body_crc: 0,
+            sys_flag: Default::default(),
+            born_timestamp: 0,
+            store_timestamp: 0,
+            reconsume_times: 0,
+            prepared_transaction_offset: 0,
+        },
+    }
 }
 
 fn filter_expression() -> ConsumerFilterExpression {
@@ -968,12 +1025,12 @@ fn shutdown_report_panics(report: &rocketmq_runtime::ShutdownReport) -> usize {
 async fn unrelated_route_progresses_while_pull_is_blocked() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (client, pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_route(TopicRouteData::default());
     let client = Arc::new(client);
@@ -1030,19 +1087,19 @@ async fn unrelated_route_progresses_while_pull_is_blocked() {
 async fn same_consumer_key_is_fifo_without_serializing_distinct_keys() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (client, first_pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         11,
         1,
         21,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         22,
         1,
         32,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     let client = Arc::new(client);
     let factory = Arc::new(ScriptedProducerFactory {
@@ -1081,20 +1138,22 @@ async fn same_consumer_key_is_fifo_without_serializing_distinct_keys() {
 #[tokio::test]
 async fn distinct_consumer_keys_reach_remote_io_concurrently() {
     let events = Arc::new(Mutex::new(Vec::new()));
-    let (client, first_pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
-    client.push_pull(PullOutcome::new(
+    let (mut client, first_pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
+    let pull_wait_poll_gate = CancellationToken::new();
+    client.pull_wait_poll_gate = Some(pull_wait_poll_gate.clone());
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         11,
         1,
         21,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         22,
         1,
         32,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     let client = Arc::new(client);
     let factory = Arc::new(ScriptedProducerFactory {
@@ -1116,13 +1175,15 @@ async fn distinct_consumer_keys_reach_remote_io_concurrently() {
                     .as_ref()
                     .expect("blocking pull control")
                     .notify_waiters();
+                // Broadcast before either mock is allowed to poll its wait.
+                pull_wait_poll_gate.cancel();
             };
             let (second, ()) = tokio::join!(second, observe);
             second
         };
         let (first, second) = tokio::join!(first, probe);
-        assert!(first.is_ok(), "first distinct-key pull");
-        assert!(second.is_ok(), "second distinct-key pull");
+        first.expect("first distinct-key pull");
+        second.expect("second distinct-key pull");
         assert_eq!(executor.lanes.snapshot().max_inflight, 2);
         cancellation.cancel();
     })
@@ -1133,19 +1194,19 @@ async fn distinct_consumer_keys_reach_remote_io_concurrently() {
 async fn long_poll_saturation_preserves_short_data_and_control_capacity() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (client, first_pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         11,
         1,
         21,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         22,
         1,
         32,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_route(TopicRouteData::default());
     client.push_ack(AckResult::default());
@@ -1274,12 +1335,12 @@ async fn idle_key_lane_is_reclaimed_without_leaking_budget_or_tasks() {
 async fn active_long_poll_uses_only_the_long_poll_budget() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (client, pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_route(TopicRouteData::default());
     let client = Arc::new(client);
@@ -1347,12 +1408,12 @@ async fn active_long_poll_uses_only_the_long_poll_budget() {
 async fn request_timeout_cancels_remote_io_and_releases_all_permits() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (client, pull_entered) = ScriptedClientIo::blocking_pull(events.clone());
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     let client = Arc::new(client);
     let factory = Arc::new(ScriptedProducerFactory {
@@ -1441,7 +1502,6 @@ async fn panicked_lane_is_reclaimed_and_closes_without_leaks() {
     cancellation.cancel();
     let report = service.task_group().shutdown(Duration::from_secs(1)).await;
     assert_eq!(report.leaked, 0, "{}", report.to_json());
-    assert_eq!(report.detached_still_running, 0, "{}", report.to_json());
     assert_eq!(shutdown_report_panics(&report), 1, "{}", report.to_json());
 }
 
@@ -1450,12 +1510,12 @@ async fn worker_maps_route_pull_pop_and_ack_with_retry() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let client = Arc::new(ScriptedClientIo::new(events.clone()));
     client.push_route(TopicRouteData::default());
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::NoNewMsg,
         7,
         1,
         11,
-        None::<Vec<MessageExt>>,
+        None::<Vec<StoredMessage>>,
     ));
     client.push_pop(PopResult {
         pop_status: PopStatus::NoNewMsg,
@@ -1558,19 +1618,20 @@ async fn worker_maps_route_pull_pop_and_ack_with_retry() {
 async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let client = Arc::new(ScriptedClientIo::new(events.clone()));
-    client.push_pull(PullOutcome::new(
+    client.push_pull(PullResponse::new(
         PullStatus::Found,
         8,
         1,
         12,
-        vec![found_message("pull-message", b"pull-body")],
+        vec![found_message(1, b"pull-body")],
     ));
     client.push_pop(PopResult {
-        msg_found_list: Some(vec![found_message("pop-message", b"pop-body")]),
+        msg_found_list: Some(vec![found_message(2, b"pop-body")]),
         pop_status: PopStatus::Found,
         pop_time: 10,
         invisible_time: 30_000,
         rest_num: 0,
+        undecodable: None,
     });
     let factory = Arc::new(ScriptedProducerFactory {
         events,
@@ -1597,7 +1658,7 @@ async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
         assert_eq!(pull.messages.len(), 1);
         assert_eq!(pull.messages[0].topic(), "TopicA");
         assert_eq!(pull.messages[0].body(), Some(b"pull-body".as_slice()));
-        assert_eq!(pull.messages[0].msg_id, "pull-message");
+        assert_eq!(pull.messages[0].msg_id, "7F00000100002A9F0000000000000001");
 
         let receive = executor
             .receive_message(
@@ -1625,7 +1686,7 @@ async fn worker_preserves_owned_messages_for_found_pull_and_pop_results() {
         assert_eq!(receive.messages.len(), 1);
         assert_eq!(receive.messages[0].message.topic(), "TopicA");
         assert_eq!(receive.messages[0].message.body(), Some(b"pop-body".as_slice()));
-        assert_eq!(receive.messages[0].message.msg_id, "pop-message");
+        assert_eq!(receive.messages[0].message.msg_id, "7F00000100002A9F0000000000000002");
         cancellation.cancel();
     })
     .await;
@@ -1725,6 +1786,7 @@ async fn worker_maps_send_results_and_orders_shutdown() {
                             client_message_id: "client-message-1".to_owned(),
                             message: ProxyMessage::new("TopicA", b"first".to_vec()),
                             queue_id: None,
+                            broker_name: None,
                         },
                         // A second topic keeps this entry out of the compatible-batch fast
                         // path, so each entry reports the send result scripted for it.
@@ -1733,6 +1795,7 @@ async fn worker_maps_send_results_and_orders_shutdown() {
                             client_message_id: "client-message-2".to_owned(),
                             message: ProxyMessage::new("TopicB", b"second".to_vec()),
                             queue_id: None,
+                            broker_name: None,
                         },
                     ],
                     timeout: None,
@@ -1776,18 +1839,32 @@ async fn cancellation_during_client_start_still_shuts_down_owned_client() {
     });
     let error = run_test_worker(client, factory, |executor, cancellation| async move {
         let command = executor.query_route(ResourceIdentity::new("", "TopicA"));
-        let cancel = async move {
-            start_entered.await.expect("Client start was entered");
-            cancellation.cancel();
-        };
-        let (result, ()) = tokio::join!(command, cancel);
-        result.expect_err("cancelled startup must not produce a route")
+        tokio::pin!(command);
+        tokio::select! {
+            result = &mut command => panic!("blocked Client startup completed unexpectedly: {result:?}"),
+            entered = start_entered => entered.expect("Client start was entered"),
+        }
+        cancellation.cancel();
+        // Keep the caller unpolled until the lane exits so the closed reply is observed before
+        // the executor's shutdown notification, independently of scheduler timing.
+        assert!(
+            executor
+                .lanes
+                .wait_for_lane_tasks(rocketmq_runtime::ShutdownDeadline::after(Duration::from_secs(1)))
+                .await,
+            "cancelled startup must retire its owned lane"
+        );
+        command.await.expect_err("cancelled startup must not produce a route")
     })
     .await;
-    assert!(matches!(error, ProxyError::Transport { .. }));
     assert_eq!(
         events.lock().expect("event log lock poisoned").as_slice(),
         ["client.start", "client.shutdown"]
+    );
+    assert_eq!(
+        error.descriptor(),
+        &rocketmq_error::PROXY_TRANSPORT_UNAVAILABLE,
+        "unexpected startup cancellation error: {error:?}"
     );
 }
 
@@ -1823,7 +1900,11 @@ async fn cancellation_during_active_pull_cancels_the_command_and_shuts_down_clie
     })
     .await;
 
-    assert!(matches!(error, ProxyError::Transport { .. }));
+    assert_eq!(
+        error.descriptor(),
+        &rocketmq_error::PROXY_TRANSPORT_UNAVAILABLE,
+        "unexpected pull cancellation error: {error:?}"
+    );
     assert_eq!(
         events.lock().expect("event log lock poisoned").as_slice(),
         ["client.start", "client.pull", "client.shutdown"]
@@ -1852,6 +1933,7 @@ async fn cancellation_during_producer_start_still_shuts_down_producer_before_cli
                     client_message_id: "client-message".to_owned(),
                     message: ProxyMessage::new("TopicA", b"body".to_vec()),
                     queue_id: None,
+                    broker_name: None,
                 }],
                 timeout: None,
                 validate_message_type: true,
@@ -1867,8 +1949,9 @@ async fn cancellation_during_producer_start_still_shuts_down_producer_before_cli
         result.expect_err("cancelled producer startup must not send")
     });
     let error = error.await;
-    assert!(
-        matches!(error, ProxyError::Transport { .. }),
+    assert_eq!(
+        error.descriptor(),
+        &rocketmq_error::PROXY_TRANSPORT_UNAVAILABLE,
         "producer startup cancellation must surface as transport shutdown: {error:?}"
     );
     let events = events.lock().expect("event log lock poisoned");
@@ -1882,4 +1965,154 @@ async fn cancellation_during_producer_start_still_shuts_down_producer_before_cli
             "client.shutdown",
         ]
     );
+}
+
+/// Publishes queues 0..=3 on broker-a and 0..=1 on broker-b, so queue ids 0 and 1 exist on both
+/// Brokers and a queue-id-only lookup would pick broker-a.
+struct QueueRecordingProducer {
+    queues: Vec<MessageQueue>,
+    sent: Vec<MessageQueue>,
+}
+
+impl QueueRecordingProducer {
+    fn two_brokers() -> Self {
+        let queues = [("broker-a", 4), ("broker-b", 2)]
+            .into_iter()
+            .flat_map(|(broker, count)| {
+                (0..count).map(move |queue_id| MessageQueue::from_parts("TopicA", broker, queue_id))
+            })
+            .collect();
+        Self {
+            queues,
+            sent: Vec::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl ClusterProducerIo for QueueRecordingProducer {
+    fn set_topics(&mut self, _topics: Vec<CheetahString>) {}
+
+    fn topics(&self) -> Vec<CheetahString> {
+        Vec::new()
+    }
+
+    fn set_send_timeout(&mut self, _timeout_millis: u32) {}
+
+    fn producer_group(&self) -> CheetahString {
+        CheetahString::from_static_str("proxy-producer")
+    }
+
+    async fn start(&mut self) -> Result<(), CanonicalError> {
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) {}
+
+    async fn recall_message(
+        &mut self,
+        _topic: CheetahString,
+        _recall_handle: CheetahString,
+    ) -> Result<String, CanonicalError> {
+        Err(unexpected_client_call("producer.recall_message"))
+    }
+
+    async fn fetch_publish_message_queues(&mut self, _topic: &str) -> Result<Vec<MessageQueue>, CanonicalError> {
+        Ok(self.queues.clone())
+    }
+
+    async fn send(&mut self, _message: Message, _timeout_millis: u64) -> Result<Option<SendResult>, CanonicalError> {
+        Err(unexpected_client_call("producer.send"))
+    }
+
+    async fn send_to_queue(
+        &mut self,
+        _message: Message,
+        queue: MessageQueue,
+        _timeout_millis: u64,
+    ) -> Result<Option<SendResult>, CanonicalError> {
+        self.sent.push(queue);
+        Ok(Some(SendResult::default()))
+    }
+
+    async fn send_batch(
+        &mut self,
+        _messages: Vec<Message>,
+        _timeout_millis: u64,
+    ) -> Result<SendResult, CanonicalError> {
+        Err(unexpected_client_call("producer.send_batch"))
+    }
+
+    async fn send_batch_to_queue(
+        &mut self,
+        _messages: Vec<Message>,
+        queue: MessageQueue,
+        _timeout_millis: u64,
+    ) -> Result<SendResult, CanonicalError> {
+        self.sent.push(queue);
+        Ok(SendResult::default())
+    }
+}
+
+fn routed_entry(id: &str, broker_name: Option<&str>, queue_id: i32) -> SendMessageEntry {
+    SendMessageEntry {
+        topic: ResourceIdentity::new("", "TopicA"),
+        client_message_id: id.to_owned(),
+        message: ProxyMessage::new("TopicA", id.as_bytes().to_vec()),
+        queue_id: Some(queue_id),
+        broker_name: broker_name.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn send_writes_to_the_queue_on_the_broker_the_client_picked() {
+    let mut producer = QueueRecordingProducer::two_brokers();
+
+    let single = send_message_entry(&mut producer, routed_entry("single", Some("broker-b"), 1), 1_000).await;
+    assert!(single.status.is_ok(), "single send failed: {:?}", single.status);
+
+    let batch = vec![
+        routed_entry("batch-1", Some("broker-b"), 1),
+        routed_entry("batch-2", Some("broker-b"), 1),
+    ];
+    assert!(compatible_batch_entries(&batch));
+    let results = send_compatible_batch(&mut producer, batch, 1_000).await;
+    assert!(results.iter().all(|entry| entry.status.is_ok()), "batch failed");
+
+    // Without a Broker name, as from gRPC, the first queue with the id still wins.
+    let unnamed = send_message_entry(&mut producer, routed_entry("unnamed", None, 1), 1_000).await;
+    assert!(unnamed.status.is_ok(), "unnamed send failed: {:?}", unnamed.status);
+
+    assert_eq!(
+        producer.sent,
+        [
+            MessageQueue::from_parts("TopicA", "broker-b", 1),
+            MessageQueue::from_parts("TopicA", "broker-b", 1),
+            MessageQueue::from_parts("TopicA", "broker-a", 1),
+        ]
+    );
+    assert!(
+        !compatible_batch_entries(&[
+            routed_entry("a", Some("broker-a"), 1),
+            routed_entry("b", Some("broker-b"), 1),
+        ]),
+        "entries for different Brokers must not share one batch queue"
+    );
+}
+
+#[tokio::test]
+async fn send_rejects_queues_the_chosen_broker_does_not_publish() {
+    let mut producer = QueueRecordingProducer::two_brokers();
+
+    let unknown = resolve_target_queue(&mut producer, &routed_entry("unknown", Some("broker-c"), 0))
+        .await
+        .expect_err("unknown Broker must not fall back to another Broker's queue");
+    assert_eq!(unknown.descriptor(), &rocketmq_error::BROKER_LOOKUP_NOT_FOUND);
+
+    // broker-a publishes queue 3, but broker-b does not.
+    let out_of_range = resolve_target_queue(&mut producer, &routed_entry("range", Some("broker-b"), 3))
+        .await
+        .expect_err("queue outside the chosen Broker must be rejected");
+    assert_eq!(out_of_range.descriptor(), &rocketmq_error::BROKER_QUEUE_ID_OUT_OF_RANGE);
+    assert!(producer.sent.is_empty());
 }

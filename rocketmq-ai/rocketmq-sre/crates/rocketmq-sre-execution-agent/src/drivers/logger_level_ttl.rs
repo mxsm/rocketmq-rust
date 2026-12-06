@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use super::AgentActionHandler;
-use super::DriverDispatchOutcome;
+use super::DriverActionReport;
 use super::DriverFuture;
 use super::LoggerLevelControlClient;
 use super::LoggerLevelState;
@@ -102,6 +102,7 @@ where
             .map_err(|_| crate::ExecutionAgentRequestFailure::InvalidRequest)?;
             let override_active = live_state.active_operation_id.is_some();
             Ok(AgentReadResult {
+                logger_target: live_state.target_identity.clone(),
                 schema_version: EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),
@@ -126,7 +127,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -149,7 +150,7 @@ where
                     plan_step_id: request.intent.step.id,
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "logger_level_ttl_applied".to_owned(),
                 sanitized_summary: "bounded logger level override scheduled for automatic restoration".to_owned(),
@@ -210,7 +211,7 @@ where
         &'a self,
         request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         Box::pin(async move {
             require_action(request.action)?;
             let parameters = parameters(&request.parameters)?;
@@ -228,7 +229,7 @@ where
                     operation_id: operation_id.to_owned(),
                 })
                 .await?;
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id: operation_id.to_owned(),
                 outcome_code: "logger_level_restored".to_owned(),
                 sanitized_summary: "original logger level restored from the durable typed override record".to_owned(),

@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -94,6 +94,32 @@ impl DiagnosticPack for BrokerHealthV1 {
         OPTIONAL
     }
 
+    fn evidence_fields(&self, requirement_key: &str) -> Vec<rocketmq_sre_contracts::EvidenceFieldContract> {
+        use rocketmq_sre_contracts::{EvidenceFieldContract, EvidenceFieldKind};
+        let fields: &[(&str, EvidenceFieldKind)] = match requirement_key {
+            "broker-metrics" => &[
+                ("ready", EvidenceFieldKind::Boolean),
+                ("request_error_rate_percent", EvidenceFieldKind::Number),
+                ("active_connections", EvidenceFieldKind::Number),
+                ("cpu_percent", EvidenceFieldKind::Number),
+                ("rss_bytes", EvidenceFieldKind::Number),
+                ("disk_used_percent", EvidenceFieldKind::Number),
+                ("flush_latency_ms", EvidenceFieldKind::Number),
+                ("dispatch_backlog", EvidenceFieldKind::Number),
+                ("ha_lag_bytes", EvidenceFieldKind::Number),
+            ],
+            "broker-runtime" => &[("broker_up", EvidenceFieldKind::Boolean)],
+            _ => &[],
+        };
+        fields
+            .iter()
+            .map(|(path, kind)| EvidenceFieldContract {
+                path: (*path).to_owned(),
+                kind: *kind,
+            })
+            .collect()
+    }
+
     fn rule_codes(&self) -> &'static [&'static str] {
         RULES
     }
@@ -153,7 +179,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                 "BROKER_NOT_READY",
                 "The Broker is not ready to serve requests",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "Readiness evidence reports the Broker down or not ready",
             ));
         }
@@ -167,7 +193,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                 "BROKER_REQUEST_ERRORS",
                 "Broker request error rate exceeds five percent",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The bounded request error metric crosses the deterministic threshold",
             ));
         }
@@ -181,7 +207,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                 "BROKER_RESOURCE_PRESSURE",
                 "Broker CPU is under sustained resource pressure",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The Broker CPU metric crosses ninety percent",
             ));
         }
@@ -195,7 +221,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                 "BROKER_DISK_PRESSURE",
                 "Broker storage usage is approaching the operational limit",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The Broker disk metric crosses eighty-five percent",
             ));
         }
@@ -213,7 +239,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                     "BROKER_FLUSH_DISPATCH_STALL",
                     "Store flush latency or dispatch backlog indicates a persistence pipeline stall",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "Flush and dispatch metrics cross the Wave A thresholds",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -229,7 +255,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                 "BROKER_HA_LAG",
                 "Broker HA replication lag exceeds ten MiB",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The HA lag metric crosses the deterministic byte threshold",
             ));
         }
@@ -241,7 +267,7 @@ impl DiagnosticPack for BrokerHealthV1 {
                 "BROKER_HEALTHY",
                 "Broker readiness, requests, resources, Store pipeline, and HA are healthy",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete Broker metric snapshot crosses no deterministic threshold",
             ));
         }

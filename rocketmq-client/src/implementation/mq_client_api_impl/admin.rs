@@ -25,6 +25,8 @@ use rocketmq_transport::api::OutboundRequestRejectionReason;
 use rocketmq_transport::api::OutboundRequestStage;
 use serde::de::DeserializeOwned;
 
+#[cfg(any(feature = "admin-read", feature = "admin-mutation"))]
+mod acl_workspace;
 #[cfg(feature = "admin-full")]
 mod compatibility;
 #[cfg(feature = "admin-read")]
@@ -152,7 +154,7 @@ impl MQClientAPIImpl {
                 .invoke_request_with_deadline(Some(&name_srv_addr), request.clone(), deadline)
                 .await;
             let input = match outcome {
-                Ok(OutboundRequestOutcome::Response(response)) => match ResponseCode::from(response.code()) {
+                Ok(OutboundRequestResult::Response(response)) => match ResponseCode::from(response.code()) {
                     ResponseCode::Success => {
                         let response_header = response
                             .decode_command_custom_header::<GetKVConfigResponseHeader>()
@@ -174,8 +176,8 @@ impl MQClientAPIImpl {
                         }
                     }
                 },
-                Ok(OutboundRequestOutcome::Rejected(rejection)) => RetryInput::Rejected(rejection),
-                Ok(OutboundRequestOutcome::Contract(contract)) => RetryInput::Contract(contract),
+                Ok(OutboundRequestResult::Rejected(rejection)) => RetryInput::Rejected(rejection),
+                Ok(OutboundRequestResult::Contract(contract)) => RetryInput::Contract(contract),
                 Err(error) => RetryInput::Transport(error),
             };
             let action = RetryPolicy::decide(
@@ -222,15 +224,6 @@ impl MQClientAPIImpl {
         }
     }
 
-    pub(crate) async fn get_kv_config_value(
-        &self,
-        namespace: CheetahString,
-        key: CheetahString,
-        timeout_millis: u64,
-    ) -> ClientResult<Option<CheetahString>> {
-        self.get_kvconfig_value(namespace, key, timeout_millis).await
-    }
-
     #[cfg(feature = "admin-mutation")]
     pub(crate) async fn delete_kvconfig_value(
         &self,
@@ -249,14 +242,14 @@ impl MQClientAPIImpl {
                 .invoke_request(Some(&name_srv_addr), request.clone(), timeout_millis)
                 .await;
             let response = match outcome {
-                Ok(OutboundRequestOutcome::Response(response)) => response,
-                Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                Ok(OutboundRequestResult::Response(response)) => response,
+                Ok(OutboundRequestResult::Rejected(rejection)) => {
                     return Err(admin_request_error(
                         "delete_kvconfig_value",
                         RetryInput::Rejected(rejection),
                     ));
                 }
-                Ok(OutboundRequestOutcome::Contract(contract)) => {
+                Ok(OutboundRequestResult::Contract(contract)) => {
                     return Err(admin_request_error(
                         "delete_kvconfig_value",
                         RetryInput::Contract(contract),
@@ -279,16 +272,6 @@ impl MQClientAPIImpl {
         Ok(())
     }
 
-    #[cfg(feature = "admin-mutation")]
-    pub(crate) async fn delete_kv_config_value(
-        &self,
-        namespace: CheetahString,
-        key: CheetahString,
-        timeout_millis: u64,
-    ) -> ClientResult<()> {
-        self.delete_kvconfig_value(namespace, key, timeout_millis).await
-    }
-
     pub(crate) async fn get_kvlist_by_namespace(
         &self,
         namespace: CheetahString,
@@ -299,14 +282,14 @@ impl MQClientAPIImpl {
 
         let outcome = self.remoting_client.invoke_request(None, request, timeout_millis).await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_kvlist_by_namespace",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_kvlist_by_namespace",
                     RetryInput::Contract(contract),
@@ -325,14 +308,6 @@ impl MQClientAPIImpl {
             response.code(),
             response.remark().map_or("".to_string(), |s| s.to_string())
         ))
-    }
-
-    pub(crate) async fn get_kv_list_by_namespace(
-        &self,
-        namespace: CheetahString,
-        timeout_millis: u64,
-    ) -> ClientResult<rocketmq_protocol::protocol::body::kv_table::KVTable> {
-        self.get_kvlist_by_namespace(namespace, timeout_millis).await
     }
 
     #[cfg(feature = "admin-mutation")]
@@ -354,14 +329,14 @@ impl MQClientAPIImpl {
                 .invoke_request(Some(&name_srv_addr), request.clone(), timeout_millis)
                 .await;
             let response = match outcome {
-                Ok(OutboundRequestOutcome::Response(response)) => response,
-                Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                Ok(OutboundRequestResult::Response(response)) => response,
+                Ok(OutboundRequestResult::Rejected(rejection)) => {
                     return Err(admin_request_error(
                         "put_kvconfig_value",
                         RetryInput::Rejected(rejection),
                     ));
                 }
-                Ok(OutboundRequestOutcome::Contract(contract)) => {
+                Ok(OutboundRequestResult::Contract(contract)) => {
                     return Err(admin_request_error(
                         "put_kvconfig_value",
                         RetryInput::Contract(contract),
@@ -382,17 +357,6 @@ impl MQClientAPIImpl {
             ));
         }
         Ok(())
-    }
-
-    #[cfg(feature = "admin-mutation")]
-    pub(crate) async fn put_kv_config_value(
-        &self,
-        namespace: CheetahString,
-        key: CheetahString,
-        value: CheetahString,
-        timeout_millis: u64,
-    ) -> ClientResult<()> {
-        self.put_kvconfig_value(namespace, key, value, timeout_millis).await
     }
 
     #[cfg(feature = "admin-mutation")]
@@ -416,11 +380,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request.clone(), timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("create_user", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("create_user", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -462,11 +426,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request.clone(), timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("update_user", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("update_user", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -508,11 +472,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("create_acl", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("create_acl", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -548,11 +512,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("update_acl", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("update_acl", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -581,14 +545,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "create_and_update_plain_access_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "create_and_update_plain_access_config",
                     RetryInput::Contract(contract),
@@ -620,14 +584,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "delete_plain_access_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "delete_plain_access_config",
                     RetryInput::Contract(contract),
@@ -660,14 +624,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "update_global_white_addrs_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "update_global_white_addrs_config",
                     RetryInput::Contract(contract),
@@ -697,14 +661,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_cluster_acl_version_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_cluster_acl_version_info",
                     RetryInput::Contract(contract),
@@ -763,11 +727,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("delete_acl", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("delete_acl", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -800,11 +764,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("list_acl", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("list_acl", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -837,11 +801,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("get_acl", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("get_acl", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -877,11 +841,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("get_user", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("get_user", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -918,11 +882,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("list_users", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("list_users", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -968,11 +932,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_address), request.clone(), timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("delete_user", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("delete_user", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -1027,14 +991,14 @@ impl MQClientAPIImpl {
                 .invoke_request(Some(&name_srv_addr), request.clone(), timeout_millis)
                 .await;
             let response = match outcome {
-                Ok(OutboundRequestOutcome::Response(response)) => response,
-                Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                Ok(OutboundRequestResult::Response(response)) => response,
+                Ok(OutboundRequestResult::Rejected(rejection)) => {
                     return Err(admin_request_error(
                         "update_name_server_config",
                         RetryInput::Rejected(rejection),
                     ));
                 }
-                Ok(OutboundRequestOutcome::Contract(contract)) => {
+                Ok(OutboundRequestResult::Contract(contract)) => {
                     return Err(admin_request_error(
                         "update_name_server_config",
                         RetryInput::Contract(contract),
@@ -1072,14 +1036,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&namesrv_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "add_write_perm_of_broker",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "add_write_perm_of_broker",
                     RetryInput::Contract(contract),
@@ -1112,14 +1076,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&namesrv_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "wipe_write_perm_of_broker",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "wipe_write_perm_of_broker",
                     RetryInput::Contract(contract),
@@ -1141,14 +1105,14 @@ impl MQClientAPIImpl {
         let request = self.create_request_command(RequestCode::GetBrokerClusterInfo, EmptyHeader {});
         let outcome = self.remoting_client.invoke_request(None, request, timeout_millis).await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_cluster_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_cluster_info",
                     RetryInput::Contract(contract),
@@ -1178,14 +1142,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_runtime_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_runtime_info",
                     RetryInput::Contract(contract),
@@ -1228,14 +1192,14 @@ impl MQClientAPIImpl {
         let request = self.create_request_command(RequestCode::GetBrokerMemberGroup, request_header);
         let outcome = self.remoting_client.invoke_request(None, request, 3000).await;
         let mut response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_member_group",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_member_group",
                     RetryInput::Contract(contract),
@@ -1272,14 +1236,14 @@ impl MQClientAPIImpl {
         let request = self.create_request_command(RequestCode::GetRouteinfoByTopic, request_header);
         let outcome = self.remoting_client.invoke_request(None, request, 3000).await;
         let mut response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_member_group_compatible",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_member_group_compatible",
                     RetryInput::Contract(contract),
@@ -1311,14 +1275,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_lite_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_lite_info",
                     RetryInput::Contract(contract),
@@ -1355,14 +1319,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "check_rocksdb_cq_write_progress",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "check_rocksdb_cq_write_progress",
                     RetryInput::Contract(contract),
@@ -1412,14 +1376,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "query_consume_queue",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "query_consume_queue",
                     RetryInput::Contract(contract),
@@ -1464,14 +1428,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_lite_group_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_lite_group_info",
                     RetryInput::Contract(contract),
@@ -1510,14 +1474,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_lite_client_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_lite_client_info",
                     RetryInput::Contract(contract),
@@ -1554,14 +1518,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "trigger_lite_dispatch",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "trigger_lite_dispatch",
                     RetryInput::Contract(contract),
@@ -1591,14 +1555,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "sync_lite_subscription",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "sync_lite_subscription",
                     RetryInput::Contract(contract),
@@ -1645,14 +1609,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_lite_topic_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_lite_topic_info",
                     RetryInput::Contract(contract),
@@ -1683,14 +1647,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_parent_topic_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_parent_topic_info",
                     RetryInput::Contract(contract),
@@ -1730,14 +1694,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "delete_subscription_group",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "delete_subscription_group",
                     RetryInput::Contract(contract),
@@ -1772,14 +1736,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "delete_subscription_group_list",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "delete_subscription_group_list",
                     RetryInput::Contract(contract),
@@ -1814,14 +1778,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(broker_addr), request, 3000)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "reset_master_flush_offset",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "reset_master_flush_offset",
                     RetryInput::Contract(contract),
@@ -1848,14 +1812,14 @@ impl MQClientAPIImpl {
         let request = self.create_request_command(request_code, EmptyHeader {});
         let outcome = self.remoting_client.invoke_request(None, request, timeout_millis).await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_topic_list_from_name_server_by_code",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_topic_list_from_name_server_by_code",
                     RetryInput::Contract(contract),
@@ -1936,14 +1900,14 @@ impl MQClientAPIImpl {
         let request = self.create_request_command(RequestCode::GetTopicsByCluster, request_header);
         let outcome = self.remoting_client.invoke_request(None, request, timeout_millis).await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_topics_by_cluster",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_topics_by_cluster",
                     RetryInput::Contract(contract),
@@ -1988,14 +1952,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_system_topic_list_from_broker",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_system_topic_list_from_broker",
                     RetryInput::Contract(contract),
@@ -2027,14 +1991,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_consume_stats",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("get_consume_stats", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -2065,14 +2029,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "query_consume_time_span",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "query_consume_time_span",
                     RetryInput::Contract(contract),
@@ -2105,14 +2069,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_topic_stats_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_topic_stats_info",
                     RetryInput::Contract(contract),
@@ -2145,11 +2109,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("get_topic_config", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("get_topic_config", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -2211,14 +2175,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "create_static_topic",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "create_static_topic",
                     RetryInput::Contract(contract),
@@ -2251,14 +2215,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "query_topic_consume_by_who",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "query_topic_consume_by_who",
                     RetryInput::Contract(contract),
@@ -2291,14 +2255,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "query_topics_by_consumer",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "query_topics_by_consumer",
                     RetryInput::Contract(contract),
@@ -2331,14 +2295,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "query_subscription_by_consumer",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "query_subscription_by_consumer",
                     RetryInput::Contract(contract),
@@ -2376,14 +2340,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "invoke_broker_success_request",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "invoke_broker_success_request",
                     RetryInput::Contract(contract),
@@ -2461,14 +2425,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "create_topic_list",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("create_topic_list", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -2510,9 +2474,9 @@ impl MQClientAPIImpl {
             .invoke_request_with_deadline(Some(&broker_addr), request, deadline)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => return Err(RetryInput::Rejected(rejection)),
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(RetryInput::Contract(contract)),
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => return Err(RetryInput::Rejected(rejection)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(RetryInput::Contract(contract)),
             Err(error) => return Err(RetryInput::Transport(error)),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -2541,14 +2505,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "create_subscription_group_list",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "create_subscription_group_list",
                     RetryInput::Contract(contract),
@@ -2580,14 +2544,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "delete_topic_in_broker",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "delete_topic_in_broker",
                     RetryInput::Contract(contract),
@@ -2619,14 +2583,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "delete_topic_in_broker_list",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "delete_topic_in_broker_list",
                     RetryInput::Contract(contract),
@@ -2673,14 +2637,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "delete_topic_in_nameserver",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "delete_topic_in_nameserver",
                     RetryInput::Contract(contract),
@@ -2711,14 +2675,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "invoke_broker_to_reset_offset",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "invoke_broker_to_reset_offset",
                     RetryInput::Contract(contract),
@@ -2750,14 +2714,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "query_correction_offset",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "query_correction_offset",
                     RetryInput::Contract(contract),
@@ -2790,14 +2754,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "view_broker_stats_data",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "view_broker_stats_data",
                     RetryInput::Contract(contract),
@@ -2832,14 +2796,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "fetch_consume_stats_in_broker",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "fetch_consume_stats_in_broker",
                     RetryInput::Contract(contract),
@@ -2886,14 +2850,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "clone_group_offset",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "clone_group_offset",
                     RetryInput::Contract(contract),
@@ -2915,7 +2879,8 @@ impl MQClientAPIImpl {
 }
 
 impl MQClientAPIImpl {
-    #[cfg(feature = "admin-read")]
+    // The mutation capability reads the state it is about to change and verifies it afterwards.
+    #[cfg(any(feature = "admin-read", feature = "admin-mutation"))]
     pub(crate) async fn get_proxy_drain_state(
         &self,
         addr: &CheetahString,
@@ -2927,14 +2892,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_proxy_drain_state",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_proxy_drain_state",
                     RetryInput::Contract(contract),
@@ -2991,14 +2956,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "proxy_drain_operation",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "proxy_drain_operation",
                     RetryInput::Contract(contract),
@@ -3036,14 +3001,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "update_broker_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "update_broker_config",
                     RetryInput::Contract(contract),
@@ -3077,11 +3042,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("add_broker", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("add_broker", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -3116,11 +3081,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("remove_broker", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("remove_broker", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -3175,14 +3140,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "export_rocksdb_config_to_json",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "export_rocksdb_config_to_json",
                     RetryInput::Contract(contract),
@@ -3222,14 +3187,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_all_consumer_offset_json",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_all_consumer_offset_json",
                     RetryInput::Contract(contract),
@@ -3278,14 +3243,14 @@ impl MQClientAPIImpl {
                 .invoke_request(Some(&name_server), request.clone(), timeout_millis)
                 .await;
             let response = match outcome {
-                Ok(OutboundRequestOutcome::Response(response)) => response,
-                Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                Ok(OutboundRequestResult::Response(response)) => response,
+                Ok(OutboundRequestResult::Rejected(rejection)) => {
                     return Err(admin_request_error(
                         "get_name_server_config",
                         RetryInput::Rejected(rejection),
                     ));
                 }
-                Ok(OutboundRequestOutcome::Contract(contract)) => {
+                Ok(OutboundRequestResult::Contract(contract)) => {
                     return Err(admin_request_error(
                         "get_name_server_config",
                         RetryInput::Contract(contract),
@@ -3339,14 +3304,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(name_server), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "probe_name_server",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("probe_name_server", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -3372,14 +3337,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&controller_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_controller_metadata",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_controller_metadata",
                     RetryInput::Contract(contract),
@@ -3438,14 +3403,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&controller_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_in_sync_state_data_at",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_in_sync_state_data_at",
                     RetryInput::Contract(contract),
@@ -3482,14 +3447,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_epoch_cache",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_epoch_cache",
                     RetryInput::Contract(contract),
@@ -3528,14 +3493,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_broker_ha_status",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_broker_ha_status",
                     RetryInput::Contract(contract),
@@ -3573,14 +3538,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr_vip), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "update_and_get_group_forbidden",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "update_and_get_group_forbidden",
                     RetryInput::Contract(contract),
@@ -3618,14 +3583,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&controller_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_controller_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_controller_config",
                     RetryInput::Contract(contract),
@@ -3670,14 +3635,14 @@ impl MQClientAPIImpl {
                 .invoke_request(Some(&controller_addr), request.clone(), timeout_millis)
                 .await;
             let response = match outcome {
-                Ok(OutboundRequestOutcome::Response(response)) => response,
-                Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                Ok(OutboundRequestResult::Response(response)) => response,
+                Ok(OutboundRequestResult::Rejected(rejection)) => {
                     return Err(admin_request_error(
                         "update_controller_config",
                         RetryInput::Rejected(rejection),
                     ));
                 }
-                Ok(OutboundRequestOutcome::Contract(contract)) => {
+                Ok(OutboundRequestResult::Contract(contract)) => {
                     return Err(admin_request_error(
                         "update_controller_config",
                         RetryInput::Contract(contract),
@@ -3731,11 +3696,11 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&leader_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("elect_master", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("elect_master", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -3793,14 +3758,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&leader_address), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "clean_controller_broker_data",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "clean_controller_broker_data",
                     RetryInput::Contract(contract),
@@ -3839,14 +3804,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(broker_addr).as_ref(), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "update_cold_data_flow_ctr_group_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "update_cold_data_flow_ctr_group_config",
                     RetryInput::Contract(contract),
@@ -3885,14 +3850,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr_vip), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "remove_cold_data_flow_ctr_group_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "remove_cold_data_flow_ctr_group_config",
                     RetryInput::Contract(contract),
@@ -3922,14 +3887,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_cold_data_flow_ctr_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_cold_data_flow_ctr_info",
                     RetryInput::Contract(contract),
@@ -3967,14 +3932,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "set_commit_log_read_ahead_mode",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "set_commit_log_read_ahead_mode",
                     RetryInput::Contract(contract),
@@ -4001,14 +3966,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "export_pop_record",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("export_pop_record", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -4052,14 +4017,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let mut response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_subscription_group_config",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_subscription_group_config",
                     RetryInput::Contract(contract),
@@ -4097,14 +4062,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "create_subscription_group",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "create_subscription_group",
                     RetryInput::Contract(contract),
@@ -4143,14 +4108,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let mut response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "get_consumer_running_info",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "get_consumer_running_info",
                     RetryInput::Contract(contract),
@@ -4181,27 +4146,24 @@ impl MQClientAPIImpl {
         &self,
         client_addr: &CheetahString,
         request_header: ConsumeMessageDirectlyResultRequestHeader,
-        message: &MessageExt,
         timeout_millis: u64,
     ) -> ClientResult<rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult>
     {
-        let body = MessageDecoder::encode(message, false)?;
-        let request = self
-            .create_request_command(RequestCode::ConsumeMessageDirectly, request_header)
-            .set_body(body.to_vec());
+        // The addressed Broker selects the original CommitLog frame by the physical ID.
+        let request = self.create_request_command(RequestCode::ConsumeMessageDirectly, request_header);
         let outcome = self
             .remoting_client
             .invoke_request(Some(client_addr), request, timeout_millis)
             .await;
         let mut response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "consume_message_directly",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "consume_message_directly",
                     RetryInput::Contract(contract),
@@ -4235,18 +4197,18 @@ impl MQClientAPIImpl {
         addr: &CheetahString,
         request_header: ViewMessageRequestHeader,
         timeout_millis: u64,
-    ) -> ClientResult<MessageExt> {
+    ) -> ClientResult<StoredMessage> {
         let request = self.create_request_command(RequestCode::ViewMessageById, request_header);
         let outcome = self
             .remoting_client
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error("view_message", RetryInput::Rejected(rejection)));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error("view_message", RetryInput::Contract(contract)));
             }
             Err(error) => return Err(ClientError::from_shared(error.into_shared_error())),
@@ -4255,15 +4217,7 @@ impl MQClientAPIImpl {
         match ResponseCode::from(response.code()) {
             ResponseCode::Success => {
                 if let Some(body) = response.get_body() {
-                    let mut bytes = body.clone();
-                    let body_len = bytes.len();
-                    MessageDecoder::decode(&mut bytes, true, true, false, false, false).ok_or_else(|| {
-                        mq_client_err!(format!(
-                            "Failed to decode message from view_message response body: body_len={}, possible causes: \
-                             CRC check failed or malformed message data",
-                            body_len
-                        ))
-                    })
+                    crate::implementation::decode_stored(body)
                 } else {
                     Err(mq_client_err!("view_message response body is empty".to_string()))
                 }
@@ -4294,14 +4248,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(&broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "resume_check_half_message",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "resume_check_half_message",
                     RetryInput::Contract(contract),
@@ -4337,14 +4291,14 @@ impl MQClientAPIImpl {
             .invoke_request(Some(broker_addr), request, timeout_millis)
             .await;
         let response = match outcome {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(admin_request_error(
                     "switch_timer_engine",
                     RetryInput::Rejected(rejection),
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 return Err(admin_request_error(
                     "switch_timer_engine",
                     RetryInput::Contract(contract),
@@ -4366,25 +4320,21 @@ impl MQClientAPIImpl {
 
     pub(super) fn build_queue_offset_sorted_map(
         topic: &str,
-        msg_found_list: &[MessageExt],
+        msg_found_list: &[StoredMessage],
     ) -> ClientResult<HashMap<String, Vec<i64>>> {
         let mut sort_map: HashMap<String, Vec<i64>> = HashMap::with_capacity(16);
         for message_ext in msg_found_list {
             let key: String;
             let dispatch = message_ext
-                .property(&CheetahString::from_static_str(
-                    MessageConst::PROPERTY_INNER_MULTI_DISPATCH,
-                ))
+                .property(MessageConst::PROPERTY_INNER_MULTI_DISPATCH)
                 .unwrap_or_default();
             if mix_all::is_lmq(Some(topic)) && message_ext.reconsume_times() == 0 && !dispatch.is_empty() {
                 // process LMQ
-                let queues: Vec<&str> = dispatch.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+                let queues: Vec<&str> = dispatch.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                 let data = message_ext
-                    .property(&CheetahString::from_static_str(
-                        MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET,
-                    ))
+                    .property(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET)
                     .unwrap_or_default();
-                let queue_offsets: Vec<&str> = data.split_str(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
+                let queue_offsets: Vec<&str> = data.split(mix_all::MULTI_DISPATCH_QUEUE_SPLITTER).collect();
                 // LMQ topic has only 1 queue, which queue id is 0
                 key = ExtraInfoUtil::get_start_offset_info_map_key(topic, mix_all::LMQ_QUEUE_ID as i64);
                 let Some(position) = queues.iter().position(|&q| q == topic) else {
@@ -4418,11 +4368,7 @@ impl MQClientAPIImpl {
             // cause topic could be rewritten by broker.
             key = ExtraInfoUtil::get_start_offset_info_map_key_with_pop_ck(
                 message_ext.topic(),
-                message_ext
-                    .property(&CheetahString::from_static_str(MessageConst::PROPERTY_POP_CK))
-                    .clone()
-                    .as_ref()
-                    .map(|item| item.as_str()),
+                message_ext.property(MessageConst::PROPERTY_POP_CK),
                 message_ext.queue_id() as i64,
             )?;
             sort_map
@@ -4503,7 +4449,7 @@ pub(super) fn broker_member_group_from_route_data(
     broker_member_group
 }
 
-pub(super) fn cluster_names_for_topic_route(
+pub(crate) fn cluster_names_for_topic_route(
     cluster_info: &ClusterInfo,
     topic_route_data: &TopicRouteData,
 ) -> HashSet<CheetahString> {
@@ -4522,26 +4468,6 @@ pub(super) fn cluster_names_for_topic_route(
     }
 
     cluster_names
-}
-
-pub(super) fn encode_topic_attributes_like_java(
-    attributes: &HashMap<CheetahString, CheetahString>,
-) -> Option<CheetahString> {
-    if attributes.is_empty() {
-        return None;
-    }
-
-    let encoded = AttributeParser::parse_to_string(
-        &attributes
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect::<HashMap<String, String>>(),
-    );
-    if encoded.is_empty() {
-        None
-    } else {
-        Some(CheetahString::from_string(encoded))
-    }
 }
 
 pub(super) fn topic_config_u32_to_java_i32(_field_name: &'static str, value: u32) -> ClientResult<i32> {
@@ -4570,7 +4496,7 @@ pub(super) fn create_topic_request_header_like_java(
             topic_config.topic_sys_flag,
         )?),
         order: topic_config.order,
-        attributes: encode_topic_attributes_like_java(&topic_config.attributes),
+        attributes: encode_topic_attributes(&topic_config.attributes),
         force: None,
         topic_request_header: None,
     })
@@ -4697,10 +4623,10 @@ pub(super) fn decode_cluster_acl_version_info_response_body(
         .map_err(|source| ClientError::response_process_source("decode ClusterAclVersionInfo", source))
 }
 
-pub(super) fn admin_message_matches_query(
+pub(in crate::implementation) fn admin_message_matches_query(
     topic: &CheetahString,
     key: &CheetahString,
-    msg: &MessageExt,
+    msg: &StoredMessage,
     unique_key_flag: bool,
 ) -> bool {
     if msg.topic().as_str() != topic.as_str() {
@@ -4708,19 +4634,19 @@ pub(super) fn admin_message_matches_query(
     }
 
     if unique_key_flag {
-        if let Some(uniq_id) = MessageClientIDSetter::get_uniq_id(msg) {
-            if uniq_id.as_str() == key.as_str() {
+        if let Some(uniq_id) = msg.property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX) {
+            if uniq_id == key.as_str() {
                 return true;
             }
         }
-        return msg.msg_id.as_str() == key.as_str();
+        return msg.offset_msg_id().as_str() == key.as_str();
     }
 
-    let Some(keys) = MessageTrait::get_keys(msg) else {
+    let Some(keys) = msg.keys() else {
         return false;
     };
 
-    keys.split_str(MessageConst::KEY_SEPARATOR)
+    keys.split(MessageConst::KEY_SEPARATOR)
         .any(|candidate| candidate == key.as_str())
 }
 
@@ -4730,7 +4656,7 @@ impl MQClientAPIImpl {
         address: &str,
         request: RemotingCommand,
         timeout_millis: u64,
-    ) -> Result<OutboundRequestOutcome, rocketmq_transport::api::TransportError> {
+    ) -> Result<OutboundRequestResult, rocketmq_transport::api::TransportError> {
         let address = CheetahString::from_slice(address);
         self.remoting_client
             .invoke_request(Some(&address), request, timeout_millis)

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
+import { selectLocale } from '../i18n';
 
 class ResizeObserverStub implements ResizeObserver {
   disconnect() {}
@@ -31,6 +32,7 @@ Object.defineProperty(window, 'ResizeObserver', {
 
 afterEach(() => {
   cleanup();
+  selectLocale('en');
   document.documentElement.removeAttribute('data-theme');
   window.localStorage.clear();
 });

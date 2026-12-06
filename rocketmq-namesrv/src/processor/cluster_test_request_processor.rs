@@ -20,17 +20,17 @@ use rocketmq_protocol::protocol::header::client_request_header::GetRouteInfoRequ
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use tracing::debug;
 use tracing::info;
 
 use crate::bootstrap::NameServerRuntimeHandle;
 use crate::processor::client_request_processor::encode_topic_route_response_for_zone;
 use crate::processor::NAMESPACE_ORDER_TOPIC_CONFIG;
-use crate::route::route_info_manager::TopicRouteLookupOutcome;
+use crate::route::route_info_manager::TopicRouteLookupStatus;
 use crate::route::zone_filter::filter_route_by_zone;
 use crate::route::zone_filter::ZoneRequest;
 use crate::route::zone_filter::TYPED_ZONE_ROUTE_ENABLED;
@@ -41,19 +41,19 @@ mod lookup_cache;
 mod route_lookup;
 
 pub(crate) use route_lookup::ClusterTestRouteLookup;
-pub(crate) use route_lookup::ClusterTestTopicRouteOutcome;
+pub(crate) use route_lookup::ClusterTestTopicRouteResolution;
 pub(crate) use route_lookup::TransportClusterTestRouteLookup;
 
 pub struct ClusterTestRequestProcessor {
-    name_server_runtime_inner: NameServerRuntimeHandle,
+    name_server_runtime_handle: NameServerRuntimeHandle,
     command_factory: RemotingCommandFactory,
 }
 
 impl ClusterTestRequestProcessor {
-    pub(crate) fn new(name_server_runtime_inner: NameServerRuntimeHandle) -> Self {
-        let command_factory = name_server_runtime_inner.remoting_command_factory();
+    pub(crate) fn new(name_server_runtime_handle: NameServerRuntimeHandle) -> Self {
+        let command_factory = name_server_runtime_handle.remoting_command_factory();
         Self {
-            name_server_runtime_inner,
+            name_server_runtime_handle,
             command_factory,
         }
     }
@@ -65,32 +65,32 @@ impl ClusterTestRequestProcessor {
         let request_header = request
             .decode_command_custom_header::<GetRouteInfoRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
-        let route_config = self.name_server_runtime_inner.name_server_config();
+        let route_config = self.name_server_runtime_handle.name_server_config();
 
         let mut topic_route_data = match self
-            .name_server_runtime_inner
+            .name_server_runtime_handle
             .route_info_manager()
             .pickup_topic_route_data(request_header.topic.as_ref())
         {
-            Ok(TopicRouteLookupOutcome::Found(route_data)) => Some(route_data),
-            Ok(TopicRouteLookupOutcome::NotFound) => None,
+            Ok(TopicRouteLookupStatus::Found(route_data)) => Some(route_data),
+            Ok(TopicRouteLookupStatus::NotFound) => None,
             Err(error) => return Err(error),
         };
 
         if let Some(route_data) = topic_route_data.as_mut() {
-            route_data.order_topic_conf = self.name_server_runtime_inner.kvconfig_manager().get_kvconfig(
+            route_data.order_topic_conf = self.name_server_runtime_handle.kvconfig_manager().get_kvconfig(
                 &CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
                 &request_header.topic,
             );
-        } else if let Some(cluster_test_route_lookup) = self.name_server_runtime_inner.cluster_test_route_lookup() {
+        } else if let Some(cluster_test_route_lookup) = self.name_server_runtime_handle.cluster_test_route_lookup() {
             match cluster_test_route_lookup
                 .lookup_topic_route(&request_header.topic)
                 .await
             {
-                Ok(ClusterTestTopicRouteOutcome::Found(route_data)) => {
+                Ok(ClusterTestTopicRouteResolution::Found(route_data)) => {
                     topic_route_data = Some(route_data);
                 }
-                Ok(ClusterTestTopicRouteOutcome::NotFound | ClusterTestTopicRouteOutcome::Unavailable) => {}
+                Ok(ClusterTestTopicRouteResolution::NotFound | ClusterTestTopicRouteResolution::Unavailable) => {}
                 Err(error) => {
                     info!(
                         product_env = %route_config.product_env_name,
@@ -140,13 +140,12 @@ impl ClusterTestRequestProcessor {
         request: &mut RemotingCommand,
     ) -> crate::NameServerResult<Option<RemotingCommand>> {
         let _runtime_guard = self
-            .name_server_runtime_inner
+            .name_server_runtime_handle
             .upgrade()
             .ok_or_else(|| crate::namesrv_error::not_initialized("namesrv-runtime"))?;
-        let request_code = RequestCode::from(request.code());
         debug!(
             "Name server ClusterTestRequestProcessor received request code: {:?}",
-            request_code
+            RequestCode::from(request.code())
         );
 
         self.get_route_info_by_topic(request).await
@@ -154,9 +153,9 @@ impl ClusterTestRequestProcessor {
 }
 
 impl RequestProcessor for ClusterTestRequestProcessor {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::NameServerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::NameServerResult<ResponseAction> {
         let response = self.handle_request(request.command_mut()).await?;
-        crate::processor::response_outcome(response)
+        crate::processor::try_into_reply_action(response)
     }
 }
 
@@ -178,7 +177,7 @@ mod tests {
 
     #[derive(Clone)]
     enum TestLookupResult {
-        Outcome(ClusterTestTopicRouteOutcome),
+        Outcome(ClusterTestTopicRouteResolution),
         Failure,
     }
 
@@ -194,7 +193,7 @@ mod tests {
         fn lookup_topic_route(
             &self,
             _topic: &CheetahString,
-        ) -> ClusterTestLookupFuture<'_, ClusterTestTopicRouteOutcome> {
+        ) -> ClusterTestLookupFuture<'_, ClusterTestTopicRouteResolution> {
             let result = self.result.clone();
             Box::pin(async move {
                 match result {
@@ -234,7 +233,7 @@ mod tests {
             ..NamesrvConfig::default()
         };
         let mock_lookup = Arc::new(TestClusterTestRouteLookup {
-            result: TestLookupResult::Outcome(ClusterTestTopicRouteOutcome::Found(sample_topic_route_data())),
+            result: TestLookupResult::Outcome(ClusterTestTopicRouteResolution::Found(sample_topic_route_data())),
         });
 
         let runtime = rocketmq_runtime::RuntimeContext::from_current("namesrv-cluster-test-processor");
@@ -284,8 +283,8 @@ mod tests {
     #[tokio::test]
     async fn cluster_test_absence_unavailable_and_failure_keep_fixed_owner_r17() {
         for result in [
-            TestLookupResult::Outcome(ClusterTestTopicRouteOutcome::NotFound),
-            TestLookupResult::Outcome(ClusterTestTopicRouteOutcome::Unavailable),
+            TestLookupResult::Outcome(ClusterTestTopicRouteResolution::NotFound),
+            TestLookupResult::Outcome(ClusterTestTopicRouteResolution::Unavailable),
             TestLookupResult::Failure,
         ] {
             let namesrv_config = NamesrvConfig {

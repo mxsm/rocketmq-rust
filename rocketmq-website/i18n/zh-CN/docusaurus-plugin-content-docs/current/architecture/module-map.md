@@ -6,7 +6,7 @@ title: "仓库与模块地图"
 
 ## workspace 成员与发行范围
 
-当前根 `Cargo.toml` 列出 **28 个 workspace 成员**，`scripts/core-release-scope.json` 列出 **27 个核心包**。两者相差 `rocketmq-dashboard-common`：它属于根 workspace，但不在该核心发行包清单中。
+根 `Cargo.toml` 列出 **29 个工作区成员**。发布工作流选择 `scripts/core-release-scope.json` 中的 **27 个核心包**和 `rocketmq-dashboard-common`，共 **28 个 crates.io 发布包**。剩余成员 `rocketmq-dashboard-storage` 设置了 `publish = false`。
 
 workspace 成员关系决定 Cargo 构建图。核心发行分类表示 registry 发布、仅二进制或内部使用等打包意图。任何一个数量，都不能证明全部包已经以源码版本发布。
 
@@ -27,7 +27,7 @@ workspace 成员关系决定 Cargo 构建图。核心发行分类表示 registry
 | `rocketmq-namesrv` | Broker 注册与路由查询 | 发现状态与公布地址 |
 | `rocketmq-broker` | 消息处理器与服务组合 | Broker/Store 生命周期和请求结果 |
 | `rocketmq-store-api` | 与后端无关的存储契约 | 回执、持久性、进度和 HA 决策 |
-| `rocketmq-store` | 面向 Broker 的 StoreFactory/StorePorts 组合 | 独占生命周期所有权与窄能力接口 |
+| `rocketmq-store` | 面向 Broker 的 StoreFactory/MessageStore 组合 | 独占生命周期所有权与窄能力接口 |
 | `rocketmq-store-local`、`rocketmq-store-rocksdb`、`rocketmq-tieredstore` | 本地存储原语、可选 RocksDB 元数据与分层存储集成 | 主日志权威性与派生/次级进度 |
 | `rocketmq-controller` | Controller 元数据、OpenRaft 与 Broker 角色协调 | 写入权、epoch 和副本成员 |
 | `rocketmq-proxy`、`rocketmq-proxy-core`、`rocketmq-proxy-cluster`、`rocketmq-proxy-local` | Proxy 入口、共同契约以及远端/嵌入式适配器 | 不同模式的后端与运行时所有权 |
@@ -35,6 +35,7 @@ workspace 成员关系决定 Cargo 构建图。核心发行分类表示 registry
 | `rocketmq-tools/rocketmq-admin/rocketmq-admin-cli` 及同父目录下的 `rocketmq-admin-tui` | 命令行与终端管理 | 工具调用和面向操作者的错误 |
 | `rocketmq-tools/rocketmq-store-inspect` | 显式存储检查操作 | 离线访问与数据格式范围 |
 | `rocketmq-dashboard/rocketmq-dashboard-common` | Dashboard 共享领域模型与逻辑 | 共享库，不是 UI 或后端可执行程序 |
+| `rocketmq-dashboard/rocketmq-dashboard-storage` | 原生 Dashboard 持久化契约及可选 SQL 引擎 | 仅限工作区使用的库 |
 
 表格将相关成员归组，不代表同组 crate 使用相同 feature 或发行分类。
 

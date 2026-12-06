@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -92,6 +92,46 @@ impl DiagnosticPack for ConsumerLagV2 {
         OPTIONAL
     }
 
+    fn evidence_fields(&self, requirement_key: &str) -> Vec<rocketmq_sre_contracts::EvidenceFieldContract> {
+        use rocketmq_sre_contracts::{EvidenceFieldContract, EvidenceFieldKind};
+        let optional: &[(&str, EvidenceFieldKind)] = match requirement_key {
+            "consumer-runtime" => &[
+                ("paused", EvidenceFieldKind::Boolean),
+                ("connected_clients", EvidenceFieldKind::Number),
+            ],
+            "broker-store" => &[
+                ("broker_ready", EvidenceFieldKind::Boolean),
+                ("store_healthy", EvidenceFieldKind::Boolean),
+            ],
+            _ => &[],
+        };
+        if !optional.is_empty() {
+            return optional
+                .iter()
+                .map(|(path, kind)| EvidenceFieldContract {
+                    path: (*path).to_owned(),
+                    kind: *kind,
+                })
+                .collect();
+        }
+        if requirement_key != "consumer-lag" {
+            return Vec::new();
+        }
+        [
+            "total_lag",
+            "lag_slope_per_min",
+            "queue_skew_ratio",
+            "consume_rate_per_sec",
+            "produce_rate_per_sec",
+        ]
+        .into_iter()
+        .map(|path| EvidenceFieldContract {
+            path: path.to_owned(),
+            kind: EvidenceFieldKind::Number,
+        })
+        .collect()
+    }
+
     fn rule_codes(&self) -> &'static [&'static str] {
         RULES
     }
@@ -141,7 +181,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_THROUGHPUT_DEFICIT",
                 "Consumer throughput is below production rate while lag is growing",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "Lag, slope, and production/consumption rates jointly match the rule",
             )
         {
@@ -165,7 +205,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                     "CONSUMER_QUEUE_SKEW",
                     "Lag is concentrated on a subset of queues",
                     Severity::Warning,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "The maximum-to-median queue lag ratio crosses the deterministic threshold",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -182,7 +222,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_RUNTIME_UNAVAILABLE",
                 "The consumer runtime is paused or has no active connection",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime snapshot reports a paused or disconnected consumer",
             ));
         }
@@ -195,7 +235,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_BROKER_STORE_DEPENDENCY",
                 "Broker or Store health is contributing to consumer lag",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The Broker runtime snapshot reports an unhealthy dependency",
             ));
         }
@@ -207,7 +247,7 @@ impl DiagnosticPack for ConsumerLagV2 {
                 "CONSUMER_LAG_HEALTHY",
                 "Lag slope, queue skew, and throughput are within the Wave A baseline",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete consumer lag snapshot crosses no deterministic threshold",
             ));
         }

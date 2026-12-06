@@ -149,13 +149,24 @@ pub struct TrackedReceiptHandle {
     pub group: ResourceIdentity,
     pub topic: ResourceIdentity,
     pub message_id: String,
+    /// The latest handle. Each auto-renewal replaces it with the handle of the Broker's new
+    /// checkpoint and acknowledges the previous one.
     pub receipt_handle: String,
+    /// The handle the client received. Auto-renewal never tells the client about a new handle, so
+    /// the client settles the message with this one.
+    pub original_receipt_handle: String,
     pub invisible_duration: Duration,
     pub delivery_attempt: i32,
     pub retry_backoff: SettingsBackoffPolicy,
     pub last_touched: SystemTime,
     pub next_renew_at: SystemTime,
     pub cancellation: CancellationToken,
+}
+
+impl TrackedReceiptHandle {
+    fn is_referred_to_by(&self, receipt_handle: &str) -> bool {
+        self.receipt_handle == receipt_handle || self.original_receipt_handle == receipt_handle
+    }
 }
 
 /// One generation-aware receipt-handle renewal claimed from the deadline scheduler.
@@ -465,7 +476,29 @@ impl<C> Default for ClientSessionRegistry<C> {
     }
 }
 
+/// Cardinalities of the local session and delivery registries at read time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProxySessionCounts {
+    pub sessions: usize,
+    pub receipt_handles: usize,
+    pub prepared_transactions: usize,
+}
+
 impl<C> ClientSessionRegistry<C> {
+    /// Samples counts without extending the lifetime of any session or transport.
+    pub fn counter_reader(&self) -> impl Fn() -> Option<ProxySessionCounts> + Send + Sync + 'static {
+        let sessions = Arc::downgrade(&self.sessions);
+        let receipts = Arc::downgrade(&self.receipt_handles);
+        let transactions = Arc::downgrade(&self.prepared_transactions);
+        move || {
+            Some(ProxySessionCounts {
+                sessions: sessions.upgrade()?.len(),
+                receipt_handles: receipts.upgrade()?.len(),
+                prepared_transactions: transactions.upgrade()?.len(),
+            })
+        }
+    }
+
     pub fn upsert_from_context<P>(&self, context: &ProxyContextWithPrincipal<P>) {
         self.upsert_from_context_with_client_type(context, None);
     }
@@ -827,7 +860,7 @@ impl<C> ClientSessionRegistry<C> {
         let retained_bytes = estimated_protobuf_retained_bytes(&command);
         if !matches!(
             link.queue.try_push_control(command, retained_bytes),
-            rocketmq_runtime::QueuePushOutcome::Rejected { .. }
+            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. }
         ) {
             true
         } else {
@@ -1084,6 +1117,7 @@ impl<C> ClientSessionRegistry<C> {
             group: registration.group,
             topic: registration.topic,
             message_id: registration.message_id,
+            original_receipt_handle: registration.receipt_handle.clone(),
             receipt_handle: registration.receipt_handle,
             invisible_duration,
             delivery_attempt: registration.delivery_attempt,
@@ -1148,6 +1182,9 @@ impl<C> ClientSessionRegistry<C> {
     ) -> Option<TrackedReceiptHandle> {
         let key = self.resolve_receipt_handle_key(client_id, group, topic, message_id, Some(current_receipt_handle))?;
         let mut tracked = self.receipt_handles.get_mut(&key)?;
+        if tracked.receipt_handle != current_receipt_handle {
+            return None;
+        }
         let now = SystemTime::now();
         tracked.cancellation.cancel();
         tracked.receipt_handle = new_receipt_handle.to_owned();
@@ -1188,6 +1225,12 @@ impl<C> ClientSessionRegistry<C> {
         self.remove_receipt_handle_by_key(&key)
     }
 
+    /// Stops tracking the receipt that `receipt_handle` refers to and returns it.
+    ///
+    /// `receipt_handle` may be the handle the client received or the latest renewed one. The
+    /// returned record's `receipt_handle` is the latest handle: after an auto-renewal only that
+    /// handle reaches the Broker's current checkpoint. A handle from an older delivery of the same
+    /// message refers to neither, so it never removes a newer delivery.
     pub fn remove_receipt_handle_matching(
         &self,
         client_id: &str,
@@ -1197,7 +1240,18 @@ impl<C> ClientSessionRegistry<C> {
         receipt_handle: &str,
     ) -> Option<TrackedReceiptHandle> {
         let key = self.resolve_receipt_handle_key(client_id, group, topic, message_id, Some(receipt_handle))?;
-        self.remove_receipt_handle_by_key(&key)
+        let dashmap::mapref::entry::Entry::Occupied(entry) = self.receipt_handles.entry(key.clone()) else {
+            return None;
+        };
+        if !entry.get().is_referred_to_by(receipt_handle) {
+            return None;
+        }
+        // Keep the record locked until its renewal is removed. A replacement
+        // delivery of the same message must retain its own new deadline.
+        let _ = self.receipt_renewals.remove(&key);
+        let tracked = entry.remove();
+        tracked.cancellation.cancel();
+        Some(tracked)
     }
 
     pub fn remove(&self, client_id: &str) -> Option<ClientSession> {
@@ -1545,7 +1599,7 @@ impl<C> ClientSessionRegistry<C> {
                 entry.key().client_id == client_id
                     && entry.key().group == *group
                     && entry.key().topic == *topic
-                    && entry.value().receipt_handle == receipt_handle
+                    && entry.value().is_referred_to_by(receipt_handle)
             })
             .map(|entry| entry.key().clone())
     }
@@ -1817,6 +1871,25 @@ mod tests {
     }
 
     #[test]
+    fn process_counter_observers_follow_registered_sessions_receipts_and_transactions() {
+        let registry = ClientSessionRegistry::default();
+        let counts = registry.counter_reader();
+        registry.upsert_from_context(&context("client-a"));
+        registry.track_receipt_handle(tracked_handle("client-a", "message-a", "receipt-a"));
+        registry.track_receipt_handle(tracked_handle("client-a", "message-b", "receipt-b"));
+        registry.track_prepared_transaction(prepared_transaction("client-a", "message-a", "transaction-a"));
+        let live = counts().unwrap();
+        assert_eq!(
+            (live.sessions, live.receipt_handles, live.prepared_transactions),
+            (1, 2, 1)
+        );
+        registry
+            .remove_prepared_transaction("client-a", "transaction-a", "message-a")
+            .unwrap();
+        assert_eq!(counts().unwrap().prepared_transactions, 0);
+    }
+
+    #[test]
     fn telemetry_settings_are_snapshotted() {
         let registry = ClientSessionRegistry::default();
         let context = context("client-a");
@@ -1887,6 +1960,46 @@ mod tests {
             .expect("receipt handle should be removed");
         assert_eq!(removed.receipt_handle, "handle-2");
         assert_eq!(registry.tracked_handle_count(), 0);
+    }
+
+    #[test]
+    fn stale_receipt_cannot_update_or_remove_a_replacement_with_the_same_message_id() {
+        let registry = ClientSessionRegistry::default();
+        let old = registry.track_receipt_handle(tracked_handle("client-a", "msg-1", "old-handle"));
+        let replacement = registry.track_receipt_handle(tracked_handle("client-a", "msg-1", "new-handle"));
+        let before = registry.receipt_renewal_metrics_snapshot();
+        let group = ResourceIdentity::new("", "GroupA");
+        let topic = ResourceIdentity::new("", "TopicA");
+
+        assert!(registry
+            .update_receipt_handle_matching(
+                "client-a",
+                &group,
+                &topic,
+                "msg-1",
+                "old-handle",
+                "stale-renewal",
+                Duration::from_secs(45),
+            )
+            .is_none());
+        assert!(registry
+            .remove_receipt_handle_matching("client-a", &group, &topic, "msg-1", "old-handle")
+            .is_none());
+        assert!(old.cancellation.is_cancelled());
+        assert!(!replacement.cancellation.is_cancelled());
+        assert_eq!(registry.receipt_renewal_metrics_snapshot(), before);
+        assert_eq!(
+            registry
+                .tracked_receipt_handle("client-a", &group, &topic, "msg-1")
+                .unwrap()
+                .receipt_handle,
+            "new-handle"
+        );
+        let removed = registry
+            .remove_receipt_handle_matching("client-a", &group, &topic, "msg-1", "new-handle")
+            .expect("the current exact receipt remains removable");
+        assert!(removed.cancellation.is_cancelled());
+        assert_eq!(registry.receipt_renewal_metrics_snapshot().live, 0);
     }
 
     #[test]
@@ -2226,6 +2339,7 @@ mod tests {
                 topic: ResourceIdentity::new("", "TopicA"),
                 message_id: "msg-1".to_owned(),
                 receipt_handle: "handle-1".to_owned(),
+                original_receipt_handle: "handle-1".to_owned(),
                 invisible_duration: Duration::from_secs(30),
                 delivery_attempt: 1,
                 retry_backoff: crate::SettingsBackoffPolicy::default(),

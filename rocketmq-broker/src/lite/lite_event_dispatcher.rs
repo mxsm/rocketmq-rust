@@ -28,12 +28,10 @@ use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::BudgetLimit;
 use rocketmq_runtime::BudgetSnapshot;
 use rocketmq_runtime::FullPolicy;
-use rocketmq_runtime::RateLimit;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ResourceBudgetTree;
 use rocketmq_runtime::ResourcePermit;
 use rocketmq_runtime::RuntimeContractViolation;
-use tokio::sync::Notify;
 
 pub(crate) use self::reservation::LiteEventBatch;
 pub(crate) use self::reservation::LiteEventBatchExecution;
@@ -200,7 +198,6 @@ pub(crate) struct LiteEventDispatcher {
     client_events: Arc<DashMap<CheetahString, ClientEventState>>,
     deferred_dispatches: Arc<DashMap<CheetahString, DeferredDispatchState>>,
     client_access: Arc<DashMap<CheetahString, ClientAccessState>>,
-    wakeup_notify: Arc<Mutex<Option<Arc<Notify>>>>,
     deferred_event_observer: Arc<Mutex<Option<Arc<DeferredEventObserver>>>>,
     event_budget: ResourceBudget,
     client_access_budget: ResourceBudget,
@@ -240,26 +237,22 @@ impl LiteEventDispatcher {
         // ceiling avoids introducing an unrelated per-item size limit when
         // the configured count limit is intentionally small.
         let event_bytes = parent_budget.limit().capacity.bytes;
-        let event_rate = u64::try_from(max_pending_event_count).unwrap_or(u64::MAX).max(1);
+        // Count, bytes and age bound these budgets; an admission rate would drop events and
+        // client records under load while there is still room for them.
         let event_budget = parent_budget.child(
             "lite-events",
-            BudgetLimit::new(max_pending_event_count, event_bytes, FullPolicy::DropStale)
-                .with_rate(RateLimit::new(event_rate, event_rate))
-                .with_max_age(MAX_EVENT_AGE),
+            BudgetLimit::new(max_pending_event_count, event_bytes, FullPolicy::DropStale).with_max_age(MAX_EVENT_AGE),
         )?;
         let client_access_bytes = parent_budget.limit().capacity.bytes;
-        let client_rate = u64::try_from(max_tracked_client_count).unwrap_or(u64::MAX).max(1);
         let client_access_budget = parent_budget.child(
             "lite-client-access",
             BudgetLimit::new(max_tracked_client_count, client_access_bytes, FullPolicy::DropStale)
-                .with_rate(RateLimit::new(client_rate, client_rate))
                 .with_max_age(MAX_CLIENT_IDLE_AGE),
         )?;
         Ok(Self {
             client_events: Arc::new(DashMap::new()),
             deferred_dispatches: Arc::new(DashMap::new()),
             client_access: Arc::new(DashMap::new()),
-            wakeup_notify: Arc::new(Mutex::new(None)),
             deferred_event_observer: Arc::new(Mutex::new(None)),
             event_budget,
             client_access_budget,
@@ -274,24 +267,6 @@ impl LiteEventDispatcher {
 
     pub(crate) fn client_access_budget_snapshot(&self) -> BudgetSnapshot {
         self.client_access_budget.snapshot()
-    }
-
-    pub(crate) fn set_wakeup_notify(&self, wakeup_notify: Arc<Notify>) {
-        *self.wakeup_notify.lock().expect("lite wakeup notify lock poisoned") = Some(wakeup_notify);
-    }
-
-    pub(crate) fn clear_wakeup_notify(&self) {
-        self.wakeup_notify
-            .lock()
-            .expect("lite wakeup notify lock poisoned")
-            .take();
-    }
-
-    pub(crate) fn set_deferred_event_observer(&self, observer: Arc<DeferredEventObserver>) {
-        *self
-            .deferred_event_observer
-            .lock()
-            .expect("Lite deferred event observer lock poisoned") = Some(observer);
     }
 
     pub(crate) fn install_deferred_event_observer(
@@ -327,13 +302,6 @@ impl LiteEventDispatcher {
             .lock()
             .expect("Lite deferred event observer lock poisoned")
             .is_some()
-    }
-
-    pub(crate) fn clear_deferred_event_observer(&self) {
-        self.deferred_event_observer
-            .lock()
-            .expect("Lite deferred event observer lock poisoned")
-            .take();
     }
 
     pub(crate) fn touch_client(&self, client_id: &CheetahString) -> bool {
@@ -724,21 +692,13 @@ impl LiteEventDispatcher {
             .lock()
             .expect("Lite deferred event observer lock poisoned")
             .clone();
-        if deferred_event_observer.is_some_and(|observer| observer(client_id)) {
-            return;
-        }
-        let wakeup_notify = self
-            .wakeup_notify
-            .lock()
-            .expect("lite wakeup notify lock poisoned")
-            .clone();
-        if let Some(wakeup_notify) = wakeup_notify {
-            wakeup_notify.notify_one();
+        if let Some(observer) = deferred_event_observer {
+            observer(client_id);
         }
     }
 }
 
-pub(crate) type DeferredEventObserver = dyn Fn(&CheetahString) -> bool + Send + Sync + 'static;
+pub(crate) type DeferredEventObserver = dyn Fn(&CheetahString) + Send + Sync + 'static;
 
 #[cfg(test)]
 mod tests {
@@ -769,6 +729,19 @@ mod tests {
     }
 
     #[test]
+    fn event_and_client_budgets_are_not_rate_limited() {
+        let dispatcher = LiteEventDispatcher::default();
+        // A burst of three times the count, released in between, must all be admitted: a rate limit
+        // equal to the count refused everything after the first count in a second.
+        for budget in [&dispatcher.event_budget, &dispatcher.client_access_budget] {
+            let burst = budget.limit().capacity.count.saturating_mul(3);
+            for _ in 0..burst {
+                drop(budget.try_acquire_data(1).expect("admitted while the budget has room"));
+            }
+        }
+    }
+
+    #[test]
     fn touch_client_updates_last_access_without_creating_event_state() {
         let dispatcher = LiteEventDispatcher::default();
         let client_id = CheetahString::from_static_str("client-a");
@@ -779,37 +752,31 @@ mod tests {
         assert_eq!(dispatcher.event_map_size(), 0);
     }
 
-    #[tokio::test]
-    async fn deferred_event_observer_exclusively_owns_new_generation_signal() {
+    #[test]
+    fn deferred_event_observer_receives_dispatch_and_replay_until_uninstalled() {
         let dispatcher = LiteEventDispatcher::default();
-        let legacy_notify = Arc::new(Notify::new());
-        dispatcher.set_wakeup_notify(Arc::clone(&legacy_notify));
-        dispatcher.set_deferred_event_observer(Arc::new(|_| true));
-        let client_id = CheetahString::from_static_str("new-client");
+        let notified = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&notified);
+        let observer: Arc<DeferredEventObserver> = Arc::new(move |client_id| {
+            observed.lock().unwrap().push(client_id.clone());
+        });
+        assert!(dispatcher
+            .install_deferred_event_observer(Arc::clone(&observer))
+            .is_ok());
+        let client_id = CheetahString::from_static_str("client-a");
         let group = CheetahString::from_static_str("group");
         let events = HashSet::from([CheetahString::from_static_str("%LMQ%topic%queue")]);
 
         assert_eq!(dispatcher.do_full_dispatch(&client_id, &group, &events), 1);
-        assert!(tokio::time::timeout(Duration::ZERO, legacy_notify.notified())
-            .await
-            .is_err());
+        assert_eq!(*notified.lock().unwrap(), vec![client_id.clone()]);
+        assert!(dispatcher.replay_pending_event(&client_id));
+        assert_eq!(*notified.lock().unwrap(), vec![client_id.clone(), client_id.clone()]);
+        assert_eq!(dispatcher.pending_events(&client_id).len(), 1);
 
-        dispatcher.set_deferred_event_observer(Arc::new(|_| false));
-        let legacy_client = CheetahString::from_static_str("legacy-client");
-        assert_eq!(dispatcher.do_full_dispatch(&legacy_client, &group, &events), 1);
-        tokio::time::timeout(Duration::from_millis(10), legacy_notify.notified())
-            .await
-            .expect("legacy generation receives the dispatcher signal");
-
-        let replayed = Arc::new(AtomicU64::new(0));
-        let replayed_observer = Arc::clone(&replayed);
-        dispatcher.set_deferred_event_observer(Arc::new(move |_| {
-            replayed_observer.fetch_add(1, Ordering::AcqRel);
-            true
-        }));
-        assert!(dispatcher.replay_pending_event(&legacy_client));
-        assert_eq!(replayed.load(Ordering::Acquire), 1);
-        assert_eq!(dispatcher.pending_events(&legacy_client).len(), 1);
+        assert!(dispatcher.uninstall_deferred_event_observer(&observer));
+        assert!(dispatcher.replay_pending_event(&client_id));
+        assert_eq!(notified.lock().unwrap().len(), 2);
+        assert_eq!(dispatcher.pending_client_ids(), vec![client_id]);
     }
 
     #[test]
@@ -973,22 +940,5 @@ mod tests {
 
         assert_eq!(dispatcher.client_access_budget_snapshot().current_count, 4);
         assert_eq!(dispatcher.client_access_budget_snapshot().rejected_count, 1);
-    }
-
-    #[tokio::test]
-    async fn do_full_dispatch_notifies_registered_wakeup_signal() {
-        let dispatcher = LiteEventDispatcher::default();
-        let wakeup_notify = Arc::new(Notify::new());
-        dispatcher.set_wakeup_notify(wakeup_notify.clone());
-        let client_id = CheetahString::from_static_str("client-a");
-        let group = CheetahString::from_static_str("group-a");
-        let lmq_names = HashSet::from([CheetahString::from_static_str("%LMQ%$parent$child-a")]);
-
-        dispatcher.do_full_dispatch(&client_id, &group, &lmq_names);
-
-        tokio::time::timeout(Duration::from_secs(1), wakeup_notify.notified())
-            .await
-            .expect("Lite event should wake the long-poll scanner");
-        assert_eq!(dispatcher.pending_client_ids(), vec![client_id]);
     }
 }

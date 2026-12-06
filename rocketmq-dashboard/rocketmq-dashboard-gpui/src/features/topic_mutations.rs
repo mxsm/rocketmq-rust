@@ -14,6 +14,7 @@
 
 //! Bounded Topic mutation coordinator and authoritative store reconciliation.
 
+use crate::i18n::{Message, editable_dialog_title, tr};
 use gpui::{AppContext as _, Context, Entity, ParentElement as _, Window};
 use gpui_component::{
     WindowExt as _,
@@ -29,16 +30,15 @@ use crate::{
         },
         topics::TopicsView,
     },
-    services::topics::{TopicCacheInvalidation, TopicMutationResult, TopicQueuePatchResult, TopicRequestScope},
+    services::topics::{TopicCacheInvalidation, TopicFieldsPatchResult, TopicMutationResult, TopicRequestScope},
     state::UiError,
 };
 
 enum TopicCommandCompletion {
     Mutation(Result<TopicMutationResult, UiError>),
     Patch {
-        result: Result<TopicQueuePatchResult, UiError>,
-        submitted_read_queue_count: u32,
-        submitted_write_queue_count: u32,
+        result: Result<TopicFieldsPatchResult, UiError>,
+        submitted_patch: rocketmq_dashboard_common::TopicConfigFieldsPatch,
     },
     Send(Result<(), UiError>),
 }
@@ -95,9 +95,13 @@ impl TopicsView {
             let form_for_cancel = form.clone();
             let form_for_close = form.clone();
             dialog
-                .title(title)
+                .title(editable_dialog_title(title))
                 .confirm()
-                .button_props(DialogButtonProps::default().ok_text(confirm_label).cancel_text("Close"))
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text(tr(confirm_label))
+                        .cancel_text(tr("Close")),
+                )
                 .child(form.clone())
                 .on_ok(move |_, window, cx| {
                     let _ = on_ok.update(cx, |view, cx| view.submit_topic_dialog(window, cx));
@@ -116,13 +120,16 @@ impl TopicsView {
     }
 
     fn submit_topic_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mutation_task.is_some() {
+            return;
+        }
         let Some(form) = self.dialog_form.clone() else {
             return;
         };
         let command = match form.read(cx).prepare(cx) {
             Ok(command) => command,
             Err(error) => {
-                form.update(cx, |form, cx| form.set_status(error.summary().to_owned(), cx));
+                form.update(cx, |form, cx| form.set_status(error.summary(), cx));
                 return;
             }
         };
@@ -140,12 +147,10 @@ impl TopicsView {
                     TopicCommandCompletion::Mutation(services.create_topic(scope, command).await)
                 }
                 PreparedTopicCommand::Edit(command) => {
-                    let submitted_read_queue_count = command.read_queue_count.unwrap_or_default();
-                    let submitted_write_queue_count = command.write_queue_count.unwrap_or_default();
+                    let submitted_patch = command.patch;
                     TopicCommandCompletion::Patch {
-                        result: services.patch_topic_queue_counts(scope, command).await,
-                        submitted_read_queue_count,
-                        submitted_write_queue_count,
+                        result: services.patch_topic_fields(scope, command).await,
+                        submitted_patch,
                     }
                 }
                 PreparedTopicCommand::DeleteTopic(command) => {
@@ -165,6 +170,7 @@ impl TopicsView {
                 }
             };
             let _ = this.update_in(cx, |view, window, cx| {
+                view.mutation_task = None;
                 view.finish_topic_command(&form, token, completion, window, cx);
             });
         }));
@@ -178,12 +184,17 @@ impl TopicsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !form.read(cx).state.accepts(token, self.revision) {
+        if !form.read(cx).state.accepts(token, self.revision)
+            || self
+                .dialog_form
+                .as_ref()
+                .is_none_or(|active| active.entity_id() != form.entity_id())
+        {
             return;
         }
         match completion {
             TopicCommandCompletion::Mutation(Err(error)) | TopicCommandCompletion::Send(Err(error)) => {
-                let summary = error.summary().to_owned();
+                let summary = error.summary();
                 form.update(cx, |form, cx| {
                     let _ = form.state.fail(token, self.revision, error);
                     form.set_status(summary, cx);
@@ -198,76 +209,43 @@ impl TopicsView {
             }
             TopicCommandCompletion::Mutation(Ok(result)) => self.finish_mutation_result(form, result, window, cx),
             TopicCommandCompletion::Patch { result: Err(error), .. } => {
-                let summary = error.summary().to_owned();
+                let summary = error.summary();
                 form.update(cx, |form, cx| {
                     let _ = form.state.fail(token, self.revision, error);
                     form.set_status(summary, cx);
                 });
             }
             TopicCommandCompletion::Patch {
-                result: Ok(result),
-                submitted_read_queue_count,
-                submitted_write_queue_count,
+                result: Ok(mut result),
+                submitted_patch,
             } => {
-                match result {
-                    TopicQueuePatchResult::Applied {
-                        configuration,
-                        inventory,
-                        invalidations,
-                        previous_version,
-                        version,
-                    } => {
-                        self.store.replace_inventory(inventory);
-                        self.sync_table(cx);
-                        self.sync_detail_stale(cx);
-                        if let Some(detail) = &self.detail {
-                            detail.update(cx, |detail, cx| {
-                                detail.apply_mutation_reload(&invalidations, Some(*configuration), None, None, cx)
-                            });
-                        }
-                        form.update(cx, |form, cx| {
-                        form.state.submission = TopicSubmissionState::Succeeded;
-                        form.set_status(
-                            format!("Applied version {previous_version} → {version}; authoritative configuration loaded."),
-                            cx,
-                        );
-                    });
-                    }
-                    TopicQueuePatchResult::AppliedReloadFailed {
-                        previous_version,
-                        version,
-                        invalidations,
-                        error,
-                    } => {
-                        let summary = error.summary().to_owned();
-                        self.apply_failed_invalidations(&invalidations, &error, cx);
-                        form.update(cx, |form, cx| {
-                        form.state.submission = TopicSubmissionState::PatchAppliedReloadFailed {
-                            previous_version,
-                            version,
-                            error,
-                        };
-                        form.set_status(
-                            format!("Applied version {previous_version} → {version}, but reload failed: {summary}. This command cannot be resubmitted."),
-                            cx,
-                        );
-                    });
-                    }
-                    TopicQueuePatchResult::VersionConflict {
-                        actual_version, latest, ..
-                    } => {
-                        form.update(cx, |form, cx| {
-                            form.reconcile_conflict(
-                                actual_version,
-                                submitted_read_queue_count,
-                                submitted_write_queue_count,
-                                latest.read_queue_nums,
-                                latest.write_queue_nums,
-                                cx,
-                            );
-                        });
-                    }
+                if let Some(inventory) = result.inventory.take() {
+                    self.store.replace_inventory(inventory);
+                    self.sync_table(cx);
+                    self.sync_detail_stale(cx);
                 }
+                if let Some(detail) = &self.detail {
+                    detail.update(cx, |detail, cx| {
+                        detail.apply_mutation_reload(&result.invalidations, result.configuration.take(), None, None, cx)
+                    });
+                }
+                if let Some(error) = &result.reload_error {
+                    self.apply_failed_invalidations(&result.invalidations, error, cx);
+                }
+                let summary = Message::formatted(
+                    "%{applied} Broker/stage(s) applied, %{failed} failed. Conflicts preserve all changed draft fields. Applied or unknown targets cannot be automatically retried.",
+                    [
+                        ("applied", result.edit.outcome.applied_count().to_string()),
+                        ("failed", result.edit.outcome.failed_count().to_string()),
+                    ],
+                );
+                form.update(cx, |form, cx| {
+                    form.state.submission = TopicSubmissionState::FieldsCompleted {
+                        result,
+                        submitted_patch,
+                    };
+                    form.set_status(summary, cx);
+                });
             }
         }
         cx.notify();
@@ -288,7 +266,13 @@ impl TopicsView {
                 form.update(cx, |form, cx| {
                     form.state.submission = TopicSubmissionState::Rejected(wrapped);
                     form.set_status(
-                        format!("No target applied (applied {applied}, failed {failed}). Review outcomes; this command cannot be blindly retried."),
+                        Message::formatted(
+                            "No target applied (applied %{applied}, failed %{failed}). Review outcomes; this command cannot be blindly retried.",
+                            [
+                                ("applied", applied.to_string()),
+                                ("failed", failed.to_string()),
+                            ],
+                        ),
                         cx,
                     );
                 });
@@ -330,9 +314,20 @@ impl TopicsView {
                     };
                     form.set_status(
                         if complete {
-                            format!("Applied to {applied} target(s); authoritative affected resource loaded.")
+                            Message::formatted(
+                                "Applied to %{applied} target(s); authoritative affected resource loaded.",
+                                [
+                                    ("applied", applied.to_string()),
+                                ],
+                            )
                         } else {
-                            format!("Partial result: applied {applied}, failed {failed}; authoritative affected resource loaded. No automatic retry.")
+                            Message::formatted(
+                                "Partial result: applied %{applied}, failed %{failed}; authoritative affected resource loaded. No automatic retry.",
+                                [
+                                    ("applied", applied.to_string()),
+                                    ("failed", failed.to_string()),
+                                ],
+                            )
                         },
                         cx,
                     );
@@ -346,7 +341,7 @@ impl TopicsView {
                 let applied = outcome.applied_count();
                 let failed = outcome.failed_count();
                 let delete_topic = outcome.kind == TopicMutationKind::DeleteTopic;
-                let summary = error.summary().to_owned();
+                let summary = error.summary();
                 self.apply_failed_invalidations(&invalidations, &error, cx);
                 if delete_topic {
                     self.close_detail(window, cx);
@@ -359,7 +354,14 @@ impl TopicsView {
                 form.update(cx, |form, cx| {
                     form.state.submission = TopicSubmissionState::AppliedReloadFailed(wrapped);
                     form.set_status(
-                        format!("Applied {applied}, failed {failed}, but authoritative reload failed: {summary}. This command cannot be resubmitted."),
+                        Message::with_messages(
+                            "Applied %{applied}, failed %{failed}, but authoritative reload failed: %{summary}. This command cannot be resubmitted.",
+                            [
+                                ("applied", Message::raw(applied.to_string())),
+                                ("failed", Message::raw(failed.to_string())),
+                                ("summary", Message::text(summary)),
+                            ],
+                        ),
                         cx,
                     );
                 });

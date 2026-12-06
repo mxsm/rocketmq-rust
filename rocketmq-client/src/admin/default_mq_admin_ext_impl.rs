@@ -13,6 +13,8 @@
 // limitations under the License.
 
 #![allow(dead_code)]
+#[cfg(feature = "admin-mutation")]
+use std::collections::BTreeMap;
 #[cfg(feature = "admin-full")]
 use std::collections::HashMap;
 #[cfg(feature = "admin-full")]
@@ -50,8 +52,6 @@ use cheetah_string::CheetahString;
 #[cfg(feature = "admin-full")]
 use rand::seq::IndexedRandom;
 #[cfg(feature = "admin-full")]
-use rocketmq_model::common::attribute::attribute_parser::AttributeParser;
-#[cfg(feature = "admin-full")]
 use rocketmq_model::common::attribute::topic_attributes::TopicAttributes;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
@@ -67,13 +67,9 @@ use rocketmq_model::common::constant::PermName;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 #[cfg(feature = "admin-full")]
-use rocketmq_model::common::message::message_ext::MessageExt;
-#[cfg(feature = "admin-full")]
 use rocketmq_model::common::message::message_queue::MessageQueue;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::message::MessageConst;
-#[cfg(feature = "admin-full")]
-use rocketmq_model::common::message::MessageTrait;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::mix_all;
 #[cfg(feature = "admin-full")]
@@ -93,6 +89,8 @@ use rocketmq_model::common::tools::message_track::MessageTrack;
 use rocketmq_model::common::tools::track_type::TrackType;
 #[cfg(feature = "admin-full")]
 use rocketmq_model::common::topic::TopicValidator;
+#[cfg(feature = "admin-full")]
+use rocketmq_model::message::StoredMessage;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::code::response_code::ResponseCode;
 #[cfg(feature = "admin-full")]
@@ -164,10 +162,6 @@ use rocketmq_protocol::protocol::body::topic_info_wrapper::TopicConfigSerializeW
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::body::user_info::UserInfo;
 #[cfg(feature = "admin-full")]
-use rocketmq_protocol::protocol::header::consume_message_directly_result_request_header::ConsumeMessageDirectlyResultRequestHeader;
-#[cfg(feature = "admin-full")]
-use rocketmq_protocol::protocol::header::create_topic_request_header::CreateTopicRequestHeader;
-#[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::header::delete_topic_request_header::DeleteTopicRequestHeader;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::header::elect_master_response_header::ElectMasterResponseHeader;
@@ -181,8 +175,6 @@ use rocketmq_protocol::protocol::header::get_meta_data_response_header::GetMetaD
 use rocketmq_protocol::protocol::header::get_topic_stats_info_request_header::GetTopicStatsInfoRequestHeader;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::header::namesrv::brokerid_change_request_header::NotifyMinBrokerIdChangeRequestHeader;
-#[cfg(feature = "admin-full")]
-use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::DeleteTopicFromNamesrvRequestHeader;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::header::namesrv::topic_operation_header::TopicRequestHeader;
 #[cfg(feature = "admin-full")]
@@ -240,6 +232,22 @@ const SOCKS_PROXY_JSON: &str = "socksProxyJson";
 const NAMESPACE_ORDER_TOPIC_CONFIG: &str = "ORDER_TOPIC_CONFIG";
 #[cfg(feature = "admin-full")]
 const ROCKSDB_CONFIG_TYPE_CONSUMER_OFFSETS: &str = "consumerOffsets";
+
+#[cfg(feature = "admin-mutation")]
+fn merge_order_conf_entries(existing: &str, value: &str) -> String {
+    let mut entries = BTreeMap::new();
+    for item in existing.split(';') {
+        if let Some((broker, _)) = item.split_once(':') {
+            entries.insert(broker, item);
+        }
+    }
+    if let Some((broker, _)) = value.split_once(':') {
+        entries.insert(broker, value);
+    } else if !value.trim().is_empty() {
+        entries.insert(value, value);
+    }
+    entries.into_values().collect::<Vec<_>>().join(";")
+}
 
 pub struct DefaultMQAdminExtImpl {
     client_pool: ClientPool,

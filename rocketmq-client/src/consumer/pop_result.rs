@@ -14,17 +14,23 @@
 
 use std::fmt::Display;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 use crate::consumer::pop_status::PopStatus;
 
 #[derive(Default, Clone)]
 pub struct PopResult {
-    pub msg_found_list: Option<Vec<MessageExt>>,
+    pub msg_found_list: Option<Vec<StoredMessage>>,
     pub pop_status: PopStatus,
     pub pop_time: u64,
     pub invisible_time: u64,
     pub rest_num: u64,
+    /// A record of a found response that the client could not decode, carrying its topic, store
+    /// metadata and receipt (`POP_CK`) but no body or properties. Decoding stops there, so the
+    /// records after it are offered again after the invisible time. Retrying cannot decode it,
+    /// and the Broker revives an unacknowledged record forever, so a consumer should have it
+    /// moved to the dead-letter queue and acknowledge it.
+    pub undecodable: Option<StoredMessage>,
 }
 
 impl Display for PopResult {
@@ -41,13 +47,13 @@ impl Display for PopResult {
 
 #[cfg(test)]
 mod tests {
-    use rocketmq_model::common::message::message_ext::MessageExt;
+    use rocketmq_model::message::StoredMessage;
 
     use super::*;
     use crate::consumer::pop_status::PopStatus;
 
-    fn create_message_ext() -> MessageExt {
-        MessageExt::default()
+    fn create_message_ext() -> StoredMessage {
+        StoredMessage::default()
     }
 
     #[test]
@@ -58,6 +64,7 @@ mod tests {
             pop_time: 123456789,
             invisible_time: 1000,
             rest_num: 10,
+            undecodable: None,
         };
         assert_eq!(
             format!("{}", pop_result),
@@ -73,6 +80,7 @@ mod tests {
             pop_time: 987654321,
             invisible_time: 2000,
             rest_num: 5,
+            undecodable: None,
         };
         assert_eq!(
             format!("{}", pop_result),
@@ -88,6 +96,7 @@ mod tests {
             pop_time: 111111111,
             invisible_time: 3000,
             rest_num: 0,
+            undecodable: None,
         };
         assert_eq!(
             format!("{}", pop_result),
@@ -103,6 +112,7 @@ mod tests {
             pop_time: 222222222,
             invisible_time: 4000,
             rest_num: 20,
+            undecodable: None,
         };
         assert_eq!(
             format!("{}", pop_result),
@@ -118,6 +128,7 @@ mod tests {
             pop_time: 0,
             invisible_time: 0,
             rest_num: 3,
+            undecodable: None,
         };
 
         assert_eq!(

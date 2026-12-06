@@ -285,13 +285,22 @@ impl UiError {
     }
 
     /// Returns the summary intended for the current screen.
-    pub fn summary(&self) -> &str {
+    pub fn summary(&self) -> &'static str {
         self.inner.summary
+    }
+
+    /// Translates the fixed UI projection without exposing the underlying diagnostic.
+    pub fn localized_summary(&self) -> &'static str {
+        crate::i18n::tr(self.inner.summary)
     }
 
     /// Returns whether retry is appropriate without changing user input.
     pub fn is_retryable(&self) -> bool {
         self.inner.retryable
+    }
+
+    pub(crate) fn code(&self) -> UiErrorCode {
+        self.inner.code
     }
 }
 

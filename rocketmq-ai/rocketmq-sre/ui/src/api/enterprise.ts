@@ -1,6 +1,7 @@
 import type { ApiRequestContext } from "@/auth/AuthContext";
 
-import { apiQuery, apiRequest } from "./client";
+import { ApiError, apiQuery, apiRequest } from "./client";
+import { canReadEnterprise } from "./enterpriseAccess";
 import type {
   ComplianceFinding,
   DrActionItem,
@@ -25,96 +26,45 @@ export interface EnterpriseQuery {
   to?: string;
 }
 
-export async function loadEnterpriseSnapshot(
-  auth: ApiRequestContext | undefined,
-  query: EnterpriseQuery,
-  demoMode: boolean,
-  signal?: AbortSignal,
-): Promise<EnterpriseSnapshot> {
-  if (demoMode) {
-    return enterpriseDemoSnapshot();
+type Source = keyof EnterpriseSnapshot;
+
+export function loadEnterpriseSnapshot(
+  auth: ApiRequestContext | undefined, query: EnterpriseQuery, demoMode: boolean, signal?: AbortSignal,
+): Promise<EnterpriseSnapshot>;
+export function loadEnterpriseSnapshot<K extends Source>(
+  auth: ApiRequestContext | undefined, query: EnterpriseQuery, demoMode: boolean, signal: AbortSignal, sources: readonly K[],
+): Promise<Pick<EnterpriseSnapshot, K>>;
+export async function loadEnterpriseSnapshot<K extends Source>(
+  auth: ApiRequestContext | undefined, query: EnterpriseQuery, demoMode: boolean, signal?: AbortSignal, sources?: readonly K[],
+) {
+  const to = query.to ?? new Date().toISOString();
+  const from = query.from ?? new Date(Date.parse(to) - 30 * 24 * 60 * 60_000).toISOString();
+  const page = { limit: "200" };
+  const fleetQuery = { region_id: query.regionId, environment: query.environment, owner: query.owner,
+    health: query.health, offset: "0", ...page };
+  const paths: Record<Source, string> = {
+    fleet: apiQuery("/v1/fleet/overview", fleetQuery),
+    assets: apiQuery("/v1/fleet/assets", fleetQuery),
+    compliance: apiQuery("/v1/fleet/compliance", { region_id: query.regionId, offset: "0", ...page }),
+    inspections: apiQuery("/v1/fleet/inspections", page),
+    drPlans: apiQuery("/v1/dr/plans", page),
+    drExercises: apiQuery("/v1/dr/exercises", page),
+    drActionItems: apiQuery("/v1/dr/action-items", page),
+    governanceArtifacts: apiQuery("/v1/governance/artifacts", page),
+    governanceCompliance: "/v1/governance/compliance",
+    finops: apiQuery("/v1/finops/report", { from, to, ...page }),
+  };
+  const selected = sources ?? Object.keys(paths) as Source[];
+  if (demoMode && auth && selected.some((source) => !canReadEnterprise(
+    auth, source === "finops" ? "finops" : source.startsWith("dr") ? "dr" : "fleet",
+  ))) {
+    throw new ApiError(403, "unauthorized_scope", "The requested enterprise scope is unavailable.");
   }
-
-  const now = new Date();
-  const to = query.to ?? now.toISOString();
-  const from =
-    query.from ??
-    new Date(now.getTime() - 30 * 24 * 60 * 60 * 1_000).toISOString();
-  const request = <T>(path: string) =>
-    apiRequest<T>(path, { auth, signal });
-  const fleetQuery = {
-    region_id: query.regionId,
-    environment: query.environment,
-    owner: query.owner,
-    health: query.health,
-    limit: "200",
-    offset: "0",
-  };
-
-  const [
-    fleet,
-    assets,
-    compliance,
-    inspections,
-    drPlans,
-    drExercises,
-    drActionItems,
-    governanceArtifacts,
-    governanceCompliance,
-    finops,
-  ] = await Promise.all([
-    request<EnterpriseSnapshot["fleet"]>(
-      apiQuery("/v1/fleet/overview", fleetQuery),
-    ),
-    request<EnterpriseSnapshot["assets"]>(
-      apiQuery("/v1/fleet/assets", fleetQuery),
-    ),
-    request<EnterpriseSnapshot["compliance"]>(
-      apiQuery("/v1/fleet/compliance", {
-        region_id: query.regionId,
-        limit: "200",
-        offset: "0",
-      }),
-    ),
-    request<EnterpriseSnapshot["inspections"]>(
-      apiQuery("/v1/fleet/inspections", { limit: "200" }),
-    ),
-    request<EnterpriseSnapshot["drPlans"]>(
-      apiQuery("/v1/dr/plans", { limit: "200" }),
-    ),
-    request<EnterpriseSnapshot["drExercises"]>(
-      apiQuery("/v1/dr/exercises", { limit: "200" }),
-    ),
-    request<EnterpriseSnapshot["drActionItems"]>(
-      apiQuery("/v1/dr/action-items", { limit: "200" }),
-    ),
-    request<EnterpriseSnapshot["governanceArtifacts"]>(
-      apiQuery("/v1/governance/artifacts", { limit: "200" }),
-    ),
-    request<EnterpriseSnapshot["governanceCompliance"]>(
-      "/v1/governance/compliance",
-    ),
-    request<EnterpriseSnapshot["finops"]>(
-      apiQuery("/v1/finops/report", {
-        from,
-        to,
-        limit: "200",
-      }),
-    ),
-  ]);
-
-  return {
-    fleet,
-    assets,
-    compliance,
-    inspections,
-    drPlans,
-    drExercises,
-    drActionItems,
-    governanceArtifacts,
-    governanceCompliance,
-    finops,
-  };
+  const demo = demoMode ? enterpriseDemoSnapshot(auth) : undefined;
+  const entries = await Promise.all(selected.map(async (key) => [
+    key, demo ? demo[key] : await apiRequest<EnterpriseSnapshot[typeof key]>(paths[key], { auth, signal }),
+  ] as const));
+  return Object.fromEntries(entries) as Pick<EnterpriseSnapshot, K>;
 }
 
 export async function loadGovernanceVersions(
@@ -124,7 +74,9 @@ export async function loadGovernanceVersions(
   signal?: AbortSignal,
 ): Promise<GovernanceVersionPage> {
   if (demoMode) {
-    const artifact = enterpriseDemoSnapshot().governanceArtifacts.items.find(
+    if (auth && !canReadEnterprise(auth)) throw new ApiError(403, "unauthorized_scope", "Governance is unavailable.");
+    const artifacts = enterpriseDemoSnapshot(auth).governanceArtifacts.items;
+    const artifact = artifacts.find(
       (item) => item.id === artifactId,
     );
     if (!artifact) {
@@ -134,8 +86,7 @@ export async function loadGovernanceVersions(
         truncated: false,
       };
     }
-    const index =
-      enterpriseDemoSnapshot().governanceArtifacts.items.indexOf(artifact);
+    const index = artifacts.indexOf(artifact);
     const states = [
       "active",
       "active",
@@ -210,14 +161,15 @@ export async function loadGovernanceVersions(
 
 let cachedDemo: EnterpriseSnapshot | undefined;
 
-export function enterpriseDemoSnapshot(): EnterpriseSnapshot {
+export function enterpriseDemoSnapshot(auth?: ApiRequestContext): EnterpriseSnapshot {
+  if (auth) return buildEnterpriseDemoSnapshot(auth);
   cachedDemo ??= buildEnterpriseDemoSnapshot();
   return cachedDemo;
 }
 
-function buildEnterpriseDemoSnapshot(): EnterpriseSnapshot {
+function buildEnterpriseDemoSnapshot(auth?: ApiRequestContext): EnterpriseSnapshot {
   const now = new Date("2026-07-29T09:30:00.000Z");
-  const tenantId = "50000000-0000-4000-8000-000000000001";
+  const tenantId = auth?.tenantId ?? "50000000-0000-4000-8000-000000000001";
   const fleetId = "51000000-0000-4000-8000-000000000001";
   const regions: FleetRegion[] = [
     demoRegion(fleetId, 1, "cn-hangzhou", "华东 · 杭州", [
@@ -233,9 +185,10 @@ function buildEnterpriseDemoSnapshot(): EnterpriseSnapshot {
       "aggregated-only",
     ]),
   ];
-  const registrations = Array.from({ length: 100 }, (_, index) =>
-    demoRegistration(fleetId, tenantId, regions[index % regions.length], index),
-  );
+  const registrations = Array.from({ length: auth ? Math.min(auth.clusterIds.length, 100) : 100 }, (_, index) => ({
+    ...demoRegistration(fleetId, tenantId, regions[index % regions.length], index),
+    cluster_id: auth?.clusterIds[index] ?? stableId("cluster", index + 1),
+  }));
   const assets = registrations.flatMap((registration, index) =>
     ["broker", "nameserver", "controller", "proxy"].map((component, componentIndex) =>
       demoAsset(registration, component, index, componentIndex),
@@ -256,20 +209,18 @@ function buildEnterpriseDemoSnapshot(): EnterpriseSnapshot {
       "partially_completed",
     ),
   ];
-  const drPlans = [
-    demoDrPlan(fleetId, tenantId, regions[0], registrations[0], 1, "AI SRE 控制面恢复"),
-    demoDrPlan(fleetId, tenantId, regions[1], registrations[1], 2, "RocketMQ 路由与存储恢复"),
-  ];
-  const drExercises = [
-    demoDrExercise(drPlans[0], 1, "completed", 840, 92),
-    demoDrExercise(drPlans[1], 2, "awaiting_manual_confirmation"),
-    demoDrExercise(drPlans[0], 3, "planned"),
-  ];
-  const drActionItems = [
-    demoDrActionItem(drExercises[0], 1, "done"),
-    demoDrActionItem(drExercises[1], 2, "in_progress"),
-    demoDrActionItem(drExercises[1], 3, "open"),
-  ];
+  const drPlans = registrations.slice(0, 2).map((registration, index) => demoDrPlan(
+    fleetId, tenantId, regions[index], registration, index + 1,
+    index === 0 ? "AI SRE 控制面恢复" : "RocketMQ 路由与存储恢复",
+  ));
+  const drExercises: DrExercise[] = [];
+  if (drPlans[0]) drExercises.push(demoDrExercise(drPlans[0], 1, "completed", 840, 92));
+  if (drPlans[1]) drExercises.push(demoDrExercise(drPlans[1], 2, "awaiting_manual_confirmation"));
+  if (drPlans[0]) drExercises.push(demoDrExercise(drPlans[0], 3, "planned"));
+  const drActionItems: DrActionItem[] = [];
+  if (drExercises[0]) drActionItems.push(demoDrActionItem(drExercises[0], 1, "done"));
+  const awaiting = drExercises.find((item) => item.state === "awaiting_manual_confirmation");
+  if (awaiting) drActionItems.push(demoDrActionItem(awaiting, 2, "in_progress"), demoDrActionItem(awaiting, 3, "open"));
   const governanceArtifacts = demoGovernanceArtifacts(tenantId, now);
   const finopsRows = demoFinOpsRows(registrations);
   const totalCost = finopsRows.reduce((sum, row) => sum + row.cost_micros, 0);
@@ -375,16 +326,16 @@ function buildEnterpriseDemoSnapshot(): EnterpriseSnapshot {
           generated_at: now.toISOString(),
         },
       ],
-      anomalies: [
+      anomalies: registrations.length > 0 ? [
         {
           scope_kind: "cluster",
-          scope_key: registrations[22].cluster_id,
+          scope_key: registrations[Math.min(22, registrations.length - 1)].cluster_id,
           current_cost_micros: 3_820_000,
           baseline_cost_micros: 1_420_000,
           change_basis_points: 16_901,
           reason_code: "model_retry_spike",
         },
-      ],
+      ] : [],
       warnings: [
         "SLO outcome attribution is unavailable for 31 ledger entries.",
       ],
@@ -520,7 +471,7 @@ function demoInspection(
   index: number,
   state: EnterpriseSnapshot["inspections"]["items"][number]["state"],
 ) {
-  const targetCount = index === 1 ? 100 : index === 2 ? 40 : 72;
+  const targetCount = Math.min(registrations.length, index === 1 ? 100 : index === 2 ? 40 : 72);
   return {
     id: stableId("inspection", index),
     fleet_id: fleetId,
@@ -536,8 +487,8 @@ function demoInspection(
     evidence_byte_budget: 64_000_000,
     state,
     completed_clusters:
-      state === "running" ? 63 : state === "partially_completed" ? 68 : targetCount,
-    failed_clusters: state === "partially_completed" ? 4 : 0,
+      state === "running" ? Math.min(63, targetCount) : state === "partially_completed" ? Math.max(0, targetCount - 4) : targetCount,
+    failed_clusters: state === "partially_completed" ? Math.min(4, targetCount) : 0,
     created_at: `2026-07-${String(28 - index).padStart(2, "0")}T08:00:00.000Z`,
     completed_at:
       state === "completed" ? "2026-07-27T08:18:00.000Z" : undefined,

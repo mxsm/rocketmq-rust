@@ -262,7 +262,7 @@ export function createMockReleaseManagementApi(
         descriptor_version: input.descriptor_version,
         name: input.name,
         adapter_kind: input.adapter_kind,
-        endpoint: input.endpoint,
+        endpoint: input.endpoint ?? "",
         secret_reference: input.secret_reference,
         enabled: input.enabled,
         inbound_approval: input.inbound_approval,
@@ -284,6 +284,16 @@ export function createMockReleaseManagementApi(
       target.enabled = input.enabled;
       target.updated_at = new Date().toISOString();
       return clone(target);
+    },
+    acknowledgeNotificationDelivery: async (_id, signal) => {
+      await wait(signal);
+      throw new ApiError(404, "source_unavailable", "No demo delivery is available for acknowledgement");
+    },
+    listNotificationAttempts: async (clusterId, incidentId, _limit, signal) => {
+      checkScope(clusterId);
+      await wait(signal);
+      return {schema_version: "rocketmq-sre.notification-attempt-page.v1", tenant_id: auth.tenantId, cluster_id: clusterId,
+        incident_id: incidentId ?? null, items: [], targets: [], config_checks: [], partial: false};
     },
     listIntegrationDeliveries: async (
       clusterId,
@@ -329,6 +339,11 @@ export function createMockReleaseManagementApi(
         },
       };
     },
+    listFleetReleases: async (offset, limit) => ({
+      schema_version: "rocketmq-sre.fleet-release-api.v1", items: [], limit, offset, total: 0,
+    }),
+    getFleetRelease: async () => { throw new ApiError(404, "not_found", "Fleet release is unavailable"); },
+    getFleetReleaseReport: async () => { throw new ApiError(404, "not_found", "Fleet release is unavailable"); },
     listReleases: async (
       clusterId,
       status,

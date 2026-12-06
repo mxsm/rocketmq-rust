@@ -24,14 +24,10 @@ use futures::future::join_all;
 use rocketmq_error::PublicErrorView;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_model::common::key_builder::POP_ORDER_REVIVE_QUEUE;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::pop_ack_constants::PopAckConstants;
 use rocketmq_model::common::FAQUrl;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::batch_ack::BatchAck;
 use rocketmq_protocol::protocol::body::batch_ack_message_request_body::BatchAckMessageRequestBody;
 use rocketmq_protocol::protocol::header::ack_message_request_header::AckMessageRequestHeader;
@@ -42,6 +38,7 @@ use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFacto
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::AckMessage;
 use rocketmq_store::AckMsg;
 use rocketmq_store::BatchAckMsg;
@@ -49,11 +46,11 @@ use rocketmq_store::BrokerReadWriteStore;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -61,8 +58,8 @@ use tracing::warn;
 use crate::failover::escape_bridge::EscapeBridge;
 use crate::failover::escape_bridge::MessageStoreUnavailable;
 use crate::long_polling::pop_deferred::index::PopFanoutCursor;
+use crate::long_polling::pop_deferred::service::PopArrivalLatchStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredService;
-use crate::long_polling::pop_deferred::service::PopPendingArrivalOutcome;
 use crate::offset::manager::consumer_offset_manager::ConsumerOffsetManager;
 use crate::offset::manager::consumer_order_info_manager::ConsumerOrderInfoManager;
 use crate::processor::pop_inflight_message_counter::PopInflightMessageCounter;
@@ -118,7 +115,7 @@ impl<MS: BrokerReadWriteStore> AckMessageStoreCapability<MS> {
 
     async fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> std::result::Result<PutMessageResult, MessageStoreUnavailable> {
         Ok(self
             .escape_bridge
@@ -242,7 +239,7 @@ impl<MS: BrokerReadWriteStore> AckMessagePopCapability<MS> {
                 None,
                 PopFanoutCursor::new(),
             ),
-            Ok(PopPendingArrivalOutcome::Latched)
+            Ok(PopArrivalLatchStatus::Latched)
         )
     }
 }
@@ -301,7 +298,7 @@ impl<MS> RequestProcessor for AckMessageProcessor<MS>
 where
     MS: BrokerReadWriteStore + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 }
@@ -310,7 +307,7 @@ impl<MS: BrokerReadWriteStore> AckMessageProcessor<MS> {
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original_opaque = request.original_identity().original_opaque();
         let command_factory = self.context.command_factory;
         let request_source = request_origin_label(request.origin());
@@ -680,33 +677,22 @@ where
             );
             return Ok(());
         }
-        let mut inner = MessageExtBrokerInner::default();
-        inner.set_topic(self.context.policy.revive_topic.clone());
-        inner.message_ext_inner.queue_id = qid;
-        if let Some(batch_ack) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
-            inner.set_body(batch_ack.encode()?.into());
-            inner.set_tags(CheetahString::from_static_str(PopAckConstants::BATCH_ACK_TAG));
-            inner.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                CheetahString::from(PopMessageProcessor::<MS>::gen_batch_ack_unique_id(batch_ack)),
-            );
-        } else if let Some(ack_msg) = ack_msg.as_any().downcast_ref::<AckMsg>() {
-            inner.set_body(ack_msg.encode()?.into());
-            inner.set_tags(CheetahString::from_static_str(PopAckConstants::ACK_TAG));
-            inner.put_property(
-                CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-                CheetahString::from(PopMessageProcessor::<MS>::gen_ack_unique_id(ack_msg as &dyn AckMessage)),
-            );
-        }
-        inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        inner.message_ext_inner.store_host = self.context.policy.store_host;
-        inner.message_ext_inner.born_host = self.context.policy.store_host;
-        inner.set_delay_time_ms((pop_time + invisible_time) as u64);
-        inner.put_property(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from(PopMessageProcessor::<MS>::gen_ack_unique_id(ack_msg.as_ref())),
-        );
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
+        let (body, tag) = if let Some(batch) = ack_msg.as_any().downcast_ref::<BatchAckMsg>() {
+            (batch.encode()?, PopAckConstants::BATCH_ACK_TAG)
+        } else if let Some(ack) = ack_msg.as_any().downcast_ref::<AckMsg>() {
+            (ack.encode()?, PopAckConstants::ACK_TAG)
+        } else {
+            return Err(crate::broker_error::invalid_argument("unsupported POP acknowledgement"));
+        };
+        let inner = super::pop_message_processor::revive_append(
+            self.context.policy.revive_topic.clone(),
+            qid,
+            self.context.policy.store_host,
+            body.into(),
+            tag,
+            (pop_time + invisible_time) as u64,
+            PopMessageProcessor::<MS>::gen_ack_unique_id(ack_msg.as_ref()),
+        )?;
         let put_message_result = match self.context.message_store.put_message(inner).await {
             Ok(result) => result,
             Err(MessageStoreUnavailable) => {
@@ -861,6 +847,9 @@ where
 }
 
 #[cfg(test)]
+mod timer_deadline_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU64;
 
@@ -874,12 +863,12 @@ mod tests {
     use rocketmq_security_api::AuthorizationDecision;
     use rocketmq_security_api::Principal;
     use rocketmq_security_api::RequestPolicy;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
-    use rocketmq_store::StorePorts;
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
-    use rocketmq_transport::api::EmbeddedDispatchOutcome;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::ResponseBodyKind;
     use rocketmq_transport::api::TransportError;
     use rocketmq_transport::api::TransportSecurity;
@@ -909,7 +898,7 @@ mod tests {
     where
         P: RequestProcessor + Send,
     {
-        async fn process(&mut self, request: &mut RemotingRequest) -> Result<HandlerOutcome> {
+        async fn process(&mut self, request: &mut RemotingRequest) -> Result<ResponseAction> {
             Box::pin(self.processor.lock().await.process(request)).await
         }
     }
@@ -925,7 +914,7 @@ mod tests {
     async fn dispatch_embedded<P>(
         processor: P,
         command: RemotingCommand,
-    ) -> std::result::Result<EmbeddedDispatchOutcome, TransportError>
+    ) -> std::result::Result<EmbeddedDispatchResult, TransportError>
     where
         P: RequestProcessor + Send + 'static,
     {
@@ -957,7 +946,7 @@ mod tests {
         outcome
     }
 
-    fn test_processor() -> AckMessageProcessor<StorePorts> {
+    fn test_processor() -> AckMessageProcessor<MessageStore> {
         let broker_config = Arc::new(BrokerConfig::default());
         let message_store_config = MessageStoreConfig::default();
         let topic_config_manager = Arc::new(TopicConfigManager::new(
@@ -1003,12 +992,12 @@ mod tests {
 
     #[tokio::test]
     async fn ack_message_weak_capabilities_fail_closed_after_provider_shutdown() {
-        let store = AckMessageStoreCapability::<StorePorts> {
+        let store = AckMessageStoreCapability::<MessageStore> {
             escape_bridge: Weak::new(),
         };
         let order = AckMessageOrderCapability { manager: Weak::new() };
-        let offset = AckMessageOffsetCapability::<StorePorts> { manager: Weak::new() };
-        let pop = AckMessagePopCapability::<StorePorts> {
+        let offset = AckMessageOffsetCapability::<MessageStore> { manager: Weak::new() };
+        let pop = AckMessagePopCapability::<MessageStore> {
             merge_service: Weak::new(),
             notification_service: Weak::new(),
             queue_lock_manager: QueueLockManager::new(),
@@ -1017,7 +1006,13 @@ mod tests {
         let group = CheetahString::from_static_str("group-a");
 
         assert!(store.queue_offsets(&topic, 0).is_err());
-        assert!(store.put_message(MessageExtBrokerInner::default()).await.is_err());
+        assert!(store
+            .put_message(crate::test_support::append_message(
+                "revive".into(),
+                bytes::Bytes::new()
+            ))
+            .await
+            .is_err());
         assert_eq!(offset.query_offset(&group, &topic, 0), None);
         assert_eq!(offset.has_offset_reset(group.as_str(), topic.as_str(), 0), None);
         assert!(!offset.commit_offset(CheetahString::empty(), &group, &topic, 0, 1));
@@ -1035,7 +1030,7 @@ mod tests {
         )
         .await
         .expect("embedded AckMessage response");
-        let EmbeddedDispatchOutcome::Reply(response) = outcome else {
+        let EmbeddedDispatchResult::Reply(response) = outcome else {
             panic!("AckMessage unknown request must return a reply response");
         };
 

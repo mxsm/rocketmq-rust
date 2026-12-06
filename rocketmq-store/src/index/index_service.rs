@@ -30,7 +30,7 @@ use parking_lot::RwLockReadGuard;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all::time_millis_to_human_string;
+use rocketmq_runtime::common::time_utils::time_millis_to_human_string;
 #[cfg(test)]
 use rocketmq_store_local::index::service::build_index_key;
 use rocketmq_store_local::index::service::build_index_key_into;
@@ -59,7 +59,7 @@ use rocketmq_store_local::index::service::IndexBuildPreflight;
 use rocketmq_store_local::index::service::IndexServiceFile;
 use rocketmq_store_local::index::service::IndexServiceRoot;
 use rocketmq_store_local::index::service::MAX_TRY_INDEX_FILE_CREATE;
-use rocketmq_store_local::mapped_file::MappedFileDestroyOutcome;
+use rocketmq_store_local::mapped_file::MappedFileRemovalStatus;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -151,11 +151,6 @@ impl IndexServiceAdapter {
             safe_frontier_initialized: Arc::new(AtomicBool::new(false)),
             safe_progress_lock: Arc::new(Mutex::new(())),
         }
-    }
-
-    #[inline]
-    pub fn start(&self) {
-        // Empty implementation
     }
 
     pub fn shutdown(&self) {
@@ -349,11 +344,11 @@ impl IndexServiceAdapter {
         for file in files.iter() {
             let file_name = file.get_file_name();
             match file.try_destroy(3000) {
-                MappedFileDestroyOutcome::NamespaceRemoved => {
+                MappedFileRemovalStatus::NamespaceRemoved => {
                     destroyed_files.push(file_name.clone());
                     info!(file_name = %file_name, "expired index-file namespace removal succeeded");
                 }
-                MappedFileDestroyOutcome::CleanupPending { ref_count } => {
+                MappedFileRemovalStatus::CleanupPending { ref_count } => {
                     warn!(
                         file_name = %file_name,
                         ref_count,
@@ -361,7 +356,7 @@ impl IndexServiceAdapter {
                     );
                     break;
                 }
-                MappedFileDestroyOutcome::DeleteFailed { kind, raw_os_error } => {
+                MappedFileRemovalStatus::DeleteFailed { kind, raw_os_error } => {
                     error!(
                         file_name = %file_name,
                         ?kind,
@@ -388,8 +383,8 @@ impl IndexServiceAdapter {
     pub fn destroy_with_outcome(&self) -> bool {
         let mut index_file_list = self.index_file_list.write();
         destroy_index_files_with_outcome(&mut index_file_list, |file| match file.try_destroy(3000) {
-            MappedFileDestroyOutcome::NamespaceRemoved => true,
-            MappedFileDestroyOutcome::CleanupPending { ref_count } => {
+            MappedFileRemovalStatus::NamespaceRemoved => true,
+            MappedFileRemovalStatus::CleanupPending { ref_count } => {
                 warn!(
                     file_name = %file.get_file_name(),
                     ref_count,
@@ -397,7 +392,7 @@ impl IndexServiceAdapter {
                 );
                 false
             }
-            MappedFileDestroyOutcome::DeleteFailed { kind, raw_os_error } => {
+            MappedFileRemovalStatus::DeleteFailed { kind, raw_os_error } => {
                 error!(
                     file_name = %file.get_file_name(),
                     ?kind,
@@ -494,7 +489,7 @@ impl IndexServiceAdapter {
             has_indexable_keys(
                 dispatch_request.uniq_key.as_ref().map(CheetahString::as_str),
                 keys,
-                tags.map(CheetahString::as_str),
+                tags,
                 MessageConst::KEY_SEPARATOR,
             ),
             dispatch_request.commit_log_offset,
@@ -524,7 +519,7 @@ impl IndexServiceAdapter {
                     topic,
                     dispatch_request.uniq_key.as_ref().map(CheetahString::as_str),
                     keys,
-                    tags.map(CheetahString::as_str),
+                    tags,
                     MessageConst::KEY_SEPARATOR,
                     MessageConst::INDEX_UNIQUE_TYPE,
                     MessageConst::INDEX_TAG_TYPE,
@@ -532,7 +527,7 @@ impl IndexServiceAdapter {
                 let key_outcome = drive_index_build_keys(
                     dispatch_request.uniq_key.as_ref().map(CheetahString::as_str),
                     keys,
-                    tags.map(CheetahString::as_str),
+                    tags,
                     MessageConst::KEY_SEPARATOR,
                     MessageConst::INDEX_UNIQUE_TYPE,
                     MessageConst::INDEX_TAG_TYPE,
@@ -774,6 +769,8 @@ mod tests {
 
     use tempfile::tempdir;
 
+    use rocketmq_model::message::Properties;
+
     use super::*;
     use crate::config::message_store_config::MessageStoreConfig;
     use crate::store::running_flags::RunningFlags;
@@ -897,7 +894,7 @@ mod tests {
             uniq_key: Some(CheetahString::from_slice("uniq123")),
             sys_flag: 0,
             prepared_transaction_offset: 0,
-            properties_map: Some(properties),
+            properties_map: Some(Properties::try_from_map(&properties).unwrap()),
             bit_map: None,
             buffer_size: -1,
             msg_base_offset: -1,

@@ -20,39 +20,37 @@ use crate::config::broker_config::BrokerConfig;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
-use rocketmq_error::SharedError;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::producer::recall_message_handle::RecallMessageHandle;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::recall_message_request_header::RecallMessageRequestHeader;
 use rocketmq_protocol::protocol::header::recall_message_response_header::RecallMessageResponseHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::build_canonical_delete_key;
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::BrokerWriteStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
+use rocketmq_store_api::TimerAdmissionRoute;
+use rocketmq_store_api::TimerEngineId;
+use rocketmq_store_api::TimerRecallRegistration;
 use rocketmq_store_api::TimerRecallRequest;
 use rocketmq_store_api::TimerRecallStatus;
-use rocketmq_store_api::TimerStoreMode;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
-use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use tracing::info;
 use tracing::warn;
 
@@ -75,9 +73,7 @@ pub(crate) struct RecallMessagePolicy {
     broker_permission: BrokerPermissionState,
     allow_recall_when_broker_not_writeable: bool,
     broker_name: CheetahString,
-    timer_max_delay_sec: u64,
-    timer_store_mode: TimerStoreMode,
-    timer_extended_horizon_days: u16,
+    timer_route: TimerAdmissionRoute,
     timer_delete_key_with_topic: bool,
     timer_policy_fingerprint: u64,
     store_host: SocketAddr,
@@ -97,9 +93,7 @@ impl RecallMessagePolicy {
             broker_permission,
             allow_recall_when_broker_not_writeable: broker_config.allow_recall_when_broker_not_writeable,
             broker_name: broker_config.broker_name().clone(),
-            timer_max_delay_sec: message_store_config.timer_max_delay_sec,
-            timer_store_mode: message_store_config.timer_store_mode,
-            timer_extended_horizon_days: message_store_config.timer_extended_admission_horizon_days,
+            timer_route: message_store_config.timer_admission_route(),
             timer_delete_key_with_topic: message_store_config.timer_delete_key_with_topic,
             timer_policy_fingerprint: message_store_config.timer_policy_fingerprint().unwrap_or_default(),
             store_host,
@@ -118,7 +112,7 @@ impl<MS: BrokerWriteStore> RecallMessageStoreCapability<MS> {
         }
     }
 
-    async fn put_message(&self, message: MessageExtBrokerInner) -> Result<PutMessageResult, MessageStoreUnavailable> {
+    async fn put_message(&self, message: AppendMessage) -> Result<PutMessageResult, MessageStoreUnavailable> {
         self.escape_bridge
             .upgrade()
             .ok_or(MessageStoreUnavailable)?
@@ -134,6 +128,27 @@ impl<MS: BrokerWriteStore> RecallMessageStoreCapability<MS> {
             .upgrade()
             .ok_or(MessageStoreUnavailable)?
             .recall_extended_timer(request)
+    }
+
+    fn register_native_timer_recall(
+        &self,
+        registration: &TimerRecallRegistration,
+    ) -> Result<TimerRecallStatus, MessageStoreUnavailable> {
+        self.escape_bridge
+            .upgrade()
+            .ok_or(MessageStoreUnavailable)?
+            .register_native_timer_recall(registration)
+    }
+
+    fn withdraw_native_timer_recall(&self, registration: &TimerRecallRegistration) {
+        let withdrawn = self
+            .escape_bridge
+            .upgrade()
+            .ok_or(MessageStoreUnavailable)
+            .and_then(|bridge| bridge.withdraw_native_timer_recall(registration));
+        if withdrawn.is_err() {
+            warn!("withdraw a native timer recall failed; the timer stays cancelled until restart");
+        }
     }
 
     fn is_slave(&self) -> Result<bool, MessageStoreUnavailable> {
@@ -217,7 +232,7 @@ impl<MS> RequestProcessor for RecallMessageProcessor<MS>
 where
     MS: BrokerWriteStore + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 }
@@ -226,10 +241,10 @@ impl<MS: BrokerWriteStore> RecallMessageProcessor<MS> {
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original_opaque = request.original_identity().original_opaque();
         let command_factory = self.context.command_factory;
-        let remote_address = recall_remote_address(request.origin())?;
+        let remote_address = crate::processor::born_host::trusted_born_host(request.origin())?;
         let result = self.process_command(request.command_mut(), remote_address).await;
         crate::processor::response_assembly::immediate_outcome_from_command_result(
             &command_factory,
@@ -237,18 +252,6 @@ impl<MS: BrokerWriteStore> RecallMessageProcessor<MS> {
             original_opaque,
             "RecallMessageProcessor command dispatch completed without a response",
         )
-    }
-}
-
-fn recall_remote_address(origin: &RequestOrigin) -> crate::broker_error::BrokerResult<std::net::SocketAddr> {
-    match origin {
-        RequestOrigin::Network { peer } => Ok(peer.address()),
-        RequestOrigin::Embedded { .. } => Err(crate::broker_error::invalid_argument(
-            "RecallMessage requires a trusted network origin for the persisted born host",
-        )),
-        _ => Err(crate::broker_error::invariant_violated(
-            "RecallMessage received an unrecognized request origin",
-        )),
     }
 }
 
@@ -292,10 +295,9 @@ where
         remote_address: std::net::SocketAddr,
         request: &mut RemotingCommand,
     ) -> crate::broker_error::BrokerResult<RemotingCommand> {
-        let mut response = self
-            .context
-            .command_factory
-            .create_success_response_command_with_header(RecallMessageResponseHeader::default());
+        // The response header is required to carry the recalled message's ID, so only a recall
+        // that succeeds gets one; a refusal with an empty ID could not be encoded at all.
+        let mut response = self.context.command_factory.create_success_response_command();
         response.set_opaque_mut(request.opaque());
 
         let region_id = self.context.policy.region_id.clone();
@@ -383,11 +385,7 @@ where
                 .set_code(ResponseCode::IllegalOperation)
                 .set_remark(CheetahString::from_static_str("recall failed, timestamp invalid")));
         };
-        let max_delay_ms = if self.context.policy.timer_store_mode == TimerStoreMode::ExtendedTimeline {
-            u64::from(self.context.policy.timer_extended_horizon_days).saturating_mul(86_400_000)
-        } else {
-            self.context.policy.timer_max_delay_sec.saturating_mul(1_000)
-        };
+        let max_delay_ms = self.context.policy.timer_route.max_delay_sec.saturating_mul(1_000);
 
         if time_left <= 0 || time_left as u64 >= max_delay_ms {
             return Ok(response
@@ -395,7 +393,7 @@ where
                 .set_remark(CheetahString::from_static_str("recall failed, timestamp invalid")));
         }
 
-        if self.context.policy.timer_store_mode == TimerStoreMode::ExtendedTimeline {
+        if self.context.policy.timer_route.engine == TimerEngineId::ExtendedTimeline {
             let status = match self.context.message_store.recall_extended_timer(&TimerRecallRequest {
                 topic: handle_topic.to_owned(),
                 unique_key: handle_message_id.to_owned(),
@@ -403,51 +401,79 @@ where
                 Ok(status) => status,
                 Err(MessageStoreUnavailable) => TimerRecallStatus::Retry,
             };
-            match status {
-                TimerRecallStatus::Cancelled | TimerRecallStatus::AlreadyCancelled => {
-                    response
-                        .read_custom_header_mut::<RecallMessageResponseHeader>()
-                        .ok_or_else(recall_response_header_missing)?
-                        .set_msg_id(handle_message_id);
+            match refused_recall(status) {
+                None => {
+                    response.set_command_custom_header_ref(RecallMessageResponseHeader::new(handle_message_id));
                     response.set_code_mut(ResponseCode::Success);
                 }
-                TimerRecallStatus::TooLate | TimerRecallStatus::NotFound => {
-                    response.set_code_mut(ResponseCode::IllegalOperation);
-                    response.set_remark_mut(CheetahString::from_static_str(
-                        "recall failed, timer is too late or absent",
-                    ));
-                }
-                TimerRecallStatus::Retry => {
-                    response.set_code_mut(ResponseCode::ServiceNotAvailable);
-                    response.set_remark_mut(CheetahString::from_static_str(
-                        "recall failed, timer state is not ready",
-                    ));
-                }
-                TimerRecallStatus::Quarantined | TimerRecallStatus::Unsupported => {
-                    response.set_code_mut(ResponseCode::SystemError);
-                    response.set_remark_mut(CheetahString::from_static_str("recall failed, timer state unavailable"));
+                Some((code, remark)) => {
+                    response.set_code_mut(code);
+                    response.set_remark_mut(CheetahString::from_static_str(remark));
                 }
             }
             return Ok(response);
         }
 
-        let msg_inner = self.build_message(
+        let recall_key = build_canonical_delete_key(
+            handle_topic,
+            handle_message_id,
+            self.context.policy.timer_delete_key_with_topic,
+        );
+        // The native engine registers the recall before its tombstone is written, so a delivery
+        // batch taken in between still sees it, and says whether the timer can still be stopped.
+        let native_registration =
+            (self.context.policy.timer_route.engine == TimerEngineId::Native).then(|| TimerRecallRegistration {
+                key: recall_key.to_string(),
+                generation: 0,
+                deliver_ms: timestamp,
+            });
+        if let Some(registration) = native_registration.as_ref() {
+            let status = self
+                .context
+                .message_store
+                .register_native_timer_recall(registration)
+                .unwrap_or(TimerRecallStatus::Retry);
+            if let Some((code, remark)) = refused_recall(status) {
+                return Ok(response
+                    .set_code(code)
+                    .set_remark(CheetahString::from_static_str(remark)));
+            }
+        }
+
+        let msg_inner = match self.build_message(
             remote_address,
             &request_header,
             handle_topic,
             handle_timestamp_str,
             handle_message_id,
-        );
+            recall_key,
+        ) {
+            Ok(message) => message,
+            Err(error) => {
+                if let Some(registration) = native_registration.as_ref() {
+                    self.context.message_store.withdraw_native_timer_recall(registration);
+                }
+                return Err(crate::broker_error::invalid_argument_source(error));
+            }
+        };
 
         let begin_time_millis = current_millis();
         let put_message_result = match self.context.message_store.put_message(msg_inner).await {
             Ok(put_message_result) => put_message_result,
             Err(MessageStoreUnavailable) => {
+                if let Some(registration) = native_registration.as_ref() {
+                    self.context.message_store.withdraw_native_timer_recall(registration);
+                }
                 return Ok(response
                     .set_code(ResponseCode::SystemError)
                     .set_remark(CheetahString::from_static_str("recall failed, execute error")));
             }
         };
+        if let Some(registration) = native_registration.as_ref() {
+            if !tombstone_written(&put_message_result) {
+                self.context.message_store.withdraw_native_timer_recall(registration);
+            }
+        }
 
         self.handle_put_message_result(
             put_message_result,
@@ -467,39 +493,19 @@ where
         handle_topic: &str,
         handle_timestamp_str: &str,
         handle_message_id: &str,
-    ) -> MessageExtBrokerInner {
-        let timer_del_uniqkey = build_canonical_delete_key(
-            handle_topic,
-            handle_message_id,
-            self.context.policy.timer_delete_key_with_topic,
-        );
-
+        timer_del_uniqkey: CheetahString,
+    ) -> Result<AppendMessage, rocketmq_store::append::AppendError> {
         let body = Bytes::from_static(b"0");
 
-        let tags_code =
-            rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(RECALL_MESSAGE_TAG) as i64;
+        let mut message = Message::default();
+        message.set_topic(CheetahString::from_slice(handle_topic));
+        message.set_tags(RECALL_MESSAGE_TAG)?;
+        message.set_body(Some(body));
 
-        let mut properties = std::collections::HashMap::new();
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY),
-            timer_del_uniqkey,
-        );
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-            CheetahString::from_slice(handle_message_id),
-        );
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TIMER_DELIVER_MS),
-            CheetahString::from_slice(handle_timestamp_str),
-        );
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_BORN_TIMESTAMP),
-            CheetahString::from_string(current_millis().to_string()),
-        );
-        properties.insert(
-            CheetahString::from_static_str(MessageConst::PROPERTY_TRACE_CONTEXT),
-            CheetahString::new(),
-        );
+        message.put_property(MessageConst::PROPERTY_TIMER_DEL_UNIQKEY, timer_del_uniqkey)?;
+        message.put_property(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, handle_message_id)?;
+        message.put_property(MessageConst::PROPERTY_TIMER_DELIVER_MS, handle_timestamp_str)?;
+        message.put_property(MessageConst::PROPERTY_BORN_TIMESTAMP, current_millis().to_string())?;
         for (key, value) in [
             (
                 MessageConst::TIMER_ENGINE_TYPE,
@@ -519,56 +525,24 @@ where
                 format!("F:1:recall:{handle_message_id}:0"),
             ),
         ] {
-            properties.insert(CheetahString::from_static_str(key), CheetahString::from_string(value));
+            message.put_property(key, value)?;
         }
 
         if let Some(producer_group) = request_header.producer_group() {
-            properties.insert(
-                CheetahString::from_static_str(MessageConst::PROPERTY_PRODUCER_GROUP),
-                producer_group.clone(),
-            );
+            message.put_property(MessageConst::PROPERTY_PRODUCER_GROUP, producer_group)?;
         }
-
-        let properties_string = MessageDecoder::message_properties_to_string(&properties);
 
         let store_host = self.context.policy.store_host;
 
-        let mut message = Message::builder()
-            .topic(handle_topic)
-            .tags(RECALL_MESSAGE_TAG)
-            .body(body)
-            .build_unchecked();
-
-        for (key, value) in properties {
-            message.put_property(key, value);
-        }
-
-        let message_ext = MessageExt {
+        AppendMessage::from_request(
             message,
-            broker_name: CheetahString::default(),
-            queue_id: 0,
-            store_size: 0,
-            queue_offset: 0,
-            sys_flag: 0,
-            born_timestamp: current_millis() as i64,
-            born_host,
-            store_timestamp: 0,
-            store_host,
-            msg_id: CheetahString::default(),
-            commit_log_offset: 0,
-            body_crc: 0,
-            reconsume_times: 0,
-            prepared_transaction_offset: 0,
-        };
-
-        MessageExtBrokerInner {
-            message_ext_inner: message_ext,
-            properties_string,
-            tags_code,
-            encoded_buff: None,
-            encode_completed: false,
-            version: Default::default(),
-        }
+            AppendMetadata {
+                born_timestamp: current_millis() as i64,
+                born_host: born_host.into(),
+                store_host: store_host.into(),
+                ..Default::default()
+            },
+        )
     }
 
     fn handle_put_message_result(
@@ -606,26 +580,14 @@ where
                     .broker_stats_manager
                     .inc_topic_put_latency(&topic, 0, latency);
 
-                {
-                    let response_header = response
-                        .read_custom_header_mut::<RecallMessageResponseHeader>()
-                        .ok_or_else(recall_response_header_missing)?;
-
-                    response_header.set_msg_id(message_id.as_str());
-                }
+                response.set_command_custom_header_ref(RecallMessageResponseHeader::new(message_id.clone()));
 
                 response.set_code_mut(ResponseCode::Success);
             }
             PutMessageStatus::FlushDiskTimeout
             | PutMessageStatus::FlushSlaveTimeout
             | PutMessageStatus::SlaveNotAvailable => {
-                {
-                    let response_header = response
-                        .read_custom_header_mut::<RecallMessageResponseHeader>()
-                        .ok_or_else(recall_response_header_missing)?;
-
-                    response_header.set_msg_id(message_id.as_str());
-                }
+                response.set_command_custom_header_ref(RecallMessageResponseHeader::new(message_id.clone()));
 
                 response.set_code_mut(ResponseCode::Success);
             }
@@ -639,8 +601,34 @@ where
     }
 }
 
-fn recall_response_header_missing() -> SharedError {
-    crate::broker_error::response_process_failed("RECALL_MESSAGE", "response header is missing")
+/// The response to a typed recall the store refused, or `None` when it cancelled the timer.
+fn refused_recall(status: TimerRecallStatus) -> Option<(ResponseCode, &'static str)> {
+    match status {
+        TimerRecallStatus::Cancelled | TimerRecallStatus::AlreadyCancelled => None,
+        TimerRecallStatus::TooLate | TimerRecallStatus::NotFound => Some((
+            ResponseCode::IllegalOperation,
+            "recall failed, timer is too late or absent",
+        )),
+        TimerRecallStatus::Retry => Some((
+            ResponseCode::ServiceNotAvailable,
+            "recall failed, timer state is not ready",
+        )),
+        TimerRecallStatus::Quarantined | TimerRecallStatus::Unsupported => {
+            Some((ResponseCode::SystemError, "recall failed, timer state unavailable"))
+        }
+    }
+}
+
+/// Whether the recall's tombstone reached the CommitLog, which the response reports as success.
+fn tombstone_written(put_message_result: &PutMessageResult) -> bool {
+    put_message_result.append_message_result().is_some()
+        && matches!(
+            put_message_result.put_message_status(),
+            PutMessageStatus::PutOk
+                | PutMessageStatus::FlushDiskTimeout
+                | PutMessageStatus::FlushSlaveTimeout
+                | PutMessageStatus::SlaveNotAvailable
+        )
 }
 
 #[cfg(test)]
@@ -655,14 +643,13 @@ mod tests {
     use rocketmq_security_api::AuthorizationDecision;
     use rocketmq_security_api::Principal;
     use rocketmq_security_api::RequestPolicy;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
-    use rocketmq_store::StorePorts;
     use rocketmq_store::StoreRuntimeConfig;
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
-    use rocketmq_transport::api::EmbeddedCaller;
-    use rocketmq_transport::api::EmbeddedDispatchOutcome;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::ResponseBodyKind;
     use rocketmq_transport::api::TransportSecurity;
     use rocketmq_transport::test_support::EmbeddedRequestHarness;
@@ -675,7 +662,7 @@ mod tests {
         }
     }
 
-    fn test_processor() -> RecallMessageProcessor<StorePorts> {
+    fn test_processor() -> RecallMessageProcessor<MessageStore> {
         let broker_config = BrokerConfig::default();
         let message_store_config = MessageStoreConfig::default();
         let topic_config_manager = Arc::new(TopicConfigManager::new(
@@ -706,12 +693,29 @@ mod tests {
     }
 
     #[test]
-    fn embedded_recall_cannot_forge_a_persisted_network_born_host() {
-        let origin = RequestOrigin::Embedded {
-            caller: EmbeddedCaller::BrokerProxy,
-        };
+    fn a_refused_typed_recall_gets_the_response_of_its_status() {
+        let code = |status| refused_recall(status).map(|(code, _)| code);
+        assert_eq!(code(TimerRecallStatus::Cancelled), None);
+        assert_eq!(code(TimerRecallStatus::AlreadyCancelled), None);
+        assert_eq!(code(TimerRecallStatus::TooLate), Some(ResponseCode::IllegalOperation));
+        assert_eq!(code(TimerRecallStatus::NotFound), Some(ResponseCode::IllegalOperation));
+        assert_eq!(code(TimerRecallStatus::Retry), Some(ResponseCode::ServiceNotAvailable));
+        assert_eq!(code(TimerRecallStatus::Quarantined), Some(ResponseCode::SystemError));
+        assert_eq!(code(TimerRecallStatus::Unsupported), Some(ResponseCode::SystemError));
+    }
 
-        assert!(recall_remote_address(&origin).is_err());
+    #[test]
+    fn a_tombstone_is_written_only_when_the_commit_log_took_it() {
+        let appended = |status| PutMessageResult::new(status, Some(Default::default()), false);
+        assert!(tombstone_written(&appended(PutMessageStatus::PutOk)));
+        assert!(tombstone_written(&appended(PutMessageStatus::FlushDiskTimeout)));
+        assert!(tombstone_written(&appended(PutMessageStatus::SlaveNotAvailable)));
+        assert!(!tombstone_written(&appended(PutMessageStatus::ServiceNotAvailable)));
+        assert!(!tombstone_written(&PutMessageResult::new(
+            PutMessageStatus::PutOk,
+            None,
+            false
+        )));
     }
 
     #[test]
@@ -741,16 +745,74 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_recall_message_tag_constant() {
-        assert_eq!(RECALL_MESSAGE_TAG, "_RECALL_TAG_");
+    #[tokio::test]
+    async fn a_refused_recall_gets_a_response_that_encodes() {
+        let processor = test_processor();
+        let mut request = RemotingCommand::create_request_command(
+            RequestCode::RecallMessage,
+            RecallMessageRequestHeader::new("TopicA", "not-a-handle", None::<CheetahString>),
+        );
+        request.make_custom_header_to_net();
+        // Without a message store the Broker cannot recall, and says so.
+        let response = processor
+            .process_recall_message("127.0.0.1:9876".parse().expect("valid address"), &mut request)
+            .await
+            .expect("a refused recall still gets a response");
+        assert_ne!(response.code(), ResponseCode::Success as i32);
+        for serialize_type in [SerializeType::JSON, SerializeType::ROCKETMQ] {
+            let mut response = response.clone().set_serialize_type(serialize_type);
+            let mut encoded = bytes::BytesMut::new();
+            response
+                .try_fast_header_encode(&mut encoded)
+                .expect("a refused recall's response encodes");
+        }
     }
 
-    #[test]
-    fn recall_response_header_missing_uses_response_process_failed_kind() {
-        let error = recall_response_header_missing();
+    #[tokio::test]
+    async fn recall_tombstone_keeps_java_marker_and_optional_producer_group_on_disk() {
+        use crate::broker_runtime::BrokerRuntime;
+        use rocketmq_store::BrokerReadStore;
 
-        assert_eq!(error.descriptor(), &rocketmq_error::PROTOCOL_RESPONSE_FAILED);
+        let runtime = BrokerRuntime::new_timer_commit_log_readback_test("recall-marker-properties").await;
+        let admin = runtime.admin_runtime_for_test();
+        let processor = test_processor();
+        let timestamp = (current_millis() + 60_000).to_string();
+        for (id, group) in [("recall-a", Some("recall-producer")), ("recall-b", None)] {
+            let header = RecallMessageRequestHeader::new("RecallOrders", "unused", group);
+            let delete_key = format!("RecallOrders+{id}");
+            let marker = processor
+                .build_message(
+                    "127.0.0.1:18080".parse().unwrap(),
+                    &header,
+                    "RecallOrders",
+                    &timestamp,
+                    id,
+                    delete_key.as_str().into(),
+                )
+                .unwrap();
+            let append = admin.put_message(marker).await.unwrap();
+            assert!(append.is_ok(), "{}", append.put_message_status());
+            let offset = append.append_message_result().unwrap().wrote_offset;
+            let stored = admin
+                .message_store()
+                .unwrap()
+                .look_stored_message_by_offset(offset)
+                .unwrap();
+            for (key, expected) in [
+                (MessageConst::PROPERTY_TAGS, Some("_RECALL_TAG_")),
+                (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, Some(id)),
+                (MessageConst::PROPERTY_TIMER_DEL_UNIQKEY, Some(delete_key.as_str())),
+                (MessageConst::PROPERTY_TIMER_DELIVER_MS, Some(timestamp.as_str())),
+                (MessageConst::PROPERTY_REAL_TOPIC, Some("RecallOrders")),
+                (MessageConst::PROPERTY_PRODUCER_GROUP, group),
+                (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, None),
+                (MessageConst::PROPERTY_TRACE_CONTEXT, None),
+            ] {
+                assert_eq!(stored.properties.get(key), expected, "{key}");
+            }
+        }
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
     }
 
     #[test]
@@ -783,7 +845,7 @@ mod tests {
         assert_eq!(policy.broker_permission.get(), 3);
         assert!(policy.allow_recall_when_broker_not_writeable);
         assert_eq!(policy.broker_name, broker_config.broker_name().clone());
-        assert_eq!(policy.timer_max_delay_sec, 99);
+        assert_eq!(policy.timer_route.max_delay_sec, 99);
         assert_eq!(policy.store_host, store_host);
         broker_permission.update(4);
         assert_eq!(policy.broker_permission.get(), 4);
@@ -793,13 +855,18 @@ mod tests {
 
     #[tokio::test]
     async fn recall_put_capability_fails_closed_after_provider_shutdown() {
-        let capability = RecallMessageStoreCapability::<StorePorts> {
+        let capability = RecallMessageStoreCapability::<MessageStore> {
             escape_bridge: Weak::new(),
         };
 
         assert!(matches!(capability.is_slave(), Err(MessageStoreUnavailable)));
         assert!(matches!(
-            capability.put_message(MessageExtBrokerInner::default()).await,
+            capability
+                .put_message(crate::test_support::append_message(
+                    "revive".into(),
+                    bytes::Bytes::new()
+                ))
+                .await,
             Err(MessageStoreUnavailable)
         ));
     }
@@ -830,7 +897,7 @@ mod tests {
             .dispatch(None, RemotingCommand::create_remoting_command(-98_454).set_opaque(321))
             .await
             .expect("embedded RecallMessage rejection must produce a typed remoting response");
-        let EmbeddedDispatchOutcome::Reply(plan) = outcome else {
+        let EmbeddedDispatchResult::Reply(plan) = outcome else {
             panic!("embedded RecallMessage request must fail closed with a reply plan");
         };
         assert_eq!(plan.response_code(), ResponseCode::InvalidParameter as i32);

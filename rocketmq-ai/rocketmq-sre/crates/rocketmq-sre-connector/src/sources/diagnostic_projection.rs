@@ -28,7 +28,16 @@ use crate::ConnectorFailure;
 
 const DIAGNOSTIC_SCHEMA: &str = "rocketmq.sre-diagnostic-source.v1";
 
+mod store_pressure;
+
+pub(super) fn validate_store_pressure_target(content: &Value, resource: &str) -> Result<(), ConnectorError> {
+    store_pressure::validate_target(content, resource)
+}
+
 pub(super) fn apply(mut output: SourceOutput, projection: CanonicalProjection) -> Result<SourceOutput, ConnectorError> {
+    if projection == CanonicalProjection::BrokerDiagnostics(BrokerDiagnosticProfile::StorePressure) {
+        return store_pressure::project(output);
+    }
     let projected = match projection {
         CanonicalProjection::BrokerDiagnostics(profile) => broker_diagnostics(&output.content, profile)?,
         CanonicalProjection::MetricDiagnostics(profile) => metric_diagnostics(&output.content, profile)?,
@@ -142,6 +151,29 @@ fn metric_diagnostics(raw: &Value, profile: MetricDiagnosticProfile) -> Result<P
         if let Some(value) = samples.last().and_then(sample_number) {
             latest_values.push(value);
         }
+    }
+    if profile == MetricDiagnosticProfile::SendLatency {
+        // Histogram buckets are cumulative counters. Adding buckets together
+        // double-counts observations and cannot establish any latency quantile.
+        let buckets = series
+            .iter()
+            .filter_map(|series| {
+                let samples = series.get("samples")?.as_array()?;
+                let latest = samples.last()?;
+                let count = sample_number(latest).filter(|count| *count >= 0.0)?;
+                Some(
+                    json!({"labels":series.get("labels"),"upper_bound":series.get("labels").and_then(|labels|labels.get("le")),
+                "latest_count":count,"observed_at":latest.get("observed_at")}),
+                )
+            })
+            .collect::<Vec<_>>();
+        return Ok(Projected {
+            observed: !buckets.is_empty(),
+            warning: "send_histogram_quantile_and_threshold_unavailable",
+            content: json!({"schema_version":DIAGNOSTIC_SCHEMA,"profile":metric_profile_name(profile),"metric":metric,
+                "measurement_kind":"cumulative_histogram_buckets","histogram_buckets":buckets,"sample_count":sample_count,
+                "quantile_status":"not_evaluated","threshold_status":"not_configured"}),
+        });
     }
     let mut summary = Map::new();
     if let Some(value) = finite_sum(&latest_values) {

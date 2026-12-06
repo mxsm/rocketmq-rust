@@ -260,12 +260,12 @@ pub(super) fn catalog_clusters_match(item: &DetailedTopicCatalogItem, confirmed:
 pub(super) fn sanitize_batch_outcome(
     topic: TopicIdentity,
     kind: TopicMutationKind,
-    response: TopicBatchMutationOutcome,
-) -> TopicPartialOutcome {
+    response: TopicBatchMutationReport,
+) -> TopicMutationReport {
     let mut targets = response
         .targets
         .into_iter()
-        .map(|target| TopicTargetOutcome {
+        .map(|target| TopicTargetMutationReport {
             target: target.broker_name,
             stage: TopicFailureStage::Mutation,
             applied: target.success,
@@ -276,7 +276,7 @@ pub(super) fn sanitize_batch_outcome(
     if let Some(order) = response.order_config
         && !order.success
     {
-        targets.push(TopicTargetOutcome {
+        targets.push(TopicTargetMutationReport {
             target: "order-configuration".into(),
             stage: TopicFailureStage::Mutation,
             applied: false,
@@ -284,7 +284,7 @@ pub(super) fn sanitize_batch_outcome(
             retryable: true,
         });
     }
-    TopicPartialOutcome {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
@@ -295,12 +295,12 @@ pub(super) fn sanitize_batch_outcome(
 
 pub(super) fn sanitize_delete_outcome(
     topic: TopicIdentity,
-    response: rocketmq_admin_core::core::topic::TopicBatchDeleteOutcome,
-) -> TopicPartialOutcome {
+    response: rocketmq_admin_core::core::topic::TopicBatchDeleteReport,
+) -> TopicMutationReport {
     sanitize_batch_outcome(
         topic,
         TopicMutationKind::DeleteTopic,
-        TopicBatchMutationOutcome {
+        TopicBatchMutationReport {
             targets: response.targets,
             order_config: response.order_config,
         },
@@ -312,7 +312,7 @@ pub(super) fn rejected_outcome(
     kind: TopicMutationKind,
     targets: &[TopicTargetIdentity],
     failure: TopicFailureCode,
-) -> TopicPartialOutcome {
+) -> TopicMutationReport {
     rejected_names(
         topic,
         kind,
@@ -329,14 +329,14 @@ pub(super) fn rejected_names(
     kind: TopicMutationKind,
     targets: &[String],
     failure: TopicFailureCode,
-) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+) -> TopicMutationReport {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
         targets: targets
             .iter()
-            .map(|target| TopicTargetOutcome {
+            .map(|target| TopicTargetMutationReport {
                 target: target.clone(),
                 stage: TopicFailureStage::Mutation,
                 applied: false,
@@ -352,13 +352,13 @@ pub(super) fn single_mutation_outcome(
     topic: TopicIdentity,
     kind: TopicMutationKind,
     target: String,
-    _response: TopicMutationOutcome,
-) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+    _response: TopicMutationSummary,
+) -> TopicMutationReport {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
-        targets: vec![TopicTargetOutcome {
+        targets: vec![TopicTargetMutationReport {
             target,
             stage: TopicFailureStage::Mutation,
             applied: true,
@@ -372,16 +372,16 @@ pub(super) fn single_mutation_outcome(
 pub(super) fn sanitize_offset_outcome(
     topic: TopicIdentity,
     kind: TopicMutationKind,
-    response: TopicOffsetMutationOutcome,
-) -> TopicPartialOutcome {
-    TopicPartialOutcome {
+    response: TopicOffsetMutationReport,
+) -> TopicMutationReport {
+    TopicMutationReport {
         topic,
         kind,
         guarantee: TopicMutationGuarantee::PreflightBestEffort,
         targets: response
             .targets
             .into_iter()
-            .map(|target| TopicTargetOutcome {
+            .map(|target| TopicTargetMutationReport {
                 target: target.queue_id.map_or(target.broker_name.clone(), |queue_id| {
                     format!("{} / queue {queue_id}", target.broker_name)
                 }),
@@ -419,16 +419,16 @@ mod tests {
         let outcome = sanitize_offset_outcome(
             TopicIdentity::parse("orders").expect("topic"),
             TopicMutationKind::ResetOffset,
-            TopicOffsetMutationOutcome {
+            TopicOffsetMutationReport {
                 targets: vec![
-                    rocketmq_admin_core::core::topic::TopicOffsetTargetOutcome {
+                    rocketmq_admin_core::core::topic::TopicOffsetTargetResult {
                         broker_name: "broker-a".into(),
                         queue_id: Some(0),
                         applied: true,
                         failure: None,
                         retryable: false,
                     },
-                    rocketmq_admin_core::core::topic::TopicOffsetTargetOutcome {
+                    rocketmq_admin_core::core::topic::TopicOffsetTargetResult {
                         broker_name: "broker-a".into(),
                         queue_id: Some(1),
                         applied: false,

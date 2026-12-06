@@ -66,7 +66,9 @@ Live examples include `orderMessageEnable`, `namesrvRouteResponseCacheEnable`, `
 
 ### File schema and identity
 
-Controller uses top-level camelCase fields with Serde defaults. Use `nodeId`, `listenAddr`, `raftListenAddr`, `raftPeers`, and `storageBackend` rather than copying Rust snake_case field names. File values override defaults; there is no general CLI override for node identity or storage. `--log-filter` is a separate startup logging override.
+Before upgrading, replace `storageBackend` with `storageEngineType` in standalone or embedded Controller startup files, runtime property updates, configured blacklist entries, and `services.controller` Helm overrides. Startup files and Helm values containing the removed key are rejected, even when the canonical key is also present. No persisted-data migration is required.
+
+Controller uses top-level camelCase fields with Serde defaults. Use `nodeId`, `listenAddr`, `raftListenAddr`, `raftPeers`, and `storageEngineType` rather than copying Rust snake_case field names. File values override defaults; there is no general CLI override for node identity or storage. `--log-filter` is a separate startup logging override.
 
 | External key | Type / default | Meaning |
 | --- | --- | --- |
@@ -77,7 +79,7 @@ Controller uses top-level camelCase fields with Serde defaults. Use `nodeId`, `l
 | `raftPeers` | array of `{ id, addr }` / empty | Raft membership endpoint input. `controllerPeers` is the separate remoting peer list; typed endpoint alternatives also exist in the schema. |
 | `electionTimeoutMs` | u64 / `1000` ms | Raft election timing input; coordinate it with heartbeat timing and network conditions. |
 | `heartbeatIntervalMs` | u64 / `300` ms | Raft heartbeat timing input; not the Broker heartbeat lease timeout. |
-| `storageBackend` | enum / `RocksDB` | Serialized variants `RocksDB`, `File`, `Memory`. Memory is for tests and does not provide restart durability. |
+| `storageEngineType` | enum / `RocksDB` | Serialized variants `RocksDB`, `File`, `Memory`. Memory is for tests and does not provide restart durability. |
 | `storagePath` | string / empty | Preferred storage root. If empty, use `controllerStorePath`; if both are empty, use `rocketmqHome/controller/node-<nodeId>`. |
 | `snapshotLogsSinceLast` | u64 / `5000` | Positive log-entry threshold for snapshots. |
 | `snapshotMaxLogEntriesToKeep` | u64 / `1000` | Positive retained-log setting associated with snapshots. |
@@ -97,7 +99,7 @@ Controller's administrative update path checks its blacklist, parses known prope
 
 The root `mode` is `"cluster"` or `"local"`. A build with `cluster-mode` defaults to Cluster; a Local-only build defaults to Local. The selected mode requires its corresponding compiled feature. Cluster forwards through client infrastructure to external Brokers, while Local owns an embedded Broker path; the local configuration is not a full Broker TOML schema.
 
-After reading the file or defaults, Proxy applies explicit `--mode`, `--grpcListenAddr`, `--remotingListenAddr`, `--enableRemoting`, and `-n` / `--namesrvAddr`. `--enableRemoting` only enables the listener; use the file to disable it. `--namesrvAddr` updates the Cluster configuration and requires `cluster-mode`. There is no universal environment-to-every-field mapping; use explicit file values, with the separately documented telemetry and security environment inputs.
+After reading the file or defaults, Proxy applies explicit `--mode`, `--grpcListenAddr`, `--remotingListenAddr`, `--remotingAccessAddr`, `--enableRemoting`, and `-n` / `--namesrvAddr`. `--enableRemoting` only enables the listener; use the file to disable it. `--namesrvAddr` updates the Cluster configuration and requires `cluster-mode`. There is no universal environment-to-every-field mapping; use explicit file values, with the separately documented telemetry and security environment inputs.
 
 ```toml
 mode = "cluster"
@@ -122,11 +124,12 @@ brokerClusterName = "DocsCluster"
 | `grpc.timerMaxDelayMs` / `grpc.timerPrecisionMs` | u64 / `86400000` / `1000` ms | Proxy delay admission horizon and precision; Broker timer support remains independently necessary. |
 | `remoting.enabled` | bool / `false` | Enables optional remoting ingress. |
 | `remoting.listenAddr` | string / `0.0.0.0:8080` | Remoting ingress address, separate from gRPC. |
+| `remoting.accessAddr` | optional string / unset | `host` or `host:port` that Remoting route responses return for every Broker, so Remoting clients send and pull through Proxy; a bare host keeps the listen port. Unset uses `listenAddr`, or this host's address when it binds all interfaces. |
 | `cluster.namesrvAddr` | optional string / unset | External NameServer selection in Cluster mode. |
 | `cluster.brokerClusterName` | string / `DefaultCluster` | Target Broker cluster. |
 | `cluster.mqClientApiTimeoutMs` / `cluster.sendMessageTimeoutMs` | u64 / `3000` each | Cluster client API and send timeouts in milliseconds. |
 | `cluster.commandQueueCapacity` / `cluster.commandQueueMaxBytes` | usize / `1024` / `67108864` | Independent request count and byte budgets. |
-| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `16` / `256` | Ordinary I/O and long-poll concurrency budgets. |
+| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `1024` / `256` | Ordinary I/O and long-poll concurrency budgets. Normal sends of one client run concurrently within `ioMaxInflight`; FIFO and transactional sends keep their order. |
 | `local.brokerName` | string / `rocketmq-proxy-local` | Embedded Broker name in Local mode. |
 | `local.brokerListenPort` | u16 / `10911` | Embedded Broker port, independent of Proxy ingress. |
 | `local.storeRootDir` | string / `store/proxy/local-broker` | Local storage root relative to the working directory unless absolute. |
@@ -143,6 +146,6 @@ The TLS worker detects changed file metadata, validates a complete replacement g
 
 The startup log filter resolves from `--log-filter`, `RUST_LOG`, `logging.filter`, legacy `logFilter`, then fallback. Canonical telemetry settings live under `observability` and combine with supported, present environment overrides. Exporter availability still depends on the compiled feature set. Use [observability configuration](../configuration/observability.md) and [monitoring](../operations/monitoring.md); do not assume that a metric exported by one service exists in every service.
 
-Sources: [NameServer loader](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bin/namesrv_bootstrap_server.rs), [NameServer update path](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bootstrap/config_apply.rs), [Controller schema](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config/controller_config.rs), [Controller snapshot publication](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config.rs), [Proxy CLI](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy/src/bin/rocketmq-proxy-rust.rs), and [Proxy ingress schema](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy-core/src/config.rs).
+Sources: [NameServer loader](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bin/namesrv_bootstrap_server.rs), [NameServer update path](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bootstrap/config_apply.rs), [Controller schema](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config/controller_config.rs), [Controller snapshot publication](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config.rs), [Proxy CLI](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy/src/bin/rocketmq_proxy_rust.rs), and [Proxy ingress schema](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy-core/src/config.rs).
 
 Controller backend selection also depends on build features: `RocksDB` requires `storage-rocksdb`, while the runtime `File` path requires `dev-single`. See [features and platforms](./features-platforms.md).

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageHook;
 use rocketmq_store::PutMessagePreflight;
@@ -41,7 +41,7 @@ impl PutMessageHook for CheckBeforePutMessageHook {
         "checkBeforePutMessage"
     }
 
-    fn execute_before_put_message(&self, msg: &mut dyn MessageTrait) -> Option<PutMessageResult> {
+    fn execute_before_put_message(&self, msg: &mut AppendMessage) -> Option<PutMessageResult> {
         HookUtils::check_before_put_message(&self.preflight, &self.message_store_config, msg)
     }
 }
@@ -54,8 +54,8 @@ mod tests {
     use cheetah_string::CheetahString;
     use dashmap::DashMap;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-    use rocketmq_model::common::message::MessageTrait;
+    use rocketmq_model::common::message::message_single::Message;
+    use rocketmq_store::append::AppendMessage;
     use rocketmq_store::BrokerReadStore;
     use rocketmq_store::LocalFileMessageStore;
     use rocketmq_store::MessageStoreConfig;
@@ -97,18 +97,20 @@ mod tests {
     #[test]
     fn check_before_put_message_hook_delegates_rejection_and_acceptance() {
         let hook = CheckBeforePutMessageHook::new(live_preflight(), Arc::new(MessageStoreConfig::default()));
-        let mut invalid = MessageExtBrokerInner::default();
+        let mut invalid = Message::default();
         invalid.set_topic(CheetahString::from_string("x".repeat(128)));
-        invalid.set_body(Bytes::from_static(b"body"));
+        invalid.set_body(Some(Bytes::from_static(b"body")));
+        let mut invalid = AppendMessage::from_request(invalid, Default::default()).unwrap();
 
         let rejection = hook
             .execute_before_put_message(&mut invalid)
             .expect("oversized topic should be rejected");
         assert_eq!(rejection.put_message_status(), PutMessageStatus::MessageIllegal);
 
-        let mut valid = MessageExtBrokerInner::default();
+        let mut valid = Message::default();
         valid.set_topic(CheetahString::from_static_str("orders"));
-        valid.set_body(Bytes::from_static(b"body"));
+        valid.set_body(Some(Bytes::from_static(b"body")));
+        let mut valid = AppendMessage::from_request(valid, Default::default()).unwrap();
         assert!(hook.execute_before_put_message(&mut valid).is_none());
     }
 }

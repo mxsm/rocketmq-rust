@@ -307,14 +307,11 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
     }
 
     async fn remove_broker_id_temporary(&self, target: PathBuf) -> Result<()> {
-        if let Some(blocking) = self.blocking.as_ref() {
-            return blocking
-                .spawn_io("broker.identity.remove-pending", move || remove_file_if_exists(&target))
-                .await
-                .map_err(|error| crate::broker_error::io(std::io::Error::other(error)))?
-                .map_err(crate::broker_error::io);
-        }
-        remove_file_if_exists(&target).map_err(crate::broker_error::io)
+        self.blocking
+            .spawn_io("broker.identity.remove-pending", move || remove_file_if_exists(&target))
+            .await
+            .map_err(|error| crate::broker_error::io(std::io::Error::other(error)))?
+            .map_err(crate::broker_error::io)
     }
 
     pub(crate) async fn ensure_controller_broker_id(
@@ -543,7 +540,7 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
                     {
                         Ok(true) => {}
                         Ok(false) => warn!("Controller replica-info role transition was rejected"),
-                        Err(_) => warn!("apply controller replica info failed"),
+                        Err(error) => warn!(%error, "apply controller replica info failed"),
                     }
                 } else {
                     self.bootstrap_controller_mode().await;
@@ -705,8 +702,8 @@ impl<MS: BrokerReplicationStore> BrokerControllerRuntime<MS> {
             }
         });
         let mut installed_lease = false;
-        for outcome in futures::future::join_all(futures).await.into_iter().flatten() {
-            let (_, sent_at, result) = outcome;
+        for heartbeat_attempt in futures::future::join_all(futures).await.into_iter().flatten() {
+            let (_, sent_at, result) = heartbeat_attempt;
             match result {
                 Ok(Some(grant)) => installed_lease |= self.install_controller_write_lease(grant, sent_at).await,
                 Ok(None) => {}

@@ -18,6 +18,7 @@
 //! model SDK, or RocketMQ implementation dependency.
 
 mod action;
+mod action_readiness;
 mod agent;
 mod alert;
 mod api;
@@ -26,6 +27,8 @@ mod audit;
 mod automation;
 mod autonomy;
 mod canonical;
+mod capability_quality;
+mod capability_verification;
 mod connector;
 mod correlation;
 mod critic;
@@ -34,13 +37,25 @@ mod dr;
 mod error;
 mod evidence;
 mod execution;
+mod execution_observation;
 mod fencing;
 mod finops;
 mod fleet;
 mod governance;
+mod hypothesis_assessment;
 mod ids;
 mod incident;
+mod incident_handoff;
 mod integration;
+mod investigation_command;
+mod investigation_counter;
+mod investigation_event;
+mod investigation_progress;
+mod investigation_run;
+mod investigation_run_error;
+mod investigation_run_view;
+mod investigation_step;
+mod knowledge;
 mod notification;
 mod operations;
 mod operator_workbench;
@@ -56,6 +71,7 @@ mod simulation;
 mod slo;
 mod topology;
 mod verification;
+mod verification_window;
 mod version;
 
 pub use action::CompensationMode;
@@ -63,6 +79,24 @@ pub use action::CompensationSpec;
 pub use action::ExecutionAction;
 pub use action::ImpactScope;
 pub use action::VerificationSpec;
+pub use action_readiness::ACTION_PREPARATION_SCHEMA_VERSION;
+pub use action_readiness::ACTION_READINESS_SCHEMA_VERSION;
+pub use action_readiness::ActionExecutionReadiness;
+pub use action_readiness::ActionPreparationBinding;
+pub use action_readiness::ActionPreparationEvidence;
+pub use action_readiness::ActionReadinessBinding;
+pub use action_readiness::ActionReadinessDiagnosis;
+pub use action_readiness::ActionReadinessEvidenceBinding;
+pub use action_readiness::ActionReadinessFact;
+pub use action_readiness::ActionReadinessOperation;
+pub use action_readiness::ActionReadinessOperations;
+pub use action_readiness::ActionReadinessReason;
+pub use action_readiness::ActionReadinessRequest;
+pub use action_readiness::ActionReadinessSource;
+pub use action_readiness::ActionReadinessStages;
+pub use action_readiness::ActionReadinessState;
+pub use action_readiness::ActionReadinessView;
+pub use action_readiness::action_evidence_valid_until;
 pub use alert::AlertEvent;
 pub use alert::AlertSeverity;
 pub use alert::AlertSource;
@@ -115,6 +149,16 @@ pub use canonical::canonical_precondition_hash;
 pub use canonical::canonical_sha256;
 pub use canonical::encode_lower_hex;
 pub use canonical::is_sha256_digest;
+pub use capability_quality::{
+    CapabilityFact, CapabilityFactStatus, CapabilityLayers, CapabilityQualityProjection, DiagnosticEvidenceQuality,
+    DiagnosticPackQuality, DiagnosticRequirementQuality, DiagnosticScenarioCoverage, EvidenceFieldContract,
+    EvidenceFieldKind,
+};
+pub use capability_verification::{
+    CAPABILITY_VERIFICATION_SCHEMA_VERSION, CapabilityVerificationLevel, CapabilityVerificationMethod,
+    CapabilityVerificationOutcome, CapabilityVerificationRecord, CapabilityVerificationRequest,
+};
+pub use connector::CONNECTOR_RESPONSE_MAX_BYTES;
 pub use connector::ConnectorCapabilityState;
 pub use connector::ConnectorHeartbeat;
 pub use connector::ConnectorQueryEnvelope;
@@ -186,6 +230,15 @@ pub use execution::ExecutionState;
 pub use execution::ExecutionTransition;
 pub use execution::StepIntent;
 pub use execution::StepResult;
+pub use execution_observation::{
+    EXECUTION_OBSERVATION_SCHEMA_VERSION, ExecutionAttemptObservation, ExecutionLookupRequest, ExecutionLookupStatus,
+    ExecutionLookupView, ExecutionObservationEvent, ExecutionObservationEventKind, ExecutionObservationFact,
+    ExecutionObservationReason, ExecutionObservationSource, ExecutionObservationState, ExecutionObservationView,
+    ExecutionReceiptReference, ExecutionStepObservation, ExecutionVerificationObservation, ExecutionWindowProofState,
+    ExecutionWorkloadEvidence, ExecutionWorkloadPhase, MAX_EXECUTION_OBSERVATION_ATTEMPTS,
+    MAX_EXECUTION_OBSERVATION_STEPS, MAX_EXECUTION_OBSERVATION_TIMELINE, MAX_EXECUTION_OBSERVATION_VERIFICATIONS,
+    MAX_PLAN_EXECUTION_RECEIPTS, PlanExecutionPage, VerificationProofOrigin,
+};
 pub use fencing::ActivateLeaseRequest;
 pub use fencing::BeginLeaseTakeoverRequest;
 pub use fencing::BeginLeaseTakeoverResponse;
@@ -257,6 +310,7 @@ pub use governance::GovernanceObjectKind;
 pub use governance::GovernanceSignature;
 pub use governance::GovernanceSignaturePayload;
 pub use governance::GovernanceVersion;
+pub use hypothesis_assessment::{HypothesisAssessment, HypothesisAssessmentConclusion, InvestigationStopReason};
 pub use ids::ActionItemId;
 pub use ids::ActionPlanId;
 pub use ids::AlertEventId;
@@ -270,6 +324,7 @@ pub use ids::AutonomyOutcomeId;
 pub use ids::AutonomyPolicyId;
 pub use ids::AutonomySampleId;
 pub use ids::BaselineId;
+pub use ids::CapabilityVerificationId;
 pub use ids::ChangePointId;
 pub use ids::ChangeScheduleId;
 pub use ids::ChangeWindowId;
@@ -342,9 +397,17 @@ pub use ids::TenantId;
 pub use ids::TimelineEventId;
 pub use ids::TopologyEdgeId;
 pub use ids::TopologySnapshotId;
+pub use ids::{
+    HypothesisAssessmentId, InvestigationCommandId, InvestigationRunId, InvestigationRunRevisionId,
+    InvestigationStepId, StepAttemptId,
+};
 pub use incident::Incident;
 pub use incident::IncidentStatus;
 pub use incident::IncidentTransition;
+pub use incident_handoff::{
+    HandoffEventKind, HandoffNotes, HandoffNotificationTarget, HandoffRevision, HandoffRevisionKind,
+    IncidentHandoffCommand, IncidentHandoffPage, IncidentHandoffVersion,
+};
 pub use integration::CmdbSnapshot;
 pub use integration::ENTERPRISE_INTEGRATION_EVENT_SCHEMA_VERSION;
 pub use integration::EnterpriseIntegrationEvent;
@@ -365,6 +428,43 @@ pub use integration::IntegrationSpiCapability;
 pub use integration::IntegrationTarget;
 pub use integration::ItsmTicketLink;
 pub use integration::ReleasePipelineEvent;
+pub use investigation_command::{
+    CreateInvestigationRunRequest, CreateInvestigationRunResponse, InvestigationAnswerSource, InvestigationCommand,
+    InvestigationCommandClassification, InvestigationCommandReceipt, InvestigationCommandRequest,
+    InvestigationRefinement,
+};
+pub use investigation_counter::{InvestigationControlEpoch, InvestigationEventSequence, InvestigationRevision};
+pub use investigation_event::{
+    INVESTIGATION_RUN_EVENT_PAGE_SCHEMA_VERSION, INVESTIGATION_RUN_EVENT_SCHEMA_VERSION, InvestigationCursorRecovery,
+    InvestigationRunEvent, InvestigationRunEventKind, InvestigationRunEventPage,
+};
+pub use investigation_progress::{
+    INVESTIGATION_RUN_REVISION_SCHEMA_VERSION, InvestigationPackResult, InvestigationProgressAcceptance,
+    InvestigationRunFinding, SavedInvestigationRunRevision,
+};
+pub use investigation_run::{
+    INVESTIGATION_RUN_SCHEMA_VERSION, InvestigationBudget, InvestigationBudgetCost, InvestigationEvidenceContext,
+    InvestigationPackRef, InvestigationRequirementRef, InvestigationResource, InvestigationRun,
+    InvestigationRunContext, InvestigationRunPermission, InvestigationRunScope, InvestigationRunStatus,
+};
+pub use investigation_run_error::InvestigationRunFailure;
+pub use investigation_run_view::{
+    InvestigationRunBudgetUsage, InvestigationRunCommandAvailability, InvestigationRunCommandKind,
+    InvestigationRunControlBlockReason, InvestigationRunControls, InvestigationRunCreationOptions,
+    InvestigationRunListPage, InvestigationRunSummary,
+};
+pub use investigation_step::{
+    InvestigationInterruptAttemptRequest, InvestigationInterruptionAcceptance, InvestigationInterruptionReason,
+    InvestigationResultAcceptance, InvestigationResultDisposition, InvestigationStep, InvestigationStepAdmission,
+    InvestigationStepAttempt, InvestigationStepFailure, InvestigationStepInterruption, InvestigationStepKind,
+    InvestigationStepOutcome, InvestigationStepResult, InvestigationStepSpec,
+};
+pub use knowledge::{
+    ImportKnowledgeRequest, KnowledgeChunkView, KnowledgeFeedbackRecord, KnowledgeFeedbackRequest,
+    KnowledgeHistoryPage, KnowledgeImportResult, KnowledgePage, KnowledgePostmortemLineage, KnowledgeReviewEventKind,
+    KnowledgeReviewRecord, KnowledgeReviewRequest, KnowledgeSearchBinding, KnowledgeSearchBounds, KnowledgeSearchPage,
+    KnowledgeValidity,
+};
 pub use notification::NotificationChannel;
 pub use notification::NotificationDelivery;
 pub use notification::NotificationDeliveryStatus;
@@ -400,6 +500,7 @@ pub use operations::TimelineEvent;
 pub use operations::TopologyEdge;
 pub use operations::TopologyRelation;
 pub use operations::WorkflowActor;
+pub use operations::{CitedModelAnswer, contains_sensitive_model_output};
 pub use operator_workbench::IncidentOperationRequest;
 pub use operator_workbench::IncidentOperationResult;
 pub use operator_workbench::IncidentOperationsState;
@@ -408,6 +509,8 @@ pub use operator_workbench::OperationsFinding;
 pub use operator_workbench::OperationsReport;
 pub use operator_workbench::OperationsReportWindow;
 pub use operator_workbench::ShiftHandoffSummary;
+pub use operator_workbench::ShiftIncidentActivity;
+pub use operator_workbench::ShiftIncidentGroup;
 pub use plan::ActionPlan;
 pub use plan::ActionPlanDraft;
 pub use plan::ManualRunbookDraft;
@@ -428,13 +531,16 @@ pub use prediction::CapacityForecast;
 pub use prediction::ChangePoint;
 pub use prediction::ClusterForecastReport;
 pub use prediction::ForecastAccuracy;
-pub use prediction::ForecastBacktest;
 pub use prediction::ForecastPoint;
 pub use prediction::ForecastQuality;
 pub use prediction::ForecastStatus;
 pub use prediction::ForecastTrend;
 pub use prediction::ForecastWindow;
 pub use prediction::Seasonality;
+pub use prediction::{
+    ForecastBacktest, ForecastRegime, ForecastRegimeScore, ForecastWarningGate, WorkloadForecastGate,
+};
+pub use prediction::{ForecastInput, ForecastInputOrigin};
 pub use readiness::DrReadinessReport;
 pub use readiness::ReadinessFinding;
 pub use readiness::ReadinessFindingSeverity;
@@ -490,10 +596,16 @@ pub use slo::SloDimension;
 pub use topology::TopologyNode;
 pub use topology::TopologySnapshot;
 pub use verification::EXECUTION_VERIFICATION_SCHEMA_VERSION;
+pub use verification::ExecutionSliBinding;
 pub use verification::ExecutionSliObservation;
 pub use verification::ExecutionSliQuery;
+pub use verification::ExecutionSliSourceFacts;
 pub use verification::VerificationOutcome;
 pub use verification::VerificationResult;
+pub use verification_window::{
+    VERIFICATION_WINDOW_PROOF_SCHEMA_VERSION, VerificationWindowPolicy, VerificationWindowProof,
+    VerificationWindowSample,
+};
 pub use version::SchemaVersion;
 
 /// UTC timestamp type used by cross-crate SRE contracts.
@@ -527,6 +639,7 @@ pub use agent::EXECUTION_AGENT_AUDIENCE;
 pub use agent::EXECUTION_AGENT_RECONCILE_AUDIENCE;
 pub use agent::EXECUTION_AGENT_SCHEMA_VERSION;
 pub use agent::ExecutionAgentCapabilities;
+pub use agent::LoggerTargetIdentity;
 pub use agent::ReconcileEffectRequest;
 pub use agent::ReconcileEffectResponse;
 pub use agent::ReconcileEffectState;

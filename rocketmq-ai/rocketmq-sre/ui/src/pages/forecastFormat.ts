@@ -6,11 +6,8 @@ import type {
 type Forecast = ClusterForecastReport["forecasts"][number];
 
 export function forecastSummary(report: ClusterForecastReport) {
-  const horizon = Date.now() + 30 * 86_400_000;
-  const thresholdRisks = report.forecasts.filter(
-    (forecast) =>
-      forecast.exhaustion_at &&
-      Date.parse(forecast.exhaustion_at) <= horizon,
+  const thresholdRisks = report.forecasts.filter(({warning_gate: gate}) =>
+    gate?.warning && Date.parse(gate.window_end) > Date.now(),
   ).length;
   const accuracy = report.accuracy[0];
   return {

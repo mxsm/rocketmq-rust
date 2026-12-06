@@ -35,6 +35,7 @@ use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::FullPolicy;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ResourceBudgetTree;
+use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::ScheduledTaskControl;
 use rocketmq_runtime::ScheduledTaskGroup;
@@ -336,15 +337,6 @@ pub(crate) fn spawn_client_task_with_context(
     })
 }
 
-pub(crate) fn spawn_background_client_task_with_context(
-    context: &ChildServiceContext,
-    task_name: &'static str,
-    task: ClientTaskFuture,
-) -> io::Result<()> {
-    drop(spawn_client_task_with_context(context, task_name, task)?);
-    Ok(())
-}
-
 pub(crate) struct ClientTrackedTaskHandle {
     task_group: TaskGroup,
     task_id: TaskId,
@@ -562,7 +554,6 @@ pub(crate) fn schedule_client_fixed_delay_task_with_context<F, Fut>(
     task_name: &'static str,
     initial_delay: Duration,
     period: Duration,
-    shutdown_timeout: Duration,
     task: F,
 ) -> io::Result<ClientScheduledTaskHandle>
 where
@@ -573,9 +564,8 @@ where
     let scheduled_tasks = ScheduledTaskGroup::new(task_group.clone());
     let mut config = ScheduledTaskConfig::fixed_delay(task_name, period);
     config.initial_delay = initial_delay;
-    config.shutdown_timeout = shutdown_timeout;
     scheduled_tasks
-        .schedule_fixed_delay(config, task)
+        .schedule(config, ScheduledExecutionPolicy::default(), task)
         .map_err(io::Error::other)?;
 
     Ok(ClientScheduledTaskHandle {
@@ -589,7 +579,6 @@ pub(crate) fn schedule_client_fixed_delay_controlled_task_with_context<F, Fut>(
     task_name: &'static str,
     initial_delay: Duration,
     period: Duration,
-    shutdown_timeout: Duration,
     task: F,
 ) -> io::Result<ClientScheduledTaskHandle>
 where
@@ -600,15 +589,37 @@ where
     let scheduled_tasks = ScheduledTaskGroup::new(task_group.clone());
     let mut config = ScheduledTaskConfig::fixed_delay(task_name, period);
     config.initial_delay = initial_delay;
-    config.shutdown_timeout = shutdown_timeout;
     scheduled_tasks
-        .schedule_fixed_delay_controlled(config, task)
+        .schedule_controlled(config, task)
         .map_err(io::Error::other)?;
 
     Ok(ClientScheduledTaskHandle {
         task_group,
         scheduled_tasks,
     })
+}
+
+/// Runs a user consume listener on the runtime's consume listener lane.
+///
+/// Listeners may block for a whole `consume_timeout`, so they do not share the metadata I/O lane,
+/// which is sized for short work, rejects when its queue is full and stops waiting after 30 s. The
+/// listener lane has capacity outside the budget the other lanes share, queues a call until a
+/// thread is free, and keeps waiting on a running listener; a listener that overruns
+/// `consume_timeout` is handled by the consume services' expiry cleanup, as in the Java client.
+pub(crate) async fn spawn_consume_listener_with_context<F, R>(
+    context: &ChildServiceContext,
+    task_name: &'static str,
+    task: F,
+) -> io::Result<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    context
+        .consume_listener()
+        .spawn_io(task_name, task)
+        .await
+        .map_err(io::Error::other)
 }
 
 pub(crate) async fn spawn_client_blocking_io_with_context<F, R>(
@@ -625,31 +636,6 @@ where
         .spawn_io(task_name, task)
         .await
         .map_err(io::Error::other)
-}
-
-pub(crate) fn spawn_delayed_client_action_with_context<F>(
-    context: &ChildServiceContext,
-    task_name: &'static str,
-    delay: Duration,
-    action: F,
-) where
-    F: FnOnce() + Send + 'static,
-{
-    if delay.is_zero() {
-        action();
-        return;
-    }
-
-    if let Err(error) = spawn_background_client_task_with_context(
-        context,
-        task_name,
-        Box::pin(async move {
-            tokio::time::sleep(delay).await;
-            action();
-        }),
-    ) {
-        tracing::error!(%error, task_name, "failed to spawn delayed client action");
-    }
 }
 
 #[cfg(test)]
@@ -787,8 +773,13 @@ mod tests {
         assert!(handle.wait_finished(Duration::from_secs(1)));
         assert_eq!(completed.load(Ordering::Acquire), 1);
         assert!(handle.is_finished());
+        assert!(
+            service_context
+                .task_group()
+                .wait_task(handle.task_id(), Duration::from_secs(1))
+                .await
+        );
         assert_eq!(handle.task_count(), 0);
-        let _ = handle.task_id();
         let report = service_context.task_group().shutdown(Duration::from_secs(1)).await;
         assert!(report.is_healthy(), "{report:?}");
     }

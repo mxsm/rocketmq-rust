@@ -17,6 +17,11 @@
 #[path = "consumer_detail_mutations.rs"]
 mod mutations;
 
+#[path = "consumer_detail_render.rs"]
+mod render;
+
+use crate::features::consumers::{connection_label, observed_value, query_scope_description, render_consumer_outcome};
+use crate::i18n::{Language, Message, tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Task,
@@ -25,11 +30,12 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
+    scroll::ScrollableElement as _,
 };
 use rocketmq_dashboard_common::{
-    CONSUMER_DIAGNOSTIC_MAX_BYTES, ConsumerCapabilities, ConsumerConfigPatch, ConsumerConfigPatchCommand,
-    ConsumerDiagnosticKind, ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerObservation,
-    ConsumerPartialOutcome, ConsumerTargetIdentity,
+    CONSUMER_DIAGNOSTIC_MAX_BYTES, ConsumerCapabilities, ConsumerConfigPatchCommand, ConsumerDiagnosticKind,
+    ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation,
+    ConsumerTargetIdentity,
 };
 
 use crate::{
@@ -39,15 +45,22 @@ use crate::{
     state::Loadable,
 };
 
+pub(super) const CONSUMER_SHEET_WIDTH: gpui::Pixels = gpui::px(800.);
+// The pinned Sheet has a 26px small close button and 8px padding above and below it.
+const SHEET_TITLE_ROW_HEIGHT: gpui::Pixels = gpui::px(42.);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsumerDetailIntent {
     ReplaceRoute(AppRoute),
+    QueryScopeChanged(rocketmq_dashboard_common::ConsumerQueryScope),
     InventoryReloaded(ConsumerInventory),
     Deleted(ConsumerInventory),
 }
 
 pub struct ConsumerDetail {
     services: AppServices,
+    session_owner: Option<crate::services::SessionState>,
+    access_task: Option<Task<()>>,
     revision: u64,
     pub store: ConsumerDetailStore,
     resource_task: Option<Task<()>>,
@@ -57,10 +70,12 @@ pub struct ConsumerDetail {
     capabilities: ConsumerCapabilities,
     edit_draft: Option<ConsumerConfigPatchCommand>,
     mutation_epoch: u64,
-    mutation_status: Option<String>,
-    mutation_outcome: Option<ConsumerPartialOutcome>,
+    mutation_status: Option<Message>,
+    mutation_outcome: Option<ConsumerMutationReport>,
     mutation_replay_blocked: bool,
     offset_dialog: Option<Entity<TopicDialogForm>>,
+    mutation_dialog: Option<Entity<crate::features::consumer_dialogs::ConsumerDialogForm>>,
+    query_scope: rocketmq_dashboard_common::ConsumerQueryScope,
 }
 
 impl EventEmitter<ConsumerDetailIntent> for ConsumerDetail {}
@@ -73,10 +88,14 @@ impl ConsumerDetail {
         tab: ConsumerTab,
         targets: Vec<ConsumerTargetIdentity>,
         capabilities: ConsumerCapabilities,
+        query_scope: rocketmq_dashboard_common::ConsumerQueryScope,
         cx: &mut Context<Self>,
     ) -> Self {
+        let session_owner = services.current_session();
         let mut detail = Self {
             services,
+            session_owner,
+            access_task: None,
             revision,
             store: ConsumerDetailStore::new(group, tab),
             resource_task: None,
@@ -90,14 +109,23 @@ impl ConsumerDetail {
             mutation_outcome: None,
             mutation_replay_blocked: false,
             offset_dialog: None,
+            mutation_dialog: None,
+            query_scope,
         };
         detail.refresh_active(cx);
         detail
     }
 
     #[cfg(test)]
-    pub(crate) fn mutation_status_for_test(&self) -> Option<&str> {
-        self.mutation_status.as_deref()
+    pub(crate) fn mutation_status_for_test(&self) -> Option<String> {
+        self.mutation_status.as_ref().map(ToString::to_string)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutation_dialog_for_test(
+        &self,
+    ) -> Option<Entity<crate::features::consumer_dialogs::ConsumerDialogForm>> {
+        self.mutation_dialog.clone()
     }
 
     #[cfg(test)]
@@ -138,8 +166,50 @@ impl ConsumerDetail {
         }
     }
 
+    pub(super) fn has_pending_mutation(&self) -> bool {
+        self.mutation_task.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_mutation_task_for_test(&mut self, task: Option<Task<()>>) {
+        self.mutation_task = task;
+    }
+
+    pub(super) fn clear_for_environment(&mut self, revision: u64, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.access_task = None;
+        self.session_owner = None;
+        self.revision = revision;
+        self.resource_task = None;
+        self.mutation_dialog = None;
+        self.diagnostic_task = None;
+        self.store.clear_diagnostic();
+        self.store.overview.clear();
+        self.store.clients.clear();
+        self.store.progress.clear();
+        self.store.configuration.clear();
+        self.store.offset_actions.clear();
+        self.targets.clear();
+        self.edit_draft = None;
+        self.mutation_status = None;
+        self.mutation_outcome = None;
+        if let Some(form) = self.offset_dialog.take() {
+            form.update(cx, |form, cx| form.clear_sensitive(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn discard_queries(&mut self, cx: &mut Context<Self>) {
+        self.access_task = None;
+        self.session_owner = None;
+        self.resource_task = None;
+        self.diagnostic_task = None;
+        self.store.clear_diagnostic();
+        cx.notify();
+    }
+
     pub fn set_tab(&mut self, tab: ConsumerTab, cx: &mut Context<Self>) {
         if tab != self.store.active_tab {
+            self.diagnostic_task = None;
             self.store.clear_diagnostic();
             self.store.set_tab(tab);
             self.refresh_active(cx);
@@ -165,12 +235,13 @@ impl ConsumerDetail {
     }
 
     fn refresh_active(&mut self, cx: &mut Context<Self>) {
-        if !self.store.active_is_idle() {
+        if self.services.current_session() != self.session_owner || !self.store.active_is_idle() {
             return;
         }
-        let Some(request) = self.store.begin_active(self.revision) else {
+        let Some(mut request) = self.store.begin_active(self.revision) else {
             return;
         };
+        request.scope.query_scope = self.query_scope;
         let services = self.services.clone();
         let group = self.store.group.clone();
         let tab = self.store.active_tab;
@@ -219,9 +290,15 @@ impl ConsumerDetail {
         kind: ConsumerDiagnosticKind,
         cx: &mut Context<Self>,
     ) {
-        let Some(load) = self.store.begin_diagnostic(self.revision, client.clone(), kind) else {
+        if self.services.current_session() != self.session_owner
+            || self.capabilities.diagnostics != rocketmq_dashboard_common::CapabilityAvailability::Available
+        {
+            return;
+        }
+        let Some(mut load) = self.store.begin_diagnostic(self.revision, client.clone(), kind) else {
             return;
         };
+        load.scope.query_scope = self.query_scope;
         let request = ConsumerDiagnosticRequest {
             group: self.store.group.clone(),
             client,
@@ -250,13 +327,15 @@ impl ConsumerDetail {
             let retryable = match self.store.active_tab {
                 ConsumerTab::Overview => failed_retryable(&self.store.overview.state),
                 ConsumerTab::Clients => failed_retryable(&self.store.clients.state),
-                ConsumerTab::Progress | ConsumerTab::OffsetActions => failed_retryable(&self.store.progress.state),
+                ConsumerTab::Progress => failed_retryable(&self.store.progress.state),
+                ConsumerTab::OffsetActions => failed_retryable(&self.store.offset_actions.state),
                 ConsumerTab::Configuration => failed_retryable(&self.store.configuration.state),
             };
             return div().flex().flex_col().gap_3().child(summary).when(retryable, |this| {
                 this.child(
                     Button::new("retry-consumer-tab")
-                        .label("Retry")
+                        .debug_selector(|| "retry-consumer-tab".into())
+                        .label(tr("Retry"))
                         .on_click(cx.listener(|detail, _, _, cx| detail.retry_active(cx))),
                 )
             });
@@ -265,22 +344,27 @@ impl ConsumerDetail {
             ConsumerTab::Overview => self.render_overview(window, cx),
             ConsumerTab::Clients => self.render_clients(cx),
             ConsumerTab::Progress => self.render_progress(false, cx),
-            ConsumerTab::Configuration => self.render_configuration(cx),
+            ConsumerTab::Configuration => self.render_configuration(window, cx),
             ConsumerTab::OffsetActions => self.render_progress(true, cx),
         };
         let refresh_failure = match self.store.active_tab {
             ConsumerTab::Overview => retained_failure(&self.store.overview.state),
             ConsumerTab::Clients => retained_failure(&self.store.clients.state),
-            ConsumerTab::Progress | ConsumerTab::OffsetActions => retained_failure(&self.store.progress.state),
+            ConsumerTab::Progress => retained_failure(&self.store.progress.state),
+            ConsumerTab::OffsetActions => retained_failure(&self.store.offset_actions.state),
             ConsumerTab::Configuration => retained_failure(&self.store.configuration.state),
         };
         div()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
             .flex()
             .flex_col()
             .gap_3()
             .when_some(refresh_failure, |this, (summary, retryable)| {
                 this.child(
                     div()
+                        .debug_selector(|| "consumer-tab-refresh-warning".into())
                         .p_3()
                         .rounded_md()
                         .bg(cx.theme().warning.opacity(0.12))
@@ -288,7 +372,8 @@ impl ConsumerDetail {
                         .when(retryable, |this| {
                             this.child(
                                 Button::new("retry-consumer-tab-refresh")
-                                    .label("Retry")
+                                    .debug_selector(|| "retry-consumer-tab-refresh".into())
+                                    .label(tr("Retry"))
                                     .on_click(cx.listener(|detail, _, _, cx| detail.retry_active(cx))),
                             )
                         }),
@@ -303,21 +388,30 @@ impl ConsumerDetail {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(format!(
-                    "Connection: {}",
-                    connection_observation_label(&group.connection_state)
+                .child(tr_format!(
+                    "Connection: %{connection}",
+                    connection = connection_label(&group.connection_state, Language::current()),
                 ))
-                .child(format!("Clients: {}", observation_label(&group.client_count)))
-                .child(format!("Lag: {}", observation_label(&group.lag)))
-                .child(format!("Consume type: {}", observation_label(&group.consume_type)))
-                .child(format!("Message model: {}", observation_label(&group.message_model)))
+                .child(tr_format!(
+                    "Clients: %{count}",
+                    count = observed_value(&group.client_count),
+                ))
+                .child(tr_format!("Lag: %{lag}", lag = observed_value(&group.lag),))
+                .child(tr_format!(
+                    "Consume type: %{kind}",
+                    kind = observed_value(&group.consume_type),
+                ))
+                .child(tr_format!(
+                    "Message model: %{model}",
+                    model = observed_value(&group.message_model),
+                ))
                 .when(
                     self.capabilities.delete == rocketmq_dashboard_common::CapabilityAvailability::Available
                         && !self.targets.is_empty(),
                     |this| {
                         this.child(
                             Button::new("consumer-delete")
-                                .label("Delete Consumer group")
+                                .label(tr("Delete Consumer group"))
                                 .danger()
                                 .debug_selector(|| "consumer-delete".to_owned())
                                 .on_click(cx.listener(|detail, _, window, cx| detail.request_delete(window, cx))),
@@ -325,292 +419,6 @@ impl ConsumerDetail {
                     },
                 ),
             None => loading_or_empty(&self.store.overview.state),
-        }
-    }
-
-    fn render_clients(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = div().flex().flex_col().gap_2();
-        if let Some(observation) = self.store.clients.state.value() {
-            body = body.child(observation_state_label(observation));
-            if let Some(clients) = observation.value() {
-                for (index, client) in clients.clients.iter().enumerate() {
-                    let running_client = client.identity.clone();
-                    let jstack_client = client.identity.clone();
-                    body = body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(format!(
-                                "{} · {} · {}",
-                                client.identity.as_str(),
-                                client.language,
-                                client.version_description
-                            ))
-                            .child(
-                                Button::new(("running-info", index))
-                                    .label("Running Info")
-                                    .small()
-                                    .outline()
-                                    .on_click(cx.listener(move |detail, _, _, cx| {
-                                        detail.load_diagnostic(
-                                            running_client.clone(),
-                                            ConsumerDiagnosticKind::RunningInfo,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new(("jstack", index))
-                                    .label("JStack")
-                                    .small()
-                                    .outline()
-                                    .on_click(cx.listener(move |detail, _, _, cx| {
-                                        detail.load_diagnostic(
-                                            jstack_client.clone(),
-                                            ConsumerDiagnosticKind::Jstack,
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    );
-                }
-            }
-        } else {
-            body = body.child("Loading clients…");
-        }
-        if let Some(payload) = self.store.diagnostic.state.value() {
-            body = body.child(
-                div()
-                    .id("consumer-diagnostic")
-                    .mt_3()
-                    .p_3()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .child(if payload.truncated() {
-                        "Diagnostic output (truncated)"
-                    } else {
-                        "Diagnostic output"
-                    })
-                    .children(
-                        payload
-                            .properties()
-                            .iter()
-                            .map(|(key, value)| div().child(format!("{key}: {value}"))),
-                    )
-                    .when_some(payload.text(), |this, text| this.child(div().child(text.to_owned()))),
-            );
-        }
-        body
-    }
-
-    fn render_progress(&self, actions: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let observation = if actions {
-            self.store.offset_actions.state.value()
-        } else {
-            self.store.progress.state.value()
-        };
-        match observation {
-            Some(observation) => {
-                let mut body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(observation_state_label(observation));
-                if let Some(progress) = observation.value() {
-                    body = body.child(format!("Signed total delta: {}", progress.total_delta));
-                    for (index, row) in progress.rows.iter().enumerate() {
-                        let mut item = div().flex().flex_col().gap_1().child(format!(
-                            "{} / {} / queue {} · broker={} consumer={} delta={}",
-                            row.topic, row.broker_name, row.queue_id, row.broker_offset, row.consumer_offset, row.delta
-                        ));
-                        if actions
-                            && self.capabilities.offset_actions
-                                == rocketmq_dashboard_common::CapabilityAvailability::Available
-                            && let Some(cluster_name) = self.exact_cluster_for_broker(&row.broker_name)
-                        {
-                            let reset_topic = row.topic.clone();
-                            let reset_cluster = cluster_name.clone();
-                            let skip_topic = row.topic.clone();
-                            item = item.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new(("consumer-reset-offset", index))
-                                            .debug_selector(move || format!("consumer-reset-offset-{index}"))
-                                            .label("Reset offset")
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, window, cx| {
-                                                detail.request_offset_action(
-                                                    reset_topic.clone(),
-                                                    reset_cluster.clone(),
-                                                    false,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("consumer-skip-offset", index))
-                                            .debug_selector(move || format!("consumer-skip-offset-{index}"))
-                                            .label("Skip accumulated")
-                                            .small()
-                                            .outline()
-                                            .on_click(cx.listener(move |detail, _, window, cx| {
-                                                detail.request_offset_action(
-                                                    skip_topic.clone(),
-                                                    cluster_name.clone(),
-                                                    true,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    ),
-                            );
-                        }
-                        body = body.child(item);
-                    }
-                }
-                if actions {
-                    body = body.child(
-                        "Each action reuses the D4 exact Topic/group/one-cluster coordinator; detailed broker/queue outcomes remain partial and are never broadly replayed.",
-                    );
-                }
-                body
-            }
-            None => div().child("Loading progress…"),
-        }
-    }
-
-    fn render_configuration(&self, cx: &mut Context<Self>) -> gpui::Div {
-        match self.store.configuration.state.value() {
-            Some(configuration) => {
-                let mut body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(format!("Observation: {:?}", configuration.observation));
-                for (index, snapshot) in configuration.snapshots.iter().enumerate() {
-                    let retry_snapshot = snapshot.clone();
-                    let queue_snapshot = snapshot.clone();
-                    let timeout_snapshot = snapshot.clone();
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(format!(
-                                "{} / {} · version={} · retry_max_times={} · retry_queue_nums={} · consume_timeout_minutes={}",
-                                snapshot.identity.target.cluster_name(),
-                                snapshot.identity.target.broker_name(),
-                                snapshot.generation,
-                                snapshot.entries.retry_max_times,
-                                snapshot.entries.retry_queue_nums,
-                                snapshot.entries.consume_timeout_minutes
-                            ))
-                            .when(
-                                self.capabilities.edit
-                                    == rocketmq_dashboard_common::CapabilityAvailability::Available,
-                                |this| {
-                                    this.child(
-                                        div()
-                                            .flex()
-                                            .gap_2()
-                                            .child(
-                                                Button::new(("draft-retry-max", index))
-                                                    .debug_selector(move || format!("draft-retry-max-{index}"))
-                                                    .label("Draft retry max +1")
-                                                    .small()
-                                                    .outline()
-                                                    .on_click(cx.listener(move |detail, _, _, cx| {
-                                                        detail.draft_config_patch(
-                                                            retry_snapshot.clone(),
-                                                            ConsumerConfigPatch {
-                                                                retry_max_times: Some(
-                                                                    retry_snapshot
-                                                                        .entries
-                                                                        .retry_max_times
-                                                                        .saturating_add(1)
-                                                                        .min(16),
-                                                                ),
-                                                                ..ConsumerConfigPatch::default()
-                                                            },
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new(("draft-retry-queues", index))
-                                                    .label("Draft retry queues +1")
-                                                    .small()
-                                                    .outline()
-                                                    .on_click(cx.listener(move |detail, _, _, cx| {
-                                                        detail.draft_config_patch(
-                                                            queue_snapshot.clone(),
-                                                            ConsumerConfigPatch {
-                                                                retry_queue_nums: Some(
-                                                                    queue_snapshot
-                                                                        .entries
-                                                                        .retry_queue_nums
-                                                                        .saturating_add(1)
-                                                                        .min(8),
-                                                                ),
-                                                                ..ConsumerConfigPatch::default()
-                                                            },
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
-                                            .child(
-                                                Button::new(("draft-consume-timeout", index))
-                                                    .label("Draft timeout +1")
-                                                    .small()
-                                                    .outline()
-                                                    .on_click(cx.listener(move |detail, _, _, cx| {
-                                                        detail.draft_config_patch(
-                                                            timeout_snapshot.clone(),
-                                                            ConsumerConfigPatch {
-                                                                consume_timeout_minutes: Some(
-                                                                    timeout_snapshot
-                                                                        .entries
-                                                                        .consume_timeout_minutes
-                                                                        .saturating_add(1)
-                                                                        .min(1_440),
-                                                                ),
-                                                                ..ConsumerConfigPatch::default()
-                                                            },
-                                                            cx,
-                                                        );
-                                                    })),
-                                            ),
-                                    )
-                                },
-                            ),
-                    );
-                }
-                if let Some(draft) = &self.edit_draft {
-                    body = body
-                        .child(format!(
-                            "Draft target: {} / {} · expected generation {} · only retry_max_times, retry_queue_nums, and consume_timeout_minutes can change.",
-                            draft.snapshot.identity.target.cluster_name(),
-                            draft.snapshot.identity.target.broker_name(),
-                            draft.snapshot.generation
-                        ))
-                        .child(
-                            Button::new("apply-consumer-config-draft")
-                                .debug_selector(|| "apply-consumer-config-draft".to_owned())
-                                .label("Apply exact-target CAS")
-                                .primary()
-                                .on_click(cx.listener(|detail, _, _, cx| detail.submit_config_patch(cx))),
-                        );
-                }
-                body
-            }
-            None => loading_or_empty(&self.store.configuration.state),
         }
     }
 
@@ -630,19 +438,77 @@ impl ConsumerDetail {
 impl Render for ConsumerDetail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = [
-            (ConsumerTab::Overview, "Overview"),
-            (ConsumerTab::Clients, "Clients"),
-            (ConsumerTab::Progress, "Progress"),
-            (ConsumerTab::Configuration, "Configuration"),
-            (ConsumerTab::OffsetActions, "Offset Actions"),
+            (ConsumerTab::Overview, tr("Overview")),
+            (ConsumerTab::Clients, tr("Clients")),
+            (ConsumerTab::Progress, tr("Progress")),
+            (ConsumerTab::Configuration, tr("Configuration")),
+            (ConsumerTab::OffsetActions, tr("Offset Actions")),
         ];
-        div()
-            .id("consumer-detail")
-            .size_full()
+        let copy_group = self.store.group.as_str().to_owned();
+        let copy_session = self.session_owner.clone();
+        let copy_revision = self.revision;
+        let window_padding = gpui_component::window_paddings(window);
+        let content = div()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
             .p_4()
             .flex()
             .flex_col()
             .gap_4()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .debug_selector(|| "consumer-detail-group".to_owned())
+                    .child(tr_format!(
+                        "Consumer group: %{group}",
+                        group = self.store.group.as_str(),
+                    )),
+            )
+            .child(
+                Button::new("consumer-copy-group")
+                    .debug_selector(|| "consumer-copy-group".to_owned())
+                    .label(tr("Copy group"))
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |detail, _, window, cx| {
+                        detail.access_task = Some(crate::components::protected_action::copy(
+                            detail.services.clone(),
+                            copy_session.clone(),
+                            copy_revision,
+                            copy_group.clone(),
+                            window,
+                            cx,
+                        ));
+                    })),
+            )
+            .child(div().w_full().min_w_0().whitespace_normal().child(tr_format!(
+                "Consumer reads: %{scope}",
+                scope = query_scope_description(
+                    self.query_scope,
+                    &self.services.connection_state().config.connection_snapshot()
+                ),
+            )))
+            .child(
+                Button::new("consumer-detail-query-scope")
+                    .debug_selector(|| "consumer-detail-query-scope".to_owned())
+                    .label(tr("Switch query scope"))
+                    .on_click(cx.listener(|detail, _, _, cx| {
+                        detail.diagnostic_task = None;
+                        detail.store.clear_diagnostic();
+                        let scope = match detail.query_scope {
+                            rocketmq_dashboard_common::ConsumerQueryScope::Configured => {
+                                rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect
+                            }
+                            rocketmq_dashboard_common::ConsumerQueryScope::BrokerDirect => {
+                                rocketmq_dashboard_common::ConsumerQueryScope::Configured
+                            }
+                        };
+                        cx.emit(ConsumerDetailIntent::QueryScopeChanged(scope));
+                    })),
+            )
             .child(
                 div()
                     .flex()
@@ -656,90 +522,64 @@ impl Render for ConsumerDetail {
                             .on_click(cx.listener(move |detail, _, _, cx| detail.set_tab(tab, cx)))
                     })),
             )
-            .when_some(self.mutation_status.clone(), |this, status| {
-                this.child(div().p_2().rounded_md().bg(cx.theme().muted).child(status))
+            .when_some(self.mutation_status.as_ref(), |this, status| {
+                this.child(div().p_2().rounded_md().bg(cx.theme().muted).child(status.to_string()))
             })
             .when_some(self.mutation_outcome.clone(), |this, outcome| {
-                this.child(render_consumer_outcome(&outcome, cx))
-            })
-            .child(self.render_active(window, cx))
-    }
-}
-
-fn render_consumer_outcome(outcome: &ConsumerPartialOutcome, cx: &gpui::App) -> impl IntoElement {
-    div()
-        .p_2()
-        .rounded_md()
-        .bg(cx.theme().muted)
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(format!(
-            "{}: {}/{} target outcomes applied",
-            if outcome.is_complete_success() {
-                "Complete"
-            } else {
-                "Partial"
-            },
-            outcome.applied_count(),
-            outcome.targets.len()
-        ))
-        .children(outcome.targets.iter().enumerate().map(|(index, target)| {
-            let applied = target.applied;
-            div()
-                .debug_selector(move || {
-                    if applied {
-                        format!("consumer-mutation-applied-{index}")
-                    } else {
-                        format!("consumer-mutation-failed-{index}")
-                    }
-                })
-                .text_sm()
-                .child(format!(
-                    "{} · stage={:?} · code={} · retryable={} · applied={}",
-                    target.target,
-                    target.stage,
-                    target
-                        .failure
-                        .map_or_else(|| "None".to_owned(), |failure| format!("{failure:?}")),
-                    target.retryable,
-                    target.applied
+                this.child(render_consumer_outcome(
+                    &outcome,
+                    div().p_2(),
+                    |index, applied| {
+                        if applied {
+                            format!("consumer-mutation-applied-{index}")
+                        } else {
+                            format!("consumer-mutation-failed-{index}")
+                        }
+                    },
+                    cx,
                 ))
-        }))
-}
-
-fn observation_label<T: std::fmt::Display>(observation: &ConsumerObservation<T>) -> String {
-    match observation {
-        ConsumerObservation::Complete(value) => value.to_string(),
-        ConsumerObservation::Partial { value, .. } => format!("Partial ({value})"),
-        ConsumerObservation::Unknown { .. } => "Unknown".into(),
-    }
-}
-
-fn connection_observation_label(
-    observation: &ConsumerObservation<rocketmq_dashboard_common::ConsumerConnectionState>,
-) -> &'static str {
-    match observation {
-        ConsumerObservation::Complete(rocketmq_dashboard_common::ConsumerConnectionState::Connected) => "Connected",
-        ConsumerObservation::Complete(rocketmq_dashboard_common::ConsumerConnectionState::Disconnected) => {
-            "Disconnected"
-        }
-        ConsumerObservation::Partial { .. } => "Partial",
-        ConsumerObservation::Unknown { .. } => "Unknown",
+            })
+            .child(self.render_active(window, cx));
+        div()
+            .id("consumer-detail")
+            .debug_selector(|| "consumer-detail".to_owned())
+            .size_full()
+            // Sheet's scroll layer measures long diagnostic lines at their intrinsic width.
+            // Keep the content inside the configured Sheet width and its one-pixel left border.
+            .max_w(window.viewport_size().width.min(CONSUMER_SHEET_WIDTH) - gpui::px(1.))
+            .max_h(
+                window.viewport_size().height
+                    - window_padding.top
+                    - window_padding.bottom
+                    - gpui_component::TITLE_BAR_HEIGHT
+                    - SHEET_TITLE_ROW_HEIGHT,
+            )
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("consumer-detail-scroll")
+                    .debug_selector(|| "consumer-detail-scroll".to_owned())
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(content),
+            )
     }
 }
 
 fn observation_state_label<T>(observation: &ConsumerObservation<T>) -> &'static str {
     match observation {
-        ConsumerObservation::Complete(_) => "Complete observation",
-        ConsumerObservation::Partial { .. } => "Partial observation — missing targets are not assumed empty.",
-        ConsumerObservation::Unknown { .. } => "Unknown — no zero or offline value is inferred.",
+        ConsumerObservation::Complete(_) => tr("Complete observation"),
+        ConsumerObservation::Partial { .. } => tr("Partial observation — missing targets are not assumed empty."),
+        ConsumerObservation::Unknown { .. } => tr("Unknown — no zero or offline value is inferred."),
     }
 }
 
 fn failed_summary<T>(state: &Loadable<T>) -> Option<String> {
     match state {
-        Loadable::Failed { previous: None, error } => Some(error.summary().to_owned()),
+        Loadable::Failed { previous: None, error } => Some(error.localized_summary().to_owned()),
         _ => None,
     }
 }
@@ -749,7 +589,7 @@ fn retained_failure<T>(state: &Loadable<T>) -> Option<(String, bool)> {
         Loadable::Failed {
             previous: Some(_),
             error,
-        } => Some((error.summary().to_owned(), error.is_retryable())),
+        } => Some((error.localized_summary().to_owned(), error.is_retryable())),
         _ => None,
     }
 }
@@ -760,8 +600,8 @@ fn failed_retryable<T>(state: &Loadable<T>) -> bool {
 
 fn loading_or_empty<T>(state: &Loadable<T>) -> gpui::Div {
     match state {
-        Loadable::Empty => div().child("No authoritative data was returned."),
-        _ => div().child("Loading…"),
+        Loadable::Empty => div().child(tr("No authoritative data was returned.")),
+        _ => div().child(tr("Loading…")),
     }
 }
 

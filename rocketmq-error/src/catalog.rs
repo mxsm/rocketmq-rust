@@ -435,14 +435,14 @@ define_error_catalog! {
             cli: CliExitCode::DATA,
         },
     }
-    /// Configured storage backend is unavailable.
-    STORAGE_BACKEND_UNAVAILABLE {
-        code: "storage.backend.unavailable",
+    /// Storage is unavailable for the requested operation.
+    STORAGE_UNAVAILABLE {
+        code: "storage.unavailable",
         class: ErrorClass::UNAVAILABLE,
         condition: CanonicalCondition::Unavailable,
         fault: FaultAttribution::Dependency,
         component: ComponentId::STORAGE,
-        public_message: "Storage backend is unavailable",
+        public_message: "Storage is unavailable",
         severity: ErrorSeverity::Error,
         recovery_hint: RecoveryHint::Backoff,
         backtrace: BacktracePolicy::Never,
@@ -1015,7 +1015,7 @@ pub const ALL_DESCRIPTORS: &[ErrorDescriptor] = &[
     TRANSPORT_RESPONSE_FAILED,
     TRANSPORT_SESSION_FAILED,
     STORAGE_LIFECYCLE_NOT_STARTED,
-    STORAGE_BACKEND_UNAVAILABLE,
+    STORAGE_UNAVAILABLE,
     STORAGE_REQUEST_INVALID,
     STORAGE_MAPPED_FILE_NOT_FOUND,
     STORAGE_CAPACITY_EXHAUSTED,

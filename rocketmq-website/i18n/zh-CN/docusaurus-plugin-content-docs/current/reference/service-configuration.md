@@ -66,7 +66,9 @@ NameServer 配置路径将属性分为即时生效、重启生效和不支持三
 
 ### 文件模型与身份
 
-Controller 使用根层级 camelCase 字段及 Serde 默认值。应使用 `nodeId`、`listenAddr`、`raftListenAddr`、`raftPeers`、`storageBackend`，不要直接复制 Rust 的 snake_case 字段名。文件值覆盖默认值；节点身份与存储没有通用 CLI 覆盖项。`--log-filter` 是独立的启动日志覆盖项。
+升级前，请将独立或嵌入式 Controller 启动配置、运行时属性更新、配置黑名单及 `services.controller` Helm 覆盖项中的 `storageBackend` 改为 `storageEngineType`。启动文件和 Helm values 中出现旧键时会被拒绝，即使同时提供了新键也不例外。无需迁移持久化数据。
+
+Controller 使用根层级 camelCase 字段及 Serde 默认值。应使用 `nodeId`、`listenAddr`、`raftListenAddr`、`raftPeers`、`storageEngineType`，不要直接复制 Rust 的 snake_case 字段名。文件值覆盖默认值；节点身份与存储没有通用 CLI 覆盖项。`--log-filter` 是独立的启动日志覆盖项。
 
 | 外部键名 | 类型 / 默认值 | 含义 |
 | --- | --- | --- |
@@ -77,7 +79,7 @@ Controller 使用根层级 camelCase 字段及 Serde 默认值。应使用 `node
 | `raftPeers` | `{ id, addr }` 数组 / 空 | Raft 成员端点输入。`controllerPeers` 是独立的 remoting 对等节点列表；配置模型还提供强类型端点替代形式。 |
 | `electionTimeoutMs` | u64 / `1000` ms | Raft 选举时间输入，应结合心跳时序与网络条件配置。 |
 | `heartbeatIntervalMs` | u64 / `300` ms | Raft 心跳时间输入，不是 Broker 心跳租约超时。 |
-| `storageBackend` | enum / `RocksDB` | 序列化值为 `RocksDB`、`File`、`Memory`。Memory 用于测试，不提供重启持久性。 |
+| `storageEngineType` | enum / `RocksDB` | 序列化值为 `RocksDB`、`File`、`Memory`。Memory 用于测试，不提供重启持久性。 |
 | `storagePath` | string / 空 | 首选存储根目录。为空时使用 `controllerStorePath`；两者均为空时使用 `rocketmqHome/controller/node-<nodeId>`。 |
 | `snapshotLogsSinceLast` | u64 / `5000` | 触发快照的日志条目阈值，必须为正数。 |
 | `snapshotMaxLogEntriesToKeep` | u64 / `1000` | 与快照相关的保留日志设置，必须为正数。 |
@@ -97,7 +99,7 @@ Controller 管理接口的更新路径检查黑名单、解析已知属性、校
 
 根字段 `mode` 取 `"cluster"` 或 `"local"`。包含 `cluster-mode` 的构建默认使用 Cluster，仅包含 Local 的构建默认使用 Local。所选模式需要对应 feature 已编译。Cluster 通过客户端基础设施转发到外部 Broker，Local 则拥有嵌入式 Broker 路径；Local 配置不是完整的 Broker TOML 模型。
 
-读取文件或默认值后，Proxy 应用显式 `--mode`、`--grpcListenAddr`、`--remotingListenAddr`、`--enableRemoting` 和 `-n` / `--namesrvAddr`。`--enableRemoting` 只能启用监听器，禁用需通过文件设置。`--namesrvAddr` 更新 Cluster 配置，并要求 `cluster-mode`。不存在将环境变量自动映射到所有字段的通用规则；应显式配置文件值，遥测与安全环境输入则遵循各自文档。
+读取文件或默认值后，Proxy 应用显式 `--mode`、`--grpcListenAddr`、`--remotingListenAddr`、`--remotingAccessAddr`、`--enableRemoting` 和 `-n` / `--namesrvAddr`。`--enableRemoting` 只能启用监听器，禁用需通过文件设置。`--namesrvAddr` 更新 Cluster 配置，并要求 `cluster-mode`。不存在将环境变量自动映射到所有字段的通用规则；应显式配置文件值，遥测与安全环境输入则遵循各自文档。
 
 ```toml
 mode = "cluster"
@@ -122,11 +124,12 @@ brokerClusterName = "DocsCluster"
 | `grpc.timerMaxDelayMs` / `grpc.timerPrecisionMs` | u64 / `86400000` / `1000` ms | Proxy 延迟请求接纳时域与精度；Broker 仍需独立支持定时消息。 |
 | `remoting.enabled` | bool / `false` | 启用可选 remoting 入口。 |
 | `remoting.listenAddr` | string / `0.0.0.0:8080` | remoting 入口地址，与 gRPC 独立。 |
+| `remoting.accessAddr` | optional string / 未设置 | Remoting 路由响应为每个 Broker 返回的 `host` 或 `host:port`，使 Remoting 客户端经由 Proxy 发送和拉取；只写 host 时沿用监听端口。未设置时使用 `listenAddr`，绑定所有网卡时使用本机地址。 |
 | `cluster.namesrvAddr` | optional string / 未设置 | Cluster 模式下选择外部 NameServer。 |
 | `cluster.brokerClusterName` | string / `DefaultCluster` | 目标 Broker 集群。 |
 | `cluster.mqClientApiTimeoutMs` / `cluster.sendMessageTimeoutMs` | u64 / 各 `3000` | Cluster 客户端 API 与发送超时，单位为毫秒。 |
 | `cluster.commandQueueCapacity` / `cluster.commandQueueMaxBytes` | usize / `1024` / `67108864` | 独立的请求数量与字节数预算。 |
-| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `16` / `256` | 普通 I/O 与长轮询并发预算。 |
+| `cluster.ioMaxInflight` / `cluster.longPollMaxInflight` | usize / `1024` / `256` | 普通 I/O 与长轮询并发预算。同一客户端的普通消息发送在 `ioMaxInflight` 内并发执行，顺序消息和事务消息的发送保持顺序。 |
 | `local.brokerName` | string / `rocketmq-proxy-local` | Local 模式下的嵌入式 Broker 名称。 |
 | `local.brokerListenPort` | u16 / `10911` | 嵌入式 Broker 端口，与 Proxy 入口独立。 |
 | `local.storeRootDir` | string / `store/proxy/local-broker` | Local 存储根目录；非绝对路径时相对于工作目录解析。 |
@@ -143,6 +146,6 @@ TLS 工作任务检测文件元数据变化，校验完整的替代材料版本�
 
 启动日志过滤器依次取 `--log-filter`、`RUST_LOG`、`logging.filter`、旧式 `logFilter`、回退值。规范遥测配置位于 `observability` 下，并与受支持且实际存在的环境覆盖项组合。导出器是否可用仍取决于编译的 feature 集合。具体见[可观测性配置](../configuration/observability.md)和[监控](../operations/monitoring.md)；不能假定某个服务导出的指标在所有服务中都存在。
 
-来源：[NameServer 加载器](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bin/namesrv_bootstrap_server.rs)、[NameServer 更新路径](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bootstrap/config_apply.rs)、[Controller 配置模型](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config/controller_config.rs)、[Controller 快照发布](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config.rs)、[Proxy CLI](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy/src/bin/rocketmq-proxy-rust.rs)和 [Proxy 入口配置模型](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy-core/src/config.rs)。
+来源：[NameServer 加载器](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bin/namesrv_bootstrap_server.rs)、[NameServer 更新路径](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/src/bootstrap/config_apply.rs)、[Controller 配置模型](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config/controller_config.rs)、[Controller 快照发布](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-controller/src/config.rs)、[Proxy CLI](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy/src/bin/rocketmq_proxy_rust.rs)和 [Proxy 入口配置模型](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-proxy-core/src/config.rs)。
 
 Controller 后端选择还取决于构建 feature：`RocksDB` 需要 `storage-rocksdb`，运行时 `File` 路径需要 `dev-single`。参见 [features 与平台](./features-platforms.md)。

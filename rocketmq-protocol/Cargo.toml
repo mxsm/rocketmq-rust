@@ -34,8 +34,7 @@ byteorder = "1.5.0"
 bitvec = "1.0.1"
 cheetah-string.workspace = true
 flate2 = { version = "1.1.9", features = ["zlib"], default-features = false }
-lz4_flex = { version = "0.14", default-features = false, features = ["alloc"] }
-itoa = "1.0.18"
+itoa.workspace = true
 memchr = "2.8.0"
 rocketmq-error.workspace = true
 bytemuck = "1.25.0"
@@ -46,7 +45,7 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_json_any_key.workspace = true
-simd-json = { version = "0.18", optional = true }
+simd-json = { version = "0.19", optional = true }
 thiserror.workspace = true
 zstd = "0.14"
 
@@ -54,7 +53,7 @@ zstd = "0.14"
 criterion = { version = "0.8", features = ["html_reports"] }
 serde_json.workspace = true
 sysinfo.workspace = true
-trybuild = "=1.0.121"
+trybuild = "=1.0.126"
 
 [[bench]]
 name = "request_header_codec"
@@ -62,4 +61,8 @@ harness = false
 
 [[bench]]
 name = "remoting_command_hot_paths"
+harness = false
+
+[[bench]]
+name = "message_model"
 harness = false

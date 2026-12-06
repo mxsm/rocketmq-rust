@@ -25,9 +25,9 @@ use crate::config::transaction::ConfigUpdateTransaction;
 use crate::config::validated::ConfigGeneration;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::DataVersion;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerStats;
 use rocketmq_store::BrokerStatsManager;
@@ -270,6 +270,10 @@ impl<MS: BrokerAdminStore> BrokerAdminRuntime<MS> {
         self.config.snapshot()
     }
 
+    pub(crate) fn client_event_limit_runtime_version(&self) -> Option<u32> {
+        self.config.client_event_limit_runtime_version()
+    }
+
     pub(crate) fn is_shutdown(&self) -> bool {
         self.shutdown.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -288,7 +292,7 @@ impl<MS: BrokerAdminStore> BrokerAdminRuntime<MS> {
 
     pub(crate) async fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         let message_store = self.message_store_provider.upgrade().ok_or(MessageStoreUnavailable)?;
         message_store.put_message_to_local_store(message).await
@@ -654,7 +658,7 @@ impl<MS: BrokerAdminStore> BrokerAdminRuntime<MS> {
                 .topic_config_coordinator
                 .persist_and_register_wait(action)
                 .await
-                .and_then(crate::topic::manager::topic_config_coordinator::outcome_result);
+                .and_then(crate::topic::manager::topic_config_coordinator::topic_config_command_result);
             if let Err(error) = outcome {
                 warn!(%error, generation = generation.value(), "runtime topic metadata refresh will be retried by periodic registration");
             }

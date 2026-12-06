@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import { SkipForward } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { topicApi } from '../api/topic_api';
@@ -31,7 +32,7 @@ export default function TopicSkipBacklogDialog({
   onSucceeded
 }: TopicSkipBacklogDialogProps) {
   const [confirmationText, setConfirmationText] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [result, setResult] = useState<TopicOffsetResult | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const pendingRef = useRef<number | null>(null);
@@ -111,7 +112,7 @@ export default function TopicSkipBacklogDialog({
     } catch (requestError) {
       if (!isCurrentPresentation(snapshot)) return;
 
-      setError(userErrorMessage(requestError, 'Unable to skip accumulated messages.'));
+      setError(() => userErrorMessage(requestError, t('Unable to skip accumulated messages.')));
       focusAction();
     } finally {
       if (pendingRef.current === requestId) {
@@ -125,24 +126,22 @@ export default function TopicSkipBacklogDialog({
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) invalidateAndClose(); }}>
       <DialogContent className="entity-mutation-dialog">
         <DialogHeader>
-          <DialogTitle>Skip accumulated messages</DialogTitle>
-          <DialogDescription>
-            Unread messages currently in the backlog will be skipped for this consumer group. This discarded backlog cannot be consumed afterward.
-          </DialogDescription>
+          <DialogTitle>{t('Skip accumulated messages')}</DialogTitle>
+          <DialogDescription>{t('Unread messages currently in the backlog will be skipped for this consumer group. This discarded backlog cannot be consumed afterward.')}</DialogDescription>
         </DialogHeader>
 
         <form noValidate onSubmit={(event) => void submit(event)}>
           <div className="form-grid topic-form-grid">
             <div className="field">
-              <Label htmlFor={`${formId}-topic`}>Topic</Label>
+              <Label htmlFor={`${formId}-topic`}>{t('Topic')}</Label>
               <Input id={`${formId}-topic`} value={topic} disabled />
             </div>
             <div className="field">
-              <Label htmlFor={`${formId}-group`}>Consumer group</Label>
+              <Label htmlFor={`${formId}-group`}>{t('Consumer group')}</Label>
               <Input id={`${formId}-group`} value={consumerGroup} disabled />
             </div>
             <div className="field field-wide">
-              <Label htmlFor={`${formId}-confirmation`}>Confirm consumer group</Label>
+              <Label htmlFor={`${formId}-confirmation`}>{t('Confirm consumer group')}</Label>
               <Input
                 id={`${formId}-confirmation`}
                 value={confirmationText}
@@ -150,7 +149,7 @@ export default function TopicSkipBacklogDialog({
                 autoComplete="off"
                 onChange={(event) => setConfirmationText(event.target.value)}
               />
-              <span className="ui-dialog-description">Type {consumerGroup} exactly to confirm this destructive operation.</span>
+              <span className="ui-dialog-description">{t('Type {name} exactly to confirm this destructive operation.', { name: consumerGroup })}</span>
             </div>
           </div>
 
@@ -158,7 +157,7 @@ export default function TopicSkipBacklogDialog({
           {result ? <OffsetResult result={result} /> : null}
 
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={invalidateAndClose}>Cancel</Button>
+            <Button type="button" variant="secondary" onClick={invalidateAndClose}>{t('Cancel')}</Button>
             <Button
               ref={actionButtonRef}
               type="submit"
@@ -166,9 +165,7 @@ export default function TopicSkipBacklogDialog({
               disabled={submitting || confirmationText !== consumerGroup}
               aria-busy={submitting}
             >
-              <SkipForward size={15} aria-hidden="true" />
-              Skip accumulated messages
-            </Button>
+              <SkipForward size={15} aria-hidden="true" />{t('Skip accumulated messages')}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -181,8 +178,8 @@ function OffsetResult({ result }: { result: TopicOffsetResult }) {
     <div className={`notice ${result.success ? 'notice-success' : 'notice-danger'}`} role={result.success ? 'status' : 'alert'}>
       <strong>{result.message}</strong>
       <dl className="detail-list">
-        <div><dt>Affected queues</dt><dd>{result.affectedQueueCount}</dd></div>
-        <div><dt>Applied time</dt><dd>{new Date(result.appliedTimestamp).toLocaleString()}</dd></div>
+        <div><dt>{t('Affected queues')}</dt><dd>{result.affectedQueueCount}</dd></div>
+        <div><dt>{t('Applied time')}</dt><dd>{new Date(result.appliedTimestamp).toLocaleString(getFormatLocale())}</dd></div>
       </dl>
     </div>
   );

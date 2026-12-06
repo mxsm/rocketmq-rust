@@ -1,20 +1,21 @@
-import { dashboardErrorMessage } from '../services/invoke';
+import { displayFeedback, localizedSnapshot, type Feedback } from '../i18n/feedback';
+import { dashboardFeedback } from '../services/invoke';
 
-export interface ReadState<T> {
+export interface ReadState<T, ErrorText = string> {
     data: T | null;
-    error: string;
+    error: ErrorText;
     pending: boolean;
     receivedAt: number | null;
 }
 
 /** One rendered region owns its request and last successful observation. */
 export function createReadResource<T>(loader: (() => Promise<T>) | null, fallback: string) {
-    const initial = (): ReadState<T> => ({ data: null, error: '', pending: loader !== null, receivedAt: null });
+    const initial = (): ReadState<T, Feedback> => ({ data: null, error: '', pending: loader !== null, receivedAt: null });
     let snapshot = initial();
     let generation = 0;
     let flight: Promise<boolean> | null = null;
     const listeners = new Set<() => void>();
-    const publish = (next: ReadState<T>) => {
+    const publish = (next: ReadState<T, Feedback>) => {
         snapshot = next;
         listeners.forEach(listener => listener());
     };
@@ -35,7 +36,7 @@ export function createReadResource<T>(loader: (() => Promise<T>) | null, fallbac
                 return true;
             } catch (error) {
                 if (generation !== current) return false;
-                publish({ ...snapshot, error: dashboardErrorMessage(error, fallback), pending: false });
+                publish({ ...snapshot, error: dashboardFeedback(error, fallback), pending: false });
                 return false;
             } finally {
                 if (generation === current) flight = null;
@@ -45,7 +46,7 @@ export function createReadResource<T>(loader: (() => Promise<T>) | null, fallbac
     };
     return {
         read,
-        getSnapshot: () => snapshot,
+        getSnapshot: localizedSnapshot(() => snapshot, value => ({ ...value, error: displayFeedback(value.error) })),
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };

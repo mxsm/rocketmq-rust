@@ -14,7 +14,7 @@
 
 #![recursion_limit = "512"]
 
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 use std::sync::atomic::AtomicI64;
@@ -29,7 +29,7 @@ use rocketmq_client_rust::DefaultMQPushConsumer;
 use rocketmq_client_rust::MQPushConsumer;
 use rocketmq_client_rust::MessageListenerOrderly;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use tracing::info;
 
@@ -84,7 +84,7 @@ impl MyMessageListener {
 impl MessageListenerOrderly for MyMessageListener {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         context: &mut ConsumeOrderlyContext,
     ) -> ClientResult<ConsumeOrderlyStatus> {
         context.set_auto_commit(true);

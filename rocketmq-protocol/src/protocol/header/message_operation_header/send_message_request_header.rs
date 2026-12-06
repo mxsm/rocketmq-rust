@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use cheetah_string::CheetahString;
+use cheetah_string::{CheetahString, CheetahText};
 use rocketmq_macros::RequestHeaderCodec;
 use serde::Deserialize;
 use serde::Serialize;
@@ -57,7 +57,7 @@ pub struct SendMessageRequestHeader {
     #[header(required)]
     pub flag: i32,
 
-    pub properties: Option<CheetahString>,
+    pub properties: Option<CheetahText>,
     pub reconsume_times: Option<i32>,
     pub unit_mode: Option<bool>,
     pub batch: Option<bool>,
@@ -202,9 +202,7 @@ pub fn parse_request_header(
     }
     // Match on the result of the V2 header decoding
     match request_header_v2 {
-        Some(header) => Ok(SendMessageRequestHeaderV2::create_send_message_request_header_v1(
-            &header,
-        )),
+        Some(header) => Ok(header.into_send_message_request_header_v1()),
         None => request.decode_command_custom_header_fast::<SendMessageRequestHeader>(),
     }
 }
@@ -259,7 +257,7 @@ mod tests {
     #[test]
     fn send_message_request_header_fast_decode_matches_normal_decode() {
         let mut header = minimal_header();
-        header.properties = Some(CheetahString::from_static_str("KEYS=abc"));
+        header.properties = Some("KEYS=abc".into());
         header.reconsume_times = Some(2);
         header.unit_mode = Some(true);
         header.batch = Some(false);
@@ -282,7 +280,7 @@ mod tests {
     #[test]
     fn send_message_v2_fast_decode_matches_normal_v1_conversion() {
         let mut header = minimal_header();
-        header.properties = Some(CheetahString::from_static_str("TAGS=TagA"));
+        header.properties = Some("TAGS=TagA".into());
         header.reconsume_times = Some(1);
         header.unit_mode = Some(false);
         header.batch = Some(true);
@@ -335,7 +333,7 @@ mod tests {
             sys_flag: 0,
             born_timestamp: 1622547800000,
             flag: 0,
-            properties: Some(CheetahString::from_static_str("test_properties")),
+            properties: Some("test_properties".into()),
             reconsume_times: Some(3),
             unit_mode: Some(true),
             batch: Some(false),

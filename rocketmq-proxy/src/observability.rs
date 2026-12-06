@@ -17,9 +17,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rocketmq_auth::AuthMetricsSnapshot;
 use rocketmq_observability::metrics::proxy::ProxyMetrics as OtelProxyMetrics;
+use rocketmq_observability::metrics::proxy::ProxyRpcCompletion;
 use rocketmq_observability::metrics::proxy::ProxyRpcMetrics;
 pub use rocketmq_observability::metrics::proxy::ProxyRpcMetricsSnapshot;
-use rocketmq_observability::metrics::proxy::ProxyRpcOutcome;
 use tonic::Code as TonicCode;
 use tonic::Status as TonicStatus;
 use tracing::warn;
@@ -35,10 +35,7 @@ use crate::status::ProxyPayloadStatus;
 fn proxy_up_attributes(config: &ProxyConfig) -> rocketmq_observability::metrics::proxy::ProxyUpAttributes {
     let (cluster, node_id) = match config.mode {
         #[cfg(feature = "cluster-mode")]
-        ProxyMode::Cluster => (
-            config.cluster.broker_cluster_name.as_str(),
-            config.cluster.instance_name.as_str(),
-        ),
+        ProxyMode::Cluster => (config.effective_cluster_name(), config.cluster.instance_name.as_str()),
         #[cfg(not(feature = "cluster-mode"))]
         ProxyMode::Cluster => ("unavailable", "unavailable"),
         #[cfg(feature = "local-mode")]
@@ -58,12 +55,12 @@ fn proxy_up_attributes(config: &ProxyConfig) -> rocketmq_observability::metrics:
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProxyRequestOutcome {
+pub enum ProxyRequestCompletion {
     Payload(ProxyPayloadStatus),
     Transport { code: TonicCode, message: String },
 }
 
-impl ProxyRequestOutcome {
+impl ProxyRequestCompletion {
     pub fn from_payload_status(status: &v2::Status) -> Self {
         Self::Payload(ProxyPayloadStatus::new(status.code, status.message.clone()))
     }
@@ -79,11 +76,11 @@ impl ProxyRequestOutcome {
         matches!(self, Self::Payload(status) if status.is_ok())
     }
 
-    fn rpc_metrics_outcome(&self) -> ProxyRpcOutcome {
+    fn rpc_completion(&self) -> ProxyRpcCompletion {
         match self {
-            Self::Payload(status) if status.is_ok() => ProxyRpcOutcome::Succeeded,
-            Self::Payload(_) => ProxyRpcOutcome::PayloadFailed,
-            Self::Transport { .. } => ProxyRpcOutcome::TransportFailed,
+            Self::Payload(status) if status.is_ok() => ProxyRpcCompletion::Succeeded,
+            Self::Payload(_) => ProxyRpcCompletion::PayloadFailed,
+            Self::Transport { .. } => ProxyRpcCompletion::TransportFailed,
         }
     }
 
@@ -102,7 +99,7 @@ pub trait ProxyHook: Send + Sync {
         Ok(())
     }
 
-    async fn after_request(&self, _context: &ProxyContext, _outcome: &ProxyRequestOutcome) -> ProxyResult<()> {
+    async fn after_request(&self, _context: &ProxyContext, _completion: &ProxyRequestCompletion) -> ProxyResult<()> {
         Ok(())
     }
 }
@@ -134,9 +131,9 @@ impl ProxyHookChain {
         }
     }
 
-    pub async fn after_request(&self, context: &ProxyContext, outcome: &ProxyRequestOutcome) {
+    pub async fn after_request(&self, context: &ProxyContext, completion: &ProxyRequestCompletion) {
         for hook in self.hooks.iter() {
-            if let Err(error) = hook.after_request(context, outcome).await {
+            if let Err(error) = hook.after_request(context, completion).await {
                 warn!(
                     rpc = context.rpc_name(),
                     request_id = %context.request_id(),
@@ -168,6 +165,7 @@ pub struct ProxyMetricsSnapshot {
 pub struct ProxyMetrics {
     rpcs: ProxyRpcMetrics,
     otel: OtelProxyMetrics,
+    telemetry: rocketmq_observability::TelemetryHandle,
 }
 
 impl ProxyMetrics {
@@ -175,7 +173,22 @@ impl ProxyMetrics {
         Self {
             rpcs: ProxyRpcMetrics::default(),
             otel: OtelProxyMetrics::from_handle_with_proxy_up(telemetry, proxy_up_attributes(config)),
+            telemetry: telemetry.clone(),
         }
+    }
+
+    pub(crate) fn send_forward_span(&self, input: &rocketmq_proxy_core::SendMessageRequest) -> tracing::Span {
+        let Some(first) = input.messages.first() else {
+            return tracing::Span::none();
+        };
+        if !self.telemetry.trace_policy().enabled || input.messages.iter().any(|entry| entry.topic != first.topic) {
+            return tracing::Span::none();
+        }
+        rocketmq_observability::trace::send_stage::span(
+            &self.telemetry,
+            rocketmq_observability::trace::send_stage::SendStage::ProxyForward,
+            &first.topic.to_cheetah_string(),
+        )
     }
 
     pub fn record_request_started(&self, rpc_name: &'static str) {
@@ -186,11 +199,11 @@ impl ProxyMetrics {
     pub fn record_request_completed(
         &self,
         rpc_name: &'static str,
-        outcome: &ProxyRequestOutcome,
+        completion: &ProxyRequestCompletion,
         elapsed: std::time::Duration,
     ) {
         self.rpcs
-            .record_request_completed(rpc_name, outcome.rpc_metrics_outcome(), elapsed);
+            .record_request_completed(rpc_name, completion.rpc_completion(), elapsed);
         self.otel
             .record_grpc_request_latency(elapsed.as_millis().clamp(0, u128::from(u64::MAX)) as u64);
     }
@@ -234,19 +247,19 @@ mod tests {
 
     use super::proxy_up_attributes;
     use super::ProxyMetrics;
-    use super::ProxyRequestOutcome;
+    use super::ProxyRequestCompletion;
     use crate::config::ProxyConfig;
     use crate::config::ProxyMode;
     use crate::proto::v2;
     use crate::session::ClientSessionRegistry;
 
     #[test]
-    fn metrics_snapshot_tracks_payload_and_transport_outcomes() {
+    fn metrics_snapshot_tracks_payload_and_transport_completions() {
         let metrics = ProxyMetrics::default();
         metrics.record_request_started("QueryRoute");
         metrics.record_request_completed(
             "QueryRoute",
-            &ProxyRequestOutcome::from_payload_status(&v2::Status {
+            &ProxyRequestCompletion::from_payload_status(&v2::Status {
                 code: v2::Code::Ok as i32,
                 message: "OK".to_owned(),
             }),
@@ -255,7 +268,7 @@ mod tests {
         metrics.record_request_started("QueryRoute");
         metrics.record_request_completed(
             "QueryRoute",
-            &ProxyRequestOutcome::from_tonic_status(&Status::unavailable("network split")),
+            &ProxyRequestCompletion::from_tonic_status(&Status::unavailable("network split")),
             std::time::Duration::from_millis(6),
         );
 
@@ -286,6 +299,17 @@ mod tests {
         assert_eq!(
             proxy_up_attributes(&cluster_config),
             rocketmq_observability::metrics::proxy::ProxyUpAttributes::new("proxy", "ClusterA", "proxy-a", "cluster")
+        );
+
+        cluster_config.auth.cluster_name = "AuthCluster".to_owned();
+        assert_eq!(
+            proxy_up_attributes(&cluster_config),
+            rocketmq_observability::metrics::proxy::ProxyUpAttributes::new(
+                "proxy",
+                "AuthCluster",
+                "proxy-a",
+                "cluster"
+            )
         );
 
         let mut local_config = ProxyConfig {

@@ -40,7 +40,7 @@ use super::run_session_writer;
 use super::writer_lanes;
 use super::ActiveBatchDropGuard;
 use super::MicroBatchConfig;
-use super::WriterEnqueueOutcome;
+use super::WriterEnqueueResult;
 use super::WriterEvent;
 use super::WriterQueueConfig;
 use crate::admission::AdmissionClass;
@@ -65,14 +65,14 @@ use crate::write_strategy::QueuedWriteCancellation;
 use crate::write_strategy::QueuedWriteProgress;
 use crate::write_strategy::ResponseQueueWaitObservation;
 
-fn expect_enqueued(outcome: WriterEnqueueOutcome, context: &str) {
+fn expect_enqueued(outcome: WriterEnqueueResult, context: &str) {
     match outcome {
-        WriterEnqueueOutcome::Enqueued => {}
-        WriterEnqueueOutcome::Full(write) => {
+        WriterEnqueueResult::Enqueued => {}
+        WriterEnqueueResult::Full(write) => {
             drop(write);
             panic!("{context}: writer lane is full")
         }
-        WriterEnqueueOutcome::Closed(write) => {
+        WriterEnqueueResult::Closed(write) => {
             drop(write);
             panic!("{context}: writer lane is closed")
         }
@@ -98,7 +98,7 @@ impl Drop for DropLease {
 
 fn queued_write_with_completion(
     admission: &crate::admission::AdmissionScopeHandle,
-    target: &'static str,
+    _target: &'static str,
     bytes: usize,
     progress: Arc<QueuedWriteProgress>,
 ) -> (QueuedWrite, oneshot::Receiver<crate::write_result::WriterResult>) {
@@ -109,10 +109,9 @@ fn queued_write_with_completion(
     (
         QueuedWrite::data(
             OutboundPayload::Contiguous(Bytes::from(vec![0x5a; bytes])),
-            completion,
+            crate::write_strategy::WriteCompletion::Caller(completion),
             permit,
             None,
-            target.to_string(),
             progress,
             Instant::now(),
         ),
@@ -122,7 +121,7 @@ fn queued_write_with_completion(
 
 fn queued_file_write_with_completion(
     admission: &crate::admission::AdmissionScopeHandle,
-    target: &'static str,
+    _target: &'static str,
 ) -> (
     QueuedWrite,
     oneshot::Receiver<crate::write_result::WriterResult>,
@@ -151,10 +150,9 @@ fn queued_file_write_with_completion(
     let (completion, result) = oneshot::channel();
     let write = QueuedWrite::data(
         payload,
-        completion,
+        crate::write_strategy::WriteCompletion::Caller(completion),
         permit,
         None,
-        target.to_string(),
         Arc::new(QueuedWriteProgress::waiting()),
         Instant::now(),
     );
@@ -403,6 +401,7 @@ async fn active_batch_failure_shares_source_and_drains_followers_without_a_secon
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     )
     .await;
 
@@ -472,6 +471,7 @@ async fn close_collected_with_a_poisoned_batch_receives_the_same_canonical_failu
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
 
     batch_wait_started.notified().await;
@@ -542,6 +542,7 @@ async fn active_file_failure_and_poison_drain_release_each_file_lease_once() {
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     )
     .await;
 
@@ -601,6 +602,7 @@ async fn successful_file_write_releases_its_lease_once_after_completion() {
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     )
     .await;
 
@@ -659,6 +661,7 @@ async fn response_queue_wait_metric_excludes_non_response_writes() {
         state,
         CancellationToken::new(),
         telemetry,
+        None,
     )
     .await;
 
@@ -704,6 +707,7 @@ async fn queued_file_cancellation_releases_its_lease_before_socket_progress() {
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     )
     .await;
 
@@ -774,6 +778,7 @@ async fn queued_cancellation_wins_before_writer_start_and_never_touches_the_sock
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     )
     .await;
 
@@ -849,6 +854,7 @@ async fn dropped_active_completion_is_possibly_partial_and_releases_its_permit()
         state,
         CancellationToken::new(),
         TransportTelemetry::noop(),
+        None,
     ));
 
     entered.notified().await;

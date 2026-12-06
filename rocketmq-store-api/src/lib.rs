@@ -32,21 +32,21 @@ pub use capability::DerivedRecordSink;
 pub use capability::MessageAppender;
 pub use capability::MessageReader;
 pub use capability::OffsetIndex;
-pub use capability::ReleaseCheckpointCreateOutcome;
 pub use capability::ReleaseCheckpointCreateRejection;
-pub use capability::ReleaseCheckpointRestoreOutcome;
+pub use capability::ReleaseCheckpointCreationResult;
 pub use capability::ReleaseCheckpointRestoreRejection;
+pub use capability::ReleaseCheckpointRestoreVerificationResult;
 pub use capability::ReleaseCheckpointStore;
 pub use capability::ReplicationControl;
 pub use capability::StoreHealth;
 pub use capability::StoreLifecycle;
 pub use checkpoint::CheckpointArtifact;
-pub use checkpoint::CheckpointBackend;
 pub use checkpoint::CheckpointManifest;
 pub use checkpoint::CheckpointOffsets;
 pub use checkpoint::CheckpointRequest;
 pub use checkpoint::CheckpointRestoreVerification;
 pub use checkpoint::CheckpointStorageIdentity;
+pub use checkpoint::CheckpointStoreKind;
 pub use checkpoint::CHECKPOINT_SCHEMA_VERSION;
 pub use checkpoint_artifact::file_uri_to_path;
 pub use checkpoint_artifact::hash_checkpoint_directory;
@@ -80,12 +80,15 @@ pub use progress::LegacyDerivedCursorV0;
 pub use progress::DERIVED_CHECKPOINT_ENCODED_LEN;
 pub use progress::DERIVED_CHECKPOINT_FORMAT_VERSION;
 pub use timer::PersistedTimerRoute;
+pub use timer::TimerAdmissionRoute;
 pub use timer::TimerEngineEpoch;
 pub use timer::TimerEngineId;
+pub use timer::TimerFileFormat;
 pub use timer::TimerGeneration;
 pub use timer::TimerId;
 pub use timer::TimerPayloadLocator;
 pub use timer::TimerPayloadStoreLocator;
+pub use timer::TimerRecallRegistration;
 pub use timer::TimerRecallRequest;
 pub use timer::TimerRecallStatus;
 pub use timer::TimerSourceCqOffset;
@@ -93,6 +96,7 @@ pub use timer::TimerStoreMode;
 pub use timer::TimerTimelineCursor;
 pub use timer::EXTENDED_TIMELINE_FORMAT_VERSION;
 pub use timer::JAVA_COMPAT_TIMER_FORMAT_VERSION;
+pub use timer::NATIVE_TIMER_FORMAT_VERSION;
 pub use timer_snapshot::TimerSnapshotFile;
 pub use timer_snapshot::TimerSnapshotManifest;
 pub use timer_snapshot::TimerTimelineIndexKind;
@@ -158,6 +162,11 @@ pub enum AppendStatus {
 
 impl AppendStatus {
     /// Returns whether the primary log accepted the append.
+    ///
+    /// Returns `true` for `PutOk`, `FlushDiskTimeout`, `FlushReplicaTimeout`,
+    /// and `ReplicaUnavailable`, and `false` for every other status.
+    /// A `true` result indicates primary-log acceptance, not successful disk
+    /// flushing or replica acknowledgement.
     pub const fn is_accepted(self) -> bool {
         matches!(
             self,
@@ -313,6 +322,11 @@ impl AppendReceipt {
     }
 
     /// Returns whether the primary log accepted a non-empty appended range.
+    ///
+    /// Acceptance requires an accepted status and a recorded appended range.
+    /// It does not imply durable completion. Use [`Self::is_durable`] to check
+    /// that the receipt reports a non-memory durability level and that the
+    /// durable watermark covers the complete accepted range.
     pub fn is_accepted(&self) -> bool {
         self.status.is_accepted() && self.appended_range.is_some()
     }
@@ -328,7 +342,7 @@ impl AppendReceipt {
     }
 }
 
-/// Progress of derived records, independent from primary-log acknowledgement.
+/// Progress of derived records, independent of primary-log acknowledgement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DerivedProgress {
     source_watermark: i64,
@@ -500,7 +514,7 @@ pub struct GetResult<L> {
     pub buffer_total_size: i32,
     /// The number of message entries.
     pub message_count: i32,
-    /// Whether suggest pulling from replica.
+    /// Whether the store recommends pulling messages from a replica.
     pub suggest_pulling_from_replica: bool,
     /// The number of commercial message entries.
     pub commercial_message_count: i32,
@@ -529,13 +543,13 @@ impl<L> Default for GetResult<L> {
     }
 }
 
-/// Owned logical-read outcome after backend leases have been decoded by an adapter.
+/// Owned logical-read result after backend leases have been decoded by an adapter.
 ///
 /// This projection keeps storage navigation semantics in the storage boundary while allowing the
 /// caller to own decoded records. `None` records remain distinct from a successful read containing
 /// an empty record collection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadOutcome<T> {
+pub struct DecodedReadResult<T> {
     status: GetStatus,
     next_begin_offset: i64,
     min_offset: i64,
@@ -543,8 +557,8 @@ pub struct ReadOutcome<T> {
     records: Option<Vec<T>>,
 }
 
-impl<T> ReadOutcome<T> {
-    /// Creates an owned read outcome from canonical store navigation fields.
+impl<T> DecodedReadResult<T> {
+    /// Creates an owned read result from canonical store navigation fields.
     pub fn new<R>(status: GetStatus, next_begin_offset: i64, min_offset: i64, max_offset: i64, records: R) -> Self
     where
         R: Into<Option<Vec<T>>>,
@@ -583,7 +597,7 @@ impl<T> ReadOutcome<T> {
         self.records.as_deref()
     }
 
-    /// Consumes the outcome and returns its decoded records.
+    /// Consumes the result and returns its decoded records.
     pub fn into_records(self) -> Option<Vec<T>> {
         self.records
     }
@@ -600,7 +614,7 @@ pub struct QueryResult<L> {
     pub index_last_update_physical_offset: i64,
     /// The buffer total size value.
     pub buffer_total_size: i32,
-    /// Whether index query safe.
+    /// Whether the index is safe to use for this query.
     pub index_query_safe: bool,
     /// The index safe physical offset value.
     pub index_safe_physical_offset: i64,
@@ -631,6 +645,42 @@ pub struct FlushBacklog {
     pub oldest_wait_millis: u64,
 }
 
+/// Optional parts of a [`StoreHealthSnapshot`] that a caller needs.
+///
+/// The core fields (`writable`, `last_error`, `page_cache_busy`, `transient_pool_deficient` and
+/// `shutdown`) are always filled. A part that is not requested keeps its [`Default`] value, so a
+/// per-request caller such as send admission does not read the flush, replication, dispatch and
+/// offset state that its policy does not consult.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreHealthScope {
+    /// Fill `flush_backlog`.
+    pub flush_backlog: bool,
+    /// Fill `replication_pending_count` and `replication_oldest_wait_millis`.
+    pub replication: bool,
+    /// Fill `dispatch_behind_bytes`.
+    pub dispatch_lag: bool,
+    /// Fill `appended_watermark` and `durable_watermark`.
+    pub watermarks: bool,
+}
+
+impl StoreHealthScope {
+    /// Every part of the snapshot.
+    pub const FULL: Self = Self {
+        flush_backlog: true,
+        replication: true,
+        dispatch_lag: true,
+        watermarks: true,
+    };
+
+    /// Only the core fields.
+    pub const CORE: Self = Self {
+        flush_backlog: false,
+        replication: false,
+        dispatch_lag: false,
+        watermarks: false,
+    };
+}
+
 /// Canonical backend-neutral health projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreHealthSnapshot {
@@ -640,7 +690,7 @@ pub struct StoreHealthSnapshot {
     pub last_error: Option<&'static rocketmq_error::ErrorDescriptor>,
     /// Whether page cache busy.
     pub page_cache_busy: bool,
-    /// Whether transient pool deficient.
+    /// Whether the transient store pool is enabled and has no available buffers.
     pub transient_pool_deficient: bool,
     /// The flush backlog value.
     pub flush_backlog: FlushBacklog,

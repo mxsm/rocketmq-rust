@@ -16,7 +16,7 @@ use std::future::ready;
 use std::future::Future;
 
 use bytes::Bytes;
-use rocketmq_error::STORAGE_BACKEND_UNAVAILABLE;
+use rocketmq_error::STORAGE_UNAVAILABLE;
 use rocketmq_model::message::MessageQueue;
 use rocketmq_store_api::AdminStore;
 use rocketmq_store_api::DerivedRecordSink;
@@ -33,16 +33,16 @@ use rocketmq_store_api::StoreOperation;
 struct ContractStore;
 
 impl StoreLifecycle for ContractStore {
-    fn load(&mut self) -> impl Future<Output = Result<bool, StoreError>> + Send {
-        ready(Ok(true))
+    async fn load(&mut self) -> Result<bool, StoreError> {
+        ready(Ok(true)).await
     }
 
-    fn start(&mut self) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Ok(()))
+    async fn start(&mut self) -> Result<(), StoreError> {
+        ready(Ok(())).await
     }
 
-    fn shutdown(&mut self) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Ok(()))
+    async fn shutdown(&mut self) -> Result<(), StoreError> {
+        ready(Ok(())).await
     }
 }
 
@@ -137,21 +137,43 @@ where
     store.append_message(Bytes::from_static(b"message"))
 }
 
+fn require_send<F: Send>(_: F) {}
+
+fn assert_lifecycle_futures_are_send<S: StoreLifecycle>(store: &mut S) {
+    require_send(store.load());
+    require_send(store.start());
+    require_send(store.shutdown());
+}
+
+fn assert_replication_futures_are_send<R: ReplicationControl>(store: &mut R, command: R::Command) {
+    let _: R::State = store.replication_state();
+    require_send(store.apply_replication(command));
+}
+
+fn assert_derived_futures_are_send<S: DerivedRecordSink>(sink: &mut S, record: S::Record) {
+    require_send(sink.append_derived(record));
+}
+
+fn assert_admin_futures_are_send<S: AdminStore>(store: &mut S, request: S::Request) {
+    require_send(store.execute_admin(request));
+}
+
 #[test]
 fn capabilities_use_store_error_with_static_append_future() {
     assert_capabilities::<ContractStore>();
     let mut store = ContractStore;
+    assert_lifecycle_futures_are_send(&mut store);
+    assert_replication_futures_are_send(&mut store, 0i64);
+    assert_derived_futures_are_send(&mut store, Bytes::from_static(b"derived"));
+    assert_admin_futures_are_send(&mut store, ());
     let _future = assert_static_append_future(&mut store);
 }
 
 #[test]
 fn store_error_uses_catalog_identity_and_closed_operation_vocabulary() {
-    let error = StoreError::new(&STORAGE_BACKEND_UNAVAILABLE, StoreOperation::Append);
+    let error = StoreError::new(&STORAGE_UNAVAILABLE, StoreOperation::Append);
 
-    assert_eq!(&STORAGE_BACKEND_UNAVAILABLE, error.descriptor());
+    assert_eq!(&STORAGE_UNAVAILABLE, error.descriptor());
     assert_eq!(StoreOperation::Append, error.operation());
-    assert_eq!(
-        "storage.backend.unavailable: Storage backend is unavailable",
-        error.to_string()
-    );
+    assert_eq!("storage.unavailable: Storage is unavailable", error.to_string());
 }

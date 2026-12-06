@@ -23,7 +23,7 @@ repository.workspace   = true
 license.workspace      = true
 keywords               = ["filter", "rocketmq", "tag", "sql"]
 categories             = ["development-tools", "network-programming", "asynchronous"]
-readme.workspace       = true
+readme                 = "README.md"
 description            = "A filter for RocketMQ messages"
 rust-version.workspace = true
 
@@ -35,7 +35,6 @@ serde.workspace = true
 cheetah-string  = { workspace = true }
 rocketmq-error  = { workspace = true }
 rocketmq-model  = { workspace = true }
-rocketmq-protocol = { workspace = true }
 ahash           = "0.8"
 dashmap         = "6.2"
 

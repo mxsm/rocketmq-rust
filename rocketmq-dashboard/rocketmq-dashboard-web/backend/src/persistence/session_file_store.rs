@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::FileMutationOutcome;
-use super::FilePersistence;
+use super::FileDashboardStore;
 use super::OpenOptions;
 use super::PersistenceError;
+use super::StagedFileMutation;
 use super::Utc;
 use super::rollback_jsonl_append;
 use super::write_json_new_file;
@@ -70,7 +70,7 @@ impl FileSessionRecord {
     }
 }
 
-impl FilePersistence {
+impl FileDashboardStore {
     pub(crate) async fn create_session_with_audit(
         &self,
         session: NewSession,
@@ -122,7 +122,7 @@ impl FilePersistence {
         self.dispatch_file_mutation(write_guard, "dashboard-file-session-create", move || {
             let path = active_path(&root, &token_hash);
             write_json_new_file(&path, &record)?;
-            Ok(FileMutationOutcome {
+            Ok(StagedFileMutation {
                 value: (),
                 finalize: Box::new(|| Ok(())),
                 cleanup: Box::new(|| Ok(())),
@@ -163,7 +163,7 @@ impl FilePersistence {
             .dispatch_file_mutation(write_guard, "dashboard-file-session-touch", move || {
                 let active = active_path(&root, &token_hash);
                 if !active.exists() {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value: false,
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(|| Ok(())),
@@ -172,7 +172,7 @@ impl FilePersistence {
                 }
                 let mut record: FileSessionRecord = read_session_file(&active)?;
                 if record.revoked_at_ms.is_some() || record.last_seen_at_ms >= observed_at_ms {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value: false,
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(|| Ok(())),
@@ -183,7 +183,7 @@ impl FilePersistence {
                 let prepared = prepare_session_touch_transaction(&root, token_hash, &record)?;
                 publish_session_touch_transaction(&prepared)?;
                 mutation_blocker.wait_after_mutation();
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: true,
                     finalize: Box::new({
                         let prepared = prepared.clone();
@@ -220,7 +220,7 @@ impl FilePersistence {
             .dispatch_file_mutation(write_guard, "dashboard-file-session-revoke", move || {
                 let active = active_path(&root, &token_hash);
                 if !active.exists() {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value: false,
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(|| Ok(())),
@@ -229,7 +229,7 @@ impl FilePersistence {
                 }
                 let mut record: FileSessionRecord = read_session_file(&active)?;
                 if record.revoked_at_ms.is_some() {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value: false,
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(|| Ok(())),
@@ -240,7 +240,7 @@ impl FilePersistence {
                 let revoked = revoked_path(&root, &token_hash);
                 write_json_new_file(&revoked, &record)?;
                 std::fs::remove_file(&active).map_err(PersistenceError::Io)?;
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: true,
                     finalize: Box::new(|| Ok(())),
                     cleanup: Box::new(|| Ok(())),
@@ -370,7 +370,7 @@ impl FilePersistence {
         let deleted = self
             .dispatch_file_mutation(write_guard, "dashboard-file-session-cleanup", move || {
                 let Some(prepared) = prepare_session_cleanup_transaction(&root, cutoff_ms, limit)? else {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value: 0,
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(|| Ok(())),
@@ -379,7 +379,7 @@ impl FilePersistence {
                 };
                 let deleted = prepared.delete_staged_sessions()?;
                 mutation_blocker.wait_after_mutation();
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value: deleted,
                     finalize: Box::new({
                         let prepared = prepared.clone();
@@ -415,14 +415,14 @@ impl FilePersistence {
             .dispatch_file_mutation(write_guard, name, move || {
                 let (value, prepared) = operation(&root)?;
                 let Some(prepared) = prepared else {
-                    return Ok(FileMutationOutcome {
+                    return Ok(StagedFileMutation {
                         value,
                         finalize: Box::new(|| Ok(())),
                         cleanup: Box::new(|| Ok(())),
                         rollback: Box::new(|| Ok(())),
                     });
                 };
-                Ok(FileMutationOutcome {
+                Ok(StagedFileMutation {
                     value,
                     finalize: Box::new({
                         let prepared = prepared.clone();

@@ -324,13 +324,13 @@ impl Default for OffboardRequest {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct OnboardOutcome {
+pub(crate) struct ClusterOnboardingResponse {
     pub cluster: Cluster,
     pub created: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub(crate) struct HandshakeOutcome {
+pub(crate) struct ConnectorHandshakeResponse {
     pub cluster: Cluster,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability: Option<CapabilitySnapshot>,

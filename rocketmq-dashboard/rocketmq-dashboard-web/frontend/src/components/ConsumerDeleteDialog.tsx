@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { consumerApi } from '../api/consumer_api';
 import { userErrorMessage } from '../api/client';
@@ -59,7 +60,7 @@ export default function ConsumerDeleteDialog({
   const [confirmation, setConfirmation] = useState('');
   const [loading, setLoading] = useState(false);
   const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [result, setResult] = useState<ConsumerOperationResult | null>(null);
   const mutationLockKey = consumerMutationKey('delete', group, currentScopeKey);
   const mutationLocked = useConsumerMutationLocked(mutationLockKey);
@@ -156,7 +157,7 @@ export default function ConsumerDeleteDialog({
       })
       .catch((reason: unknown) => {
         if (!cancelled && isCurrentOperation(identity, requestGeneration, operationTarget)) {
-          setError(userErrorMessage(reason, 'Unable to load consumer broker targets.'));
+          setError(() => userErrorMessage(reason, t('Unable to load consumer broker targets.')));
         }
       });
     return () => {
@@ -172,11 +173,11 @@ export default function ConsumerDeleteDialog({
 
   const submit = async () => {
     if (selected.length === 0) {
-      setError('Select at least one broker target.');
+      setError(() => t('Select at least one broker target.'));
       return;
     }
     if (confirmation.trim() !== group) {
-      setError(`Type the exact group name "${group}" to confirm.`);
+      setError(() => t('Type the exact group name "{group}" to confirm.', { group }));
       return;
     }
     const operation = committedOperationRef.current;
@@ -204,7 +205,7 @@ export default function ConsumerDeleteDialog({
       }
     } catch (reason) {
       if (isCurrentOperation(identity, requestGeneration, group)) {
-        setError(userErrorMessage(reason, 'Unable to delete the consumer group.'));
+        setError(() => userErrorMessage(reason, t('Unable to delete the consumer group.')));
       }
     } finally {
       finishConsumerMutation(ticket);
@@ -221,10 +222,8 @@ export default function ConsumerDeleteDialog({
         onInteractOutside={preventLockedDismiss}
       >
         <DialogHeader>
-          <DialogTitle>Delete consumer group</DialogTitle>
-          <DialogDescription>
-            Delete {group} from selected broker targets. This is destructive and cannot be undone.
-          </DialogDescription>
+          <DialogTitle>{t('Delete consumer group')}</DialogTitle>
+          <DialogDescription>{t('Delete {group} from selected broker targets. This is destructive and cannot be undone.', { group })}</DialogDescription>
         </DialogHeader>
 
         <div className="consumer-delete-targets">
@@ -241,7 +240,7 @@ export default function ConsumerDeleteDialog({
         </div>
 
         <div className="field">
-          <label htmlFor="consumer-delete-confirm">Confirm consumer group</label>
+          <label htmlFor="consumer-delete-confirm">{t('Confirm consumer group')}</label>
           <Input
             id="consumer-delete-confirm"
             value={confirmation}
@@ -254,8 +253,8 @@ export default function ConsumerDeleteDialog({
             {result.targets.map((target) => (
               <div key={target.target} className={target.success ? 'notice notice-success' : 'notice notice-danger'}>
                 <strong>{target.target}</strong> {target.kind} · {target.success
-                  ? target.message ?? 'Consumer target operation completed'
-                  : `${target.error?.code ?? 'CONSUMER_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? 'Consumer target operation failed'}`}
+                  ? target.message ?? t('Consumer target operation completed')
+                  : `${target.error?.code ?? 'CONSUMER_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? t('Consumer target operation failed')}`}
               </div>
             ))}
           </div>
@@ -263,9 +262,9 @@ export default function ConsumerDeleteDialog({
         {error ? <div className="inline-validation" role="alert">{error}</div> : null}
 
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={mutationLocked} onClick={() => requestOpenChange(false)}>Cancel</Button>
+          <Button type="button" variant="outline" disabled={mutationLocked} onClick={() => requestOpenChange(false)}>{t('Cancel')}</Button>
           <Button type="button" variant="destructive" disabled={mutationLocked || loading || !ready || selected.length === 0 || confirmation.trim() !== group} onClick={() => void submit()}>
-            {loading ? 'Deleting' : 'Delete consumer group'}
+            {loading ? t('Deleting') : t('Delete consumer group')}
           </Button>
         </DialogFooter>
       </DialogContent>

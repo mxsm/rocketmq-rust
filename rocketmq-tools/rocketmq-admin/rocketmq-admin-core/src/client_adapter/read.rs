@@ -120,7 +120,10 @@ use crate::core::topic_observation::QueryTopicConfigRequest;
 use crate::core::topic_observation::QueryTopicConfigResult;
 use crate::core::topic_observation::QueryTopicStatsRequest;
 use crate::core::topic_observation::QueryTopicStatsResult;
+use crate::core::topic_observation::QueryTopicSubscribersRequest;
+use crate::core::topic_observation::QueryTopicSubscribersResult;
 use crate::core::topic_observation::TopicObservationQueryAdmin;
+use crate::core::topic_observation::TopicSubscriberQueryAdmin;
 use crate::core::AdminError;
 use crate::core::AdminFuture;
 use crate::core::AdminResult;
@@ -277,7 +280,7 @@ impl ReadAdminBuilder {
         admin.set_use_tls(config.configured_use_tls());
         MQAdminReadExt::start(&mut admin)
             .await
-            .map_err(|error| backend_error("start_read_admin_session", error))?;
+            .map_err(|source| promote_to_admin_error("start_read_admin_session", source))?;
         Ok(ReadAdminSession {
             inner: admin,
             client_runtime,
@@ -363,7 +366,121 @@ impl InfrastructureObservationQueryAdmin for ReadAdminSession {
     }
 }
 
+fn nameserver_observation_target_configured(endpoints: &[CheetahString], requested: &str) -> bool {
+    endpoints.iter().any(|endpoint| {
+        crate::core::broker::canonical_remoting_endpoint(endpoint.as_str()).as_deref() == Some(requested)
+    })
+}
+
 impl ReadAdminSession {
+    /// One uncached native NameServer read to a member of this session's
+    /// configured allowlist. The request cannot select an arbitrary request code.
+    ///
+    /// # Errors
+    /// Rejects a closed session, invalid bounds, or an unconfigured target before
+    /// network dispatch. Source failures are closed typed reply outcomes.
+    pub async fn observe_nameserver(
+        &mut self,
+        request: &crate::core::nameserver_route::NameserverObservationRequest,
+    ) -> AdminResult<crate::core::nameserver_route::NameserverObservationReply> {
+        use crate::core::nameserver_route::{NameserverObservationReply, NameserverObservationStatus as Status};
+        use rocketmq_client_rust::{
+            InfrastructureObservationReadErrorCode as Code, MQAdminNameserverRouteReadExt, NameserverReadOperation,
+            NameserverReplyStatus as Native,
+        };
+        self.ensure_open()?;
+        request.bounds.validate()?;
+        if !nameserver_observation_target_configured(&self.nameserver_endpoints, request.endpoint()) {
+            return Err(AdminError::invalid_argument(
+                "nameserver",
+                "observation target is not configured",
+            ));
+        }
+        let operation = request
+            .topic
+            .as_ref()
+            .map_or(NameserverReadOperation::ViewConfiguration, |topic| {
+                NameserverReadOperation::TopicRoute { topic: topic.clone() }
+            });
+        let raw = match self
+            .inner
+            .nameserver_observation_at(
+                CheetahString::from(request.endpoint()),
+                operation,
+                request.bounds.timeout_millis,
+                request.bounds.max_body_bytes,
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                return Ok(NameserverObservationReply {
+                    status: match error.code() {
+                        Code::PermissionDenied => Status::PermissionDenied,
+                        Code::InvalidResponse => Status::Invalid,
+                        Code::NotFound => Status::Unavailable,
+                        Code::SourceUnavailable | Code::Timeout | Code::RateLimited => Status::Unavailable,
+                    },
+                    received_body_bytes: None,
+                    rows: None,
+                    view: None,
+                    route: None,
+                })
+            }
+        };
+        let mut reply = NameserverObservationReply {
+            status: match raw.status {
+                Native::Success => Status::Available,
+                Native::TopicAbsent => Status::TopicAbsent,
+                Native::PermissionDenied => Status::PermissionDenied,
+                Native::Unsupported => Status::Unsupported,
+                Native::Unavailable => Status::Unavailable,
+                Native::Invalid => Status::Invalid,
+                Native::TooLarge => Status::TooLarge,
+            },
+            received_body_bytes: Some(raw.received_body_bytes),
+            rows: None,
+            view: None,
+            route: None,
+        };
+        if raw.status != Native::Success {
+            if raw.received_body_bytes == 0 {
+                reply.rows = Some(0);
+            }
+            return Ok(reply);
+        }
+        match (&request.topic, &request.cluster) {
+            (None, None) => {
+                reply.rows = crate::core::nameserver_route::view_row_work(raw.body());
+                match crate::core::nameserver_route::decode_nameserver_view(raw.body(), request.bounds.max_rows) {
+                    Ok((view, rows)) => {
+                        reply.view = Some(view);
+                        reply.rows = Some(rows);
+                    }
+                    Err(status) => reply.status = status,
+                }
+            }
+            (Some(topic), Some(cluster)) => {
+                reply.rows = crate::core::nameserver_route::route_row_work(raw.body());
+                match crate::core::nameserver_route::decode_nameserver_route(
+                    raw.body(),
+                    cluster,
+                    topic,
+                    request.bounds.max_rows,
+                ) {
+                    Ok(mut route) => {
+                        route.origin = raw.route_origin;
+                        reply.rows = Some(route.rows);
+                        reply.route = Some(route);
+                    }
+                    Err(status) => reply.status = status,
+                }
+            }
+            _ => reply.status = Status::Invalid,
+        }
+        Ok(reply)
+    }
+
     pub async fn shutdown(&mut self) {
         if !self.closed {
             MQAdminReadExt::shutdown(&mut self.inner).await;
@@ -401,7 +518,7 @@ impl ReadAdminSession {
             CheetahString::from(message_id),
         )
         .await
-        .map_err(|error| backend_error("query_message_metadata", error))?;
+        .map_err(|source| promote_to_admin_error("query_message_metadata", source))?;
         Ok(crate::core::message::MessageMetadata {
             topic: metadata.topic,
             message_id: metadata.message_id,
@@ -442,7 +559,7 @@ impl ProxyQueryAdmin for ReadAdminSession {
                 .inner
                 .proxy_drain_state(CheetahString::from(proxy_addr))
                 .await
-                .map_err(|error| backend_error("proxy_drain_state", error))?;
+                .map_err(|source| promote_to_admin_error("proxy_drain_state", source))?;
             map_proxy_drain_state(state)
         })
     }
@@ -493,7 +610,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -538,7 +655,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -609,7 +726,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -667,7 +784,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -707,7 +824,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -818,7 +935,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .get_broker_config_allowlisted(CheetahString::from(request.broker_addr.as_str()))
                 .await
                 .map(project_allowlisted_config)
-                .map_err(|error| backend_error("get_broker_config_allowlisted", error))
+                .map_err(|source| promote_to_admin_error("get_broker_config_allowlisted", source))
         })
     }
 
@@ -870,7 +987,7 @@ impl BrokerQueryAdmin for ReadAdminSession {
                 .inner
                 .fetch_broker_runtime_stats(CheetahString::from(request.broker_addr.as_str()))
                 .await
-                .map_err(|error| backend_error("fetch_broker_runtime_stats", error))?;
+                .map_err(|source| promote_to_admin_error("fetch_broker_runtime_stats", source))?;
             Ok(project_broker_log_filter_state(request.logger.clone(), &runtime))
         })
     }
@@ -1269,6 +1386,76 @@ impl TopicObservationQueryAdmin for ReadAdminSession {
     }
 }
 
+impl crate::core::consumer_runtime::ConsumerRuntimeQueryAdmin for ReadAdminSession {
+    fn query_consumer_client_runtime<'a>(
+        &'a mut self,
+        request: &'a crate::core::consumer_runtime::QueryConsumerClientRuntimeRequest,
+    ) -> AdminFuture<'a, crate::core::consumer_runtime::ConsumerClientRuntime> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::consumer_runtime::query_consumer_client_runtime(&self.inner, request).await
+        })
+    }
+}
+
+impl crate::core::security::AclUserQueryAdmin for ReadAdminSession {
+    fn query_acl_users<'a>(
+        &'a mut self,
+        request: &'a crate::core::security::AclUserQueryRequest,
+    ) -> AdminFuture<'a, crate::core::security::AclUserQueryResult> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::acl_users::query_acl_users(&self.inner, request).await
+        })
+    }
+}
+
+impl crate::core::lite::LiteBrokerQueryAdmin for ReadAdminSession {
+    fn query_lite_broker_info<'a>(
+        &'a mut self,
+        request: &'a crate::core::lite::LiteBrokerQueryRequest,
+    ) -> AdminFuture<'a, crate::core::lite::LiteBrokerObservation> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::lite_observation::query_lite_broker_info(&self.inner, request).await
+        })
+    }
+}
+
+impl crate::core::message_index::MessageIndexQueryAdmin for ReadAdminSession {
+    fn find_messages_by_key<'a>(
+        &'a mut self,
+        request: &'a crate::core::message_index::FindMessagesByKeyRequest,
+    ) -> AdminFuture<'a, crate::core::message_index::FindMessagesByKeyResult> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::message_index::find_messages_by_key(&self.inner, request).await
+        })
+    }
+
+    fn query_message_trace<'a>(
+        &'a mut self,
+        request: &'a crate::core::message_index::QueryMessageTraceRequest,
+    ) -> AdminFuture<'a, crate::core::message_index::MessageTraceResult> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::message_index::query_message_trace(&self.inner, request).await
+        })
+    }
+}
+
+impl TopicSubscriberQueryAdmin for ReadAdminSession {
+    fn query_topic_subscribers<'a>(
+        &'a mut self,
+        request: &'a QueryTopicSubscribersRequest,
+    ) -> AdminFuture<'a, AdminQueryResult<QueryTopicSubscribersResult>> {
+        Box::pin(async move {
+            self.ensure_open()?;
+            crate::topic_subscribers::query_topic_subscribers(&self.inner, request).await
+        })
+    }
+}
+
 impl ConsumerObservationQueryAdmin for ReadAdminSession {
     fn query_consumer_group_details<'a>(
         &'a mut self,
@@ -1299,7 +1486,7 @@ impl TopicQueryAdmin for ReadAdminSession {
                 .inner
                 .fetch_all_topic_list()
                 .await
-                .map_err(|error| backend_error("fetch_all_topic_list", error))?;
+                .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
             let Some(cluster_name) = request.cluster.as_deref() else {
                 return Ok(ListTopicsResult {
                     topics: topic_list
@@ -1317,7 +1504,7 @@ impl TopicQueryAdmin for ReadAdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+                .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
             let cluster_brokers = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -1333,7 +1520,7 @@ impl TopicQueryAdmin for ReadAdminSession {
                     .inner
                     .examine_topic_route_info(topic.clone())
                     .await
-                    .map_err(|error| backend_error("examine_topic_route_info", error))?;
+                    .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))?;
                 let Some(route) = route else {
                     continue;
                 };
@@ -1348,7 +1535,7 @@ impl TopicQueryAdmin for ReadAdminSession {
                     .inner
                     .query_topic_consume_by_who(topic.clone())
                     .await
-                    .map_err(|error| backend_error("query_topic_consume_by_who", error))?;
+                    .map_err(|source| promote_to_admin_error("query_topic_consume_by_who", source))?;
                 if group_list.get_group_list().is_empty() {
                     topics.push(TopicSummary {
                         topic: topic.to_string(),
@@ -1379,7 +1566,7 @@ impl TopicQueryAdmin for ReadAdminSession {
                 .examine_topic_route_info(CheetahString::from(request.topic.as_str()))
                 .await
                 .map(|route| route.map(map_topic_route))
-                .map_err(|error| backend_error("examine_topic_route_info", error))
+                .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))
         })
     }
 
@@ -1388,7 +1575,7 @@ impl TopicQueryAdmin for ReadAdminSession {
         _request: &'a crate::core::topic::TopicCatalogRequest,
     ) -> AdminFuture<'a, crate::core::topic::TopicCatalog> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_topic_catalog",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1397,7 +1584,7 @@ impl TopicQueryAdmin for ReadAdminSession {
 
     fn get_topic_current_stats(&mut self) -> AdminFuture<'_, crate::core::topic::TopicCurrentStats> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_topic_current_stats",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1406,7 +1593,7 @@ impl TopicQueryAdmin for ReadAdminSession {
 
     fn get_topic_stats<'a>(&'a mut self, _topic: &'a str) -> AdminFuture<'a, crate::core::topic::TopicStats> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_topic_stats",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1418,7 +1605,7 @@ impl TopicQueryAdmin for ReadAdminSession {
         _request: &'a crate::core::topic::GetTopicConfigRequest,
     ) -> AdminFuture<'a, crate::core::topic::TopicConfigDetail> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_topic_config",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1438,7 +1625,7 @@ impl TopicQueryAdmin for ReadAdminSession {
                     CheetahString::from(request.topic.as_str()),
                 )
                 .await
-                .map_err(|error| backend_error("query_topic_config_cas_state", error))?;
+                .map_err(|source| promote_to_admin_error("query_topic_config_cas_state", source))?;
             Ok(TopicConfigCasState {
                 version: state.version,
                 read_queue_nums: state.config.read_queue_nums,
@@ -1453,7 +1640,7 @@ impl TopicQueryAdmin for ReadAdminSession {
         _topic: &'a str,
     ) -> AdminFuture<'a, crate::core::topic::TopicConsumerGroups> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_topic_consumer_groups",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1462,7 +1649,7 @@ impl TopicQueryAdmin for ReadAdminSession {
 
     fn get_topic_consumers<'a>(&'a mut self, _topic: &'a str) -> AdminFuture<'a, crate::core::topic::TopicConsumers> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_topic_consumers",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1482,7 +1669,7 @@ impl TopicInventoryAdmin for ReadAdminSession {
                 request.cluster.as_deref().map(CheetahString::from),
             )
             .await
-            .map_err(|error| backend_error("fetch_topic_inventory", error))?;
+            .map_err(|source| promote_to_admin_error("fetch_topic_inventory", source))?;
             Ok(normalize_topic_inventory(
                 topic_list.topic_list,
                 request.cluster.is_some(),
@@ -1520,7 +1707,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                     CheetahString::from(request.group.as_str()),
                 )
                 .await
-                .map_err(|error| backend_error("query_subscription_group_config_cas_state", error))?;
+                .map_err(|source| promote_to_admin_error("query_subscription_group_config_cas_state", source))?;
             let config = snapshot.config;
             Ok(consumer::SubscriptionGroupConfigCasState {
                 version: snapshot.version,
@@ -1553,7 +1740,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                 .inner
                 .fetch_all_topic_list()
                 .await
-                .map_err(|error| backend_error("fetch_all_topic_list", error))?;
+                .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
             let mut groups = Vec::new();
             for retry_topic in topic_list
                 .topic_list
@@ -1611,7 +1798,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                 .inner
                 .fetch_all_topic_list()
                 .await
-                .map_err(|error| backend_error("fetch_all_topic_list", error))?;
+                .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))?;
             let mut groups = Vec::new();
             let mut failures = Vec::new();
             // The inventory is itself a successful required source. It makes
@@ -1706,7 +1893,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
                     None,
                 )
                 .await
-                .map_err(|error| backend_error("examine_consume_stats", error))?;
+                .map_err(|source| promote_to_admin_error("examine_consume_stats", source))?;
             let mut queues = stats.get_offset_table().keys().cloned().collect::<Vec<_>>();
             queues.sort();
             let mut result = consumer::QueryConsumerLagResult {
@@ -1788,7 +1975,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
         _request: &'a consumer::DashboardConsumerGroupListRequest,
     ) -> AdminFuture<'a, consumer::DashboardConsumerGroupListResult> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_dashboard_consumer_groups",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1800,7 +1987,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
         _request: &'a consumer::DashboardConsumerConnectionRequest,
     ) -> AdminFuture<'a, consumer::DashboardConsumerConnection> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_dashboard_consumer_connection",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1812,7 +1999,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
         _request: &'a consumer::DashboardConsumerProgressRequest,
     ) -> AdminFuture<'a, consumer::DashboardConsumerProgress> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_dashboard_consumer_progress",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1824,7 +2011,7 @@ impl ConsumerQueryAdmin for ReadAdminSession {
         _request: &'a consumer::DashboardConsumerConfigRequest,
     ) -> AdminFuture<'a, consumer::DashboardConsumerConfig> {
         Box::pin(async {
-            Err(AdminError::backend(
+            Err(AdminError::operation_failed(
                 "read_dashboard_consumer_config",
                 "query is not enabled by the Phase 00 read adapter",
             ))
@@ -1868,7 +2055,7 @@ async fn cluster_broker_targets(admin: &DefaultMQAdminExt, cluster: &str) -> Adm
     let cluster_info = admin
         .examine_broker_cluster_info()
         .await
-        .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+        .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
     let broker_names = cluster_info
         .cluster_addr_table
         .as_ref()
@@ -1909,7 +2096,7 @@ async fn exact_broker_targets(
     let cluster_info = admin
         .examine_broker_cluster_info()
         .await
-        .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+        .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
     crate::exact_broker::resolve_exact_broker_targets(cluster_info, cluster, broker_name, source)
 }
 
@@ -1925,7 +2112,7 @@ async fn cluster_broker_targets_with_evidence(
     let cluster_info = admin
         .examine_broker_cluster_info()
         .await
-        .map_err(|error| backend_error("examine_broker_cluster_info", error))?;
+        .map_err(|source| promote_to_admin_error("examine_broker_cluster_info", source))?;
     let broker_names = cluster_info
         .cluster_addr_table
         .as_ref()
@@ -2111,7 +2298,7 @@ impl ConsumerGroupSnapshotSource for DefaultMQAdminExt {
             self.fetch_all_topic_list()
                 .await
                 .map(|topics| topics.topic_list)
-                .map_err(|error| backend_error("fetch_all_topic_list", error))
+                .map_err(|source| promote_to_admin_error("fetch_all_topic_list", source))
         })
     }
 
@@ -2355,8 +2542,11 @@ fn runtime_f64(runtime: Option<&KVTable>, key: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn backend_error(operation: &'static str, error: impl crate::IntoCanonicalError) -> AdminError {
-    AdminError::from_error(operation, error.into_canonical_error())
+/// Promotes a failure while preserving canonical metadata and typed sources.
+///
+/// The operation name labels the Admin error without replacing canonical context.
+fn promote_to_admin_error(operation_name: &'static str, source: impl crate::IntoCanonicalError) -> AdminError {
+    AdminError::from_error(operation_name, source.into_canonical_error())
 }
 
 fn source_failure_from_error(
@@ -2402,13 +2592,13 @@ fn query_failure_code(http_status: u16) -> AdminQueryFailureCode {
 
 fn bounded_subscription_group_value(field: &'static str, value: i32, maximum: u32) -> AdminResult<u32> {
     let value = u32::try_from(value).map_err(|_| {
-        AdminError::backend(
+        AdminError::operation_failed(
             "query_subscription_group_config_cas_state",
             format!("{field} is negative"),
         )
     })?;
     if !(1..=maximum).contains(&value) {
-        return Err(AdminError::backend(
+        return Err(AdminError::operation_failed(
             "query_subscription_group_config_cas_state",
             format!("{field} is outside the supervised range 1..={maximum}"),
         ));
@@ -2423,6 +2613,7 @@ fn project_allowlisted_config(config: rocketmq_client_rust::BrokerConfigAllowlis
         pull_message_thread_pool_nums: config.pull_message_thread_pool_nums,
         flush_delay_offset_interval_ms: config.flush_delay_offset_interval_ms,
         max_client_event_count: config.max_client_event_count,
+        max_client_event_count_runtime_version: config.max_client_event_count_runtime_version,
     }
 }
 
@@ -2452,6 +2643,30 @@ fn map_proxy_drain_state(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nameserver_route_target_accepts_equivalent_configured_spelling_only() {
+        let endpoints = vec![
+            cheetah_string::CheetahString::from("HOST-A:09876"),
+            cheetah_string::CheetahString::from("[0:0:0:0:0:0:0:1]:9886"),
+        ];
+        assert!(super::nameserver_observation_target_configured(
+            &endpoints,
+            "host-a:9876"
+        ));
+        assert!(super::nameserver_observation_target_configured(
+            &endpoints,
+            "[::1]:9886"
+        ));
+        assert!(!super::nameserver_observation_target_configured(
+            &endpoints,
+            "host-b:9876"
+        ));
+        assert!(!super::nameserver_observation_target_configured(
+            &endpoints,
+            "[::1]:9876"
+        ));
+    }
+
     use std::collections::HashMap;
 
     use rocketmq_protocol::protocol::body::connection::Connection;
@@ -2661,6 +2876,7 @@ mod tests {
             pull_message_thread_pool_nums: Some(16),
             flush_delay_offset_interval_ms: Some(10_000),
             max_client_event_count: Some(100),
+            max_client_event_count_runtime_version: None,
         });
 
         assert_eq!(
@@ -2671,9 +2887,30 @@ mod tests {
                 pull_message_thread_pool_nums: Some(16),
                 flush_delay_offset_interval_ms: Some(10_000),
                 max_client_event_count: Some(100),
+                max_client_event_count_runtime_version: None,
             }
         );
         assert_eq!(serde_json::to_value(projected).unwrap().as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn allowlisted_config_runtime_capability_is_optional_and_old_serialized_shape_is_preserved() {
+        let old = project_allowlisted_config(rocketmq_client_rust::BrokerConfigAllowlisted::default());
+        let encoded = serde_json::to_value(&old).unwrap();
+        assert!(!encoded
+            .as_object()
+            .unwrap()
+            .contains_key("max_client_event_count_runtime_version"));
+        let decoded: BrokerAllowlistedConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.max_client_event_count_runtime_version, None);
+        let current = project_allowlisted_config(rocketmq_client_rust::BrokerConfigAllowlisted {
+            generation: 3,
+            max_client_event_count: Some(100),
+            max_client_event_count_runtime_version: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(current.generation, 3);
+        assert_eq!(current.max_client_event_count_runtime_version, Some(1));
     }
 
     fn protocol_connection(client_id: &str, client_addr: &str, language: LanguageCode, version: i32) -> Connection {

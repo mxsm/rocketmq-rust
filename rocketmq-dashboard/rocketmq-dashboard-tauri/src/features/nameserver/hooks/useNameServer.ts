@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useLocalizedSnapshot } from '../../../i18n/feedback';
+import { useCallback, useEffect, useMemo } from 'react';
 import { createNameServerController } from '../nameServerController';
 
 const NAMESERVER_REFRESH_INTERVAL_MS = 5_000;
 
 export const useNameServer = () => {
     const controller = useMemo(createNameServerController, []);
-    const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+    const state = useLocalizedSnapshot(controller);
     useEffect(() => {
         controller.start();
         void controller.refresh();

@@ -51,9 +51,8 @@ use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
+use rocketmq_runtime::common::time_utils::compute_next_morning_time_millis;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all::compute_next_morning_time_millis;
-use rocketmq_runtime::schedule::simple_scheduler::ScheduledTaskManager;
 use rocketmq_runtime::BlockingExecutor;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::MetadataDeadline;
@@ -69,22 +68,24 @@ use rocketmq_store::BrokerStats;
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_store::CommitLogDispatcher;
+use rocketmq_store::MessageStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::MessageStoreShutdownReport;
 use rocketmq_store::StoreError;
 use rocketmq_store::StoreFactory;
 use rocketmq_store::StoreFactoryConfig;
 use rocketmq_store::StoreOperation;
-use rocketmq_store::StorePorts;
 #[cfg(all(test, feature = "rocksdb_store"))]
 use rocketmq_store::StoreType;
 use rocketmq_store::TimerMessageStore;
 use rocketmq_transport::api::ServerConfig;
 use rocketmq_transport::api::SessionRegistry;
-use rocketmq_transport::api::TransportClientConfig;
 use rocketmq_transport::api::TransportServer;
 use tokio::sync::oneshot;
 use tokio::sync::Mutex;
+
+#[cfg(test)]
+mod event_limit_tests;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -94,7 +95,6 @@ use crate::broker::broker_admin_runtime::BrokerAdminRuntime;
 use crate::broker::broker_control_plane::BrokerControllerRuntime;
 use crate::broker::broker_control_plane::BrokerControllerState;
 use crate::broker::broker_control_plane::BrokerMembershipState;
-use crate::broker::broker_hook::BrokerShutdownHook;
 use crate::broker::broker_pre_online_capability::BrokerOnlineRoleState;
 use crate::broker::broker_pre_online_capability::BrokerOnlineTransitionCapability;
 use crate::broker::broker_pre_online_capability::BrokerPreOnlineContext;
@@ -136,6 +136,7 @@ use crate::hook::schedule_message_hook::ScheduleMessageHook;
 use crate::latency::broker_fast_failure::BrokerFastFailure;
 use crate::lifecycle::BrokerComponent;
 use crate::lifecycle::BrokerReadiness;
+use crate::lifecycle::BrokerRegistration;
 use crate::lifecycle::BrokerStartupError;
 use crate::lifecycle::StartupJournal;
 use crate::lite::lite_event_dispatcher::LiteEventDispatcher;
@@ -148,7 +149,6 @@ use crate::offset::manager::broadcast_offset_manager::SCAN_INTERVAL;
 use crate::offset::manager::consumer_offset_manager::ConsumerOffsetManager;
 use crate::offset::manager::consumer_order_info_manager::ConsumerOrderInfoManager;
 use crate::out_api::broker_outer_api::BrokerOuterAPI;
-use crate::plugin::broker_attached_plugin::BrokerAttachedPlugin;
 use crate::processor::ack_message_processor::AckMessageOffsetCapability;
 use crate::processor::ack_message_processor::AckMessageOrderCapability;
 use crate::processor::ack_message_processor::AckMessagePolicy;
@@ -237,7 +237,7 @@ use crate::slave::slave_synchronize::SlaveTimerStoreCapability;
 use crate::subscription::lite_subscription_registry::LiteSubscriptionRegistry;
 use crate::subscription::manager::subscription_group_manager::SubscriptionGroupManager;
 use crate::subscription::manager::subscription_group_manager::SubscriptionGroupManagerConfig;
-use crate::topic::manager::topic_config_coordinator::outcome_result;
+use crate::topic::manager::topic_config_coordinator::topic_config_command_result;
 use crate::topic::manager::topic_config_coordinator::TopicConfigCoordinator;
 use crate::topic::manager::topic_config_coordinator::TopicConfigCoordinatorShutdownReport;
 use crate::topic::manager::topic_config_coordinator::TopicRegistrationAction;
@@ -280,15 +280,13 @@ pub(crate) use shutdown_report::BrokerRemotingServerShutdownReport;
 pub(crate) use shutdown_report::BrokerShutdownComponentReport;
 use shutdown_report::BrokerShutdownProgress;
 
-pub(crate) type BrokerMessageStore = StorePorts;
+pub(crate) type BrokerMessageStore = MessageStore;
 
 pub(crate) type DefaultServerProcessor = BrokerRequestProcessor<
     BrokerProcessorType<BrokerMessageStore, DefaultTransactionalMessageService<BrokerMessageStore>>,
 >;
 
 pub(crate) type DefaultBrokerDispatcher = rocketmq_transport::api::AuthorizedCommandDispatcher<DefaultServerProcessor>;
-
-type BrokerScheduledTasks = ScheduledTaskManager;
 
 pub(crate) async fn complete_topic_config_creation<F, Fut>(
     coordinator: Arc<TopicConfigCoordinator>,
@@ -323,8 +321,11 @@ where
             (false, Some(registration)) => coordinator
                 .persist_and_register_wait(registration)
                 .await
-                .and_then(outcome_result),
-            (false, None) => coordinator.persist_and_wait().await.and_then(outcome_result),
+                .and_then(topic_config_command_result),
+            (false, None) => coordinator
+                .persist_and_wait()
+                .await
+                .and_then(topic_config_command_result),
         };
         if let Err(error) = result {
             warn!(?error, "failed to coordinate topic create persistence and registration");
@@ -342,6 +343,21 @@ const BROKER_OUTER_API_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const BROKER_BASIC_SERVICE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(35);
 const REMOTING_SERVER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Builds a large lifecycle future directly in a heap allocation.
+///
+/// Unoptimized builds give every temporary its own stack slot, so an `async fn` that builds a
+/// large future keeps a copy of it in its poll frame while the future runs, even when it boxes
+/// the result itself. Calling `make` here leaves only the box pointer in the caller's frame.
+/// Broker startup, rollback and shutdown are polled on the process main thread, whose 1 MiB
+/// stack on Windows the runtime cannot size, and each of those frames is live at once.
+fn heap_future<F, Fut>(make: F) -> std::pin::Pin<Box<Fut>>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future,
+{
+    Box::pin(make())
+}
+
 async fn await_shutdown_deadline<T, F>(deadline: ShutdownDeadline, future: F) -> Result<T, Duration>
 where
     F: Future<Output = T>,
@@ -354,7 +370,6 @@ where
 
 #[derive(Debug)]
 enum BrokerBlockingShutdownError {
-    MissingServiceContext,
     Spawn(rocketmq_runtime::RuntimeError),
     Execution(rocketmq_runtime::RuntimeError),
     ResultChannelClosed,
@@ -368,7 +383,6 @@ impl BrokerBlockingShutdownError {
 
     fn detail(&self) -> String {
         match self {
-            Self::MissingServiceContext => "missing shutdown service context".to_string(),
             Self::Spawn(error) => format!("failed to spawn owned shutdown task: {error}"),
             Self::Execution(error) => format!("blocking shutdown operation failed: {error}"),
             Self::ResultChannelClosed => "owned shutdown task closed without a result".to_string(),
@@ -447,7 +461,7 @@ where
         .map_err(|error| crate::broker_error::io(std::io::Error::other(error)))?
 }
 
-enum MessageStoreShutdownOutcome {
+enum MessageStoreShutdownStatus {
     Absent,
     Completed(MessageStoreShutdownReport),
     Failed(StoreError),
@@ -550,9 +564,9 @@ struct BrokerRocksDbConfigManagers {
 #[cfg(feature = "rocksdb_store")]
 impl BrokerRocksDbConfigManagers {
     fn close_all(self) {
-        let mut closed = HashSet::new();
+        let mut closed_store_ids = HashSet::new();
         for manager in [self.topic, self.consumer_offset, self.subscription_group] {
-            if closed.insert(manager.backend_identity()) {
+            if closed_store_ids.insert(manager.store_instance_id()) {
                 manager.close();
             }
         }
@@ -788,29 +802,26 @@ pub(crate) struct BrokerRuntimeState<MS: BrokerStorePort> {
     notification_processor: Option<Arc<NotificationProcessor<MS>>>,
     query_assignment_processor: Option<Arc<QueryAssignmentProcessor>>,
     metadata_io: Option<Result<MetadataIoActor, RuntimeError>>,
-    broker_attached_plugins: Vec<Arc<dyn BrokerAttachedPlugin>>,
     transactional_message_service: Option<Arc<DefaultTransactionalMessageService<MS>>>,
     slave_synchronize: Option<Arc<SlaveSynchronize<MS>>>,
     slave_master_addr: Arc<SlaveMasterAddress>,
     broker_pre_online_service: Option<BrokerPreOnlineService<MS>>,
-    service_context: Option<ChildServiceContext>,
+    service_context: ChildServiceContext,
     lock: Mutex<()>,
 }
 
-pub(crate) fn broker_task_group_or_current(
-    service_context: Option<&ChildServiceContext>,
+/// Returns the task group of the Broker component `name` under `service_context`.
+///
+/// # Panics
+///
+/// Panics when `name` is blank. Every caller passes a fixed, nonblank lifecycle label.
+pub(crate) fn broker_component_task_group(
+    service_context: &ChildServiceContext,
     name: impl Into<Arc<str>>,
-    no_runtime_warning: &'static str,
-) -> Option<TaskGroup> {
-    let name = name.into();
-    let scope = rocketmq_runtime::ScopeId::try_new(name)
+) -> TaskGroup {
+    let scope = rocketmq_runtime::ScopeId::try_new(name.into())
         .expect("broker task-group callers use fixed nonblank lifecycle labels");
-    service_context
-        .map(|service_context| service_context.component(scope).task_group().clone())
-        .or_else(|| {
-            warn!("{no_runtime_warning}");
-            None
-        })
+    service_context.component(scope).task_group().clone()
 }
 
 #[cfg(test)]

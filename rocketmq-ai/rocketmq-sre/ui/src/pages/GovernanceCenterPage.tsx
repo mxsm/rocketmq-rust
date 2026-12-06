@@ -1,15 +1,8 @@
-import {
-  BadgeCheck,
-  FileKey2,
-  GitCompareArrows,
-  KeyRound,
-  Network,
-  ShieldCheck,
-  ShieldX,
-} from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { BadgeCheck, Network } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 
 import { loadGovernanceVersions } from "@/api/enterprise";
+import { ApiError } from "@/api/client";
 import type {
   GovernanceArtifact,
   GovernanceVersionPage,
@@ -26,15 +19,17 @@ import { DataState, DataSurface } from "@/components/Phase1Primitives";
 import { useSreData } from "@/data/SreDataContext";
 import { exportCsv, useEnterpriseData } from "@/hooks/useEnterpriseData";
 
+import { usePageSnapshot, usePageToolSession } from "@/webmcp/usePageTool";
+import { canReadEnterprise } from "@/features/reliability/enterpriseScope";
+import { useAsyncResource } from "@/hooks/useAsyncResource";
+
 export function GovernanceCenterPage() {
   const auth = useAuth();
   const { demoMode } = useSreData();
-  const resource = useEnterpriseData();
+  const resource = useEnterpriseData("governance");
   const snapshot = resource.data;
   const [selectedId, setSelectedId] = useState<string>();
-  const [versions, setVersions] = useState<GovernanceVersionPage>();
-  const [versionError, setVersionError] = useState<unknown>();
-  const [versionLoading, setVersionLoading] = useState(false);
+  const session = usePageToolSession();
   const artifacts = useMemo(() => {
     const search = resource.filters.search.trim().toLowerCase();
     return (snapshot?.governanceArtifacts.items ?? []).filter(
@@ -66,34 +61,27 @@ export function GovernanceCenterPage() {
   const effectiveSelected =
     artifacts.find((artifact) => artifact.id === selectedId) ?? artifacts[0];
 
-  useEffect(() => {
-    if (!effectiveSelected) {
-      setVersions(undefined);
-      return;
-    }
-    const controller = new AbortController();
-    setVersionLoading(true);
-    setVersionError(undefined);
-    void loadGovernanceVersions(
-      effectiveSelected.id,
-      auth.requestContext,
-      demoMode,
-      controller.signal,
-    )
-      .then((page) => {
-        setVersions(page);
-        setVersionLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          setVersionError(error);
-          setVersionLoading(false);
-        }
-      });
-    return () => controller.abort();
-  }, [auth.requestContext, demoMode, effectiveSelected]);
-
+  const artifactId = effectiveSelected?.id;
+  const readVersions = useCallback(async (signal: AbortSignal): Promise<GovernanceVersionPage | undefined> =>
+    artifactId ? loadGovernanceVersions(artifactId, auth.requestContext, demoMode, signal) : undefined,
+  [artifactId, auth.requestContext, demoMode]);
+  const { data: versions, loading: versionLoading, error: versionError } = useAsyncResource(readVersions);
   const compliance = snapshot?.governanceCompliance;
+  const visible = artifacts.filter((a) => a.tenant_id === session?.tenantId);
+  const currentVersions = versionError || versionLoading ? undefined : versions?.items.filter((v) =>
+    v.tenant_id === session?.tenantId && v.artifact_id === artifactId);
+  usePageSnapshot("get_governance_summary", "Summarize authorized governance artifacts, the selected version states and recorded compliance.",
+    JSON.stringify([resource.filters, artifactId, effectiveSelected?.current_version_id]),
+    session && canReadEnterprise(session) && snapshot && compliance && !resource.loading &&
+    !(versionError instanceof ApiError && (versionError.status === 401 || versionError.status === 403)) &&
+    (!effectiveSelected || effectiveSelected.tenant_id === session.tenantId) &&
+    snapshot.governanceArtifacts.items.every((a) => a.tenant_id === session.tenantId) ? {
+      observed_at: compliance.observed_at, artifacts: visible.length, compliant: compliance.compliant,
+      unsigned_active: compliance.unsigned_active, overdue_review: compliance.overdue_review, quarantined: compliance.quarantined,
+      versions: currentVersions?.map(({ version, state, updated_at }) => ({ version, state, updated_at })) ?? null,
+      partial: !!artifactId && (!currentVersions || currentVersions.length !== versions?.items.length),
+      has_more: snapshot.governanceArtifacts.truncated || !!versions?.truncated,
+    } : undefined);
   const download = () => {
     exportCsv(
       `rocketmq-governance-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -128,7 +116,6 @@ export function GovernanceCenterPage() {
           </EnterpriseBoundary>
         }
         description="集中管理 Data、Prompt、Knowledge、Model、Pack、Policy、Action、Runbook 与 Integration 的签名版本、依赖、影响和生命周期。"
-        eyebrow="PLATFORM / GOVERNANCE CENTER"
         title="治理中心"
       />
 
@@ -144,33 +131,23 @@ export function GovernanceCenterPage() {
           <section className="enterprise-metric-grid">
             <EnterpriseMetric
               detail={`${artifacts.length} visible in current filter`}
-              icon={<FileKey2 size={18} />}
               label="治理对象"
               value={snapshot.governanceArtifacts.items.length}
             />
             <EnterpriseMetric
               detail="Active versions without signature"
-              icon={<KeyRound size={18} />}
               label="Unsigned"
               tone={compliance.unsigned_active > 0 ? "critical" : "success"}
               value={compliance.unsigned_active}
             />
             <EnterpriseMetric
               detail={`${compliance.overdue_review} overdue review`}
-              icon={<GitCompareArrows size={18} />}
               label="Quarantined"
               tone={compliance.quarantined > 0 ? "warning" : "success"}
               value={compliance.quarantined}
             />
             <EnterpriseMetric
               detail={formatObserved(compliance.observed_at)}
-              icon={
-                compliance.compliant ? (
-                  <ShieldCheck size={18} />
-                ) : (
-                  <ShieldX size={18} />
-                )
-              }
               label="Compliance"
               tone={compliance.compliant ? "success" : "warning"}
               value={compliance.compliant ? "PASS" : "ATTENTION"}
@@ -178,6 +155,7 @@ export function GovernanceCenterPage() {
           </section>
 
           <EnterpriseScopeBar
+            searchContext="governance"
             filters={resource.filters}
             onExport={download}
             onFilter={resource.setFilter}

@@ -37,10 +37,10 @@ use rocketmq_sre_model_gateway::ProviderCapability;
 use rocketmq_sre_model_gateway::ProviderDialect;
 use rocketmq_sre_model_gateway::ProviderError;
 use rocketmq_sre_model_gateway::ProviderHealth;
+use rocketmq_sre_model_gateway::ProviderOperationFailure;
 use rocketmq_sre_model_gateway::ProviderOperationalFailure;
 use rocketmq_sre_model_gateway::ProviderProfile;
 use rocketmq_sre_model_gateway::ProviderRejection;
-use rocketmq_sre_model_gateway::ProviderStatusOutcome;
 use rocketmq_sre_model_gateway::ResponseFormat;
 use rocketmq_sre_model_gateway::ToolChoice;
 use serde_json::Value;
@@ -92,7 +92,7 @@ struct StructuredAnswerPreview {
 }
 
 impl StructuredAnswerPreview {
-    fn push(&mut self, chunk: &str) -> Result<Option<String>, ProviderStatusOutcome> {
+    fn push(&mut self, chunk: &str) -> Result<Option<String>, ProviderOperationFailure> {
         self.raw.push_str(chunk);
         if self.raw.len() > 256 * 1024 {
             return Err(preview_error("structured answer preview exceeded its byte bound"));
@@ -111,7 +111,7 @@ impl StructuredAnswerPreview {
         self.take_delta(emit_until)
     }
 
-    fn finish(&mut self, answer: &StructuredConversationAnswer) -> Result<Option<String>, ProviderStatusOutcome> {
+    fn finish(&mut self, answer: &StructuredConversationAnswer) -> Result<Option<String>, ProviderOperationFailure> {
         if contains_sensitive_answer(&answer.answer)
             || (!self.decoded_answer.is_empty() && self.decoded_answer != answer.answer)
             || self.emitted_chars > answer.answer.chars().count()
@@ -128,7 +128,7 @@ impl StructuredAnswerPreview {
         self.emitted_chars
     }
 
-    fn take_delta(&mut self, emit_until: usize) -> Result<Option<String>, ProviderStatusOutcome> {
+    fn take_delta(&mut self, emit_until: usize) -> Result<Option<String>, ProviderOperationFailure> {
         if emit_until <= self.emitted_chars {
             return Ok(None);
         }
@@ -139,7 +139,7 @@ impl StructuredAnswerPreview {
     }
 }
 
-fn partial_answer(raw: &str) -> Result<Option<String>, ProviderStatusOutcome> {
+fn partial_answer(raw: &str) -> Result<Option<String>, ProviderOperationFailure> {
     let Some(key_start) = raw.find("\"answer\"") else {
         return Ok(None);
     };
@@ -220,8 +220,8 @@ fn char_range(value: &str, start: usize, end: usize) -> Option<&str> {
     value.get(start_byte..end_byte)
 }
 
-const fn preview_error(_message: &'static str) -> ProviderStatusOutcome {
-    ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed)
+const fn preview_error(_message: &'static str) -> ProviderOperationFailure {
+    ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed)
 }
 
 impl ModelGatewayService {
@@ -285,10 +285,10 @@ impl ModelGatewayService {
                     self.record_conversation_success(auth, profile).await;
                     return Ok(Some(ConversationToolDecision { tool_call: call }));
                 }
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     self.persist_conversation_invocation(
                         auth,
                         conversation_id,
@@ -498,10 +498,10 @@ impl ModelGatewayService {
                         invocation_id,
                     }));
                 }
-                Err(ProviderStatusOutcome::Rejected { rejection, .. }) => {
+                Err(ProviderOperationFailure::Rejected { rejection, .. }) => {
                     return Err(control_plane_provider_rejection(rejection));
                 }
-                Err(ProviderStatusOutcome::Operational(error)) => {
+                Err(ProviderOperationFailure::Operational(error)) => {
                     if let Some(writer) = stream {
                         let _ = writer.preview_reset();
                     }
@@ -545,7 +545,7 @@ impl ModelGatewayService {
         tools: &[ModelTool],
         correlation_id: CorrelationId,
         deadline: u64,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         let credential = self.resolve_credential(&profile.profile).await?;
         let transport = self.transport.as_ref().ok_or_else(|| {
             provider_error(
@@ -590,7 +590,7 @@ impl ModelGatewayService {
         schema: &Value,
         correlation_id: CorrelationId,
         deadline: u64,
-    ) -> Result<CanonicalModelResponse, ProviderStatusOutcome> {
+    ) -> Result<CanonicalModelResponse, ProviderOperationFailure> {
         let credential = self.resolve_credential(&profile.profile).await?;
         let transport = self.transport.as_ref().ok_or_else(|| {
             provider_error(
@@ -640,7 +640,7 @@ impl ModelGatewayService {
         correlation_id: CorrelationId,
         deadline: u64,
         writer: &ConversationStreamWriter,
-    ) -> Result<(CanonicalModelResponse, Option<StructuredAnswerPreview>), ProviderStatusOutcome> {
+    ) -> Result<(CanonicalModelResponse, Option<StructuredAnswerPreview>), ProviderOperationFailure> {
         let credential = self.resolve_credential(&profile.profile).await?;
         let transport = self.transport.as_ref().ok_or_else(|| {
             provider_error(
@@ -709,7 +709,7 @@ impl ModelGatewayService {
                         break;
                     }
                     ModelStreamEvent::Error { .. } => {
-                        return Err(ProviderStatusOutcome::from(provider_error(
+                        return Err(ProviderOperationFailure::from(provider_error(
                             ProviderOperationalFailure::ServiceUnavailable,
                             "model provider stream reported an error",
                         )));
@@ -832,17 +832,20 @@ impl ModelGatewayService {
     }
 }
 
-fn emit_preview_delta(writer: &ConversationStreamWriter, delta: Option<String>) -> Result<(), ProviderStatusOutcome> {
+fn emit_preview_delta(
+    writer: &ConversationStreamWriter,
+    delta: Option<String>,
+) -> Result<(), ProviderOperationFailure> {
     let Some(delta) = delta else {
         return Ok(());
     };
     writer.answer_delta(delta).map_err(|error| match error {
-        ConversationStreamSendError::Backpressure => ProviderStatusOutcome::from(provider_error(
+        ConversationStreamSendError::Backpressure => ProviderOperationFailure::from(provider_error(
             ProviderOperationalFailure::StreamBackpressure,
             "conversation stream consumer exceeded the bounded queue",
         )),
         ConversationStreamSendError::Closed | ConversationStreamSendError::Terminal => {
-            ProviderStatusOutcome::rejected(ProviderRejection::Cancelled)
+            ProviderOperationFailure::rejected(ProviderRejection::Cancelled)
         }
     })
 }
@@ -870,7 +873,7 @@ fn validate_tools(tools: &[ModelTool]) -> Result<(), ControlPlaneRequestFailure>
 fn validate_tool_response(
     response: &CanonicalModelResponse,
     tools: &[ModelTool],
-) -> Result<rocketmq_sre_model_gateway::ModelToolCall, ProviderStatusOutcome> {
+) -> Result<rocketmq_sre_model_gateway::ModelToolCall, ProviderOperationFailure> {
     if response.finish_reason != FinishReason::ToolCalls || response.tool_calls.len() != 1 {
         return Err(preview_error("model did not select exactly one read-only tool"));
     }
@@ -904,7 +907,7 @@ fn tool_profile_eligible(profile: &RuntimeModelProfile) -> bool {
             .contains(&ProviderCapability::ToolCalling)
 }
 
-fn answer_profile_eligible(profile: &RuntimeModelProfile, data_class: DataClass) -> bool {
+pub(super) fn answer_profile_eligible(profile: &RuntimeModelProfile, data_class: DataClass) -> bool {
     profile.profile.health.routable()
         && profile.profile.allowed_data_classes.contains(&data_class)
         && profile
@@ -919,15 +922,15 @@ fn answer_profile_eligible(profile: &RuntimeModelProfile, data_class: DataClass)
             .contains(&ProviderCapability::JsonSchema)
 }
 
-fn parse_answer(
+pub(super) fn parse_answer(
     response: &CanonicalModelResponse,
     evidence_ids: &[EvidenceId],
-) -> Result<StructuredConversationAnswer, ProviderStatusOutcome> {
+) -> Result<StructuredConversationAnswer, ProviderOperationFailure> {
     if response.finish_reason != FinishReason::Stop {
         return Err(preview_error("conversation answer did not complete normally"));
     }
     let answer: StructuredConversationAnswer = serde_json::from_str(&response.content)
-        .map_err(|_| ProviderStatusOutcome::rejected(ProviderRejection::SchemaValidationFailed))?;
+        .map_err(|_| ProviderOperationFailure::rejected(ProviderRejection::SchemaValidationFailed))?;
     if !answer.validate(evidence_ids) {
         return Err(preview_error(
             "conversation answer cited evidence outside the authorized set",

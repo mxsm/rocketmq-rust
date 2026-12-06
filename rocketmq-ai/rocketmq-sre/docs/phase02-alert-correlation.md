@@ -95,23 +95,56 @@ transaction. The unique delivery key is derived from Incident, target,
 severity and alert status. A repeated alert therefore cannot enqueue a second
 equivalent delivery.
 
-Supported channels are:
+The worker records the following transport outcomes:
 
 - `signed_webhook`: sends a bounded JSON document containing only delivery
   identifier, Incident identifier, sanitized summary and UI deep link;
-- `email`: deterministic delivery mock for Phase 02;
-- `pager`: deterministic delivery mock for Phase 02.
+- `email` and `pager`: stored targets remain readable. Neither channel has
+  a transport adapter. Its first attempt fails with
+  `channel_transport_unavailable`, without a delivery time or scheduled retry.
 
 Signed webhooks require HTTPS except for loopback development endpoints, do
 not follow redirects, and reject URL credentials. Secrets are referenced as
 `env:VARIABLE_NAME`; the database never stores secret material. The worker
-claims at most 16 rows, recovers stale claims, retries a delivery at most four
-times with a bounded schedule, and records the result in the Incident
-timeline. Delivery failure does not roll back or delete the Incident.
+claims at most 16 rows and recovers stale claims. Only HTTP 2xx records
+receiver acceptance. The timeline binds that observation to the channel,
+status code and delivery ID. Human acknowledgement is a separate Incident
+action. Redirects and permanent client errors stop immediately. Transport
+failures, HTTP 408, 425, 429 and server errors use the same delivery ID and a
+bounded schedule, up to four total attempts. The final result is recorded in
+the Incident timeline. Existing timeline rows are retained.
 
 `NotificationOutboxWorker` runs in the Control Plane `ScheduledTaskGroup`.
 Shutdown cancellation and task joining are therefore owned by the same
 `ServiceContext` as the HTTP service; no detached Tokio tasks are introduced.
+
+## Receiver receipts and delivery-linked acknowledgement
+
+A SignedWebhook receiver can POST a receipt to
+`/v1/notifications/deliveries/{delivery_id}/receipts`. Take `delivery_id` and
+`incident_id` from the verified outbound notification. Configure the tenant,
+cluster and target IDs at the receiver. Authenticate using a receiver service
+identity scoped to that tenant and cluster. Send those five UUID fields plus a
+receiver-generated `receipt_id`, an RFC 3339 `received_at` and a fresh
+`signed_at`. Serialize the JSON once. Compute HMAC-SHA256 with the signing
+key used for the delivery over the UTF-8 bytes of
+`rocketmq-sre.notification-receipt.v1`, a single LF byte, and those exact
+JSON bytes. Send lowercase hex in `X-RocketMQ-SRE-Receipt-Signature: sha256=<hex>`.
+
+The Control Plane allows five minutes of clock skew, checks the enabled target
+and original delivery scope, and records the signed receipt independently of the
+HTTP response. A receiver can retry with the same receipt ID and original
+receive time, signing again with a fresh timestamp. Conflicting reuse returns
+HTTP 409. The worker records the signing reference at each claim. Historical
+deliveries without that binding have unknown receipt status.
+
+An authorized operator can use **接手事件** on the desktop or POST to
+`/v1/notifications/deliveries/{delivery_id}/acknowledgements`. The first
+operator to acknowledge the incident retains ownership of that acknowledgement.
+The same operator can repeat it for the same delivery. Direct incident
+acknowledgement remains available. A later request cannot attach a different
+delivery to an existing acknowledgement. Read `signed_received_at` and
+`human_acknowledged_at` independently in the scoped notification history.
 
 ## Streaming and restart behavior
 
@@ -149,9 +182,21 @@ $env:ROCKETMQ_SRE_TEST_DATABASE_URL = `
 cargo test --manifest-path rocketmq-ai/rocketmq-sre/Cargo.toml --locked `
   -p rocketmq-sre-control-plane 'alerting::repository::tests::postgres_' `
   -- --ignored --nocapture
+
+# Use a dedicated disposable signing key for the controlled loopback receiver.
+$env:ROCKETMQ_SRE_TEST_NOTIFICATION_SECRET = [Guid]::NewGuid().ToString('N')
+cargo test --manifest-path rocketmq-ai/rocketmq-sre/Cargo.toml --locked `
+  -p rocketmq-sre-control-plane --lib postgres_notification_worker_records_only_observed_acceptance `
+  -- --ignored --nocapture
 ```
 
 The PostgreSQL tests prove duplicate idempotency, required cross-component
 topology correlation, out-of-order monotonicity, recurrence without terminal
 state reversal, tenant/cluster isolation, durable operator notes, bounded
 outbox retry and Incident survival after delivery failure.
+
+The operator-loop smoke verifies first-attempt failure for its reserved Email
+and Pager targets. With an enabled signed-webhook fixture in the smoke cluster,
+pass `-SignedWebhookTargetId <uuid>` to also verify the receiver's HTTP 2xx
+on the exact test delivery. The receiver can correlate its observations with
+the delivery ID returned by the smoke.

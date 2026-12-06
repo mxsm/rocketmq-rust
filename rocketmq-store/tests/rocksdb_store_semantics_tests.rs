@@ -28,9 +28,9 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::boundary_type::BoundaryType;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
+use rocketmq_store::append::{AppendMessage, AppendMetadata};
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
@@ -41,6 +41,7 @@ use rocketmq_store::FlushDiskType;
 use rocketmq_store::GetMessageStatus;
 use rocketmq_store::MessageIndexRuntimeSnapshot;
 use rocketmq_store::MessageIndexRuntimeSource;
+use rocketmq_store::MessageStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_store::QueryMessageRequest;
@@ -49,7 +50,6 @@ use rocketmq_store::RocksDbIndexBuildConfig;
 use rocketmq_store::RocksDbIndexBuildService;
 use rocketmq_store::StoreComponent;
 use rocketmq_store::StoreOperation;
-use rocketmq_store::StorePorts;
 use rocketmq_store::StoreRuntimeConfig;
 use rocketmq_store::StoreType;
 use tempfile::TempDir;
@@ -164,16 +164,26 @@ fn new_owned_test_store_with_config(config: MessageStoreConfig) -> RocksDBMessag
     .expect("test Timer Store configuration is valid")
 }
 
-fn new_test_store(store: RocksDBMessageStore) -> StorePorts {
-    StorePorts::rocksdb(store)
+fn new_test_store(store: RocksDBMessageStore) -> MessageStore {
+    MessageStore::rocksdb(store)
 }
 
-fn build_test_message(topic: &CheetahString, queue_id: i32, body: &'static [u8]) -> MessageExtBrokerInner {
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(topic.clone());
-    msg.message_ext_inner.set_queue_id(queue_id);
-    msg.set_body(Bytes::from_static(body));
-    msg
+fn build_test_message(topic: &CheetahString, queue_id: i32, body: &'static [u8]) -> AppendMessage {
+    build_test_message_bytes(topic, queue_id, Bytes::from_static(body))
+}
+
+fn build_test_message_bytes(topic: &CheetahString, queue_id: i32, body: Bytes) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(body));
+    AppendMessage::from_request(
+        logical,
+        AppendMetadata {
+            queue_id,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 async fn assert_trait_reads_rocksdb_cq<MS: BrokerReadStore>(
@@ -221,7 +231,7 @@ async fn rocksdb_store_load_start_recover_round_trip() {
     writer.start().await.expect("start writer");
 
     let put_result = writer
-        .put_message(build_test_message(&topic, 0, b"rocksdb-round-trip-body"))
+        .append_message(build_test_message(&topic, 0, b"rocksdb-round-trip-body"))
         .await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     let append_result = put_result.append_message_result().expect("append result");
@@ -334,9 +344,9 @@ async fn rocksdb_query_message_after_dispatch() {
     assert!(store.load().await, "load store");
     store.start().await.expect("start store");
     let mut msg = build_test_message(&topic, 0, b"rocksdb-query-body");
-    msg.set_keys(key.clone());
+    msg.message_mut().set_keys(key.clone()).unwrap();
 
-    let put_result = store.put_message(msg).await;
+    let put_result = store.append_message(msg).await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     let append_result = put_result.append_message_result().expect("append result");
 
@@ -389,8 +399,8 @@ async fn rocksdb_query_message_uses_rocksdb_index_without_local_file_index_dispa
     );
 
     let mut msg = build_test_message(&topic, 0, b"rocksdb-query-rocks-index-only-body");
-    msg.set_keys(key.clone());
-    let put_result = store.put_message(msg).await;
+    msg.message_mut().set_keys(key.clone()).unwrap();
+    let put_result = store.append_message(msg).await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     let append_result = put_result.append_message_result().expect("append result");
 
@@ -500,10 +510,9 @@ async fn rocksdb_query_message_uses_rocksdb_index_without_local_file_index_dispa
     );
 
     let mut rollback = build_test_message(&topic, 0, b"rocksdb-query-rollback-tail");
-    rollback
-        .message_ext_inner
-        .set_sys_flag(MessageSysFlag::TRANSACTION_ROLLBACK_TYPE);
-    let rollback_result = store.put_message(rollback).await;
+    rollback.metadata_mut().sys_flag =
+        rocketmq_model::message::SysFlag::from_bits(MessageSysFlag::TRANSACTION_ROLLBACK_TYPE);
+    let rollback_result = store.append_message(rollback).await;
     assert_eq!(rollback_result.put_message_status(), PutMessageStatus::PutOk);
     let rollback_append = rollback_result.append_message_result().expect("rollback append result");
     store
@@ -537,13 +546,13 @@ async fn rocksdb_query_message_uses_rocksdb_index_without_local_file_index_dispa
     assert!(exact_backend_store.load().await, "load exact-backend store");
 
     let mut first = build_test_message(&topic, 0, b"rocksdb-exact-backend-first");
-    first.set_keys(key.clone());
-    let first_result = exact_backend_store.put_message(first).await;
+    first.message_mut().set_keys(key.clone()).unwrap();
+    let first_result = exact_backend_store.append_message(first).await;
     let first_append = first_result.append_message_result().expect("first append result");
     exact_backend_store.reput_once().await;
     assert!(exact_backend_store.install_message_index_runtime(Arc::new(DisabledCompleteIndex)));
     let second_result = exact_backend_store
-        .put_message(build_test_message(&topic, 0, b"rocksdb-exact-backend-second"))
+        .append_message(build_test_message(&topic, 0, b"rocksdb-exact-backend-second"))
         .await;
     let second_append = second_result.append_message_result().expect("second append result");
     assert!(exact_backend_store.install_message_index_runtime(Arc::new(EnabledCompleteIndex)));
@@ -695,24 +704,18 @@ async fn rocksdb_index_safe_frontier_crosses_only_a_scanner_verified_commitlog_b
     store.start().await.expect("start rollover store");
     let topic = CheetahString::from_static_str("af0s");
 
-    let mut tail = MessageExtBrokerInner::default();
-    tail.set_topic(topic.clone());
-    tail.message_ext_inner.set_queue_id(0);
-    tail.set_body(Bytes::from(vec![1_u8; 245]));
-    tail.set_keys(CheetahString::from_static_str("tail-key"));
-    let tail_result = store.put_message(tail).await;
+    let mut tail = build_test_message_bytes(&topic, 0, Bytes::from(vec![1_u8; 245]));
+    tail.message_mut().set_keys("tail-key").unwrap();
+    let tail_result = store.append_message(tail).await;
     assert_eq!(tail_result.put_message_status(), PutMessageStatus::PutOk);
     assert_eq!(
         tail_result.append_message_result().expect("tail append").wrote_offset,
         0
     );
 
-    let mut next = MessageExtBrokerInner::default();
-    next.set_topic(topic.clone());
-    next.message_ext_inner.set_queue_id(0);
-    next.set_body(Bytes::from(vec![2_u8; 75]));
-    next.set_keys(CheetahString::from_static_str("next-key"));
-    let next_result = store.put_message(next).await;
+    let mut next = build_test_message_bytes(&topic, 0, Bytes::from(vec![2_u8; 75]));
+    next.message_mut().set_keys("next-key").unwrap();
+    let next_result = store.append_message(next).await;
     assert_eq!(next_result.put_message_status(), PutMessageStatus::PutOk);
     let next_append = next_result.append_message_result().expect("next-file append");
     assert_eq!(next_append.wrote_offset, 512);
@@ -787,7 +790,7 @@ async fn rocksdb_recovery_skips_dirty_tail() {
     writer.start().await.expect("start writer");
 
     let put_result = writer
-        .put_message(build_test_message(&topic, 0, b"rocksdb-recovery-body"))
+        .append_message(build_test_message(&topic, 0, b"rocksdb-recovery-body"))
         .await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
 
@@ -825,7 +828,7 @@ async fn rocks_adapter_matches_the_frozen_local_pull_contract() {
     assert!(rocks.load().await, "load Rocks parity store");
     rocks.start().await.expect("start Rocks parity store");
     let rocks_put = rocks
-        .put_message(build_test_message(&topic, 0, b"adapter-parity-body"))
+        .append_message(build_test_message(&topic, 0, b"adapter-parity-body"))
         .await;
     assert_eq!(rocks_put.put_message_status(), PutMessageStatus::PutOk);
     rocks.reput_once().await;
@@ -859,7 +862,7 @@ async fn explicit_double_write_keeps_the_local_compatibility_mirror() {
     store.start().await.expect("start store");
 
     let put_result = store
-        .put_message(build_test_message(&topic, 0, b"explicit-double-write"))
+        .append_message(build_test_message(&topic, 0, b"explicit-double-write"))
         .await;
     assert_eq!(put_result.put_message_status(), PutMessageStatus::PutOk);
     store.reput_once().await;
@@ -878,7 +881,7 @@ async fn restart_reput_advances_the_single_local_wal_queue_offset() {
     assert!(writer.load().await, "load writer");
 
     let first = writer
-        .put_message(build_test_message(&topic, 0, b"first-before-reput"))
+        .append_message(build_test_message(&topic, 0, b"first-before-reput"))
         .await;
     assert_eq!(first.put_message_status(), PutMessageStatus::PutOk);
     assert_eq!(
@@ -899,7 +902,7 @@ async fn restart_reput_advances_the_single_local_wal_queue_offset() {
     assert_eq!(reloaded.get_max_offset_in_queue(&topic, 0), 1);
 
     let second = reloaded
-        .put_message(build_test_message(&topic, 0, b"second-after-reput"))
+        .append_message(build_test_message(&topic, 0, b"second-after-reput"))
         .await;
     assert_eq!(second.put_message_status(), PutMessageStatus::PutOk);
     assert_eq!(
@@ -939,7 +942,7 @@ fn rocksdb_flush_rejects_either_closed_backend_before_draining_pending_index() {
         }
 
         let error = store.try_flush().expect_err(closed_backend);
-        assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE);
+        assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
         assert_eq!(error.operation(), StoreOperation::Flush);
         assert_eq!(error.component(), StoreComponent::RocksDb);
         assert!(std::error::Error::source(&error).is_none());
@@ -976,14 +979,14 @@ fn rocksdb_time_lookup_and_closed_backend_mapping_preserve_owner_context() {
     let error = store
         .try_get_max_offset_in_queue(&topic, 0)
         .expect_err("closed RocksDB must expose a typed error");
-    assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE);
+    assert_eq!(error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
     assert_eq!(error.operation(), StoreOperation::QueryOffset);
     assert_eq!(error.component(), StoreComponent::RocksDb);
     assert!(std::error::Error::source(&error).is_none());
     assert_eq!(store.get_max_offset_in_queue(&topic, 0), 0);
     assert_eq!(store.get_commit_log_offset_in_queue(&topic, 0, 0), -1);
     let flush_error = store.try_flush().expect_err("closed RocksDB flush must fail");
-    assert_eq!(flush_error.descriptor(), &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE);
+    assert_eq!(flush_error.descriptor(), &rocketmq_error::STORAGE_UNAVAILABLE);
     assert_eq!(flush_error.operation(), StoreOperation::Flush);
     assert_eq!(flush_error.component(), StoreComponent::RocksDb);
     assert!(std::error::Error::source(&flush_error).is_none());
@@ -991,5 +994,5 @@ fn rocksdb_time_lookup_and_closed_backend_mapping_preserve_owner_context() {
         .health_snapshot()
         .last_error
         .expect("flush failure must be reflected in health");
-    assert_eq!(health_error, &rocketmq_error::STORAGE_BACKEND_UNAVAILABLE);
+    assert_eq!(health_error, &rocketmq_error::STORAGE_UNAVAILABLE);
 }

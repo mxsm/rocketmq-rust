@@ -29,6 +29,11 @@ use url::Url;
 use crate::ConnectorError;
 use crate::ConnectorFailure;
 
+mod namesrv_route;
+mod send_latency;
+pub(crate) use namesrv_route::NamesrvRouteConfig;
+pub(crate) use send_latency::SendLatencyPolicy;
+
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:8091";
 const DEFAULT_REQUEST_TIMEOUT_SECONDS: u64 = 15;
 const DEFAULT_HANDSHAKE_INTERVAL_SECONDS: u64 = 15;
@@ -168,6 +173,7 @@ pub(crate) struct SourceLimits {
     pub max_requests_per_minute: usize,
     pub cache_ttl: Duration,
     pub label_allowlist: BTreeSet<String>,
+    pub prometheus_cluster_label: String,
 }
 
 #[derive(Clone)]
@@ -192,6 +198,7 @@ impl fmt::Debug for AdminCredentialsConfig {
 pub(crate) struct AdminSourceConfig {
     pub namesrv_addr: String,
     pub use_tls: bool,
+    /// Per-RPC budget; the enclosing canonical query keeps its own deadline.
     pub request_timeout: Duration,
     pub shutdown_timeout: Duration,
     pub credentials: Option<AdminCredentialsConfig>,
@@ -324,10 +331,12 @@ pub struct ConnectorConfig {
     pub max_response_bytes: usize,
     pub expected_tool_surface_digest: Option<String>,
     pub prometheus_url: Option<Url>,
+    pub(crate) send_latency_policies: Vec<SendLatencyPolicy>,
     pub alertmanager_url: Option<Url>,
     pub loki_url: Option<Url>,
     pub tempo_url: Option<Url>,
     pub(crate) admin_source: Option<AdminSourceConfig>,
+    pub(crate) namesrv_routes: BTreeMap<ClusterId, NamesrvRouteConfig>,
     pub(crate) kubernetes_source: Option<KubernetesSourceConfig>,
     pub(crate) runtime_diagnostics_source: Option<RuntimeDiagnosticsSourceConfig>,
     pub(crate) source_limits: SourceLimits,
@@ -355,6 +364,7 @@ impl fmt::Debug for ConnectorConfig {
             .field("max_response_bytes", &self.max_response_bytes)
             .field("expected_tool_surface_digest", &self.expected_tool_surface_digest)
             .field("prometheus_url", &self.prometheus_url.as_ref().map(|_| "[CONFIGURED]"))
+            .field("send_latency_policy_count", &self.send_latency_policies.len())
             .field(
                 "alertmanager_url",
                 &self.alertmanager_url.as_ref().map(|_| "[CONFIGURED]"),
@@ -452,11 +462,13 @@ impl ConnectorConfig {
             validate_digest(digest)?;
         }
         let prometheus_url = optional_http_url("ROCKETMQ_SRE_PROMETHEUS_URL")?;
+        let send_latency_policies = send_latency::load(&cluster_ids)?;
         let alertmanager_url = optional_http_url("ROCKETMQ_SRE_ALERTMANAGER_URL")?;
         let loki_url = optional_http_url("ROCKETMQ_SRE_LOKI_URL")?;
         let tempo_url = optional_http_url("ROCKETMQ_SRE_TEMPO_URL")?;
         let source_limits = load_source_limits(request_timeout, max_concurrency, max_response_bytes)?;
         let admin_source = load_admin_source(request_timeout, shutdown_timeout)?;
+        let namesrv_routes = namesrv_route::load(&cluster_ids, admin_source.as_ref())?;
         let kubernetes_source = load_kubernetes_source(request_timeout, &source_limits.label_allowlist)?;
         let runtime_diagnostics_source = load_runtime_diagnostics_source()?;
         let internal_token_env =
@@ -480,10 +492,12 @@ impl ConnectorConfig {
             max_response_bytes,
             expected_tool_surface_digest,
             prometheus_url,
+            send_latency_policies,
             alertmanager_url,
             loki_url,
             tempo_url,
             admin_source,
+            namesrv_routes,
             kubernetes_source,
             runtime_diagnostics_source,
             source_limits,
@@ -711,7 +725,13 @@ fn load_source_limits(
             "component",
             "namespace",
             "node_id",
+            "topic",
+            "le",
             "consumer_group",
+            "forecast_regime",
+            "source_generation",
+            "broker_generation",
+            "process_start_time_seconds",
             "dimension",
             "sli",
             "window_pair",
@@ -756,6 +776,8 @@ fn load_source_limits(
         max_requests_per_minute,
         cache_ttl,
         label_allowlist,
+        prometheus_cluster_label: env::var("ROCKETMQ_SRE_PROMETHEUS_CLUSTER_LABEL")
+            .unwrap_or_else(|_| "rocketmq_cluster".to_owned()),
     })
 }
 
@@ -771,6 +793,14 @@ fn load_admin_source(
             "read-only Admin NameServer address is invalid",
         ));
     }
+    let rpc_timeout = optional_non_empty("ROCKETMQ_SRE_ADMIN_RPC_TIMEOUT_MS")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| ConnectorError::configuration("read-only Admin RPC timeout must use whole milliseconds"))
+        })
+        .transpose()?;
+    let rpc_timeout = admin_rpc_budget(request_timeout, rpc_timeout)?;
     let access_key_env = optional_non_empty("ROCKETMQ_SRE_ADMIN_ACCESS_KEY_ENV");
     let secret_key_env = optional_non_empty("ROCKETMQ_SRE_ADMIN_SECRET_KEY_ENV");
     let credentials = match (access_key_env, secret_key_env) {
@@ -794,10 +824,21 @@ fn load_admin_source(
     Ok(Some(AdminSourceConfig {
         namesrv_addr,
         use_tls: parse_env("ROCKETMQ_SRE_ADMIN_USE_TLS", false)?,
-        request_timeout,
+        request_timeout: rpc_timeout,
         shutdown_timeout,
         credentials,
     }))
+}
+
+fn admin_rpc_budget(global: Duration, requested_millis: Option<u64>) -> Result<Duration, ConnectorError> {
+    let default = (global.as_millis() / 2).min(5_000) as u64;
+    let millis = requested_millis.unwrap_or(default);
+    if millis == 0 || u128::from(millis) >= global.as_millis() {
+        return Err(ConnectorError::configuration(
+            "read-only Admin RPC timeout must be positive and smaller than the query timeout",
+        ));
+    }
+    Ok(Duration::from_millis(millis))
 }
 
 fn load_kubernetes_source(
@@ -1031,6 +1072,8 @@ pub(crate) fn test_source_limits(max_concurrency: usize, max_bytes: usize) -> So
             "dimension".to_owned(),
             "namespace".to_owned(),
             "node_id".to_owned(),
+            "topic".to_owned(),
+            "le".to_owned(),
             "sli".to_owned(),
             "service.name".to_owned(),
             "service_name".to_owned(),
@@ -1045,12 +1088,37 @@ pub(crate) fn test_source_limits(max_concurrency: usize, max_bytes: usize) -> So
             "rocketmqrust.com/service".to_owned(),
             "rocketmqrust.com/broker-name".to_owned(),
         ]),
+        prometheus_cluster_label: "rocketmq_cluster".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_rpc_budget_preserves_parent_headroom_and_rejects_disabled_or_excessive_values() {
+        assert_eq!(
+            admin_rpc_budget(Duration::from_secs(20), None).unwrap(),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            admin_rpc_budget(Duration::from_secs(4), None).unwrap(),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            admin_rpc_budget(Duration::from_secs(20), Some(3_000)).unwrap(),
+            Duration::from_secs(3)
+        );
+        for millis in [0, 20_000, 20_001, u64::MAX] {
+            assert!(admin_rpc_budget(Duration::from_secs(20), Some(millis)).is_err());
+        }
+        assert!(admin_rpc_budget(Duration::from_millis(1), None).is_err());
+        assert_eq!(
+            admin_rpc_budget(Duration::from_millis(2), None).unwrap(),
+            Duration::from_millis(1)
+        );
+    }
 
     #[test]
     fn debug_output_redacts_all_secret_values() {
@@ -1077,6 +1145,8 @@ mod tests {
             max_response_bytes: 1024,
             expected_tool_surface_digest: None,
             prometheus_url: None,
+            send_latency_policies: Vec::new(),
+            namesrv_routes: std::collections::BTreeMap::new(),
             alertmanager_url: None,
             loki_url: None,
             tempo_url: None,

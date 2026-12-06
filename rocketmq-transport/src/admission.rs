@@ -192,7 +192,7 @@ pub struct AdmissionSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AdmissionEventOutcome {
+enum AdmissionEventKind {
     Acquired,
     Rejected,
     Released,
@@ -202,27 +202,27 @@ enum AdmissionEventOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdmissionEvent {
     pub resource: AdmissionResource,
-    outcome: AdmissionEventOutcome,
+    outcome: AdmissionEventKind,
     pub bytes: usize,
 }
 
 #[cfg(test)]
 impl AdmissionEvent {
     pub(crate) const fn is_release(self) -> bool {
-        matches!(self.outcome, AdmissionEventOutcome::Released)
+        matches!(self.outcome, AdmissionEventKind::Released)
     }
 }
 
 /// Result of a capacity-controlled Transport admission attempt.
 #[must_use]
-pub enum AdmissionOutcome<T> {
+pub enum AdmissionDecision<T> {
     /// Capacity was acquired and ownership is returned to the caller.
     Acquired(T),
     /// Capacity was unavailable under the configured policy.
     Rejected(AdmissionRejection),
 }
 
-impl<T> AdmissionOutcome<T> {
+impl<T> AdmissionDecision<T> {
     pub(crate) fn into_result(self) -> Result<T, AdmissionRejection> {
         match self {
             Self::Acquired(value) => Ok(value),
@@ -308,54 +308,73 @@ impl GlobalBudgets {
             total.saturating_add(effective_reserve(limits.control_reserve.bytes, limit.bytes))
         });
         let reserve_bytes = effective_reserve(requested_reserve_bytes, root_bytes);
-        let root = process_budget.child(
+        let root_capacity = BudgetCapacity::new(root_count, root_bytes);
+        let no_reserve = ResourceLimit { count: 0, bytes: 0 };
+        // Unless the process root caps it, the transport root is the sum of its resources and
+        // can never run out first, so the group leaves it uncounted.
+        let [connections, handshakes, partial_frames, inflight, queued, processors] = process_budget.child_group(
             "transport",
             BudgetLimit::new(root_count, root_bytes, FullPolicy::Reject)
                 .with_control_reserve(BudgetCapacity::new(reserve_count, reserve_bytes)),
+            [
+                (
+                    "connections",
+                    global_limit(
+                        root_capacity,
+                        limits.connections,
+                        limits.control_reserve,
+                        FullPolicy::CloseSlowConsumer,
+                    ),
+                ),
+                (
+                    "handshakes",
+                    global_limit(
+                        root_capacity,
+                        limits.handshakes,
+                        limits.control_reserve,
+                        FullPolicy::CloseSlowConsumer,
+                    ),
+                ),
+                (
+                    "partial-frames",
+                    global_limit(
+                        root_capacity,
+                        limits.partial_frames,
+                        no_reserve,
+                        FullPolicy::CloseSlowConsumer,
+                    ),
+                ),
+                (
+                    "inflight",
+                    global_limit(
+                        root_capacity,
+                        limits.inflight,
+                        limits.control_reserve,
+                        FullPolicy::Reject,
+                    ),
+                ),
+                (
+                    "queued",
+                    global_limit(root_capacity, limits.queued, limits.control_reserve, FullPolicy::Reject),
+                ),
+                (
+                    "processors",
+                    global_limit(
+                        root_capacity,
+                        limits.processors,
+                        limits.control_reserve,
+                        FullPolicy::Reject,
+                    ),
+                ),
+            ],
         )?;
         Ok(Self {
-            connections: global_budget(
-                &root,
-                "connections",
-                limits.connections,
-                limits.control_reserve,
-                FullPolicy::CloseSlowConsumer,
-            )?,
-            handshakes: global_budget(
-                &root,
-                "handshakes",
-                limits.handshakes,
-                limits.control_reserve,
-                FullPolicy::CloseSlowConsumer,
-            )?,
-            partial_frames: global_budget(
-                &root,
-                "partial-frames",
-                limits.partial_frames,
-                ResourceLimit { count: 0, bytes: 0 },
-                FullPolicy::CloseSlowConsumer,
-            )?,
-            inflight: global_budget(
-                &root,
-                "inflight",
-                limits.inflight,
-                limits.control_reserve,
-                FullPolicy::Reject,
-            )?,
-            queued: global_budget(
-                &root,
-                "queued",
-                limits.queued,
-                limits.control_reserve,
-                FullPolicy::Reject,
-            )?,
-            processors: global_budget(
-                &root,
-                "processors",
-                limits.processors,
-                limits.control_reserve,
-                FullPolicy::Reject,
-            )?,
+            connections,
+            handshakes,
+            partial_frames,
+            inflight,
+            queued,
+            processors,
         })
     }
 
@@ -383,6 +402,11 @@ enum ScopeKey {
 /// RAII ownership of global and scoped admission capacity.
 pub struct AdmissionPermit {
     _permit: ResourcePermit,
+    // Field order returns capacity before publishing Released.
+    release: AdmissionRelease,
+}
+
+struct AdmissionRelease {
     observer: Option<tokio::sync::mpsc::Sender<AdmissionEvent>>,
     resource: AdmissionResource,
     bytes: usize,
@@ -409,7 +433,7 @@ impl PartialFramePermit {
             self.permit._permit.promote_to_control();
         }
         let budget = handle.budget(resource);
-        if self.permit._permit.try_rebind(&budget).is_err() {
+        if self.permit._permit.try_rebind(budget).is_err() {
             let error = AdmissionRejection {
                 resource,
                 policy: policy_for(resource),
@@ -417,25 +441,25 @@ impl PartialFramePermit {
             if let Some(observer) = &handle.observer {
                 let _ = observer.try_send(AdmissionEvent {
                     resource,
-                    outcome: AdmissionEventOutcome::Rejected,
-                    bytes: self.permit.bytes,
+                    outcome: AdmissionEventKind::Rejected,
+                    bytes: self.permit.release.bytes,
                 });
             }
             return Err((Box::new(self), error));
         }
-        if let Some(observer) = &self.permit.observer {
+        if let Some(observer) = &self.permit.release.observer {
             let _ = observer.try_send(AdmissionEvent {
-                resource: self.permit.resource,
-                outcome: AdmissionEventOutcome::Released,
-                bytes: self.permit.bytes,
+                resource: self.permit.release.resource,
+                outcome: AdmissionEventKind::Released,
+                bytes: self.permit.release.bytes,
             });
             let _ = observer.try_send(AdmissionEvent {
                 resource,
-                outcome: AdmissionEventOutcome::Acquired,
-                bytes: self.permit.bytes,
+                outcome: AdmissionEventKind::Acquired,
+                bytes: self.permit.release.bytes,
             });
         }
-        self.permit.resource = resource;
+        self.permit.release.resource = resource;
         Ok(self.permit)
     }
 }
@@ -463,14 +487,16 @@ impl AdmissionScopeHandle {
         self.session_id
     }
 
-    fn budget(&self, resource: AdmissionResource) -> ResourceBudget {
+    // A reference: every request acquires several permits, and cloning a budget copies the
+    // reference counts of nodes that all requests share.
+    fn budget(&self, resource: AdmissionResource) -> &ResourceBudget {
         match resource {
-            AdmissionResource::Connection => self.budgets.connection.clone(),
-            AdmissionResource::Handshake => self.budgets.handshake.clone(),
-            AdmissionResource::PartialFrame => self.budgets.partial_frame.clone(),
-            AdmissionResource::Inflight => self.budgets.inflight.clone(),
-            AdmissionResource::Queued => self.budgets.queued.clone(),
-            AdmissionResource::Processor => self.budgets.processor.clone(),
+            AdmissionResource::Connection => &self.budgets.connection,
+            AdmissionResource::Handshake => &self.budgets.handshake,
+            AdmissionResource::PartialFrame => &self.budgets.partial_frame,
+            AdmissionResource::Inflight => &self.budgets.inflight,
+            AdmissionResource::Queued => &self.budgets.queued,
+            AdmissionResource::Processor => &self.budgets.processor,
         }
     }
 
@@ -486,18 +512,20 @@ impl AdmissionScopeHandle {
             AdmissionClass::Control => BudgetClass::Control,
         };
         let permit = budget.try_acquire(bytes, budget_class).map_err(|_| {
-            self.observe(resource, AdmissionEventOutcome::Rejected, bytes);
+            self.observe(resource, AdmissionEventKind::Rejected, bytes);
             AdmissionRejection {
                 resource,
                 policy: policy_for(resource),
             }
         })?;
-        self.observe(resource, AdmissionEventOutcome::Acquired, bytes);
+        self.observe(resource, AdmissionEventKind::Acquired, bytes);
         Ok(AdmissionPermit {
             _permit: permit,
-            observer: self.observer.clone(),
-            resource,
-            bytes,
+            release: AdmissionRelease {
+                observer: self.observer.clone(),
+                resource,
+                bytes,
+            },
         })
     }
 
@@ -507,24 +535,26 @@ impl AdmissionScopeHandle {
         mut permit: ResourcePermit,
     ) -> Result<AdmissionPermit, AdmissionRejection> {
         let budget = self.budget(resource);
-        permit.try_rebind(&budget).map_err(|_| {
-            self.observe(resource, AdmissionEventOutcome::Rejected, permit.bytes());
+        permit.try_rebind(budget).map_err(|_| {
+            self.observe(resource, AdmissionEventKind::Rejected, permit.bytes());
             AdmissionRejection {
                 resource,
                 policy: policy_for(resource),
             }
         })?;
         let bytes = permit.bytes();
-        self.observe(resource, AdmissionEventOutcome::Acquired, bytes);
+        self.observe(resource, AdmissionEventKind::Acquired, bytes);
         Ok(AdmissionPermit {
             _permit: permit,
-            observer: self.observer.clone(),
-            resource,
-            bytes,
+            release: AdmissionRelease {
+                observer: self.observer.clone(),
+                resource,
+                bytes,
+            },
         })
     }
 
-    fn observe(&self, resource: AdmissionResource, outcome: AdmissionEventOutcome, bytes: usize) {
+    fn observe(&self, resource: AdmissionResource, outcome: AdmissionEventKind, bytes: usize) {
         if let Some(observer) = &self.observer {
             let _ = observer.try_send(AdmissionEvent {
                 resource,
@@ -539,18 +569,18 @@ impl fmt::Debug for AdmissionPermit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("AdmissionPermit")
-            .field("resource", &self.resource)
-            .field("bytes", &self.bytes)
+            .field("resource", &self.release.resource)
+            .field("bytes", &self.release.bytes)
             .finish_non_exhaustive()
     }
 }
 
-impl Drop for AdmissionPermit {
+impl Drop for AdmissionRelease {
     fn drop(&mut self) {
         if let Some(observer) = &self.observer {
             let _ = observer.try_send(AdmissionEvent {
                 resource: self.resource,
-                outcome: AdmissionEventOutcome::Released,
+                outcome: AdmissionEventKind::Released,
                 bytes: self.bytes,
             });
         }
@@ -676,11 +706,11 @@ impl AdmissionController {
         scope: AdmissionScope,
         bytes: usize,
         class: AdmissionClass,
-    ) -> AdmissionOutcome<AdmissionPermit> {
+    ) -> AdmissionDecision<AdmissionPermit> {
         let policy = policy_for(resource);
         let budget = match self.scoped_budget(resource, scope) {
             Ok(budget) => budget,
-            Err(rejection) => return AdmissionOutcome::Rejected(rejection),
+            Err(rejection) => return AdmissionDecision::Rejected(rejection),
         };
         let class = match class {
             AdmissionClass::Data => BudgetClass::Data,
@@ -692,25 +722,27 @@ impl AdmissionController {
                 if let Some(observer) = &self.observer {
                     let _ = observer.try_send(AdmissionEvent {
                         resource,
-                        outcome: AdmissionEventOutcome::Rejected,
+                        outcome: AdmissionEventKind::Rejected,
                         bytes,
                     });
                 }
-                return AdmissionOutcome::Rejected(AdmissionRejection { resource, policy });
+                return AdmissionDecision::Rejected(AdmissionRejection { resource, policy });
             }
         };
         if let Some(observer) = &self.observer {
             let _ = observer.try_send(AdmissionEvent {
                 resource,
-                outcome: AdmissionEventOutcome::Acquired,
+                outcome: AdmissionEventKind::Acquired,
                 bytes,
             });
         }
-        AdmissionOutcome::Acquired(AdmissionPermit {
+        AdmissionDecision::Acquired(AdmissionPermit {
             _permit: permit,
-            observer: self.observer.clone(),
-            resource,
-            bytes,
+            release: AdmissionRelease {
+                observer: self.observer.clone(),
+                resource,
+                bytes,
+            },
         })
     }
 
@@ -903,14 +935,12 @@ fn standalone_process_budget(limits: AdmissionLimits) -> Result<ResourceBudget, 
     .root())
 }
 
-fn global_budget(
-    root: &ResourceBudget,
-    name: &str,
+fn global_limit(
+    root_capacity: BudgetCapacity,
     limit: ResourceLimit,
     reserve: ResourceLimit,
     policy: FullPolicy,
-) -> Result<ResourceBudget, RuntimeContractViolation> {
-    let root_capacity = root.limit().capacity;
+) -> BudgetLimit {
     let limit = ResourceLimit {
         count: limit.count.min(root_capacity.count),
         bytes: limit.bytes.min(root_capacity.bytes),
@@ -919,11 +949,8 @@ fn global_budget(
         count: effective_reserve(reserve.count, limit.count),
         bytes: effective_reserve(reserve.bytes, limit.bytes),
     };
-    root.child(
-        name,
-        BudgetLimit::new(limit.count, limit.bytes, policy)
-            .with_control_reserve(BudgetCapacity::new(reserve.count, reserve.bytes)),
-    )
+    BudgetLimit::new(limit.count, limit.bytes, policy)
+        .with_control_reserve(BudgetCapacity::new(reserve.count, reserve.bytes))
 }
 
 fn effective_reserve(requested: usize, capacity: usize) -> usize {

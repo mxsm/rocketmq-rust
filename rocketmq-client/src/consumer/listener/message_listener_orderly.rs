@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
+use rocketmq_model::message::StoredMessage;
 
 use crate::consumer::listener::consume_orderly_context::ConsumeOrderlyContext;
 use crate::consumer::listener::consume_orderly_status::ConsumeOrderlyStatus;
@@ -49,15 +49,16 @@ use crate::consumer::listener::consume_orderly_status::ConsumeOrderlyStatus;
 /// ```rust
 /// use rocketmq_client_rust::ConsumeOrderlyContext;
 /// use rocketmq_client_rust::ConsumeOrderlyStatus;
+/// use rocketmq_client_rust::ClientResult;
 /// use rocketmq_client_rust::MessageListenerOrderly;
-/// use rocketmq_model::common::message::message_ext::MessageExt;
+/// use rocketmq_model::message::StoredMessage;
 ///
 /// // Closures automatically implement MessageListenerOrderly
-/// let listener = |msgs: &[&MessageExt],
+/// let listener = |msgs: &[&StoredMessage],
 ///                 context: &mut ConsumeOrderlyContext|
-///  -> crate::ClientResult<ConsumeOrderlyStatus> {
+///  -> ClientResult<ConsumeOrderlyStatus> {
 ///     for msg in msgs {
-///         println!("Processing message in order: {:?}", msg.msg_id());
+///         println!("Processing message in order: {:?}", msg.offset_msg_id());
 ///     }
 ///     // Control commit behavior
 ///     context.set_auto_commit(true);
@@ -70,9 +71,9 @@ use crate::consumer::listener::consume_orderly_status::ConsumeOrderlyStatus;
 /// impl MessageListenerOrderly for MyOrderlyListener {
 ///     fn consume_message(
 ///         &self,
-///         msgs: &[&MessageExt],
+///         msgs: &[&StoredMessage],
 ///         context: &mut ConsumeOrderlyContext,
-///     ) -> crate::ClientResult<ConsumeOrderlyStatus> {
+///     ) -> ClientResult<ConsumeOrderlyStatus> {
 ///         // Process messages sequentially
 ///         context.set_auto_commit(false);
 ///         Ok(ConsumeOrderlyStatus::Success)
@@ -104,7 +105,7 @@ pub trait MessageListenerOrderly: Send + Sync {
     /// - The context allows you to control auto-commit and suspension behavior
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         context: &mut ConsumeOrderlyContext,
     ) -> crate::ClientResult<ConsumeOrderlyStatus>;
 }
@@ -120,11 +121,11 @@ pub trait MessageListenerOrderly: Send + Sync {
 /// definition. This allows the closure to modify context state (auto-commit, suspension).
 impl<F> MessageListenerOrderly for F
 where
-    F: Fn(&[&MessageExt], &mut ConsumeOrderlyContext) -> crate::ClientResult<ConsumeOrderlyStatus> + Send + Sync,
+    F: Fn(&[&StoredMessage], &mut ConsumeOrderlyContext) -> crate::ClientResult<ConsumeOrderlyStatus> + Send + Sync,
 {
     fn consume_message(
         &self,
-        msgs: &[&MessageExt],
+        msgs: &[&StoredMessage],
         context: &mut ConsumeOrderlyContext,
     ) -> crate::ClientResult<ConsumeOrderlyStatus> {
         self(msgs, context)

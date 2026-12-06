@@ -29,10 +29,10 @@ use rocketmq_transport::api::DeferredId;
 use rocketmq_transport::api::DeferredResumeRetainedSize;
 use rocketmq_transport::api::DeferredWaitLimits;
 use rocketmq_transport::api::DeferredWakeReason;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrdering;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::TransportServer;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -40,10 +40,11 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::long_polling::pop_lite_deferred::index::PopLiteIndexLimits;
-use crate::long_polling::pop_lite_deferred::prepare::PopLiteDeferredPrepareOutcome;
-use crate::long_polling::pop_lite_deferred::prepare::PopLiteDeferredRegisterOutcome;
+use crate::long_polling::pop_lite_deferred::prepare::PopLiteDeferredPreparationStatus;
+use crate::long_polling::pop_lite_deferred::prepare::PopLiteDeferredRegistrationStatus;
 use crate::long_polling::pop_lite_deferred::prepare::PopLiteRetainedEstimate;
 use crate::long_polling::pop_lite_deferred::service::PopLiteDeferredService;
+use rocketmq_protocol::message::frame::FrameView;
 
 const SUCCESS_OPAQUE: i32 = 98_336;
 const EMPTY_OPAQUE: i32 = 98_337;
@@ -93,10 +94,10 @@ struct RegisteringProcessor {
 }
 
 impl RequestProcessor for RegisteringProcessor {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         let prepared = match self.service.prepare(request, PopLiteRetainedEstimate::default()) {
-            Ok(PopLiteDeferredPrepareOutcome::Prepared(prepared)) => *prepared,
-            Ok(PopLiteDeferredPrepareOutcome::Rejected(_)) => {
+            Ok(PopLiteDeferredPreparationStatus::Prepared(prepared)) => *prepared,
+            Ok(PopLiteDeferredPreparationStatus::Rejected(_)) => {
                 return Err(crate::broker_error::from_shared(Arc::new(CanonicalError::new(
                     &CORE_ARGUMENT_INVALID,
                 ))));
@@ -109,8 +110,8 @@ impl RequestProcessor for RegisteringProcessor {
             }
         };
         let registration = match self.service.register(prepared, request) {
-            Ok(PopLiteDeferredRegisterOutcome::Registered(registration)) => *registration,
-            Ok(PopLiteDeferredRegisterOutcome::Rejected(_)) => {
+            Ok(PopLiteDeferredRegistrationStatus::Registered(registration)) => *registration,
+            Ok(PopLiteDeferredRegistrationStatus::Rejected(_)) => {
                 return Err(crate::broker_error::from_shared(Arc::new(CanonicalError::new(
                     &CORE_ARGUMENT_INVALID,
                 ))));
@@ -125,7 +126,7 @@ impl RequestProcessor for RegisteringProcessor {
         self.registrations
             .send(registration.deferred_id())
             .map_err(|_| crate::broker_error::invalid_argument("PopLite registration observer closed"))?;
-        Ok(HandlerOutcome::Deferred(registration))
+        Ok(ResponseAction::Deferred(registration))
     }
 
     fn request_ordering(&self, _ingress: rocketmq_transport::api::IngressRequestView<'_>) -> RequestOrdering {
@@ -320,7 +321,7 @@ async fn pop_lite_deferred_real_store_single_chain_writes_exact_terminal_frame()
             )
             .await
             .expect("write canonical real-store PopLite response"),
-        rocketmq_transport::api::DeferredResumeOutcome::Completed(_)
+        rocketmq_transport::api::DeferredResumeResult::Completed(_)
     ));
 
     let mut response = client
@@ -332,11 +333,14 @@ async fn pop_lite_deferred_real_store_single_chain_writes_exact_terminal_frame()
     assert_eq!(response.code(), ResponseCode::Success as i32);
     assert_eq!(response.remark().map(CheetahString::as_str), Some("FOUND"));
     assert_response_header(&mut response, Some("0"));
-    let mut body = response.body().cloned().expect("real-store PopLite response body");
-    let message = MessageDecoder::decode(&mut body, true, false, false, false, false)
-        .expect("decode real-store PopLite response body");
-    assert_eq!(message.body(), Some(Bytes::from_static(b"lite-deferred-real-store")));
-    assert!(body.is_empty(), "response body contains exactly one stored message");
+    let body = response.body().cloned().expect("real-store PopLite response body");
+    let message = FrameView::parse(&body).expect("decode real-store PopLite response body");
+    assert_eq!(message.body(), b"lite-deferred-real-store");
+    assert_eq!(
+        body.len(),
+        message.meta().store_size as usize,
+        "exactly one stored message"
+    );
     assert_eq!(
         runtime
             .composition
@@ -408,7 +412,7 @@ async fn pop_lite_deferred_real_store_claimed_empty_is_exact_terminal_timeout() 
             )
             .await
             .expect("write canonical empty-store PopLite response"),
-        rocketmq_transport::api::DeferredResumeOutcome::Completed(_)
+        rocketmq_transport::api::DeferredResumeResult::Completed(_)
     ));
 
     let mut response = client

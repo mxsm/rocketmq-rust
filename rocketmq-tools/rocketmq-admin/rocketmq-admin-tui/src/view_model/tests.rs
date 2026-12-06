@@ -53,19 +53,19 @@ use rocketmq_admin_core::client_adapter::services::export_data::ExportPopRecordT
 use rocketmq_admin_core::client_adapter::services::export_data::ExportRocksDbConfigRpcResult;
 use rocketmq_admin_core::client_adapter::services::export_data::ExportRocksDbConfigRpcTargetResult;
 use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdEntry;
-use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdOutcome;
 use rocketmq_admin_core::client_adapter::services::message::DecodeMessageIdResult;
 use rocketmq_admin_core::client_adapter::services::message::DirectConsumeMessageResult;
 use rocketmq_admin_core::client_adapter::services::message::DirectConsumeMessageResultDetail;
 use rocketmq_admin_core::client_adapter::services::message::DirectConsumeMessageStatus;
+use rocketmq_admin_core::client_adapter::services::message::MessageIdDecodeStatus;
+use rocketmq_admin_core::client_adapter::services::message::MessageIdLookupStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
 use rocketmq_admin_core::client_adapter::services::message::MessageTraceView;
 use rocketmq_admin_core::client_adapter::services::message::MessageTrackEntry;
-use rocketmq_admin_core::client_adapter::services::message::MessageTrackOutcome;
+use rocketmq_admin_core::client_adapter::services::message::MessageTrackLookupStatus;
 use rocketmq_admin_core::client_adapter::services::message::MessageTrackResult;
 use rocketmq_admin_core::client_adapter::services::message::MessageTrackRow;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdEntry;
-use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdOutcome;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByIdResult;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByKeyResult;
 use rocketmq_admin_core::client_adapter::services::message::QueryMessageByKeyRow;
@@ -84,11 +84,9 @@ use rocketmq_admin_core::client_adapter::services::queue::QueueOperationFailure;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllQueryResult;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllRow;
 use rocketmq_admin_core::client_adapter::services::stats::StatsAllTopicFailure;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
-use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::BrokerMemberGroup;
 use rocketmq_protocol::protocol::body::check_rocksdb_cqwrite_progress_response_body::CheckRocksdbCqWriteResult;
 use rocketmq_protocol::protocol::body::connection::Connection;
@@ -117,6 +115,46 @@ use super::KeyValueViewModel;
 use super::OperationSummaryViewModel;
 use super::TableViewModel;
 
+/// Flattens a result to plain text so assertions can look for content regardless of layout.
+trait TextBody {
+    fn text_body(&self) -> String;
+}
+
+impl TextBody for CommandResultViewModel {
+    fn text_body(&self) -> String {
+        match self {
+            Self::Table(table) => {
+                let mut lines = Vec::new();
+                lines.push(table.headers.join(" | "));
+                lines.extend(table.rows.iter().map(|row| row.join(" | ")));
+                lines.join("\n")
+            }
+            Self::KeyValue(key_values) => key_values
+                .rows
+                .iter()
+                .map(|(key, value)| format!("{key}: {value}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Json { body, .. } | Self::Text { body, .. } => body.clone(),
+            Self::OperationSummary(summary) => {
+                let mut lines = vec![
+                    format!("success: {}", summary.success_count),
+                    format!("failed: {}", summary.failure_count),
+                ];
+                if !summary.targets.is_empty() {
+                    lines.push("targets:".to_string());
+                    lines.extend(summary.targets.iter().map(|target| format!("  {target}")));
+                }
+                if !summary.errors.is_empty() {
+                    lines.push("errors:".to_string());
+                    lines.extend(summary.errors.iter().map(|error| format!("  {error}")));
+                }
+                lines.join("\n")
+            }
+        }
+    }
+}
+
 #[test]
 fn result_view_models_render_text_bodies() {
     let table = CommandResultViewModel::Table(TableViewModel {
@@ -140,49 +178,6 @@ fn result_view_models_render_text_bodies() {
         errors: vec!["failed".to_string()],
     });
     assert!(summary.text_body().contains("topic-a"));
-}
-
-#[test]
-fn table_viewport_slices_columns_by_horizontal_scroll() {
-    let table = TableViewModel {
-        title: "table".to_string(),
-        headers: vec![
-            "cluster".to_string(),
-            "broker".to_string(),
-            "addr".to_string(),
-            "status".to_string(),
-        ],
-        rows: vec![vec![
-            "cluster-a".to_string(),
-            "broker-a".to_string(),
-            "127.0.0.1:10911".to_string(),
-            "online".to_string(),
-        ]],
-    };
-
-    let viewport = table.viewport(1, 18);
-
-    assert!(viewport.hidden_left);
-    assert!(viewport.hidden_right);
-    assert_eq!(viewport.headers, vec!["broker"]);
-    assert_eq!(viewport.rows[0], vec!["broker-a"]);
-    assert_eq!(viewport.widths.len(), 1);
-}
-
-#[test]
-fn table_viewport_clamps_out_of_range_scroll_to_last_column() {
-    let table = TableViewModel {
-        title: "table".to_string(),
-        headers: vec!["a".to_string(), "b".to_string()],
-        rows: vec![vec!["1".to_string(), "2".to_string()]],
-    };
-
-    let viewport = table.viewport(99, 80);
-
-    assert!(viewport.hidden_left);
-    assert!(!viewport.hidden_right);
-    assert_eq!(viewport.headers, vec!["b"]);
-    assert_eq!(viewport.rows[0], vec!["2"]);
 }
 
 #[test]
@@ -390,7 +385,7 @@ fn phase_two_consumer_and_message_results_render_as_tables() {
             entries: vec![
                 DecodeMessageIdEntry {
                     message_id: "msg-1".into(),
-                    outcome: DecodeMessageIdOutcome::Decoded {
+                    outcome: MessageIdDecodeStatus::Decoded {
                         broker_ip: "127.0.0.1".to_string(),
                         broker_port: 10911,
                         commit_log_offset: 64,
@@ -399,7 +394,7 @@ fn phase_two_consumer_and_message_results_render_as_tables() {
                 },
                 DecodeMessageIdEntry {
                     message_id: "bad".into(),
-                    outcome: DecodeMessageIdOutcome::Invalid {
+                    outcome: MessageIdDecodeStatus::Invalid {
                         error: "invalid id".to_string(),
                     },
                 },
@@ -466,11 +461,12 @@ fn phase_two_consumer_and_message_results_render_as_tables() {
 
 #[test]
 fn phase_two_message_detail_results_render_as_tables() {
-    let message = sample_message("msg-1");
+    let message = sample_message();
 
     let by_offset = CommandResultViewModel::message_query_by_offset(
         "Query Message By Offset",
         &QueryMessageByOffsetResult {
+            queue: rocketmq_model::message::MessageQueue::from_parts("TopicA", "broker-a", 3),
             pull_status: Default::default(),
             message: Some(message.clone()),
         },
@@ -497,7 +493,7 @@ fn phase_two_message_detail_results_render_as_tables() {
             "Note",
         ],
         &[
-            "msg-1",
+            "7F00000100002A9F0000000000002329",
             "FOUND",
             "TopicA",
             "broker-a",
@@ -522,8 +518,8 @@ fn phase_two_message_detail_results_render_as_tables() {
         &QueryMessageByIdResult {
             entries: vec![
                 QueryMessageByIdEntry {
-                    message_id: "msg-1".into(),
-                    outcome: QueryMessageByIdOutcome::Found {
+                    message_id: "7F00000100002A9F0000000000002329".into(),
+                    outcome: MessageIdLookupStatus::Found {
                         message: Box::new(message.clone()),
                         broker_addr: "127.0.0.1:10911".to_string(),
                         query_time_ms: 7,
@@ -531,7 +527,7 @@ fn phase_two_message_detail_results_render_as_tables() {
                 },
                 QueryMessageByIdEntry {
                     message_id: "missing".into(),
-                    outcome: QueryMessageByIdOutcome::NotFound {
+                    outcome: MessageIdLookupStatus::NotFound {
                         reason: "not found".to_string(),
                         query_time_ms: 3,
                     },
@@ -561,10 +557,10 @@ fn phase_two_message_detail_results_render_as_tables() {
             "Note",
         ],
         &[
-            "msg-1",
+            "7F00000100002A9F0000000000002329",
             "found",
             "TopicA",
-            "broker-a",
+            "127.0.0.1:10911",
             "3",
             "42",
             "9001",
@@ -616,10 +612,10 @@ fn phase_two_message_detail_results_render_as_tables() {
             "Note",
         ],
         &[
-            "msg-1",
+            "7F00000100002A9F0000000000002329",
             "found",
             "TopicA",
-            "broker-a",
+            "127.0.0.1:10911",
             "3",
             "42",
             "9001",
@@ -640,7 +636,7 @@ fn phase_two_message_detail_results_render_as_tables() {
         "Direct Consume By Unique Key",
         &QueryMessageByUniqueKeyResult::Direct(DirectConsumeMessageResult {
             topic: "TopicA".into(),
-            msg_id: "msg-1".into(),
+            msg_id: "7F00000100002A9F0000000000002329".into(),
             consumer_group: "GroupA".into(),
             client_id: "client-a".into(),
             status: DirectConsumeMessageStatus::NotPushConsumer,
@@ -1400,7 +1396,7 @@ fn phase_five_message_track_result_renders_as_table() {
         &MessageTrackResult {
             entries: vec![MessageTrackEntry {
                 message_id: "MSGID".into(),
-                outcome: MessageTrackOutcome::Found {
+                outcome: MessageTrackLookupStatus::Found {
                     broker_addr: "127.0.0.1:10911".to_string(),
                     query_time_ms: 7,
                     tracks: vec![MessageTrackRow {
@@ -1465,26 +1461,25 @@ fn assert_summary(
     );
 }
 
-fn sample_message(message_id: &str) -> MessageExt {
-    let message = Message::builder()
-        .topic("TopicA")
-        .body_slice(b"payload")
-        .build()
-        .expect("sample message should build");
-    let mut message_ext = MessageExt::default();
-    message_ext.set_message_inner(message);
-    message_ext.set_msg_id(message_id.into());
-    message_ext.set_broker_name("broker-a".into());
-    message_ext.set_queue_id(3);
-    message_ext.set_queue_offset(42);
-    message_ext.set_commit_log_offset(9001);
-    message_ext.set_born_host("127.0.0.1:10001".parse().expect("born host"));
-    message_ext.set_store_host("127.0.0.1:10911".parse().expect("store host"));
-    message_ext.set_born_timestamp(1_700_000_000_000);
-    message_ext.set_store_timestamp(1_700_000_001_000);
-    message_ext.put_property(MessageConst::PROPERTY_TAGS.into(), "TagA".into());
-    message_ext.put_property(MessageConst::PROPERTY_KEYS.into(), "KeyA".into());
-    message_ext
+fn sample_message() -> StoredMessage {
+    let mut message = StoredMessage {
+        topic: "TopicA".into(),
+        body: Some(b"payload".as_slice().into()),
+        meta: rocketmq_model::message::StoreMeta {
+            queue_id: 3,
+            queue_offset: 42,
+            commit_log_offset: 9001,
+            born_host: rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10001),
+            store_host: rocketmq_model::message::HostAddr::V4([127, 0, 0, 1], 10911),
+            born_timestamp: 1_700_000_000_000,
+            store_timestamp: 1_700_000_001_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    message.properties.set(MessageConst::PROPERTY_TAGS, "TagA").unwrap();
+    message.properties.set(MessageConst::PROPERTY_KEYS, "KeyA").unwrap();
+    message
 }
 
 fn subscription(topic: &str, sub_string: &str) -> SubscriptionData {

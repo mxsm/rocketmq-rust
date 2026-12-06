@@ -43,6 +43,7 @@ use crate::release_management::model::EnterpriseIngressAuthorization;
 use crate::release_management::model::EnterpriseIngressRequest;
 use crate::release_management::model::EnterpriseIngressView;
 use crate::release_management::model::IntegrationHealthView;
+use crate::release_management::notifications::NotificationAttempt;
 use crate::release_management::secret_provider::hmac_sha256;
 use crate::release_management::secret_provider::signature_matches;
 use crate::release_management::secret_provider::valid_secret_reference;
@@ -223,7 +224,11 @@ impl ReleaseManagementService {
                 .as_ref()
                 .is_some_and(|descriptor| !descriptor.operational.secret_required),
         };
-        let (last_delivery_at, delivery_error) = self.repository.latest_integration_delivery_health(target_id).await?;
+        let (last_delivery_at, delivery_error) = if target.notification_target_id.is_some() {
+            (None, None)
+        } else {
+            self.repository.latest_integration_delivery_health(target_id).await?
+        };
         let status = if !target.target.enabled {
             IntegrationHealthStatus::Disabled
         } else if config_valid && endpoint_valid && secret_available {
@@ -243,7 +248,7 @@ impl ReleaseManagementService {
             (_, _, false) => Some("integration_secret_unavailable".to_owned()),
             _ => delivery_error,
         };
-        let health = IntegrationHealth {
+        let mut health = IntegrationHealth {
             target_id,
             status,
             config_valid,
@@ -253,10 +258,15 @@ impl ReleaseManagementService {
             last_error_code,
             observed_at: self.now(),
         };
+        let notification_transport = self.repository.latest_notification_observation(&target).await?;
+        if target.notification_target_id.is_some() {
+            project_notification_health(&mut health, target.target.enabled, notification_transport.as_ref());
+        }
         self.repository.store_integration_health(&health).await?;
         Ok(IntegrationHealthView {
             schema_version: "rocketmq-sre.integration-health.v1",
             health,
+            notification_transport,
         })
     }
 
@@ -265,11 +275,16 @@ impl ReleaseManagementService {
         auth: &AuthContext,
         target_id: IntegrationTargetId,
     ) -> Result<IntegrationHealthView, ControlPlaneRequestFailure> {
-        self.integration_target(auth, target_id).await?;
-        let health = self.repository.integration_health(auth.tenant_id, target_id).await?;
+        let target = self.integration_target(auth, target_id).await?;
+        let mut health = self.repository.integration_health(auth.tenant_id, target_id).await?;
+        let notification_transport = self.repository.latest_notification_observation(&target).await?;
+        if target.notification_target_id.is_some() {
+            project_notification_health(&mut health, target.target.enabled, notification_transport.as_ref());
+        }
         Ok(IntegrationHealthView {
             schema_version: "rocketmq-sre.integration-health.v1",
             health,
+            notification_transport,
         })
     }
 
@@ -282,6 +297,30 @@ impl ReleaseManagementService {
         self.repository
             .record_enterprise_followup(auth.tenant_id, event_id, followup_id)
             .await
+    }
+}
+
+fn project_notification_health(
+    health: &mut IntegrationHealth,
+    enabled: bool,
+    observation: Option<&NotificationAttempt>,
+) {
+    health.last_delivery_at = observation.and_then(|o| o.last_verified_at);
+    if !enabled {
+        health.status = IntegrationHealthStatus::Disabled;
+    } else if health.config_valid && health.endpoint_valid && health.secret_available {
+        (health.status, health.last_error_code) = match observation.map(|o| o.transport_status.as_str()) {
+            Some("receiver_accepted") => (IntegrationHealthStatus::Healthy, None),
+            Some("failed") => (
+                IntegrationHealthStatus::Degraded,
+                Some("notification_delivery_failed".into()),
+            ),
+            Some("retry_scheduled") => (
+                IntegrationHealthStatus::Degraded,
+                Some("notification_retry_scheduled".into()),
+            ),
+            _ => (IntegrationHealthStatus::Unknown, None),
+        };
     }
 }
 

@@ -15,9 +15,9 @@
 //! Intentional public capabilities, DTOs, builders, and errors.
 
 pub use crate::base::allocate_mapped_file_service::AllocateMappedFileService;
-pub use crate::base::backend_ops::MessageStoreShutdownReport;
-pub use crate::base::backend_ops::PutMessagePreflight;
-pub use crate::base::backend_ops::StateMachineVersionView;
+pub use crate::base::append_hold::hold_until_appended;
+#[doc(hidden)]
+pub use crate::base::append_hold::release_held_until_appended;
 pub use crate::base::commit_log_dispatcher::CommitLogDispatcher;
 pub use crate::base::commit_log_dispatcher::MessageIndexRuntimeHandle;
 pub use crate::base::commit_log_dispatcher::MessageIndexRuntimeSnapshot;
@@ -39,6 +39,9 @@ pub use crate::base::message_result::PutMessageResult;
 pub use crate::base::message_status_enum::AppendMessageStatus;
 pub use crate::base::message_status_enum::GetMessageStatus;
 pub use crate::base::message_status_enum::PutMessageStatus;
+pub use crate::base::message_store_engine::MessageStoreShutdownReport;
+pub use crate::base::message_store_engine::PutMessagePreflight;
+pub use crate::base::message_store_engine::StateMachineVersionView;
 pub use crate::base::put_message_context::PutMessageContext;
 pub use crate::base::query_message_request::QueryMessageRequest;
 pub use crate::base::query_message_result::QueryMessageResult;
@@ -104,13 +107,15 @@ pub use crate::ha::transfer_engine::TransferEnginePreference;
 pub use crate::ha::transfer_engine::TransferStats;
 pub use crate::ha::transfer_metrics::HaTransferMetrics;
 pub use crate::ha::transfer_metrics::TransferFallbackSnapshot;
+pub use crate::ha::EpochLog;
+pub use crate::ha::EpochStart;
 pub use crate::hook::put_message_hook::PutMessageHook;
 pub use crate::inspection::inspect_commit_log_record;
 pub use crate::inspection::CommitLogRecord;
 pub use crate::inspection::CommitLogRecordBodyMode;
 pub use crate::inspection::CommitLogRecordChecksum;
+pub use crate::inspection::CommitLogRecordDecodeResult;
 pub use crate::inspection::CommitLogRecordField;
-pub use crate::inspection::CommitLogRecordOutcome;
 pub use crate::inspection::CommitLogRecordVersion;
 pub use crate::log_file::commit_log::check_message_and_return_size;
 pub use crate::log_file::commit_log::get_cq_type;
@@ -129,13 +134,13 @@ pub use crate::log_file::commit_log_recovery::RecoveryContext;
 pub use crate::log_file::commit_log_recovery::RecoveryStatistics;
 pub use crate::log_file::mapped_file::default_mapped_file_impl::DefaultMappedFile;
 pub use crate::log_file::mapped_file::default_mapped_file_impl::OS_PAGE_SIZE;
-pub use crate::log_file::mapped_file::io_uring_backend_status;
+pub use crate::log_file::mapped_file::io_uring_build_support;
 pub use crate::log_file::mapped_file::io_uring_impl::probe_io_uring_runtime_capability;
 pub use crate::log_file::mapped_file::io_uring_impl::IoUringRuntimeCapability;
 pub use crate::log_file::mapped_file::DirectIoBuffer;
 pub use crate::log_file::mapped_file::DirectIoRequest;
 pub use crate::log_file::mapped_file::FlushStrategy;
-pub use crate::log_file::mapped_file::IoUringBackendStatus;
+pub use crate::log_file::mapped_file::IoUringBuildSupport;
 pub use crate::log_file::mapped_file::MappedBuffer;
 pub use crate::log_file::mapped_file::MappedFile;
 pub use crate::log_file::mapped_file::MappedFileBuilder;
@@ -148,7 +153,7 @@ pub use crate::message_store::StoreReleaseCheckpointService;
 pub use crate::platform::classify_file_preallocate_result;
 pub use crate::platform::current_store_platform_capability;
 pub use crate::platform::preallocate_file;
-pub use crate::platform::FilePreallocateOutcome;
+pub use crate::platform::FilePreallocationResult;
 pub use crate::platform::StorePlatformCapability;
 pub use crate::platform::StorePlatformIoHintBranch;
 pub use crate::platform::StorePlatformOptimizationCapability;
@@ -179,19 +184,27 @@ pub use crate::store_path_config_helper::get_timer_check_path;
 pub use crate::store_path_config_helper::get_timer_log_path;
 pub use crate::store_path_config_helper::get_timer_metrics_path;
 pub use crate::store_path_config_helper::get_timer_wheel_path;
-pub use crate::store_ports::StorePorts;
+pub use crate::store_ports::MessageStore;
 pub use crate::telemetry::StoreTelemetry;
+#[cfg(feature = "extended_timeline")]
+pub use crate::timer::native::migrate_extended_timers_to_native;
+#[cfg(feature = "extended_timeline")]
+pub use crate::timer::native::ExtendedTimerMigrationBlocker;
+#[cfg(feature = "extended_timeline")]
+pub use crate::timer::native::ExtendedTimerMigrationMode;
+#[cfg(feature = "extended_timeline")]
+pub use crate::timer::native::ExtendedTimerMigrationReport;
 pub use crate::timer::pipeline::TimerPipelineDiagnostics;
 #[cfg(feature = "extended_timeline")]
-pub use crate::timer::timeline::TimelineAdmissionOutcome;
+pub use crate::timer::timeline::TimelineAdmissionDecision;
 #[cfg(feature = "extended_timeline")]
-pub use crate::timer::timeline::TimelinePromotionOutcome;
+pub use crate::timer::timeline::TimelinePromotionDecision;
 pub use crate::timer::timer_checkpoint::TimerCheckpoint;
 pub use crate::timer::timer_checkpoint::TimerCheckpointSnapshot;
 pub use crate::timer::timer_message_store::build_canonical_delete_key;
 pub use crate::timer::timer_message_store::build_delete_key;
 pub use crate::timer::timer_message_store::TimerMessageStore;
-pub use crate::timer::timer_message_store::TimerPayloadReadOutcome;
+pub use crate::timer::timer_message_store::TimerPayloadReadResult;
 pub use crate::timer::timer_message_store::DAY_SECS;
 pub use crate::timer::timer_message_store::DEFAULT_CAPACITY;
 pub use crate::timer::timer_message_store::MAGIC_DEFAULT;
@@ -220,6 +233,7 @@ pub use crate::transfer::segment::FileRangeTransferHandle;
 pub use crate::transfer::segment::SegmentLease;
 pub use crate::transfer::segment::TransferCacheState;
 pub use rocketmq_store_api::FlushBacklog;
+pub use rocketmq_store_api::StoreHealthScope;
 pub use rocketmq_store_api::StoreHealthSnapshot;
 pub use rocketmq_store_local::commit_log::append::micro_batch::MicroBatchPolicy;
 

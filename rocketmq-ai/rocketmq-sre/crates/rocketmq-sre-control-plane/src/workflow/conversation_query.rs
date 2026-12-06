@@ -139,6 +139,11 @@ pub(super) fn conversation_tools() -> Vec<ModelTool> {
             identifier_schema("broker_name"),
         ),
         ModelTool::read_only(
+            "query_component_counters",
+            "Read protected Proxy or broker outbound Remoting counters for the selected cluster.",
+            json!({"type":"object","required":["component"],"additionalProperties":false,"properties":{"component":{"type":"string","enum":["proxy","remoting"]}}}),
+        ),
+        ModelTool::read_only(
             "query_metric",
             "Read one approved RocketMQ metric using an instant or bounded range query.",
             json!({
@@ -164,6 +169,11 @@ pub(super) fn deterministic_intent(
         return resource_intent(resource, window).map(Some);
     }
     let normalized = question.to_ascii_lowercase();
+    for (word, resource) in [("proxy", "proxy/diagnostics"), ("remoting", "remoting/diagnostics")] {
+        if normalized.contains(word) && (normalized.contains("process counters") || question.contains("运行计数")) {
+            return resource_intent(resource, window).map(Some);
+        }
+    }
     if normalized.contains("cluster overview")
         || normalized.contains("cluster status")
         || question.contains("集群概览")
@@ -256,6 +266,19 @@ pub(super) fn model_intent(
                 window,
             )
         }
+        "query_component_counters" => {
+            require_exact_arguments(call, &["component"])?;
+            let component = argument_identifier(&call.arguments, "component")?;
+            if !matches!(component.as_str(), "proxy" | "remoting") {
+                return Err(policy_rejection("unsupported process diagnostics component"));
+            }
+            intent(
+                ConversationQueryKind::ComponentCounters,
+                "runtime",
+                format!("{component}/diagnostics"),
+                window,
+            )
+        }
         "query_metric" => {
             require_exact_arguments(call, &["metric", "mode"])?;
             let metric = argument_identifier(&call.arguments, "metric")?;
@@ -286,6 +309,14 @@ pub(super) fn model_intent(
 }
 
 fn resource_intent(resource: &str, window: u32) -> Result<ConversationQueryIntent, ControlPlaneRequestFailure> {
+    if matches!(resource, "proxy/diagnostics" | "remoting/diagnostics") {
+        return Ok(intent(
+            ConversationQueryKind::ComponentCounters,
+            "runtime",
+            resource.to_owned(),
+            window,
+        ));
+    }
     if resource == "cluster/overview" {
         return Ok(intent(
             ConversationQueryKind::ClusterOverview,
@@ -383,10 +414,13 @@ fn resource_intent(resource: &str, window: u32) -> Result<ConversationQueryInten
     ))
 }
 
-pub(super) fn diagnostic_pack_for_intent(intent: &ConversationQueryIntent) -> &'static str {
-    match intent.kind {
+pub(super) fn diagnostic_pack_for_intent(intent: &ConversationQueryIntent) -> Option<&'static str> {
+    Some(match intent.kind {
         ConversationQueryKind::ConsumerLag => "consumer-lag.v2",
         ConversationQueryKind::BrokerRuntime => "broker-health.v1",
+        ConversationQueryKind::ComponentCounters => return None,
+        // This existing operation still collects the legacy pooled MCP view.
+        // A version label alone cannot turn that result into direct-peer proof.
         ConversationQueryKind::TopicDescribe => "namesrv-route.v1",
         ConversationQueryKind::ClusterOverview | ConversationQueryKind::TopicList => "cluster-topology.v1",
         ConversationQueryKind::MetricInstant | ConversationQueryKind::MetricRange => {
@@ -408,7 +442,7 @@ pub(super) fn diagnostic_pack_for_intent(intent: &ConversationQueryIntent) -> &'
                 "broker-health.v1"
             }
         }
-    }
+    })
 }
 
 fn intent(kind: ConversationQueryKind, source: &str, resource: String, window_seconds: u32) -> ConversationQueryIntent {
@@ -528,6 +562,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn component_counter_intents_are_fixed_to_the_scoped_runtime_resource() {
+        for component in ["proxy", "remoting"] {
+            let resource = format!("{component}/diagnostics");
+            let from_question = deterministic_intent(&format!("{component} 运行计数"), None, Some(300))
+                .unwrap()
+                .unwrap();
+            assert_eq!(from_question, resource_intent(&resource, 300).unwrap());
+            assert_eq!(from_question.source, "runtime");
+            assert_eq!(from_question.kind, ConversationQueryKind::ComponentCounters);
+        }
+        assert!(resource_intent("proxy/diagnostics/http://other", 300).is_err());
+    }
+
     #[derive(Deserialize)]
     struct SecurityQualificationManifest {
         scenarios: Vec<SecurityQualificationScenario>,
@@ -556,7 +604,7 @@ mod tests {
         assert_eq!(intent.kind, ConversationQueryKind::ConsumerLag);
         assert_eq!(intent.source, "rocketmq-mcp");
         assert_eq!(intent.resource, "consumer-lag/orders/order-topic");
-        assert_eq!(diagnostic_pack_for_intent(&intent), "consumer-lag.v2");
+        assert_eq!(diagnostic_pack_for_intent(&intent), Some("consumer-lag.v2"));
         assert!(deterministic_intent("run arbitrary query", Some("promql/up"), None).is_err());
     }
 
@@ -566,13 +614,14 @@ mod tests {
             .expect("valid broker resource")
             .expect("broker intent");
         assert_eq!(broker.resource, "broker-runtime/broker-a");
-        assert_eq!(diagnostic_pack_for_intent(&broker), "broker-health.v1");
+        assert_eq!(diagnostic_pack_for_intent(&broker), Some("broker-health.v1"));
 
         let topic = deterministic_intent("topic route", Some("topics/orders"), Some(300))
             .expect("valid topic resource")
             .expect("topic intent");
         assert_eq!(topic.resource, "namesrv-route/orders");
-        assert_eq!(diagnostic_pack_for_intent(&topic), "namesrv-route.v1");
+        assert_eq!(topic.source, "rocketmq-mcp");
+        assert_eq!(diagnostic_pack_for_intent(&topic), Some("namesrv-route.v1"));
     }
 
     #[test]
@@ -594,8 +643,59 @@ mod tests {
             let intent = deterministic_intent("inspect metric", Some(resource), Some(300))
                 .expect("approved metric")
                 .expect("metric intent");
-            assert_eq!(diagnostic_pack_for_intent(&intent), expected);
+            assert_eq!(diagnostic_pack_for_intent(&intent), Some(expected));
         }
+    }
+
+    #[test]
+    fn fixed_mcp_topic_description_keeps_its_legacy_source_contract_through_evaluation() {
+        use rocketmq_sre_contracts::*;
+        use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, full_registry};
+        let call = ModelToolCall {
+            id: "legacy-topic-fixture".to_owned(),
+            name: "describe_topic".to_owned(),
+            arguments: json!({"topic":"orders"}),
+        };
+        let model = model_intent(&call, Some("topics/orders"), Some(300)).unwrap();
+        let deterministic = deterministic_intent("topic route", Some("topics/orders"), Some(300))
+            .unwrap()
+            .unwrap();
+        assert_eq!(model, deterministic);
+        assert_eq!(model.source, "rocketmq-mcp");
+        let at = Utc::now();
+        let snapshot = EvidenceSnapshot::capture(
+            EvidenceQuery {
+                query_id: QueryId::new(),
+                correlation_id: CorrelationId::new(),
+                tenant_id: TenantId::new(),
+                cluster_id: ClusterId::new(),
+                source: model.source.clone(),
+                resource: model.resource.clone(),
+                time_range: TimeRange::new(at - chrono::Duration::seconds(300), at).unwrap(),
+            },
+            current_evidence_schema(),
+            at,
+            EvidenceContent::Inline(
+                json!({"route_divergent":false,"registration_stale":false,"broker_unreachable":false}),
+            ),
+        )
+        .unwrap();
+        // Frozen Boolean contract fixture, not a real-source qualification.
+        let engine = DiagnosticEngine::new(full_registry().unwrap());
+        assert_eq!(
+            engine
+                .evaluate(
+                    diagnostic_pack_for_intent(&model).unwrap(),
+                    std::slice::from_ref(&snapshot)
+                )
+                .unwrap()
+                .status,
+            DiagnosticStatus::Healthy
+        );
+        assert_eq!(
+            engine.evaluate("namesrv-route.v2", &[snapshot]).unwrap().status,
+            DiagnosticStatus::Inconclusive
+        );
     }
 
     #[test]

@@ -32,7 +32,6 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::IngressRequestView;
 use rocketmq_transport::api::RejectRequestDecision;
 use rocketmq_transport::api::RemotingErrorTarget;
@@ -40,6 +39,7 @@ use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RemotingResponse;
 use rocketmq_transport::api::RequestOrdering;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ResponseObservation;
 use tracing::warn;
 
@@ -159,28 +159,31 @@ where
     MS: BrokerStorePort + Send + Sync + 'static,
     TS: TransactionalMessageService + Send + Sync + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
+        // Each processor future is boxed. Inline, this future would be as large as the largest of
+        // them, and every future that holds it would copy that size whenever it moves, whatever
+        // the request.
         match self {
-            Self::Send(processor) => processor.process_shared(request).await,
-            Self::Pull(processor) => processor.process_shared(request).await,
-            Self::Peek(processor) => processor.process_shared(request).await,
-            Self::Pop(processor) => processor.process_shared(request).await,
-            Self::PopLite(processor) => processor.process_shared(request).await,
-            Self::Ack(processor) => processor.process_shared(request).await,
-            Self::ChangeInvisible(processor) => processor.process_shared(request).await,
-            Self::Notification(processor) => processor.process_shared(request).await,
-            Self::PollingInfo(processor) => processor.process_shared(request).await,
-            Self::Reply(processor) => processor.process_shared(request).await,
-            Self::Recall(processor) => processor.process_shared(request).await,
-            Self::QueryMessage(processor) => processor.process_shared(request).await,
-            Self::ClientManage(processor) => processor.process_shared(request).await,
-            Self::ConsumerManage(processor) => processor.process_shared(request).await,
-            Self::QueryAssignment(processor) => processor.process_shared(request).await,
-            Self::LiteManager(processor) => processor.process_shared(request).await,
-            Self::LiteSubscriptionCtl(processor) => processor.process_shared(request).await,
-            Self::EndTransaction(processor) => processor.process_shared(request).await,
-            Self::Maintenance(processor) => processor.process_shared(request).await,
-            Self::AdminBroker(processor) => processor.process_shared(request).await,
+            Self::Send(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Pull(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Peek(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Pop(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::PopLite(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Ack(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::ChangeInvisible(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Notification(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::PollingInfo(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Reply(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Recall(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::QueryMessage(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::ClientManage(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::ConsumerManage(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::QueryAssignment(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::LiteManager(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::LiteSubscriptionCtl(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::EndTransaction(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::Maintenance(processor) => Box::pin(processor.process_shared(request)).await,
+            Self::AdminBroker(processor) => Box::pin(processor.process_shared(request)).await,
         }
     }
 
@@ -407,7 +410,7 @@ impl<P> RequestProcessor for BrokerRequestProcessor<P>
 where
     P: RequestProcessor + Clone + Sync + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original = request.original_identity();
         let request_code = original.original_code();
         let opaque = original.original_opaque();
@@ -425,7 +428,7 @@ where
                     opaque,
                 },
             );
-            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+            return BrokerResponseParts::from_command(response)?.into_response_action();
         }
 
         if !is_privileged_maintenance_request(RequestCode::from(request_code)) {
@@ -442,7 +445,7 @@ where
                             opaque,
                         },
                     );
-                    return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
                 }
                 BrokerAuthState::DisabledByValidatedConfig => {}
                 BrokerAuthState::Runtime(auth_runtime) => {
@@ -459,7 +462,7 @@ where
                                     opaque,
                                 },
                             );
-                            return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+                            return BrokerResponseParts::from_command(response)?.into_response_action();
                         }
                     };
                     if let Err(error) = auth_runtime
@@ -476,7 +479,7 @@ where
                                 opaque,
                             },
                         );
-                        return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+                        return BrokerResponseParts::from_command(response)?.into_response_action();
                     }
                 }
             }
@@ -494,18 +497,20 @@ where
                             opaque,
                         },
                     );
-                    return BrokerResponseParts::from_command(response)?.into_handler_outcome();
+                    return BrokerResponseParts::from_command(response)?.into_response_action();
                 }
             },
         };
 
-        // Keep the large handler future out of the transport dispatch future.
-        let result = Box::pin(self.process_with_optional_fast_failure(
-            fast_failure_queue_kind(request_code, default_processor),
-            processor,
-            request,
-        ))
-        .await;
+        // `BrokerProcessorType` boxes its handler futures, which keeps this future small inside
+        // the transport dispatch future.
+        let result = self
+            .process_with_optional_fast_failure(
+                fast_failure_queue_kind(request_code, default_processor),
+                processor,
+                request,
+            )
+            .await;
         map_request_header_error(&self.command_factory, result, opaque)
     }
 
@@ -548,16 +553,22 @@ where
         queue_kind: Option<crate::latency::broker_fast_failure::FastFailureQueueKind>,
         mut processor: P,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let Some(queue_kind) = queue_kind else {
             return processor.process(request).await;
         };
-        let Some(broker_fast_failure) = &self.broker_fast_failure else {
-            return processor.process(request).await;
+        let is_send = queue_kind == crate::latency::broker_fast_failure::FastFailureQueueKind::Send;
+        let Some(broker_fast_failure) = self
+            .broker_fast_failure
+            .as_ref()
+            .filter(|broker_fast_failure| broker_fast_failure.is_enabled())
+        else {
+            return if is_send {
+                process_send(&mut processor, request, None).await
+            } else {
+                processor.process(request).await
+            };
         };
-        if !broker_fast_failure.is_enabled() {
-            return processor.process(request).await;
-        }
 
         let opaque = request.original_identity().original_opaque();
         let metadata = fast_failure_dispatch::FastFailureRequestMetadata::from_command(request.command());
@@ -566,11 +577,11 @@ where
             Err(rejection) => {
                 return rejection
                     .into_remoting_response()
-                    .map(HandlerOutcome::Reply)
+                    .map(ResponseAction::Reply)
                     .map_err(|error| crate::broker_error::internal("broker-fast-failure", error));
             }
         };
-        let run = match admission
+        let mut run = match admission
             .await_run(fast_failure_dispatch::FastFailureControl::from(request.control()))
             .await
         {
@@ -578,7 +589,7 @@ where
             Err(fast_failure_dispatch::FastFailureAwaitError::Rejected(rejection)) => {
                 return rejection
                     .into_remoting_response()
-                    .map(HandlerOutcome::Reply)
+                    .map(ResponseAction::Reply)
                     .map_err(|error| crate::broker_error::internal("broker-fast-failure", error));
             }
             Err(fast_failure_dispatch::FastFailureAwaitError::LifecycleStopped) => {
@@ -587,7 +598,11 @@ where
                 ));
             }
         };
-        let result = processor.process(request).await;
+        let result = if is_send {
+            process_send(&mut processor, request, run.take_permit()).await
+        } else {
+            processor.process(request).await
+        };
         run.finish();
         match result {
             Ok(outcome) => Ok(outcome),
@@ -602,17 +617,43 @@ where
                         opaque,
                     },
                 );
-                BrokerResponseParts::from_command(response)?.into_handler_outcome()
+                BrokerResponseParts::from_command(response)?.into_response_action()
             }
         }
     }
 }
 
+/// Runs a send so that what it needs only for its append is released once the message is in the
+/// CommitLog, before it waits for the flush or replicas.
+///
+/// - The fast-failure permit stands for one of Java's send threads, which `asyncPutMessage` frees
+///   after the append.
+/// - The transport ordering slot keeps sends to the same queue appending in order; the next one
+///   may append while this one waits for durability.
+///
+/// When the send appends nothing, both are released when the processor returns.
+fn process_send<'a, P: RequestProcessor>(
+    processor: &'a mut P,
+    request: &'a mut RemotingRequest,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) -> impl std::future::Future<Output = crate::broker_error::BrokerResult<ResponseAction>> + Send + 'a {
+    rocketmq_store::hold_until_appended((permit, SendOrderingRelease), processor.process(request))
+}
+
+/// Ends the current send's transport ordering slot when dropped.
+struct SendOrderingRelease;
+
+impl Drop for SendOrderingRelease {
+    fn drop(&mut self) {
+        rocketmq_transport::api::release_request_ordering();
+    }
+}
+
 fn map_request_header_error(
     command_factory: &RemotingCommandFactory,
-    result: crate::broker_error::BrokerResult<HandlerOutcome>,
+    result: crate::broker_error::BrokerResult<ResponseAction>,
     opaque: i32,
-) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+) -> crate::broker_error::BrokerResult<ResponseAction> {
     match result {
         Err(error) if error.descriptor() == &rocketmq_error::PROTOCOL_HEADER_INVALID => {
             let context = error.context();
@@ -625,7 +666,7 @@ fn map_request_header_error(
                     opaque,
                 },
             );
-            BrokerResponseParts::from_command(response)?.into_handler_outcome()
+            BrokerResponseParts::from_command(response)?.into_response_action()
         }
         result => result,
     }

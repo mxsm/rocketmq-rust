@@ -56,7 +56,7 @@ use rocketmq_sre_execution_agent::AgentDriverRegistry;
 use rocketmq_sre_execution_agent::AgentEffectStore;
 use rocketmq_sre_execution_agent::AgentEffectStoreOperations;
 use rocketmq_sre_execution_agent::DispatchBarrier;
-use rocketmq_sre_execution_agent::DriverDispatchOutcome;
+use rocketmq_sre_execution_agent::DriverActionReport;
 use rocketmq_sre_execution_agent::DriverFuture;
 use rocketmq_sre_execution_agent::ExecutionAgent;
 use rocketmq_sre_execution_agent::FenceAckSigner;
@@ -108,6 +108,7 @@ impl AgentActionHandler for CountingDriver {
     fn read_state<'a>(&'a self, request: &'a AgentReadRequest) -> DriverFuture<'a, AgentReadResult> {
         Box::pin(async move {
             Ok(AgentReadResult {
+                logger_target: None,
                 schema_version: rocketmq_sre_contracts::EXECUTION_AGENT_SCHEMA_VERSION.to_owned(),
                 action: request.action,
                 target: request.target.clone(),
@@ -124,12 +125,12 @@ impl AgentActionHandler for CountingDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         let writes = Arc::clone(&self.writes);
         let operation_id = operation_id.to_owned();
         Box::pin(async move {
             writes.fetch_add(1, Ordering::SeqCst);
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id,
                 outcome_code: "applied".to_owned(),
                 sanitized_summary: "one bounded partition qualification effect was applied".to_owned(),
@@ -157,10 +158,10 @@ impl AgentActionHandler for CountingDriver {
         &'a self,
         _request: &'a AgentStepRequest,
         operation_id: &'a str,
-    ) -> DriverFuture<'a, DriverDispatchOutcome> {
+    ) -> DriverFuture<'a, DriverActionReport> {
         let operation_id = operation_id.to_owned();
         Box::pin(async move {
-            Ok(DriverDispatchOutcome {
+            Ok(DriverActionReport {
                 operation_id,
                 outcome_code: "compensated".to_owned(),
                 sanitized_summary: "bounded partition qualification effect was compensated".to_owned(),

@@ -24,14 +24,23 @@ mod diagnostic_projection;
 mod inventory;
 mod kubernetes;
 mod kubernetes_events;
+#[cfg(test)]
+mod live_namesrv_route;
+#[cfg(test)]
+mod live_send_latency;
+#[cfg(test)]
+mod live_store_pressure;
 mod loki;
 mod mcp;
+mod namesrv_route;
 mod projection;
 mod prometheus;
 mod proxy_diagnostics;
 mod remoting_diagnostics;
 mod required_signals;
 mod runtime_diagnostics;
+#[cfg(test)]
+mod scenario_tests;
 mod tempo;
 mod topology;
 
@@ -115,7 +124,7 @@ struct CacheEntry {
 
 #[derive(Clone, Debug)]
 struct ConsumerLagSample {
-    observed_at: Instant,
+    observed_at: DateTime<Utc>,
     total_lag: f64,
     consume_rate_per_sec: f64,
 }
@@ -167,7 +176,8 @@ where
             config.prometheus_url.clone(),
             config.source_limits.label_allowlist.clone(),
             config.source_limits.max_time_range,
-        );
+        )
+        .with_cluster_label(config.source_limits.prometheus_cluster_label.clone())?;
         let loki = LokiSource::new(
             http.clone(),
             config.loki_url.clone(),
@@ -274,8 +284,10 @@ where
                 return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
             }
         };
-        let cache_key = cache_key(&query, external_cluster)?;
-        if let Some(output) = self.cached(&cache_key).await {
+        let cache_key = cache_key(source, &query, external_cluster)?;
+        if let Some(key) = &cache_key
+            && let Some(output) = self.cached(key).await
+        {
             if let Err(rejection) = validate_query_completion(&context) {
                 return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
             }
@@ -304,6 +316,15 @@ where
         if output.exposure == EvidenceExposure::Unknown {
             output.exposure = exposure_for_source(source);
         }
+        let history_paths = match output.content["schema_version"].as_str() {
+            Some("rocketmq.proxy-diagnostics.v1" | "rocketmq.remoting-diagnostics.v1") => {
+                Some(("/process/history", "/process/history_limited"))
+            }
+            Some("rocketmq.sre-component-counters.v1") => Some(("/history", "/history_limited")),
+            _ => None,
+        };
+        let process_history =
+            history_paths.and_then(|(rows, flag)| Some((rows, flag, output.content.pointer(rows)?.as_array()?.len())));
         let (content, bounded) = sanitize_and_bound(
             output.content,
             self.config.source_limits.max_rows,
@@ -313,6 +334,38 @@ where
         .map_err(|error| error.with_correlation_id(query.correlation_id))?;
         output.content = content;
         if bounded {
+            if let Some((rows, flag, length)) = process_history
+                && output
+                    .content
+                    .pointer(rows)
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| arr.len() < length)
+                && let Some(truncated) = output.content.pointer_mut(flag)
+            {
+                *truncated = Value::Bool(true);
+            }
+            if output.content["schema_version"].as_str() == Some("rocketmq.sre-namesrv-route-observation.v1") {
+                return Err(ConnectorError::new(
+                    ConnectorFailure::OutputTooLarge,
+                    false,
+                    "NameServer observation proof was bounded",
+                ));
+            }
+            if output.content["observation_schema"].as_str() == Some("rocketmq.send-latency-window.v1") {
+                // A truncated proof cannot retain a displayed qualified estimate.
+                output.content["raw_histograms"] = serde_json::json!([]);
+                if let Some(segments) = output.content["segments"].as_array_mut() {
+                    for segment in segments {
+                        if segment["id"].as_str() == Some("broker") {
+                            segment["availability"] = serde_json::json!("unknown");
+                            segment["reason_code"] = serde_json::json!("source_response_bounded");
+                            segment["observation"] = serde_json::Value::Null;
+                        }
+                    }
+                }
+                output.content["policy"]["status"] = serde_json::json!("not_qualified");
+                output.content["policy"]["reason_code"] = serde_json::json!("source_response_bounded");
+            }
             output.partial = true;
             if output.coverage == CoverageStatus::Available {
                 output.coverage = CoverageStatus::Partial;
@@ -331,7 +384,9 @@ where
         if let Err(rejection) = validate_query_completion(&context) {
             return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
         }
-        self.insert_cache(cache_key, output.clone()).await;
+        if let Some(key) = cache_key {
+            self.insert_cache(key, output.clone()).await;
+        }
         pseudonymize_evidence_resource(&mut query.resource, self.config.pseudonymization_key());
         capture(query, output)
     }
@@ -366,7 +421,11 @@ where
                 return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
             }
         };
-        let inventory = inventory::collect(
+        // Inventory contains several large adapter futures. Keep this child
+        // state on the heap so normal reverse-channel startup does not embed
+        // it in every parent poll frame. The same admitted session owns and
+        // awaits collection, including cancellation and completion validation.
+        let inventory = Box::pin(inventory::collect(
             &self.read_gateway,
             &self.kubernetes,
             cluster_id,
@@ -374,7 +433,7 @@ where
             self.config.source_limits.max_bytes,
             self.config.pseudonymization_key(),
             &session,
-        )
+        ))
         .await?;
         if let Err(rejection) = validate_query_completion(&context) {
             return Ok(ConnectorAdmissionOutcome::Rejected(rejection));
@@ -394,9 +453,13 @@ where
         session: &ReadSession<'_, '_>,
     ) -> Result<SourceOutput, ConnectorError> {
         if let Some(route) = canonical::resolve(source, &query.resource) {
-            return self.query_canonical(source, route, query, session).await;
+            // Both dispatchers contain large, distinct adapter futures. Keep
+            // their state out of this common poll frame, including the branch
+            // not selected for the current read. Ownership and drop-based
+            // cancellation remain with this same awaited source query.
+            return Box::pin(self.query_canonical(source, route, query, session)).await;
         }
-        self.query_legacy_uncached(source, query, operation, session).await
+        Box::pin(self.query_legacy_uncached(source, query, operation, session)).await
     }
 
     #[allow(
@@ -411,34 +474,62 @@ where
         session: &ReadSession<'_, '_>,
     ) -> Result<SourceOutput, ConnectorError> {
         let context = session.context();
-        let CanonicalResourceRoute::Query {
-            query: canonical_query,
-            projection,
-        } = route
-        else {
-            return Ok(SourceOutput::not_production_verified(
-                source,
-                route.reason_code().unwrap_or("canonical_read_source_unavailable"),
-            ));
+        let (canonical_query, projection) = match route {
+            CanonicalResourceRoute::TempoSendStages { topic } => {
+                return self
+                    .tempo
+                    .send_stages(
+                        context,
+                        &topic,
+                        self.config.source_limits.max_rows,
+                        self.config.source_limits.max_bytes,
+                    )
+                    .await;
+            }
+            CanonicalResourceRoute::NotProductionVerified { reason_code } => {
+                return Ok(SourceOutput::not_production_verified(source, reason_code));
+            }
+            CanonicalResourceRoute::Query { query, projection } => (query, projection),
         };
 
         let output = match canonical_query {
             CanonicalQuery::Mcp(operation) => self.read_gateway.mcp_query(session, &operation).await,
             CanonicalQuery::Admin(resource) => self.read_gateway.admin_query(session, &resource).await,
             CanonicalQuery::Prometheus { resource, matchers } => {
-                self.prometheus
-                    .query_with_matchers(
-                        context.external_cluster,
-                        &resource,
-                        &matchers,
-                        query.time_range.start,
-                        query.time_range.end,
-                        self.config.source_limits.max_rows,
-                        self.config.source_limits.max_bytes,
-                        context.deadline,
-                        context.cancel,
+                if projection
+                    == canonical::CanonicalProjection::MetricDiagnostics(
+                        canonical::MetricDiagnosticProfile::SendLatency,
                     )
-                    .await
+                {
+                    self.prometheus
+                        .query_send_latency(prometheus::SendLatencyRequest {
+                            external_cluster: context.external_cluster,
+                            query,
+                            policy: self.config.send_latency_policies.iter().find(|policy| {
+                                policy.cluster_id == query.cluster_id
+                                    && query.resource.strip_prefix("send-latency/") == Some(policy.topic.as_str())
+                            }),
+                            max_rows: self.config.source_limits.max_rows,
+                            max_bytes: self.config.source_limits.max_bytes,
+                            deadline: context.deadline,
+                            cancel: context.cancel,
+                        })
+                        .await
+                } else {
+                    self.prometheus
+                        .query_with_matchers(
+                            context.external_cluster,
+                            &resource,
+                            &matchers,
+                            query.time_range.start,
+                            query.time_range.end,
+                            self.config.source_limits.max_rows,
+                            self.config.source_limits.max_bytes,
+                            context.deadline,
+                            context.cancel,
+                        )
+                        .await
+                }
             }
             CanonicalQuery::Kubernetes(resource) => {
                 self.kubernetes
@@ -465,6 +556,11 @@ where
             );
         })?;
         let source_was_partial = output.partial;
+        if projection
+            == canonical::CanonicalProjection::BrokerDiagnostics(canonical::BrokerDiagnosticProfile::StorePressure)
+        {
+            diagnostic_projection::validate_store_pressure_target(&output.content, &query.resource)?;
+        }
         let mut projected = projection::apply(output, projection).inspect_err(|error| {
             tracing::warn!(
                 source,
@@ -494,12 +590,27 @@ where
         output: &mut SourceOutput,
         source_was_partial: bool,
     ) -> Result<(), ConnectorError> {
-        let observed_at = Instant::now();
-        let sample = consumer_lag_sample(&output.content, observed_at)?;
+        if source_was_partial {
+            return Ok(());
+        }
+        let sample = consumer_lag_sample(&output.content, output.observed_at)?;
         let key = format!("{external_cluster}\u{0}{resource}");
         let previous = {
             let mut history = self.consumer_lag_history.lock().await;
-            let previous = history.insert(key, sample.clone());
+            let previous = history.get(&key).cloned();
+            // Rate intervals are measured between source observations, not
+            // response arrival times. Late or cached responses must not roll
+            // the baseline backwards and manufacture a later slope.
+            if previous
+                .as_ref()
+                .is_some_and(|previous| sample.observed_at <= previous.observed_at)
+            {
+                output
+                    .warnings
+                    .push("consumer_lag_rate_history_out_of_order".to_owned());
+                return Ok(());
+            }
+            history.insert(key, sample.clone());
             if history.len() > CACHE_MAX_ENTRIES
                 && let Some(oldest) = history
                     .iter()
@@ -564,7 +675,12 @@ where
             }
             "prometheus" => match query.resource.as_str() {
                 "proxy/diagnostics" | "proxy-diagnostics" => {
+                    let counters = self
+                        .runtime
+                        .counters_for_metrics(context, runtime_diagnostics::Process::Proxy)
+                        .await?;
                     proxy_diagnostics::query(
+                        counters,
                         &self.prometheus,
                         context.external_cluster,
                         query.time_range.start,
@@ -577,7 +693,12 @@ where
                     .await
                 }
                 "remoting/diagnostics" | "remoting-diagnostics" => {
+                    let counters = self
+                        .runtime
+                        .counters_for_metrics(context, runtime_diagnostics::Process::Remoting)
+                        .await?;
                     remoting_diagnostics::query(
+                        counters,
                         &self.prometheus,
                         context.external_cluster,
                         query.time_range.start,
@@ -757,7 +878,7 @@ fn validate_query_completion(context: &ReadContext<'_>) -> Result<(), ConnectorA
     Ok(())
 }
 
-fn consumer_lag_sample(content: &Value, observed_at: Instant) -> Result<ConsumerLagSample, ConnectorError> {
+fn consumer_lag_sample(content: &Value, observed_at: DateTime<Utc>) -> Result<ConsumerLagSample, ConnectorError> {
     let content = content.as_object().ok_or_else(consumer_lag_history_schema_mismatch)?;
     let total_lag = content
         .get("total_lag")
@@ -789,7 +910,7 @@ fn augment_consumer_lag_rates(
     current: &ConsumerLagSample,
     source_was_partial: bool,
 ) {
-    let Some(elapsed) = current.observed_at.checked_duration_since(previous.observed_at) else {
+    let Ok(elapsed) = current.observed_at.signed_duration_since(previous.observed_at).to_std() else {
         return;
     };
     if !(CONSUMER_LAG_HISTORY_MIN_INTERVAL..=CONSUMER_LAG_HISTORY_MAX_INTERVAL).contains(&elapsed) {
@@ -809,6 +930,7 @@ fn augment_consumer_lag_rates(
         return;
     };
     content.insert("lag_slope_per_min".to_owned(), Value::from(lag_slope_per_min));
+    content.insert("produce_rate_origin".to_owned(), Value::from("derived"));
     content.insert(
         "produce_rate_per_sec".to_owned(),
         Value::from(estimated_produce_rate.max(0.0)),
@@ -955,7 +1077,16 @@ struct CacheMaterial<'a> {
     end: DateTime<Utc>,
 }
 
-fn cache_key(query: &EvidenceQuery, external_cluster: &str) -> Result<String, ConnectorError> {
+fn cache_key(source: &str, query: &EvidenceQuery, external_cluster: &str) -> Result<Option<String>, ConnectorError> {
+    // Each process-counter query must read the protected listener and update only
+    // this subject's history. A shared cached response skips both operations.
+    if matches!(
+        (source, query.resource.as_str()),
+        ("runtime" | "prometheus", "proxy/diagnostics" | "remoting/diagnostics")
+            | ("prometheus", "proxy-diagnostics" | "remoting-diagnostics")
+    ) {
+        return Ok(None);
+    }
     let material = CacheMaterial {
         source: &query.source,
         resource: &query.resource,
@@ -965,10 +1096,10 @@ fn cache_key(query: &EvidenceQuery, external_cluster: &str) -> Result<String, Co
         end: query.time_range.end,
     };
     let canonical = serde_jcs::to_vec(&material).map_err(ConnectorError::source_error)?;
-    Ok(format!(
+    Ok(Some(format!(
         "sha256:{}",
         rocketmq_sre_contracts::encode_lower_hex(Sha256::digest(canonical))
-    ))
+    )))
 }
 
 fn pseudonymize_evidence_resource(resource: &mut String, pseudonym_key: &[u8]) {
@@ -1015,6 +1146,10 @@ fn capture(
     snapshot.sensitivity = output.sensitivity;
     snapshot.coverage = output.coverage;
     snapshot.exposure = output.exposure;
+    if matches!(&snapshot.content,EvidenceContent::Inline(content) if content["schema_version"].as_str()==Some("rocketmq.sre-namesrv-route-observation.v1"))
+    {
+        snapshot = namesrv_route::bounded_capture(snapshot)?;
+    }
     Ok(ConnectorAdmissionOutcome::Accepted(snapshot))
 }
 
@@ -1077,15 +1212,15 @@ mod tests {
     }
 
     #[test]
-    fn consumer_lag_history_supplies_measured_rates_without_neutral_defaults() {
-        let observed_at = Instant::now();
+    fn consumer_lag_history_labels_the_derived_production_rate() {
+        let observed_at = Utc.with_ymd_and_hms(2026, 7, 27, 8, 0, 0).single().unwrap();
         let previous = ConsumerLagSample {
             observed_at,
             total_lag: 10.0,
             consume_rate_per_sec: 1.0,
         };
         let current = ConsumerLagSample {
-            observed_at: observed_at + Duration::from_secs(2),
+            observed_at: observed_at + chrono::Duration::seconds(2),
             total_lag: 14.0,
             consume_rate_per_sec: 1.0,
         };
@@ -1105,6 +1240,7 @@ mod tests {
 
         assert_eq!(output.content["lag_slope_per_min"], 120.0);
         assert_eq!(output.content["produce_rate_per_sec"], 3.0);
+        assert_eq!(output.content["produce_rate_origin"], "derived");
         assert!(!output.partial);
         assert_eq!(output.coverage, CoverageStatus::Available);
         assert!(output.warnings.is_empty());
@@ -1112,14 +1248,14 @@ mod tests {
 
     #[test]
     fn consumer_lag_history_keeps_single_or_too_recent_samples_partial() {
-        let observed_at = Instant::now();
+        let observed_at = Utc.with_ymd_and_hms(2026, 7, 27, 8, 0, 0).single().unwrap();
         let previous = ConsumerLagSample {
             observed_at,
             total_lag: 10.0,
             consume_rate_per_sec: 0.0,
         };
         let current = ConsumerLagSample {
-            observed_at: observed_at + Duration::from_millis(500),
+            observed_at: observed_at + chrono::Duration::milliseconds(500),
             total_lag: 10.0,
             consume_rate_per_sec: 0.0,
         };
@@ -1175,11 +1311,52 @@ mod tests {
             resource: "metrics/rocketmq_broker_up".to_owned(),
             time_range: TimeRange::new(at, at).expect("range"),
         };
-        let first_key = cache_key(&first, "local").expect("key");
+        let first_key = cache_key("prometheus", &first, "local").expect("key");
+        assert!(first_key.is_some());
         first.query_id = QueryId::new();
         first.correlation_id = CorrelationId::new();
         first.tenant_id = TenantId::new();
-        assert_eq!(cache_key(&first, "local").expect("key"), first_key);
+        assert_eq!(cache_key("prometheus", &first, "local").expect("key"), first_key);
+    }
+
+    #[test]
+    fn live_process_diagnostics_bypass_shared_output_cache() {
+        let now = Utc::now();
+        let mut query = EvidenceQuery {
+            query_id: QueryId::new(),
+            correlation_id: CorrelationId::new(),
+            tenant_id: TenantId::new(),
+            cluster_id: ClusterId::new(),
+            source: String::new(),
+            resource: String::new(),
+            time_range: TimeRange::new(now, now).unwrap(),
+        };
+        for (raw_source, resources) in [
+            ("runtime", &["proxy/diagnostics", "remoting/diagnostics"][..]),
+            (
+                "runtime-diagnostics",
+                &["proxy/diagnostics", "remoting/diagnostics"][..],
+            ),
+            (
+                "prometheus",
+                &[
+                    "proxy/diagnostics",
+                    "remoting/diagnostics",
+                    "proxy-diagnostics",
+                    "remoting-diagnostics",
+                ][..],
+            ),
+        ] {
+            query.source = raw_source.into();
+            let source = normalize_source(raw_source).unwrap();
+            for resource in resources {
+                query.resource = (*resource).into();
+                assert!(
+                    cache_key(source, &query, "local").unwrap().is_none(),
+                    "{raw_source} {resource}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1226,6 +1403,8 @@ mod tests {
             max_response_bytes: 4096,
             expected_tool_surface_digest: None,
             prometheus_url: None,
+            send_latency_policies: Vec::new(),
+            namesrv_routes: std::collections::BTreeMap::new(),
             alertmanager_url: None,
             loki_url: None,
             tempo_url: None,

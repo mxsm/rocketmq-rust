@@ -38,21 +38,19 @@ use rocketmq_error::Error;
 use rocketmq_error::ErrorContext;
 use rocketmq_model::common::base::service_state::ServiceState;
 use rocketmq_model::common::compression::compression_type::CompressionType;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_batch::MessageBatch;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_enum::MessageType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
+
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::CLIENT_INNER_PRODUCER_GROUP;
 use rocketmq_model::common::mix_all::DEFAULT_PRODUCER_GROUP;
 use rocketmq_model::common::producer::RecallMessageHandle;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
 use rocketmq_model::common::FAQUrl;
+use rocketmq_model::message::{Outgoing, StoredMessage};
 use rocketmq_model::utils::correlation_id_util::CorrelationIdUtil;
 use rocketmq_protocol::common::compression::compressor::Compressor;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
@@ -71,6 +69,7 @@ use rocketmq_transport::api::RPCHook;
 use rocketmq_transport::api::RequestDeadline;
 use rocketmq_transport::api::RpcRequestHeader;
 use rocketmq_transport::api::TopicRequestHeader;
+use smallvec::SmallVec;
 use tokio::sync::watch;
 use tokio::sync::Mutex as TokioMutex;
 use tokio::sync::Semaphore;
@@ -102,16 +101,15 @@ use crate::implementation::communication_mode::CommunicationMode;
 use crate::implementation::mq_client_manager::ClientPool;
 use crate::implementation::mq_client_manager::ClientPoolToken;
 use crate::latency::mq_fault_strategy::MQFaultStrategy;
-use crate::latency::resolver::Resolver;
-use crate::latency::service_detector::ServiceDetector;
+use crate::latency::resolver::BrokerEndpointResolver;
+use crate::latency::service_detector::BrokerReachabilityProbe;
 use crate::nameserver_discovery::NameServerDiscoveryConfig;
 use crate::producer::default_mq_producer::ProducerConfig;
 use crate::producer::default_mq_producer::MIN_BACK_PRESSURE_FOR_ASYNC_SEND_NUM;
 use crate::producer::default_mq_producer::MIN_BACK_PRESSURE_FOR_ASYNC_SEND_SIZE;
 use crate::producer::local_transaction_state::LocalTransactionState;
 use crate::producer::producer_impl::egress::BoundedEgress;
-use crate::producer::producer_impl::egress::OnewayAdmissionOutcome;
-use crate::producer::producer_impl::egress::OnewayEgressSnapshot;
+use crate::producer::producer_impl::egress::OnewayAdmissionDecision;
 use crate::producer::producer_impl::egress::OnewayEnvelope;
 use crate::producer::producer_impl::mq_producer_inner::MQProducerInner;
 use crate::producer::producer_impl::mq_producer_inner::MQProducerInnerImpl;
@@ -283,7 +281,9 @@ impl SendContext {
 /// Retry state tracker
 struct RetryState {
     times_total: u32,
-    brokers_sent: Vec<String>,
+    /// Brokers tried, for the final error message. Names are shared, and the default three
+    /// attempts fit inline, so recording a broker does not allocate.
+    brokers_sent: SmallVec<[CheetahString; 4]>,
     last_error: Option<crate::ClientError>,
     last_send_result: Option<SendResult>,
 }
@@ -292,15 +292,15 @@ impl RetryState {
     fn new(times_total: u32) -> Self {
         Self {
             times_total,
-            brokers_sent: Vec::new(),
+            brokers_sent: SmallVec::new(),
             last_error: None,
             last_send_result: None,
         }
     }
 
-    fn record_broker(&mut self, attempt: usize, broker_name: &str) {
+    fn record_broker(&mut self, attempt: usize, broker_name: &CheetahString) {
         if attempt == self.brokers_sent.len() {
-            self.brokers_sent.push(broker_name.to_string());
+            self.brokers_sent.push(broker_name.clone());
         }
     }
 
@@ -330,7 +330,11 @@ impl RetryState {
             self.times_total,
             elapsed_ms,
             topic,
-            self.brokers_sent.join(","),
+            self.brokers_sent
+                .iter()
+                .map(CheetahString::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
             FAQUrl::suggest_todo(FAQUrl::SEND_MSG_FAILED)
         );
 
@@ -432,6 +436,11 @@ pub struct DefaultMQProducerImpl {
     send_message_hook_list: ParkingLotRwLock<Arc<[Arc<dyn SendMessageHook>]>>,
     end_transaction_hook_list: ParkingLotRwLock<Arc<[Arc<dyn EndTransactionHook>]>>,
     check_forbidden_hook_list: ParkingLotRwLock<Arc<[Arc<dyn CheckForbiddenHook>]>>,
+    // Whether each list above holds hooks, set after the list by `freeze_hook_lists`, so a send
+    // without hooks checks for them without taking the list lock.
+    has_send_message_hooks: AtomicBool,
+    has_end_transaction_hooks: AtomicBool,
+    has_check_forbidden_hooks: AtomicBool,
 
     // Temporary hook storage during initialization
     pending_send_hooks: parking_lot::Mutex<Option<Vec<Arc<dyn SendMessageHook>>>>,
@@ -461,6 +470,8 @@ mod lifecycle;
 mod retry;
 mod retry_action;
 mod send;
+mod send_plan;
+pub(crate) use send_plan::{ensure_client_id, SendPlan};
 mod transaction;
 
 pub(crate) use send::DefaultResolver;

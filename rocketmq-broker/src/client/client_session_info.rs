@@ -31,7 +31,6 @@ use rocketmq_transport::api::SessionRegistry;
 /// disconnected generation without affecting a reconnect using the same client id.
 #[derive(Clone)]
 pub(crate) struct ClientSessionTransport {
-    session_id: SessionId,
     push: ServerPushSender,
     requests: ServerRequestSender,
     close: SessionCloseHandle,
@@ -44,16 +43,11 @@ impl ClientSessionTransport {
         debug_assert_eq!(push.session_id(), session_id);
         debug_assert_eq!(requests.session_id(), session_id);
         debug_assert_eq!(close.session_id(), session_id);
-        Some(Self {
-            session_id,
-            push,
-            requests,
-            close,
-        })
+        Some(Self { push, requests, close })
     }
 
-    pub(crate) const fn session_id(&self) -> SessionId {
-        self.session_id
+    pub(crate) fn session_id(&self) -> SessionId {
+        self.close.session_id()
     }
 
     pub(crate) fn push_sender(&self) -> ServerPushSender {
@@ -83,7 +77,7 @@ pub(crate) struct ClientSessionRetirement {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ClientSessionRetirementOutcome {
+pub(crate) enum ClientSessionRetirementStatus {
     Graceful,
     Forced,
     AlreadyGone,
@@ -94,17 +88,17 @@ impl ClientSessionRetirement {
         self.close.session_id()
     }
 
-    pub(crate) async fn retire(&self, reason: SessionCloseReason) -> ClientSessionRetirementOutcome {
+    pub(crate) async fn retire(&self, reason: SessionCloseReason) -> ClientSessionRetirementStatus {
         if self.close.close(reason).await.is_ok() {
-            return ClientSessionRetirementOutcome::Graceful;
+            return ClientSessionRetirementStatus::Graceful;
         }
         self.registry
             .upgrade()
-            .map_or(ClientSessionRetirementOutcome::AlreadyGone, |registry| {
+            .map_or(ClientSessionRetirementStatus::AlreadyGone, |registry| {
                 if registry.close_now(self.session_id()) {
-                    ClientSessionRetirementOutcome::Forced
+                    ClientSessionRetirementStatus::Forced
                 } else {
-                    ClientSessionRetirementOutcome::AlreadyGone
+                    ClientSessionRetirementStatus::AlreadyGone
                 }
             })
     }

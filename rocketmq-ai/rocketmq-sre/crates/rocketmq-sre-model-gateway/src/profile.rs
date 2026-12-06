@@ -21,9 +21,9 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::error::ProviderError;
+use crate::error::ProviderOperationFailure;
 use crate::error::ProviderOperationalFailure;
 use crate::error::ProviderRejection;
-use crate::error::ProviderStatusOutcome;
 use crate::ir::CanonicalModelRequest;
 use crate::ir::ModelContentPart;
 use crate::ir::ResponseFormat;
@@ -191,19 +191,19 @@ impl ProviderCapabilities {
     ///
     /// Returns [`ProviderRejection::CapabilityUnsupported`] without prompt
     /// simulation when any required capability is absent.
-    pub fn ensure_request_supported(&self, request: &CanonicalModelRequest) -> Result<(), ProviderStatusOutcome> {
+    pub fn ensure_request_supported(&self, request: &CanonicalModelRequest) -> Result<(), ProviderOperationFailure> {
         if request.tools.iter().any(|tool| tool.mutates_cluster) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::PolicyDenied));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::PolicyDenied));
         }
         if let ToolChoice::Specific { name } = &request.tool_choice
             && !request.tools.iter().any(|tool| &tool.name == name)
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::InvalidRequest));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::InvalidRequest));
         }
         if let (Some(requested), Some(maximum)) = (request.max_output_tokens, self.max_output_tokens)
             && requested > maximum
         {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ));
         }
@@ -212,7 +212,7 @@ impl ProviderCapabilities {
         if missing.is_empty() {
             Ok(())
         } else {
-            Err(ProviderStatusOutcome::rejected(
+            Err(ProviderOperationFailure::rejected(
                 ProviderRejection::CapabilityUnsupported,
             ))
         }
@@ -305,24 +305,24 @@ impl ProviderProfile {
     ///
     /// Returns [`ProviderRejection::ProfileInvalid`] for invalid endpoints,
     /// missing identities, or a profile without chat capability.
-    pub fn validate(&self) -> Result<(), ProviderStatusOutcome> {
+    pub fn validate(&self) -> Result<(), ProviderOperationFailure> {
         if self.id.trim().is_empty()
             || self.model_family.trim().is_empty()
             || self.model.trim().is_empty()
             || self.model_revision.trim().is_empty()
             || self.endpoint_instance.trim().is_empty()
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if !(self.endpoint.starts_with("https://")
             || self.endpoint.starts_with("http://")
             || self.endpoint.starts_with("grpc://")
             || self.endpoint.starts_with("grpcs://"))
         {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         if !self.capabilities.supported.contains(&ProviderCapability::Chat) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(())
     }
@@ -629,11 +629,11 @@ impl ProviderProfileManifest {
     ///
     /// Returns [`ProviderRejection::ProfileInvalid`] for malformed data or an
     /// unsupported manifest version.
-    pub fn parse(input: &str) -> Result<Self, ProviderStatusOutcome> {
+    pub fn parse(input: &str) -> Result<Self, ProviderOperationFailure> {
         let parsed: Self = serde_json::from_str(input)
             .map_err(|source| ProviderError::from_source(ProviderOperationalFailure::ProtocolError, source))?;
         if parsed.schema_version != "rocketmq-sre.provider-profile-manifest.v1" {
-            return Err(ProviderStatusOutcome::rejected(
+            return Err(ProviderOperationFailure::rejected(
                 ProviderRejection::UnsupportedWireVersion,
             ));
         }
@@ -645,7 +645,7 @@ impl ProviderProfileManifest {
                 || entry.fixture.contains("..")
                 || !ids.insert(entry.id.clone())
         }) {
-            return Err(ProviderStatusOutcome::rejected(ProviderRejection::ProfileInvalid));
+            return Err(ProviderOperationFailure::rejected(ProviderRejection::ProfileInvalid));
         }
         Ok(parsed)
     }

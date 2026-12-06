@@ -24,7 +24,7 @@ pub const TOPIC: &str = "RequestSendTestTopic";
 pub const TAG: &str = "RequestTag";
 pub const REQUEST_TIMEOUT_MS: u64 = 3000;
 
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 pub fn main() -> ClientResult<()> {
@@ -48,7 +48,7 @@ async fn run(client_runtime: std::sync::Arc<rocketmq_client_rust::ClientRuntime>
 
     let response = producer.request(request, REQUEST_TIMEOUT_MS).await?;
     let body = response
-        .get_body()
+        .body()
         .map(|body| String::from_utf8_lossy(body.as_ref()).into_owned())
         .unwrap_or_default();
     println!("request response: topic={}, body={}", response.topic(), body);

@@ -38,7 +38,7 @@ use rocketmq_sre_contracts::current_evidence_schema;
 use rocketmq_sre_core::diagnostics::DiagnosticEngine;
 use rocketmq_sre_core::diagnostics::DiagnosticFinding;
 use rocketmq_sre_core::diagnostics::DiagnosticStatus;
-use rocketmq_sre_core::diagnostics::FindingOutcome;
+use rocketmq_sre_core::diagnostics::FindingVerdict;
 use rocketmq_sre_core::diagnostics::full_registry;
 use serde::Deserialize;
 use serde::Serialize;
@@ -273,7 +273,7 @@ pub(crate) enum ReplaySource {
 }
 
 impl ReplayFailure {
-    pub(crate) fn into_boundary<T>(self) -> Result<crate::EvalOutcome<T>, crate::EvalError> {
+    pub(crate) fn into_boundary<T>(self) -> Result<crate::EvalCompletion<T>, crate::EvalError> {
         let rejection = match self {
             Self::UnsupportedSchema => crate::EvalRejection::InvalidReplaySchema,
             Self::DuplicateFixture => crate::EvalRejection::DuplicateReplayFixture,
@@ -304,7 +304,7 @@ impl ReplayFailure {
                 return Err(crate::EvalError::replay_source(ReplaySource::Diagnostic(source)));
             }
         };
-        Ok(crate::EvalOutcome::Rejected(rejection))
+        Ok(crate::EvalCompletion::Rejected(rejection))
     }
 }
 
@@ -313,10 +313,10 @@ impl ReplayFailure {
 /// # Errors
 ///
 /// Returns an error when replay files cannot be read or decoded. Deterministic
-/// dataset validation failures are returned as a closed [`crate::EvalOutcome`].
-pub fn load_dataset(manifest_path: &Path) -> Result<crate::EvalOutcome<LoadedReplayDataset>, crate::EvalError> {
+/// dataset validation failures are returned as a closed [`crate::EvalCompletion`].
+pub fn load_dataset(manifest_path: &Path) -> Result<crate::EvalCompletion<LoadedReplayDataset>, crate::EvalError> {
     match load_dataset_inner(manifest_path) {
-        Ok(dataset) => Ok(crate::EvalOutcome::Completed(dataset)),
+        Ok(dataset) => Ok(crate::EvalCompletion::Completed(dataset)),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -370,9 +370,9 @@ pub(crate) fn load_dataset_inner(manifest_path: &Path) -> Result<LoadedReplayDat
 ///
 /// Returns an error only for a source-bearing replay operation. Malformed
 /// evidence and fail-closed pack evaluation return a closed outcome.
-pub fn replay_fixture(fixture: &ReplayFixture) -> Result<crate::EvalOutcome<ReplayFixtureResult>, crate::EvalError> {
+pub fn replay_fixture(fixture: &ReplayFixture) -> Result<crate::EvalCompletion<ReplayFixtureResult>, crate::EvalError> {
     match replay_fixture_inner(fixture) {
-        Ok(result) => Ok(crate::EvalOutcome::Completed(result)),
+        Ok(result) => Ok(crate::EvalCompletion::Completed(result)),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -473,7 +473,7 @@ fn fixed_time_range(observed_at: DateTime<Utc>, fixture_id: &str) -> Result<Time
 fn rank_findings(findings: Vec<DiagnosticFinding>) -> Vec<RankedRootCause> {
     let mut ranked = findings
         .into_iter()
-        .filter(|finding| finding.outcome == FindingOutcome::Fault)
+        .filter(|finding| finding.outcome == FindingVerdict::Fault)
         .map(|finding| RankedRootCause {
             reason_code: finding.reason_code,
             confidence_percent: finding.confidence.percent,
@@ -553,7 +553,7 @@ mod tests {
                 failure
                     .into_boundary::<()>()
                     .expect("deterministic replay failure must not become an error"),
-                crate::EvalOutcome::Rejected(expected)
+                crate::EvalCompletion::Rejected(expected)
             );
         }
     }

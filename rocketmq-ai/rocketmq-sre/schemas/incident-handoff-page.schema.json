@@ -1,0 +1,291 @@
+{
+  "$defs": {
+    "ClusterId": {
+      "description": "Internal identifier for an onboarded cluster.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "EvidenceId": {
+      "description": "Stable identifier for an evidence snapshot.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "HandoffEventKind": {
+      "enum": [
+        "created",
+        "accepted",
+        "corrected"
+      ],
+      "type": "string"
+    },
+    "HandoffNotes": {
+      "additionalProperties": false,
+      "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+      "properties": {
+        "next_check_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "open_questions": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "ruled_out": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner",
+        "next_check_at",
+        "open_questions",
+        "ruled_out"
+      ],
+      "type": "object"
+    },
+    "HandoffNotificationTarget": {
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/NotificationTargetId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "HandoffRevision": {
+      "properties": {
+        "evidence_ids": {
+          "description": "Scoped identifiers only. Evidence contents require a fresh authorized read.",
+          "items": {
+            "$ref": "#/$defs/EvidenceId"
+          },
+          "type": "array"
+        },
+        "evidence_partial": {
+          "type": "boolean"
+        },
+        "investigation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InvestigationId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/HandoffRevisionKind"
+        },
+        "recorded_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "revision_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "run_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InvestigationRunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "revision_id",
+        "recorded_at",
+        "evidence_ids",
+        "evidence_partial"
+      ],
+      "type": "object"
+    },
+    "HandoffRevisionKind": {
+      "description": "Origin of the latest saved diagnosis available for this incident.",
+      "enum": [
+        "incident",
+        "conversation",
+        "run"
+      ],
+      "type": "string"
+    },
+    "IncidentHandoffVersion": {
+      "description": "Immutable version in an incident's handoff history.",
+      "properties": {
+        "accepted_at": {
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accepted_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "actor": {
+          "type": "string"
+        },
+        "basis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A missing revision records that the incident had no saved diagnosis at handoff."
+        },
+        "correction_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delivery_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotificationDeliveryId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A queued notification reference. Transport and receiver receipts are read independently."
+        },
+        "event_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "handoff_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/HandoffEventKind"
+        },
+        "notes": {
+          "$ref": "#/$defs/HandoffNotes"
+        },
+        "occurred_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "version": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "handoff_id",
+        "event_id",
+        "version",
+        "kind",
+        "actor",
+        "occurred_at",
+        "notes"
+      ],
+      "type": "object"
+    },
+    "IncidentId": {
+      "description": "Stable identifier for an SRE incident.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "InvestigationId": {
+      "description": "Stable identifier for a multi-step investigation.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "InvestigationRunId": {
+      "description": "Stable identifier for one bounded investigation run.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "NotificationDeliveryId": {
+      "description": "Stable identifier for one notification delivery.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "NotificationTargetId": {
+      "description": "Stable identifier for a notification target.",
+      "format": "uuid",
+      "type": "string"
+    },
+    "TenantId": {
+      "description": "Stable tenant boundary identifier.",
+      "format": "uuid",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "cluster_id": {
+      "$ref": "#/$defs/ClusterId"
+    },
+    "current_basis": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffRevision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "incident_id": {
+      "$ref": "#/$defs/IncidentId"
+    },
+    "next_before": {
+      "description": "Older versions can be read using the event ID as an exclusive cursor.",
+      "format": "uuid",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notification_targets": {
+      "items": {
+        "$ref": "#/$defs/HandoffNotificationTarget"
+      },
+      "type": "array"
+    },
+    "targets_truncated": {
+      "type": "boolean"
+    },
+    "tenant_id": {
+      "$ref": "#/$defs/TenantId"
+    },
+    "versions": {
+      "items": {
+        "$ref": "#/$defs/IncidentHandoffVersion"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "tenant_id",
+    "cluster_id",
+    "incident_id",
+    "versions",
+    "notification_targets",
+    "targets_truncated"
+  ],
+  "title": "IncidentHandoffPage",
+  "type": "object"
+}

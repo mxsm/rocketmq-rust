@@ -44,6 +44,10 @@ proxy、auth、client、broker、remoting 集成面的贡献者。
 - `ClusterServiceManager` 将操作转发到配置的 RocketMQ 集群。
 - `LocalServiceManager` 基于内嵌 Broker facade 执行操作。
 
+自动组装的 Cluster 和 Local 服务使用从应用注入的父作用域派生的内部 `dependency_service_context`。
+注入 ServiceManager 或使用自定义 processor 的构造路径不创建这个子作用域。清理按顺序停止依赖健康监控、
+Broker Remoting handler、依赖任务组、认证服务和 Proxy 父任务组，共用一个截止时间并收集清理失败。
+
 ## 协议接口
 
 ### gRPC
@@ -169,6 +173,7 @@ CLI 参数会覆盖配置文件中对应字段：
 rocketmq-proxy-rust [-c <proxy.toml>] [--mode cluster|local]
   [--grpcListenAddr <host:port>]
   [--enableRemoting] [--remotingListenAddr <host:port>]
+  [--remotingAccessAddr <host[:port]>]
   [--namesrvAddr <host:port>] [--printConfig]
 ```
 
@@ -242,7 +247,9 @@ aclFileWatchEnabled = false
 | `grpc.listenAddr` | `0.0.0.0:8081` | v2 `MessagingService` 的 gRPC 绑定地址。 |
 | `remoting.enabled` | `false` | 启用 remoting 兼容入口。 |
 | `remoting.listenAddr` | `0.0.0.0:8080` | remoting 启用时的绑定地址。 |
+| `remoting.accessAddr` | 未设置 | Remoting 路由响应为每个 Broker 返回的地址，格式为 `host` 或 `host:port`（只写 host 时沿用监听端口），使 Remoting 客户端经由 proxy 发送和拉取。未设置时使用监听地址；监听所有网卡时使用本机地址。部署在 NAT、容器或负载均衡之后时需要设置。 |
 | `cluster.namesrvAddr` | 未设置 | Cluster 模式使用的 NameServer 地址。 |
+| `cluster.brokerClusterName` | `DefaultCluster` | Cluster 模式服务的 Broker 集群；未设置 `auth.clusterName` 时也作为 ACL `Cluster` 资源。 |
 | `cluster.routeCacheTtlMs` | `5000` | Cluster client 使用的路由缓存 TTL。 |
 | `runtime.consumerResponsePermits` | `1024` | 最多允许同时保留 Broker 结果的 Receive/Pull 响应流数量。 |
 | `runtime.consumerResponseBytes` | `67108864` | Receive/Pull 响应流共享的保留字节硬上限。 |
@@ -254,6 +261,7 @@ aclFileWatchEnabled = false
 | `session.receiptHandleTtlMs` | `300000` | Receipt handle 跟踪 TTL。 |
 | `auth.authenticationEnabled` | `false` | 启用请求认证。 |
 | `auth.authorizationEnabled` | `false` | 启用 ACL 授权。 |
+| `auth.clusterName` | 空 | 覆盖当前模式的 `brokerClusterName`，用于 Cluster 模式的 Broker 选择和 ACL `Cluster` 资源；为空时跟随当前模式。 |
 
 ## 认证
 
@@ -286,8 +294,14 @@ async fn run_proxy(config: ProxyConfig, context: ChildServiceContext) -> ProxyRe
 ```
 
 可以通过 `ProxyRuntime::builder` 注入自定义 `ServiceManager`、
-`ClientSessionRegistry`、`ProxyAuthRuntime`、请求 hook、metrics 或 remoting
-backend。
+`ClientSessionRegistry`、`ProxyAuthRuntime`、请求 hook、metrics，以及可选的
+Broker Remoting handler（`with_broker_remoting_handler`）。该 handler 接收路由到
+Broker 的已解码命令（`ForwardToBroker` 和队列锁相关路由），返回 `EmbeddedDispatchResult`。
+它需要与自定义 `ServiceManager` 一起注入；未注入自定义 service manager 时，自动依赖构建会按
+配置模式选择 `LocalBrokerRemotingAdapter` 或 `ClusterBrokerRemotingAdapter`，并忽略该 handler
+覆盖设置。注入自定义 service manager 但未提供 handler 时，路由到 Broker 的 Remoting 请求不受支持。
+旧的 `with_remoting_backend(...)` 是已废弃的兼容包装，内部转发到
+`with_broker_remoting_handler(...)`，迁移时重命名调用即可。
 
 ## Crate 结构
 

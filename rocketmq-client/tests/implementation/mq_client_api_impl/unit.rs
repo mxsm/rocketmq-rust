@@ -37,6 +37,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
+use rocketmq_model::common::config::TopicConfig;
 #[cfg(feature = "admin-mutation")]
 use rocketmq_model::common::lite::LiteSubscriptionAction;
 use rocketmq_protocol::protocol::command_custom_header::CommandCustomHeader;
@@ -609,10 +610,12 @@ fn split_lite_dispatch_value_drops_empty_segments_like_java_string_utils_split()
 
 #[test]
 fn build_queue_offset_sorted_map_preserves_java_long_offsets() {
-    let mut message = MessageExt::default();
-    message.set_topic(CheetahString::from_static_str("TopicA"));
-    message.set_queue_id(3);
-    message.set_queue_offset(-7);
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
+    message.meta.queue_id = 3;
+    message.meta.queue_offset = -7;
 
     let sort_map =
         MQClientAPIImpl::build_queue_offset_sorted_map("TopicA", &[message]).expect("queue offset map should build");
@@ -625,18 +628,20 @@ fn build_queue_offset_sorted_map_preserves_java_long_offsets() {
 #[test]
 fn build_queue_offset_sorted_map_preserves_lmq_java_long_offsets() {
     const TOPIC: &str = "%LMQ%TopicA";
-    let mut message = MessageExt::default();
-    message.set_topic(CheetahString::from_static_str(TOPIC));
-    message.set_queue_id(0);
-    message.set_reconsume_times(0);
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_DISPATCH),
-        CheetahString::from_static_str("Other,%LMQ%TopicA"),
-    );
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET),
-        CheetahString::from_static_str("11,-9"),
-    );
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str(TOPIC),
+        ..Default::default()
+    };
+    message.meta.queue_id = 0;
+    message.meta.reconsume_times = 0;
+    message
+        .properties
+        .set(MessageConst::PROPERTY_INNER_MULTI_DISPATCH, "Other,%LMQ%TopicA")
+        .unwrap();
+    message
+        .properties
+        .set(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET, "11,-9")
+        .unwrap();
 
     let sort_map =
         MQClientAPIImpl::build_queue_offset_sorted_map(TOPIC, &[message]).expect("LMQ offset map should build");
@@ -675,13 +680,14 @@ fn pop_msg_queue_offset_lookup_preserves_negative_java_long_offsets() {
 
 #[test]
 fn admin_query_filter_matches_java_unique_key_rules() {
-    let mut message = MessageExt::default();
-    message.set_topic(CheetahString::from_static_str("TopicA"));
-    message.set_msg_id(CheetahString::from_static_str("OFFSET-MSG-1"));
-    message.put_property(
-        CheetahString::from_static_str(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
-        CheetahString::from_static_str("UNIQ-MSG-1"),
-    );
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
+    message
+        .properties
+        .set(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "UNIQ-MSG-1")
+        .unwrap();
 
     assert!(admin_message_matches_query(
         &CheetahString::from_static_str("TopicA"),
@@ -702,12 +708,13 @@ fn admin_query_filter_matches_java_unique_key_rules() {
         true
     ));
 
-    let mut fallback_message = MessageExt::default();
-    fallback_message.set_topic(CheetahString::from_static_str("TopicA"));
-    fallback_message.set_msg_id(CheetahString::from_static_str("OFFSET-MSG-2"));
+    let fallback_message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
     assert!(admin_message_matches_query(
         &CheetahString::from_static_str("TopicA"),
-        &CheetahString::from_static_str("OFFSET-MSG-2"),
+        &CheetahString::from_slice(fallback_message.offset_msg_id().as_str()),
         &fallback_message,
         true
     ));
@@ -715,9 +722,11 @@ fn admin_query_filter_matches_java_unique_key_rules() {
 
 #[test]
 fn admin_query_filter_matches_java_key_separator_rules() {
-    let mut message = MessageExt::default();
-    message.set_topic(CheetahString::from_static_str("TopicA"));
-    message.set_keys(CheetahString::from_static_str("KeyA KeyB"));
+    let mut message = StoredMessage {
+        topic: CheetahString::from_static_str("TopicA"),
+        ..Default::default()
+    };
+    message.properties.set("KEYS", "KeyA KeyB").unwrap();
 
     assert!(admin_message_matches_query(
         &CheetahString::from_static_str("TopicA"),
@@ -1140,17 +1149,16 @@ fn consumer_offset_json_from_response_rejects_success_without_body() {
 
 #[test]
 fn consumer_send_message_back_header_omits_broker_name_when_java_passes_null() {
-    let mut message = MessageExt::default();
-    message.set_commit_log_offset(42);
-    message.msg_id = CheetahString::from_static_str("MSG_ID_A");
-    message.set_topic(CheetahString::from_static_str("TopicA"));
+    let mut message = StoredMessage::default();
+    message.meta.commit_log_offset = 42;
+    message.topic = CheetahString::from_static_str("TopicA");
 
     let header = MQClientAPIImpl::consumer_send_message_back_request_header(&message, None, "GroupA", 3, 16);
     let map = header.to_map().expect("header should encode");
 
     assert_eq!(header.offset, 42);
     assert_eq!(header.group.as_str(), "GroupA");
-    assert_eq!(header.origin_msg_id.as_deref(), Some("MSG_ID_A"));
+    assert_eq!(header.origin_msg_id.as_deref(), Some(message.offset_msg_id().as_str()));
     assert_eq!(header.origin_topic.as_deref(), Some("TopicA"));
     assert!(header
         .rpc_request_header
@@ -1163,14 +1171,15 @@ fn consumer_send_message_back_header_omits_broker_name_when_java_passes_null() {
 
 #[test]
 fn consumer_send_message_back_header_preserves_broker_name_when_java_passes_value() {
-    let mut message = MessageExt::default();
-    message.set_commit_log_offset(42);
-    message.msg_id = CheetahString::from_static_str("MSG_ID_A");
-    message.set_topic(CheetahString::from_static_str("TopicA"));
+    let mut message = StoredMessage::default();
+    message.meta.commit_log_offset = 42;
+    message.topic = CheetahString::from_static_str("TopicA");
+    message.properties.set("UNIQ_KEY", "producer-id").unwrap();
 
     let header =
         MQClientAPIImpl::consumer_send_message_back_request_header(&message, Some("broker-a"), "GroupA", 3, 16);
     let map = header.to_map().expect("header should encode");
+    assert_eq!(header.origin_msg_id.as_deref(), Some("producer-id"));
 
     assert_eq!(
         header
@@ -1389,7 +1398,23 @@ fn async_retry_request_consumes_immediate_final_attempt_without_clone_template()
 }
 
 #[test]
-fn async_retry_request_materializes_custom_header_for_clone_and_final_attempt() {
+fn async_retry_request_sends_custom_header_on_clone_and_final_attempt() {
+    fn header_on_wire(attempt: RemotingCommand) -> AsyncRetryTestHeader {
+        assert!(
+            attempt.command_custom_header_ref().is_some(),
+            "attempt keeps its typed header"
+        );
+        let wire = rocketmq_protocol::protocol::EncodedFrame::from_command(attempt)
+            .expect("retry attempt should encode")
+            .into_bytes();
+        let mut wire = bytes::BytesMut::from(wire.as_ref());
+        RemotingCommand::decode(&mut wire)
+            .expect("encoded retry attempt should decode")
+            .expect("encoded retry attempt should contain one frame")
+            .decode_command_custom_header::<AsyncRetryTestHeader>()
+            .expect("custom header should decode from the encoded retry attempt")
+    }
+
     let header_value = CheetahString::from_static_str("retry-header-value");
     let request = RemotingCommand::create_request_command(
         RequestCode::SendMessageV2,
@@ -1400,33 +1425,27 @@ fn async_retry_request_materializes_custom_header_for_clone_and_final_attempt() 
 
     let mut retry_request = AsyncRetryRequest::new(request);
     let first_attempt = retry_request.next_attempt(true);
-
     assert_eq!(
-        first_attempt
-            .ext_fields()
-            .and_then(|fields| fields.get(&CheetahString::from_static_str("retryMarker")))
-            .map(CheetahString::as_str),
-        Some(header_value.as_str())
+        header_on_wire(first_attempt).retry_marker.as_str(),
+        header_value.as_str()
     );
-    let decoded_first = first_attempt
-        .decode_command_custom_header::<AsyncRetryTestHeader>()
-        .expect("materialized custom header should decode from cloned retry attempt");
-    assert_eq!(decoded_first.retry_marker.as_str(), header_value.as_str());
     assert!(!retry_request.is_consumed());
 
     retry_request.set_retry_opaque(RemotingCommand::create_new_request_id());
     let final_attempt = retry_request.next_attempt(false);
-
     assert_eq!(
-        final_attempt
-            .ext_fields()
-            .and_then(|fields| fields.get(&CheetahString::from_static_str("retryMarker")))
-            .map(CheetahString::as_str),
-        Some(header_value.as_str())
+        header_on_wire(final_attempt).retry_marker.as_str(),
+        header_value.as_str()
     );
-    let decoded_final = final_attempt
-        .decode_command_custom_header::<AsyncRetryTestHeader>()
-        .expect("materialized custom header should decode from final retry attempt");
-    assert_eq!(decoded_final.retry_marker.as_str(), header_value.as_str());
     assert!(retry_request.is_consumed());
+}
+
+#[test]
+fn send_smart_msg_defaults_on_and_parses_like_java_boolean() {
+    assert!(super::send_smart_msg_enabled(None));
+    assert!(super::send_smart_msg_enabled(Some("true")));
+    assert!(super::send_smart_msg_enabled(Some("TRUE")));
+    assert!(!super::send_smart_msg_enabled(Some("false")));
+    assert!(!super::send_smart_msg_enabled(Some("1")));
+    assert!(!super::send_smart_msg_enabled(Some("")));
 }

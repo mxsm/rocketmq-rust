@@ -1721,6 +1721,71 @@
         }
       }
     },
+    "/v1/incidents/{id}/shift-handoffs": {
+      "get": {
+        "operationId": "getIncidentHandoffs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Exclusive event cursor from the preceding page."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scoped shift handoff history and latest available diagnosis revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentHandoffPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "applyIncidentHandoff",
+        "x-max-body-bytes": 16384,
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncidentHandoffCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Immutable handoff version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentHandoffVersion"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, changed diagnosis or conflicting command ID."
+          }
+        }
+      }
+    },
     "/v1/operations/shift-handoff": {
       "get": {
         "operationId": "getShiftHandoff",
@@ -2203,20 +2268,7 @@
             "format": "uuid"
           },
           "template": {
-            "type": "string",
-            "enum": [
-              "cluster_health",
-              "consumer",
-              "broker",
-              "telemetry",
-              "full_cluster",
-              "producer_consumer",
-              "store_ha",
-              "routing_proxy",
-              "security",
-              "upgrade",
-              "disaster_recovery"
-            ]
+            "$ref": "#/components/schemas/InspectionTemplate"
           },
           "schedule": {
             "type": "string",
@@ -2514,20 +2566,7 @@
             "format": "uuid"
           },
           "template": {
-            "type": "string",
-            "enum": [
-              "cluster_health",
-              "consumer",
-              "broker",
-              "telemetry",
-              "full_cluster",
-              "producer_consumer",
-              "store_ha",
-              "routing_proxy",
-              "security",
-              "upgrade",
-              "disaster_recovery"
-            ]
+            "$ref": "#/components/schemas/InspectionTemplate"
           },
           "status": {
             "type": "string",
@@ -4155,6 +4194,12 @@
           "id": {
             "$ref": "#/components/schemas/CapacityForecast__ForecastId"
           },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/CapacityForecast__ForecastInput"
+            },
+            "type": "array"
+          },
           "metric": {
             "type": "string"
           },
@@ -4210,6 +4255,16 @@
             "type": [
               "number",
               "null"
+            ]
+          },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityForecast__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "window": {
@@ -4686,6 +4741,12 @@
           "id": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastId"
           },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__ForecastInput"
+            },
+            "type": "array"
+          },
           "observed_at": {
             "format": "date-time",
             "type": "string"
@@ -4719,6 +4780,16 @@
           },
           "trend": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastTrend"
+          },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterForecastReport__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "window": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastWindow"
@@ -4792,6 +4863,12 @@
           "id": {
             "$ref": "#/components/schemas/ClusterForecastReport__ForecastId"
           },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__ForecastInput"
+            },
+            "type": "array"
+          },
           "metric": {
             "type": "string"
           },
@@ -4847,6 +4924,16 @@
             "type": [
               "number",
               "null"
+            ]
+          },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterForecastReport__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "window": {
@@ -5212,6 +5299,12 @@
           "id": {
             "$ref": "#/components/schemas/BacklogEta__ForecastId"
           },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/BacklogEta__ForecastInput"
+            },
+            "type": "array"
+          },
           "observed_at": {
             "format": "date-time",
             "type": "string"
@@ -5245,6 +5338,16 @@
           },
           "trend": {
             "$ref": "#/components/schemas/BacklogEta__ForecastTrend"
+          },
+          "warning_gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BacklogEta__ForecastWarningGate"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "window": {
             "$ref": "#/components/schemas/BacklogEta__ForecastWindow"
@@ -6461,6 +6564,631 @@
         ],
         "type": "string"
       },
+      "IncidentHandoffCommand": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "create",
+                "type": "string"
+              },
+              "event_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "expected_revision_id": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "notes": {
+                "$ref": "#/components/schemas/IncidentHandoffCommand__HandoffNotes"
+              },
+              "notification_target_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/IncidentHandoffCommand__NotificationTargetId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "action",
+              "event_id",
+              "notes"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "accept",
+                "type": "string"
+              },
+              "event_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "handoff_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "event_id",
+              "handoff_id",
+              "expected_version"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "correct",
+                "type": "string"
+              },
+              "event_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "expected_version": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "handoff_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "notes": {
+                "$ref": "#/components/schemas/IncidentHandoffCommand__HandoffNotes"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "event_id",
+              "handoff_id",
+              "expected_version",
+              "notes",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ],
+        "title": "IncidentHandoffCommand"
+      },
+      "IncidentHandoffCommand__HandoffNotes": {
+        "additionalProperties": false,
+        "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+        "properties": {
+          "next_check_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_questions": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ruled_out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "next_check_at",
+          "open_questions",
+          "ruled_out"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffCommand__NotificationTargetId": {
+        "description": "Stable identifier for a notification target.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage": {
+        "properties": {
+          "cluster_id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__ClusterId"
+          },
+          "current_basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__HandoffRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "incident_id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__IncidentId"
+          },
+          "next_before": {
+            "description": "Older versions can be read using the event ID as an exclusive cursor.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notification_targets": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffPage__HandoffNotificationTarget"
+            },
+            "type": "array"
+          },
+          "targets_truncated": {
+            "type": "boolean"
+          },
+          "tenant_id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__TenantId"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffPage__IncidentHandoffVersion"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "cluster_id",
+          "incident_id",
+          "versions",
+          "notification_targets",
+          "targets_truncated"
+        ],
+        "title": "IncidentHandoffPage",
+        "type": "object"
+      },
+      "IncidentHandoffPage__ClusterId": {
+        "description": "Internal identifier for an onboarded cluster.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__HandoffEventKind": {
+        "enum": [
+          "created",
+          "accepted",
+          "corrected"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffPage__HandoffNotes": {
+        "additionalProperties": false,
+        "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+        "properties": {
+          "next_check_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_questions": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ruled_out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "next_check_at",
+          "open_questions",
+          "ruled_out"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__HandoffNotificationTarget": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__NotificationTargetId"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__HandoffRevision": {
+        "properties": {
+          "evidence_ids": {
+            "description": "Scoped identifiers only. Evidence contents require a fresh authorized read.",
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffPage__EvidenceId"
+            },
+            "type": "array"
+          },
+          "evidence_partial": {
+            "type": "boolean"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__InvestigationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__HandoffRevisionKind"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__InvestigationRunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "revision_id",
+          "recorded_at",
+          "evidence_ids",
+          "evidence_partial"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__HandoffRevisionKind": {
+        "description": "Origin of the latest saved diagnosis available for this incident.",
+        "enum": [
+          "incident",
+          "conversation",
+          "run"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffPage__IncidentHandoffVersion": {
+        "description": "Immutable version in an incident's handoff history.",
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accepted_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__HandoffRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing revision records that the incident had no saved diagnosis at handoff."
+          },
+          "correction_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffPage__NotificationDeliveryId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A queued notification reference. Transport and receiver receipts are read independently."
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "handoff_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__HandoffEventKind"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/IncidentHandoffPage__HandoffNotes"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "handoff_id",
+          "event_id",
+          "version",
+          "kind",
+          "actor",
+          "occurred_at",
+          "notes"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffPage__IncidentId": {
+        "description": "Stable identifier for an SRE incident.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__InvestigationId": {
+        "description": "Stable identifier for a multi-step investigation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__InvestigationRunId": {
+        "description": "Stable identifier for one bounded investigation run.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__NotificationDeliveryId": {
+        "description": "Stable identifier for one notification delivery.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__NotificationTargetId": {
+        "description": "Stable identifier for a notification target.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffPage__TenantId": {
+        "description": "Stable tenant boundary identifier.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion": {
+        "description": "Immutable version in an incident's handoff history.",
+        "properties": {
+          "accepted_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accepted_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "actor": {
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffRevision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing revision records that the incident had no saved diagnosis at handoff."
+          },
+          "correction_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__NotificationDeliveryId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A queued notification reference. Transport and receiver receipts are read independently."
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "handoff_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffEventKind"
+          },
+          "notes": {
+            "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffNotes"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "handoff_id",
+          "event_id",
+          "version",
+          "kind",
+          "actor",
+          "occurred_at",
+          "notes"
+        ],
+        "title": "IncidentHandoffVersion",
+        "type": "object"
+      },
+      "IncidentHandoffVersion__EvidenceId": {
+        "description": "Stable identifier for an evidence snapshot.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion__HandoffEventKind": {
+        "enum": [
+          "created",
+          "accepted",
+          "corrected"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffVersion__HandoffNotes": {
+        "additionalProperties": false,
+        "description": "Bounded internal notes supplied by the human preparing or correcting a handoff.",
+        "properties": {
+          "next_check_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "open_questions": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "ruled_out": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "next_check_at",
+          "open_questions",
+          "ruled_out"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffVersion__HandoffRevision": {
+        "properties": {
+          "evidence_ids": {
+            "description": "Scoped identifiers only. Evidence contents require a fresh authorized read.",
+            "items": {
+              "$ref": "#/components/schemas/IncidentHandoffVersion__EvidenceId"
+            },
+            "type": "array"
+          },
+          "evidence_partial": {
+            "type": "boolean"
+          },
+          "investigation_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__InvestigationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/IncidentHandoffVersion__HandoffRevisionKind"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revision_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentHandoffVersion__InvestigationRunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "revision_id",
+          "recorded_at",
+          "evidence_ids",
+          "evidence_partial"
+        ],
+        "type": "object"
+      },
+      "IncidentHandoffVersion__HandoffRevisionKind": {
+        "description": "Origin of the latest saved diagnosis available for this incident.",
+        "enum": [
+          "incident",
+          "conversation",
+          "run"
+        ],
+        "type": "string"
+      },
+      "IncidentHandoffVersion__InvestigationId": {
+        "description": "Stable identifier for a multi-step investigation.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion__InvestigationRunId": {
+        "description": "Stable identifier for one bounded investigation run.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "IncidentHandoffVersion__NotificationDeliveryId": {
+        "description": "Stable identifier for one notification delivery.",
+        "format": "uuid",
+        "type": "string"
+      },
       "IncidentOperationRequest": {
         "description": "Bounded operator action applied to incident metadata.\n\nThese actions never call RocketMQ mutation APIs. Reopening or splitting\ncreates a linked incident instead of mutating a terminal incident.",
         "oneOf": [
@@ -6974,6 +7702,22 @@
       "ShiftHandoffSummary": {
         "description": "Shift-change read model assembled from current operational state.",
         "properties": {
+          "assigned_transfers": {
+            "description": "Incidents with an open handoff addressed to this subject, across shift windows.",
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "assigned_transfers_truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "capacity_risks": {
             "items": {
               "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
@@ -6989,6 +7733,17 @@
           "generated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "incident_activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShiftHandoffSummary__ShiftIncidentActivity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absence identifies an older producer that did not evaluate these groups."
           },
           "new_incidents": {
             "items": {
@@ -7131,6 +7886,47 @@
           "deep_link"
         ],
         "type": "object"
+      },
+      "ShiftHandoffSummary__ShiftIncidentActivity": {
+        "description": "Additional groups and per-group limits available on newer handoff responses.",
+        "properties": {
+          "awaiting_acknowledgement": {
+            "description": "Visible unresolved incidents for which no human acknowledgement is recorded.",
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
+            },
+            "type": "array"
+          },
+          "ended_incidents": {
+            "description": "Incidents with a recorded resolved or escalated transition in the window.",
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__OperationsFinding"
+            },
+            "type": "array"
+          },
+          "truncated_groups": {
+            "items": {
+              "$ref": "#/components/schemas/ShiftHandoffSummary__ShiftIncidentGroup"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ended_incidents",
+          "awaiting_acknowledgement",
+          "truncated_groups"
+        ],
+        "type": "object"
+      },
+      "ShiftHandoffSummary__ShiftIncidentGroup": {
+        "description": "Independently bounded collections on the incident handoff.",
+        "enum": [
+          "new",
+          "ended",
+          "unresolved",
+          "awaiting_acknowledgement"
+        ],
+        "type": "string"
       },
       "ShiftHandoffSummary__TenantId": {
         "description": "Stable tenant boundary identifier.",
@@ -7977,20 +8773,7 @@
             "const": "scheduled_inspection"
           },
           "template": {
-            "type": "string",
-            "enum": [
-              "cluster_health",
-              "consumer",
-              "broker",
-              "telemetry",
-              "full_cluster",
-              "producer_consumer",
-              "store_ha",
-              "routing_proxy",
-              "security",
-              "upgrade",
-              "disaster_recovery"
-            ]
+            "$ref": "#/components/schemas/InspectionTemplate"
           },
           "schedule": {
             "oneOf": [
@@ -9049,6 +9832,948 @@
             "format": "date-time"
           }
         }
+      },
+      "InspectionTemplate": {
+        "description": "Supported read-only inspection templates.\n\nThe original Phase 1 variants remain wire-compatible. Phase 2 adds\ndomain-complete templates used by preventive operations.\n`StorePressureLegacyV1` explicitly pins the original Boolean Store pack;\nordinary Store inspections select the active numeric observation version.\n`SendLatencyLegacyV1` likewise preserves saved Boolean latency fixtures;\nordinary latency inspections use the active window-distribution version.\n`NamesrvRouteLegacyV1` preserves the historical Boolean route contract;\nordinary route inspections use the active current-context comparison version.",
+        "enum": [
+          "cluster_health",
+          "consumer",
+          "broker",
+          "telemetry",
+          "full_cluster",
+          "producer_consumer",
+          "store_ha",
+          "routing_proxy",
+          "security",
+          "upgrade",
+          "disaster_recovery",
+          "store_pressure_legacy_v1",
+          "send_latency_legacy_v1",
+          "namesrv_route_legacy_v1"
+        ],
+        "title": "InspectionTemplate",
+        "type": "string"
+      },
+      "BacklogEta__ForecastInput": {
+        "description": "Coverage of one contiguous series and source generation used in this forecast.",
+        "properties": {
+          "coverage_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BacklogEta__EvidenceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/BacklogEta__ForecastInputOrigin"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sample_end": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "unit",
+          "origin",
+          "sample_count",
+          "coverage_ratio"
+        ],
+        "type": "object"
+      },
+      "BacklogEta__ForecastInputOrigin": {
+        "description": "Origin of a value displayed alongside a saved forecast.",
+        "enum": [
+          "measured",
+          "derived",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "CapacityForecast__ForecastInput": {
+        "description": "Coverage of one contiguous series and source generation used in this forecast.",
+        "properties": {
+          "coverage_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapacityForecast__EvidenceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/CapacityForecast__ForecastInputOrigin"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sample_end": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "unit",
+          "origin",
+          "sample_count",
+          "coverage_ratio"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__ForecastInputOrigin": {
+        "description": "Origin of a value displayed alongside a saved forecast.",
+        "enum": [
+          "measured",
+          "derived",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ClusterForecastReport__ForecastInput": {
+        "description": "Coverage of one contiguous series and source generation used in this forecast.",
+        "properties": {
+          "coverage_ratio": {
+            "format": "double",
+            "type": "number"
+          },
+          "evidence_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClusterForecastReport__EvidenceId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metric": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ClusterForecastReport__ForecastInputOrigin"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sample_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sample_end": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sample_start": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "workload": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "unit",
+          "origin",
+          "sample_count",
+          "coverage_ratio"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__ForecastInputOrigin": {
+        "description": "Origin of a value displayed alongside a saved forecast.",
+        "enum": [
+          "measured",
+          "derived",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "BacklogEta__ForecastRegime": {
+        "description": "A historical operating regime declared by the metric source.",
+        "enum": [
+          "off_peak",
+          "peak",
+          "post_scale",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "BacklogEta__ForecastRegimeScore": {
+        "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+        "properties": {
+          "abstained": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "abstention_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "actionable_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "actionable_share": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_rate_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evaluated": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "false_alarm_ratio": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "false_alarms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mean_lead_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "previous_week_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "realized_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regime": {
+            "$ref": "#/components/schemas/BacklogEta__ForecastRegime"
+          },
+          "warnings": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "regime",
+          "attempted",
+          "evaluated",
+          "abstained",
+          "warnings",
+          "false_alarms",
+          "realized_events",
+          "actionable_events"
+        ],
+        "type": "object"
+      },
+      "BacklogEta__ForecastWarningGate": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "horizon_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minimum_lead_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/BacklogEta__WorkloadForecastGate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "warning",
+          "window_start",
+          "window_end",
+          "reasons",
+          "minimum_lead_seconds",
+          "horizon_seconds",
+          "workloads",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "BacklogEta__WorkloadForecastGate": {
+        "properties": {
+          "current_regime": {
+            "$ref": "#/components/schemas/BacklogEta__ForecastRegime"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/BacklogEta__ForecastRegimeScore"
+            },
+            "type": "array"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "current_regime",
+          "eligible",
+          "warning",
+          "reasons",
+          "regimes"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__ForecastRegime": {
+        "description": "A historical operating regime declared by the metric source.",
+        "enum": [
+          "off_peak",
+          "peak",
+          "post_scale",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "CapacityForecast__ForecastRegimeScore": {
+        "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+        "properties": {
+          "abstained": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "abstention_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "actionable_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "actionable_share": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_rate_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evaluated": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "false_alarm_ratio": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "false_alarms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mean_lead_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "previous_week_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "realized_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regime": {
+            "$ref": "#/components/schemas/CapacityForecast__ForecastRegime"
+          },
+          "warnings": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "regime",
+          "attempted",
+          "evaluated",
+          "abstained",
+          "warnings",
+          "false_alarms",
+          "realized_events",
+          "actionable_events"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__ForecastWarningGate": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "horizon_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minimum_lead_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/CapacityForecast__WorkloadForecastGate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "warning",
+          "window_start",
+          "window_end",
+          "reasons",
+          "minimum_lead_seconds",
+          "horizon_seconds",
+          "workloads",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "CapacityForecast__WorkloadForecastGate": {
+        "properties": {
+          "current_regime": {
+            "$ref": "#/components/schemas/CapacityForecast__ForecastRegime"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/CapacityForecast__ForecastRegimeScore"
+            },
+            "type": "array"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "current_regime",
+          "eligible",
+          "warning",
+          "reasons",
+          "regimes"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__ForecastRegime": {
+        "description": "A historical operating regime declared by the metric source.",
+        "enum": [
+          "off_peak",
+          "peak",
+          "post_scale",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "ClusterForecastReport__ForecastRegimeScore": {
+        "description": "Rolling out-of-sample results. All comparable strategies use identical forecast origins.",
+        "properties": {
+          "abstained": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "abstention_rate": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "actionable_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "actionable_share": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "attempted": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "current_rate_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "evaluated": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "false_alarm_ratio": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "false_alarms": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "interval_coverage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mean_lead_seconds": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "model_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "previous_week_mae": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "realized_events": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "regime": {
+            "$ref": "#/components/schemas/ClusterForecastReport__ForecastRegime"
+          },
+          "warnings": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "regime",
+          "attempted",
+          "evaluated",
+          "abstained",
+          "warnings",
+          "false_alarms",
+          "realized_events",
+          "actionable_events"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__ForecastWarningGate": {
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          },
+          "horizon_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "minimum_lead_seconds": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "window_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "window_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workloads": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__WorkloadForecastGate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "warning",
+          "window_start",
+          "window_end",
+          "reasons",
+          "minimum_lead_seconds",
+          "horizon_seconds",
+          "workloads",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "ClusterForecastReport__WorkloadForecastGate": {
+        "properties": {
+          "current_regime": {
+            "$ref": "#/components/schemas/ClusterForecastReport__ForecastRegime"
+          },
+          "eligible": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "regimes": {
+            "items": {
+              "$ref": "#/components/schemas/ClusterForecastReport__ForecastRegimeScore"
+            },
+            "type": "array"
+          },
+          "warning": {
+            "type": "boolean"
+          },
+          "workload": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workload",
+          "current_regime",
+          "eligible",
+          "warning",
+          "reasons",
+          "regimes"
+        ],
+        "type": "object"
       }
     }
   },
@@ -9077,6 +10802,7 @@
     "IncidentOperationResult",
     "IncidentOperationsState",
     "ShiftHandoffSummary",
-    "OperationsReport"
+    "OperationsReport",
+    "InspectionTemplate"
   ]
 }

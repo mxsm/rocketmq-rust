@@ -1,13 +1,14 @@
+import { displayFeedback, message, useFeedback } from '../../../i18n/feedback';
 import { useEffect, useRef, useState } from 'react';
 import { AuthService } from '../../../services/auth.service';
-import { dashboardErrorMessage } from '../../../services/invoke';
+import { dashboardFeedback } from '../../../services/invoke';
 import { SessionStorageService } from '../../../services/session.storage';
 import { useAppStore } from '../../../stores/app.store';
 import type { ChangePasswordPayload, LoginCredentials } from '../types/auth.types';
 
 export const useAuth = () => {
     const [isLoading, setIsLoading] = useState(false);
-    const [error, setError] = useState('');
+    const [error, setError] = useFeedback();
     const { sessionId, setAuthSession } = useAppStore();
     const active = useRef(true);
     const pending = useRef(false);
@@ -28,25 +29,25 @@ export const useAuth = () => {
             setAuthSession(result.sessionId, result.currentUser);
             return { success: true, mustChangePassword: result.currentUser.mustChangePassword };
         } catch (failure) {
-            const message = dashboardErrorMessage(failure, 'Failed to connect to authentication service.');
-            if (active.current) setError(message);
-            return { success: false, error: message };
+            const feedback = dashboardFeedback(failure, 'Failed to connect to authentication service.');
+            if (active.current) setError(feedback);
+            return { success: false, error: displayFeedback(feedback) };
         } finally { finish(); }
     };
     const changePassword = async (payload: ChangePasswordPayload) => {
         if (!sessionId || SessionStorageService.getSessionId() !== sessionId) {
-            const message = 'The sign-in session changed. Reopen the password dialog.';
-            if (active.current) setError(message);
-            return { success: false, error: message };
+            const feedback = message('The sign-in session changed. Reopen the password dialog.');
+            if (active.current) setError(feedback);
+            return { success: false, error: displayFeedback(feedback) };
         }
         if (!begin()) return { success: false };
         try {
             await AuthService.changePassword(payload);
             return { success: true };
         } catch (failure) {
-            const message = dashboardErrorMessage(failure, 'Failed to update password.');
-            if (active.current) setError(message);
-            return { success: false, error: message };
+            const feedback = dashboardFeedback(failure, 'Failed to update password.');
+            if (active.current) setError(feedback);
+            return { success: false, error: displayFeedback(feedback) };
         } finally { finish(); }
     };
     const logout = async () => {

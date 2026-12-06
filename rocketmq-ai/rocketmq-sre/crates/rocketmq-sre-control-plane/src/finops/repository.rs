@@ -16,6 +16,7 @@ use sqlx::PgPool;
 
 mod budget;
 mod ledger;
+mod measurements;
 mod report;
 mod support;
 

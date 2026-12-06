@@ -22,12 +22,12 @@ use std::time::Instant;
 use crate::ClientError;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 use tokio::sync::Notify;
 
 use crate::producer::request_callback::RequestCallbackFn;
 
-type ResponseMessage = Box<dyn MessageTrait + Send>;
+type ResponseMessage = Box<StoredMessage>;
 type RequestCause = Arc<ClientError>;
 
 pub struct RequestResponseFuture {
@@ -70,10 +70,7 @@ impl RequestResponseFuture {
                     .response_msg
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                callback(
-                    response_msg.as_deref().map(|message| message as &dyn MessageTrait),
-                    None,
-                );
+                callback(response_msg.as_deref(), None);
             } else {
                 callback(None, cause.as_deref());
             }
@@ -84,7 +81,7 @@ impl RequestResponseFuture {
         self.begin_timestamp.elapsed() > Duration::from_millis(self.timeout_millis)
     }
 
-    pub async fn wait_response_message(&self, timeout: Duration) -> Option<Box<dyn MessageTrait + Send>> {
+    pub async fn wait_response_message(&self, timeout: Duration) -> Option<Box<StoredMessage>> {
         match tokio::time::timeout(timeout, self.notify.notified()).await {
             Ok(_) => self.get_response_msg(),
             Err(_) => {
@@ -94,7 +91,7 @@ impl RequestResponseFuture {
         }
     }
 
-    pub fn put_response_message(&self, response_msg: Option<Box<dyn MessageTrait + Send>>) {
+    pub fn put_response_message(&self, response_msg: Option<Box<StoredMessage>>) {
         let mut stored_response = self
             .response_msg
             .lock()
@@ -126,10 +123,7 @@ impl RequestResponseFuture {
                 .response_msg
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            callback(
-                response_msg.as_deref().map(|message| message as &dyn MessageTrait),
-                None,
-            );
+            callback(response_msg.as_deref(), None);
         }
     }
 
@@ -142,14 +136,14 @@ impl RequestResponseFuture {
     }
 
     #[inline]
-    pub fn get_response_msg(&self) -> Option<Box<dyn MessageTrait + Send>> {
+    pub fn get_response_msg(&self) -> Option<Box<StoredMessage>> {
         self.response_msg
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
     }
 
-    pub fn set_response_msg(&self, response_msg: Box<dyn MessageTrait + Send>) {
+    pub fn set_response_msg(&self, response_msg: Box<StoredMessage>) {
         self.put_response_message(Some(response_msg));
     }
 
@@ -186,13 +180,12 @@ mod tests {
 
     use super::*;
 
-    fn response_message() -> Box<dyn MessageTrait + Send> {
-        Box::new(
-            Message::builder()
-                .topic("reply_topic")
-                .body(Bytes::from_static(b"ok"))
-                .build_unchecked(),
-        )
+    fn response_message() -> Box<StoredMessage> {
+        Box::new(StoredMessage {
+            topic: "reply_topic".into(),
+            body: Some(Bytes::from_static(b"ok")),
+            ..Default::default()
+        })
     }
 
     #[tokio::test]

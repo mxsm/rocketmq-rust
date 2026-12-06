@@ -15,12 +15,11 @@
 use std::sync::Arc;
 
 use crate::ClientError;
-use rocketmq_model::common::message::message_single::Message;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
-pub type RequestCallbackFn = Arc<dyn Fn(Option<&dyn MessageTrait>, Option<&ClientError>) + Send + Sync>;
+pub type RequestCallbackFn = Arc<dyn Fn(Option<&StoredMessage>, Option<&ClientError>) + Send + Sync>;
 
 pub trait RequestCallback: Sync + Send {
-    fn on_success(&self, response: &Message);
+    fn on_success(&self, response: &StoredMessage);
     fn on_exception(&self, e: &ClientError);
 }

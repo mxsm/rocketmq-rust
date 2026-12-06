@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { configApi } from '../api/config_api';
@@ -28,11 +29,11 @@ export default function ConfigPage() {
   const [nameserverToRemove, setNameserverToRemove] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
+  const [notice, setNotice] = useFeedback<Notice | null>(null);
   const [nameserverAvailability, setNameserverAvailability] = useState<NameserverAvailabilityView | null>(null);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
-  const [availabilityError, setAvailabilityError] = useState<string | null>(null);
+  const [availabilityError, setAvailabilityError] = useFeedback<string | null>(null);
   const mutationInFlight = useRef(false);
   const availabilityRequest = useRef(0);
 
@@ -52,7 +53,7 @@ export default function ConfigPage() {
         applyConfig(nextConfig, undefined, draftToPreserve);
         void checkNameserverAvailability();
       })
-      .catch((requestError: unknown) => setError(userErrorMessage(requestError, 'Unable to load OPS settings.')))
+      .catch((requestError: unknown) => setError(() => userErrorMessage(requestError, t('Unable to load OPS settings.'))))
       .finally(() => setLoading(false));
   };
 
@@ -60,7 +61,7 @@ export default function ConfigPage() {
     load();
   }, []);
 
-  function applyConfig(nextConfig: DashboardConfigView, message?: string, preservedDraft?: NameserverDraft | null) {
+  function applyConfig(nextConfig: DashboardConfigView, message?: () => string, preservedDraft?: NameserverDraft | null) {
     const nextDraft = normalizeNameserverDraft({
       namesrvAddrList: nextConfig.namesrvAddrList,
       currentNamesrv: nextConfig.currentNamesrv ?? null
@@ -68,7 +69,7 @@ export default function ConfigPage() {
     setConfig(nextConfig);
     setSavedDraft(nextDraft);
     setNameserverDraft(preservedDraft ?? nextDraft);
-    if (message) setNotice({ tone: 'success', message });
+    if (message) setNotice(() => ({ tone: 'success', message: message() }));
   }
 
   async function checkNameserverAvailability() {
@@ -80,7 +81,7 @@ export default function ConfigPage() {
       if (requestId === availabilityRequest.current) setNameserverAvailability(result);
     } catch (requestError) {
       if (requestId === availabilityRequest.current) {
-        setAvailabilityError(userErrorMessage(requestError, 'Unable to check NameServer availability.'));
+        setAvailabilityError(() => userErrorMessage(requestError, t('Unable to check NameServer availability.')));
       }
     } finally {
       if (requestId === availabilityRequest.current) setAvailabilityLoading(false);
@@ -95,12 +96,12 @@ export default function ConfigPage() {
     setNotice(null);
     try {
       const result = await mutation();
-      applyConfig(result.config, result.message || 'Configuration updated.');
+      applyConfig(result.config, () => result.message || t('Configuration updated.'));
       onSuccess?.();
       window.dispatchEvent(new CustomEvent('rocketmq-config-updated'));
       void checkNameserverAvailability();
     } catch (requestError) {
-      setNotice({ tone: 'danger', message: mutationErrorMessage(requestError, 'Configuration update failed.') });
+      setNotice(() => ({ tone: 'danger', message: mutationErrorMessage(requestError, t('Configuration update failed.')) }));
       if (requestError instanceof ApiClientError && requestError.code === 'STORAGE_CONFLICT') {
         load(true);
       }
@@ -129,7 +130,7 @@ export default function ConfigPage() {
     if (!config || isDirty || mutationInFlight.current) return;
     const address = newNameserver.trim();
     if (!address) {
-      setNotice({ tone: 'warning', message: 'NameServer address is required.' });
+      setNotice(() => ({ tone: 'warning', message: t('NameServer address is required.') }));
       return;
     }
     void runMutation(() => configApi.addNameserver({ address, expectedRevision: config.revision }), () => setNewNameserver(''));
@@ -141,7 +142,7 @@ export default function ConfigPage() {
       endpoint.endpointType === 'nameserver' && endpoint.address === nameserverDraft.currentNamesrv
     ));
     if (!activeEndpoint) {
-      setNotice({ tone: 'warning', message: 'Select a configured NameServer before applying the active endpoint.' });
+      setNotice(() => ({ tone: 'warning', message: t('Select a configured NameServer before applying the active endpoint.') }));
       return;
     }
     void runMutation(() => configApi.switchNameserver({ endpointId: activeEndpoint.endpointId, expectedRevision: config.revision }));
@@ -153,13 +154,13 @@ export default function ConfigPage() {
       item.endpointType === 'nameserver' && item.address === nameserverToRemove
     ));
     if (!endpoint) {
-      setNotice({ tone: 'warning', message: 'The selected NameServer no longer exists. Refresh before retrying.' });
+      setNotice(() => ({ tone: 'warning', message: t('The selected NameServer no longer exists. Refresh before retrying.') }));
       return;
     }
     void runMutation(() => configApi.deleteNameserver(endpoint.endpointId, config.revision), () => setNameserverToRemove(null));
   }
 
-  if (loading) return <LoadingState label="Loading OPS settings" />;
+  if (loading) return <LoadingState label={t('Loading OPS settings')} />;
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!config || !nameserverDraft) return null;
 
@@ -168,9 +169,9 @@ export default function ConfigPage() {
   return (
     <>
       <PageHeader
-        title="OPS settings"
-        description="Configure NameServer connectivity, transport security, and dashboard storage for this RocketMQ environment."
-        actions={<><StatusBadge status={`storage ${storageBackend}`} /><Button type="button" variant="ghost" size="icon" title="Reload OPS settings" aria-label="Reload OPS settings" onClick={() => load(true)} disabled={pending}><RefreshCw className={pending ? 'spin' : undefined} size={15} aria-hidden="true" /></Button></>}
+        title={t('OPS settings')}
+        description={t('Configure NameServer connectivity, transport security, and dashboard storage for this RocketMQ environment.')}
+        actions={<><StatusBadge status={t('storage {backend}', { backend: storageBackend })} /><Button type="button" variant="ghost" size="icon" title={t('Reload OPS settings')} aria-label={t('Reload OPS settings')} onClick={() => load(true)} disabled={pending}><RefreshCw className={pending ? 'spin' : undefined} size={15} aria-hidden="true" /></Button></>}
       />
       {notice ? <div className={`notice notice-${notice.tone}`} role={notice.tone === 'danger' ? 'alert' : 'status'}>{notice.message}</div> : null}
       <div className="settings-workspace">
@@ -183,16 +184,16 @@ export default function ConfigPage() {
       </div>
       <AlertDialog open={requestedSection !== null} onOpenChange={(open) => !open && setRequestedSection(null)}>
         <AlertDialogContent>
-          <AlertDialogTitle className="dialog-title"><AlertTriangle size={18} aria-hidden="true" />Discard unsaved NameServer changes?</AlertDialogTitle>
-          <AlertDialogDescription>Your draft NameServer selection has not been persisted. Discard it before changing settings sections?</AlertDialogDescription>
-          <div className="dialog-actions"><AlertDialogCancel>Keep editing</AlertDialogCancel><AlertDialogAction onClick={discardChanges}>Discard changes</AlertDialogAction></div>
+          <AlertDialogTitle className="dialog-title"><AlertTriangle size={18} aria-hidden="true" />{t('Discard unsaved NameServer changes?')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('Your draft NameServer selection has not been persisted. Discard it before changing settings sections?')}</AlertDialogDescription>
+          <div className="dialog-actions"><AlertDialogCancel>{t('Keep editing')}</AlertDialogCancel><AlertDialogAction onClick={discardChanges}>{t('Discard changes')}</AlertDialogAction></div>
         </AlertDialogContent>
       </AlertDialog>
       <AlertDialog open={nameserverToRemove !== null} onOpenChange={(open) => !open && setNameserverToRemove(null)}>
         <AlertDialogContent>
-          <AlertDialogTitle className="dialog-title"><AlertTriangle size={18} aria-hidden="true" />Remove NameServer {nameserverToRemove}?</AlertDialogTitle>
-          <AlertDialogDescription>This removes the endpoint from the configured NameServer list and updates the current endpoint if needed.</AlertDialogDescription>
-          <div className="dialog-actions"><AlertDialogCancel>Keep NameServer</AlertDialogCancel><AlertDialogAction onClick={removeNameserver}>Remove NameServer</AlertDialogAction></div>
+          <AlertDialogTitle className="dialog-title"><AlertTriangle size={18} aria-hidden="true" />{t('Remove NameServer {address}?', { address: nameserverToRemove ?? '' })}</AlertDialogTitle>
+          <AlertDialogDescription>{t('This removes the endpoint from the configured NameServer list and updates the current endpoint if needed.')}</AlertDialogDescription>
+          <div className="dialog-actions"><AlertDialogCancel>{t('Keep NameServer')}</AlertDialogCancel><AlertDialogAction onClick={removeNameserver}>{t('Remove NameServer')}</AlertDialogAction></div>
         </AlertDialogContent>
       </AlertDialog>
     </>
@@ -201,7 +202,7 @@ export default function ConfigPage() {
 
 function mutationErrorMessage(error: unknown, fallback: string) {
   if (error instanceof ApiClientError && error.code === 'STORAGE_CONFLICT') {
-    return `${error.message} Your draft is still preserved; refresh before retrying.`;
+    return t('{message} Your draft is still preserved; refresh before retrying.', { message: error.displayMessage });
   }
   return userErrorMessage(error, fallback);
 }
@@ -209,11 +210,11 @@ function mutationErrorMessage(error: unknown, fallback: string) {
 interface SecuritySectionProps { useVIPChannel: boolean; useTLS: boolean; pending: boolean; onToggleVip: () => void; onToggleTls: () => void; }
 
 function SecuritySection({ useVIPChannel, useTLS, pending, onToggleVip, onToggleTls }: SecuritySectionProps) {
-  return <Card className="settings-card"><CardHeader><div><CardTitle>Security</CardTitle><CardDescription>Apply the available transport settings for NameServer and broker connections.</CardDescription></div></CardHeader><CardContent className="settings-card-content settings-toggle-list"><SettingToggle label="VIP channel" description="Prefer the VIP channel for client connections." enabled={useVIPChannel} pending={pending} onClick={onToggleVip} /><SettingToggle label="TLS" description="Enable TLS for dashboard connections." enabled={useTLS} pending={pending} onClick={onToggleTls} /></CardContent></Card>;
+  return <Card className="settings-card"><CardHeader><div><CardTitle>{t('Security')}</CardTitle><CardDescription>{t('Apply the available transport settings for NameServer and broker connections.')}</CardDescription></div></CardHeader><CardContent className="settings-card-content settings-toggle-list"><SettingToggle label={t('VIP channel')} description={t('Prefer the VIP channel for client connections.')} enabled={useVIPChannel} pending={pending} onClick={onToggleVip} /><SettingToggle label="TLS" description={t('Enable TLS for dashboard connections.')} enabled={useTLS} pending={pending} onClick={onToggleTls} /></CardContent></Card>;
 }
 
 function SettingToggle({ label, description, enabled, pending, onClick }: { label: string; description: string; enabled: boolean; pending: boolean; onClick: () => void }) {
-  const action = `${enabled ? 'Disable' : 'Enable'} ${label}`;
+  const action = `${enabled ? t('Disable') : t('Enable')} ${label}`;
   return <div className="settings-toggle-row"><div><strong>{label}</strong><p>{description}</p></div><Button type="button" variant={enabled ? 'default' : 'outline'} onClick={onClick} disabled={pending} aria-pressed={enabled}>{action}</Button></div>;
 }
 
@@ -221,7 +222,7 @@ function StorageSection({ storageBackend, storageMode }: { storageBackend: strin
   const [snapshot, setSnapshot] = useState<StorageStatusView | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useFeedback<string | null>(null);
   const requestSequence = useRef(0);
 
   const refresh = async () => {
@@ -236,7 +237,7 @@ function StorageSection({ storageBackend, storageMode }: { storageBackend: strin
       }
     } catch (error) {
       if (requestId === requestSequence.current) {
-        setRefreshError(userErrorMessage(error, 'Unable to refresh storage status.'));
+        setRefreshError(() => userErrorMessage(error, t('Unable to refresh storage status.')));
       }
     } finally {
       if (requestId === requestSequence.current) setRefreshing(false);
@@ -249,32 +250,32 @@ function StorageSection({ storageBackend, storageMode }: { storageBackend: strin
 
   return <Card className="settings-card">
     <CardHeader>
-      <div><CardTitle>Storage</CardTitle><CardDescription>Authenticated storage status contains no connection or filesystem location details.</CardDescription></div>
-      <Button type="button" variant="outline" size="sm" onClick={() => void refresh()} disabled={refreshing} aria-label="Refresh storage status"><RefreshCw className={refreshing ? 'spin' : undefined} size={14} aria-hidden="true" />Refresh</Button>
+      <div><CardTitle>{t('Storage')}</CardTitle><CardDescription>{t('Authenticated storage status contains no connection or filesystem location details.')}</CardDescription></div>
+      <Button type="button" variant="outline" size="sm" onClick={() => void refresh()} disabled={refreshing} aria-label={t('Refresh storage status')}><RefreshCw className={refreshing ? 'spin' : undefined} size={14} aria-hidden="true" />{t('Refresh')}</Button>
     </CardHeader>
     <CardContent className="settings-card-content">
-      {refreshError ? <div className="notice notice-warning" role="status">{snapshot ? 'Storage status may be stale. ' : ''}{refreshError}</div> : null}
-      <dl className="settings-storage-detail" aria-label="Storage status">
-        <div><dt>Availability</dt><dd><StatusBadge status={status} tone={snapshot?.status === 'unavailable' ? 'danger' : snapshot?.status === 'degraded' ? 'warning' : 'success'} /></dd></div>
-        <div><dt>Storage backend</dt><dd><StatusBadge status={snapshot?.backend ?? storageBackend} /></dd></div>
-        <div><dt>Deployment mode</dt><dd><StatusBadge status={mode === 'multiNode' ? 'multi-node' : 'single-node'} tone={mode === 'multiNode' ? 'info' : 'neutral'} /></dd></div>
-        <div><dt>Schema / format version</dt><dd>{snapshot?.schemaOrFormatVersion ?? 'Not reported'}</dd></div>
-        <div><dt>Observation started</dt><dd>{formatTimestamp(snapshot?.observationStartedAt)}</dd></div>
-        <div><dt>Latest successful write</dt><dd>{formatTimestamp(snapshot?.lastSuccessfulWriteAt)}</dd></div>
-        <div><dt>Safe capacity</dt><dd>{formatBytes(snapshot?.safeAvailableBytes)}</dd></div>
-        <div><dt>SQL pool</dt><dd>{snapshot?.poolSize === undefined ? 'Not applicable' : `${snapshot.poolSize} total / ${snapshot.idleConnections ?? 0} idle`}</dd></div>
-        <div><dt>Last checked</dt><dd>{lastCheckedAt ? formatTimestamp(lastCheckedAt) : 'Checking…'}{refreshError && snapshot ? ' (stale)' : ''}</dd></div>
+      {refreshError ? <div className="notice notice-warning" role="status">{snapshot ? `${t('Storage status may be stale.')} ` : ''}{refreshError}</div> : null}
+      <dl className="settings-storage-detail" aria-label={t('Storage status')}>
+        <div><dt>{t('Availability')}</dt><dd><StatusBadge status={status} tone={snapshot?.status === 'unavailable' ? 'danger' : snapshot?.status === 'degraded' ? 'warning' : 'success'} /></dd></div>
+        <div><dt>{t('Storage backend')}</dt><dd><StatusBadge status={snapshot?.backend ?? storageBackend} /></dd></div>
+        <div><dt>{t('Deployment mode')}</dt><dd><StatusBadge status={mode === 'multiNode' ? t('multi-node') : t('single-node')} tone={mode === 'multiNode' ? 'info' : 'neutral'} /></dd></div>
+        <div><dt>{t('Schema / format version')}</dt><dd>{snapshot?.schemaOrFormatVersion ?? t('Not reported')}</dd></div>
+        <div><dt>{t('Observation started')}</dt><dd>{formatTimestamp(snapshot?.observationStartedAt)}</dd></div>
+        <div><dt>{t('Latest successful write')}</dt><dd>{formatTimestamp(snapshot?.lastSuccessfulWriteAt)}</dd></div>
+        <div><dt>{t('Safe capacity')}</dt><dd>{formatBytes(snapshot?.safeAvailableBytes)}</dd></div>
+        <div><dt>{t('SQL pool')}</dt><dd>{snapshot?.poolSize === undefined ? t('Not applicable') : t('{poolSize} total / {value2} idle', { poolSize: snapshot.poolSize, value2: snapshot.idleConnections ?? 0 })}</dd></div>
+        <div><dt>{t('Last checked')}</dt><dd>{lastCheckedAt ? formatTimestamp(lastCheckedAt) : t('Checking…')}{refreshError && snapshot ? ` ${t('(stale)')}` : ''}</dd></div>
       </dl>
     </CardContent>
   </Card>;
 }
 
 function formatTimestamp(value: number | undefined) {
-  return value ? new Date(value).toLocaleString() : 'Not observed in this process';
+  return value ? new Date(value).toLocaleString(getFormatLocale()) : t('Not observed in this process');
 }
 
 function formatBytes(value: number | undefined) {
-  if (value === undefined) return 'Not applicable';
+  if (value === undefined) return t('Not applicable');
   if (value < 1024) return `${value} B`;
   return `${(value / 1024 / 1024).toFixed(1)} MiB`;
 }

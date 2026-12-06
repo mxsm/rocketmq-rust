@@ -12,23 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use bytes::Bytes;
+use cheetah_string::CheetahString;
+use rocketmq_model::common::message::message_single::Message;
+use rocketmq_model::message::{MessageQueue, Properties, PropertyError, StoreMeta, StoredMessage, SysFlag};
 
 /// Provider-neutral message payload passed across the Proxy Core boundary.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// The properties retain their encoded form across Broker and Proxy handoffs.
+#[derive(Debug, Clone, Default)]
 pub struct ProxyMessage {
-    topic: String,
+    topic: CheetahString,
     flag: i32,
-    properties: HashMap<String, String>,
+    properties: Properties,
     body: Option<Bytes>,
-    transaction_id: Option<String>,
 }
 
 impl ProxyMessage {
-    pub fn new(topic: impl Into<String>, body: impl Into<Bytes>) -> Self {
+    pub fn new(topic: impl Into<CheetahString>, body: impl Into<Bytes>) -> Self {
         Self {
             topic: topic.into(),
             body: Some(body.into()),
@@ -36,11 +39,21 @@ impl ProxyMessage {
         }
     }
 
-    pub fn topic(&self) -> &str {
-        self.topic.as_str()
+    /// Transfers a Proxy send into the Broker message representation.
+    pub fn into_message(self) -> Message {
+        let mut message = Message::default();
+        message.set_topic(self.topic);
+        message.set_flag(self.flag);
+        message.set_body(self.body);
+        *message.properties_mut() = self.properties;
+        message
     }
 
-    pub fn set_topic(&mut self, topic: impl Into<String>) {
+    pub fn topic(&self) -> &CheetahString {
+        &self.topic
+    }
+
+    pub fn set_topic(&mut self, topic: impl Into<CheetahString>) {
         self.topic = topic.into();
     }
 
@@ -52,24 +65,29 @@ impl ProxyMessage {
         self.flag = flag;
     }
 
-    pub fn properties(&self) -> &HashMap<String, String> {
+    pub fn properties(&self) -> &Properties {
         &self.properties
     }
 
-    pub fn properties_mut(&mut self) -> &mut HashMap<String, String> {
+    pub fn properties_mut(&mut self) -> &mut Properties {
         &mut self.properties
     }
 
-    pub fn set_properties(&mut self, properties: HashMap<String, String>) {
+    pub fn set_properties(&mut self, properties: Properties) {
         self.properties = properties;
     }
 
     pub fn property(&self, key: &str) -> Option<&str> {
-        self.properties.get(key).map(String::as_str)
+        self.properties.get(key)
     }
 
-    pub fn put_property(&mut self, key: impl Into<String>, value: impl Into<String>) {
-        self.properties.insert(key.into(), value.into());
+    /// Adds or replaces one property.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid property text or an oversized result. On failure the properties are unchanged.
+    pub fn put_property(&mut self, key: impl AsRef<str>, value: impl AsRef<str>) -> Result<(), PropertyError> {
+        self.properties.set(key, value.as_ref())
     }
 
     pub fn body(&self) -> Option<&[u8]> {
@@ -81,41 +99,45 @@ impl ProxyMessage {
     }
 
     pub fn set_body(&mut self, body: Option<Vec<u8>>) {
-        self.body = body.map(Bytes::from);
+        self.set_body_bytes(body.map(Bytes::from));
     }
 
     pub fn set_body_bytes(&mut self, body: Option<Bytes>) {
+        self.properties.detach();
         self.body = body;
     }
 
     pub fn take_body(&mut self) -> Option<Bytes> {
+        self.properties.detach();
         self.body.take()
     }
 
     /// Estimates owned storage retained by this message for ingress admission accounting.
+    ///
+    /// Text is counted by length. A value shared with another message is counted for each
+    /// message that holds it, so the estimate errs high.
     pub fn retained_bytes(&self) -> usize {
-        let property_table_bytes = self
-            .properties
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(String, String)>().saturating_add(2 * std::mem::size_of::<usize>()));
-        self.properties.iter().fold(
-            std::mem::size_of_val(self)
-                .saturating_add(self.topic.capacity())
-                .saturating_add(self.body.as_ref().map_or(0, Bytes::len))
-                .saturating_add(self.transaction_id.as_ref().map_or(0, String::capacity))
-                .saturating_add(property_table_bytes),
-            |retained, (key, value)| retained.saturating_add(key.capacity()).saturating_add(value.capacity()),
-        )
-    }
-
-    pub fn transaction_id(&self) -> Option<&str> {
-        self.transaction_id.as_deref()
-    }
-
-    pub fn set_transaction_id(&mut self, transaction_id: Option<String>) {
-        self.transaction_id = transaction_id;
+        std::mem::size_of_val(self)
+            .saturating_add(self.topic.len())
+            .saturating_add(self.body.as_ref().map_or(0, Bytes::len))
+            .saturating_add(self.properties.retained_storage_bytes())
     }
 }
+
+impl PartialEq for ProxyMessage {
+    fn eq(&self, other: &Self) -> bool {
+        self.topic == other.topic
+            && self.flag == other.flag
+            && self.body == other.body
+            && self
+                .properties
+                .iter()
+                .all(|(key, value)| other.property(key) == Some(value))
+            && other.properties.iter().all(|(key, _)| self.property(key).is_some())
+    }
+}
+
+impl Eq for ProxyMessage {}
 
 /// Provider-neutral stored-message metadata returned by pull and pop ports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +182,59 @@ impl Default for ProxyMessageExt {
 }
 
 impl ProxyMessageExt {
-    pub fn topic(&self) -> &str {
+    /// Projects a consumed CommitLog record with the Broker identity resolved for its queue.
+    pub fn from_stored(message: StoredMessage, queue: &MessageQueue) -> Self {
+        let msg_id = message.offset_msg_id().as_str().to_owned();
+        let meta = message.meta;
+        Self {
+            message: ProxyMessage {
+                topic: message.topic,
+                body: message.body,
+                flag: meta.flag,
+                properties: message.properties,
+            },
+            broker_name: queue.broker_name().to_string(),
+            queue_id: meta.queue_id,
+            store_size: meta.store_size,
+            queue_offset: meta.queue_offset,
+            sys_flag: meta.sys_flag.bits(),
+            born_timestamp: meta.born_timestamp,
+            born_host: meta.born_host.into(),
+            store_timestamp: meta.store_timestamp,
+            store_host: meta.store_host.into(),
+            msg_id,
+            commit_log_offset: meta.commit_log_offset,
+            body_crc: meta.body_crc,
+            reconsume_times: meta.reconsume_times,
+            prepared_transaction_offset: meta.prepared_transaction_offset,
+        }
+    }
+
+    /// Returns the stored record for remoting encoding, transferring the body and original property text.
+    pub fn into_stored(self) -> StoredMessage {
+        StoredMessage {
+            topic: self.message.topic,
+            body: self.message.body,
+            properties: self.message.properties,
+            meta: StoreMeta {
+                queue_id: self.queue_id,
+                store_size: self.store_size,
+                queue_offset: self.queue_offset,
+                sys_flag: SysFlag::from_bits(self.sys_flag),
+                born_timestamp: self.born_timestamp,
+                born_host: self.born_host.into(),
+                store_timestamp: self.store_timestamp,
+                store_host: self.store_host.into(),
+                commit_log_offset: self.commit_log_offset,
+                body_crc: self.body_crc,
+                reconsume_times: self.reconsume_times,
+                prepared_transaction_offset: self.prepared_transaction_offset,
+                flag: self.message.flag,
+            },
+        }
+    }
+
+    pub fn topic(&self) -> &CheetahString {
         self.message.topic()
     }
 
@@ -172,7 +246,7 @@ impl ProxyMessageExt {
         self.message.body_bytes()
     }
 
-    pub fn properties(&self) -> &HashMap<String, String> {
+    pub fn properties(&self) -> &Properties {
         self.message.properties()
     }
 
@@ -246,5 +320,81 @@ impl ProxyMessageExt {
             .saturating_add(self.message.retained_bytes())
             .saturating_add(self.broker_name.capacity())
             .saturating_add(self.msg_id.capacity())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broker_round_trip_preserves_shared_wire_text_and_charges_hidden_records() {
+        let raw = format!(
+            "custom\x01first\x02{}\x02custom\x01last\x02TAGS\x01blue\x02",
+            "malformed".repeat(700)
+        );
+        let properties = Properties::from_text(raw.clone().into()).unwrap();
+        let value_ptr = properties.get("custom").unwrap().as_ptr();
+        let body = Bytes::from_static(b"body");
+        let stored = StoredMessage {
+            topic: "Topic".into(),
+            properties,
+            body: Some(body.clone()),
+            ..Default::default()
+        };
+        let queue = MessageQueue::from_parts("Topic", "Broker", 0);
+        let mut proxy = ProxyMessageExt::from_stored(stored, &queue);
+        assert_eq!(proxy.property("custom"), Some("last"));
+        assert_eq!(proxy.property("custom").unwrap().as_ptr(), value_ptr);
+        assert!(proxy.retained_bytes() >= raw.len());
+        assert_eq!(proxy.properties().to_wire_string().as_str(), raw);
+        proxy.message.properties_mut().remove("TAGS");
+        assert!(proxy.retained_bytes() >= raw.len());
+        let stored = proxy.into_stored();
+        assert_eq!(stored.body.as_ref().unwrap().as_ptr(), body.as_ptr());
+        assert_eq!(stored.properties.get("custom").unwrap().as_ptr(), value_ptr);
+        assert_eq!(stored.properties.get("TAGS"), None);
+    }
+
+    #[test]
+    fn removing_a_received_body_releases_the_response_backing_its_properties() {
+        use cheetah_string::CheetahText;
+        use std::sync::Arc;
+
+        struct Reply(Arc<Vec<u8>>);
+        impl AsRef<[u8]> for Reply {
+            fn as_ref(&self) -> &[u8] {
+                self.0.as_slice()
+            }
+        }
+
+        let backing = Arc::new(b"bodyTAGS\x01blue\x02".to_vec());
+        let weak = Arc::downgrade(&backing);
+        let wire = Bytes::from_owner(Reply(backing));
+        let stored = StoredMessage {
+            topic: "Topic".into(),
+            body: Some(wire.slice(..4)),
+            properties: Properties::from_frame(CheetahText::try_from_bytes(wire.slice(4..)).unwrap()).unwrap(),
+            ..Default::default()
+        };
+        drop(wire);
+        let mut proxy = ProxyMessageExt::from_stored(stored, &MessageQueue::from_parts("Topic", "Broker", 0));
+        drop(proxy.message.take_body());
+        assert!(weak.upgrade().is_none());
+        assert_eq!(proxy.property("TAGS"), Some("blue"));
+    }
+
+    #[test]
+    fn equality_uses_visible_properties_independently_of_insertion_order() {
+        let mut first = ProxyMessage::new("topic", b"body".as_slice());
+        first.put_property("a", "old").unwrap();
+        first.put_property("b", "2").unwrap();
+        first.put_property("a", "1").unwrap();
+        let mut second = ProxyMessage::new("topic", b"body".as_slice());
+        second.put_property("a", "1").unwrap();
+        second.put_property("b", "2").unwrap();
+        assert_eq!(first, second);
+        second.put_property("c", "3").unwrap();
+        assert_ne!(first, second);
     }
 }

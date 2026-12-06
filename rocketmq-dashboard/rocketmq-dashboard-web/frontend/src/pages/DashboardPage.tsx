@@ -1,26 +1,31 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import {
   Activity,
   CalendarDays,
+  CircleAlert,
   Database,
+  Info,
   Layers,
   RadioTower,
   Send,
   Server,
+  TriangleAlert,
   Users
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { dashboardApi } from '../api/dashboard_api';
 import { userErrorMessage } from '../api/client';
 import EmptyState from '../components/EmptyState';
 import ErrorState from '../components/ErrorState';
+import HealthSignal from '../components/HealthSignal';
 import LoadingState from '../components/LoadingState';
 import MetricCard from '../components/MetricCard';
 import PageHeader from '../components/PageHeader';
 import RankingTable from '../components/RankingTable';
 import RefreshButton from '../components/RefreshButton';
 import StatusBadge from '../components/StatusBadge';
-import TrendAreaChart from '../components/TrendAreaChart';
+import TrendAreaChart, { type TrendSeries } from '../components/TrendAreaChart';
 import { buttonVariants } from '../components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
 import type { DashboardHistorySeries, DashboardOverview, DashboardTopicCurrent } from '../types/dashboard';
@@ -36,14 +41,14 @@ function today() {
 function historyPoints(series: DashboardHistorySeries | null) {
   return (
     series?.points.map((point) => ({
-      time: new Date(point.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      time: new Date(point.timestamp).toLocaleTimeString(getFormatLocale(), { hour: '2-digit', minute: '2-digit' }),
       value: point.value
     })) ?? []
   );
 }
 
 function rejectionMessage(result: PromiseRejectedResult) {
-  return userErrorMessage(result.reason, 'Dashboard data is unavailable.');
+  return userErrorMessage(result.reason, t('Dashboard data is unavailable.'));
 }
 
 export default function DashboardPage() {
@@ -51,14 +56,14 @@ export default function DashboardPage() {
   const [topicCurrent, setTopicCurrent] = useState<DashboardTopicCurrent | null>(null);
   const [brokerHistory, setBrokerHistory] = useState<DashboardHistorySeries | null>(null);
   const [topicHistory, setTopicHistory] = useState<DashboardHistorySeries | null>(null);
-  const [brokerHistoryError, setBrokerHistoryError] = useState<string | null>(null);
-  const [topicHistoryError, setTopicHistoryError] = useState<string | null>(null);
+  const [brokerHistoryError, setBrokerHistoryError] = useFeedback<string | null>(null);
+  const [topicHistoryError, setTopicHistoryError] = useFeedback<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyDate, setHistoryDate] = useState(today);
   const [selectedTopic, setSelectedTopic] = useState('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const hasCoreData = useRef(false);
   const latestRequest = useRef(0);
 
@@ -83,7 +88,7 @@ export default function DashboardPage() {
     if (requestId !== latestRequest.current) return;
 
     if (overviewResult.status === 'rejected') {
-      setError(rejectionMessage(overviewResult));
+      setError(() => rejectionMessage(overviewResult));
       setHistoryLoading(false);
       setLoading(false);
       setRefreshing(false);
@@ -91,7 +96,7 @@ export default function DashboardPage() {
     }
 
     if (topicCurrentResult.status === 'rejected') {
-      setError(rejectionMessage(topicCurrentResult));
+      setError(() => rejectionMessage(topicCurrentResult));
       setHistoryLoading(false);
       setLoading(false);
       setRefreshing(false);
@@ -107,7 +112,7 @@ export default function DashboardPage() {
       setBrokerHistoryError(null);
     } else {
       setBrokerHistory(null);
-      setBrokerHistoryError(rejectionMessage(brokerHistoryResult));
+      setBrokerHistoryError(() => rejectionMessage(brokerHistoryResult));
     }
 
     if (topicHistoryResult.status === 'fulfilled') {
@@ -115,7 +120,7 @@ export default function DashboardPage() {
       setTopicHistoryError(null);
     } else {
       setTopicHistory(null);
-      setTopicHistoryError(rejectionMessage(topicHistoryResult));
+      setTopicHistoryError(() => rejectionMessage(topicHistoryResult));
     }
 
     setHistoryLoading(false);
@@ -128,32 +133,32 @@ export default function DashboardPage() {
   }, [load]);
 
   const topTopics = useMemo(() => sortTopTopics(topicCurrent?.topTopics ?? []), [topicCurrent]);
-  const advisories = useMemo(() => (overview ? buildDashboardAdvisories(overview) : []), [overview]);
+  const advisories = overview ? buildDashboardAdvisories(overview) : [];
 
-  if (loading) return <LoadingState label="Loading dashboard" />;
+  if (loading) return <LoadingState label={t('Loading dashboard')} />;
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
-  if (!overview || !topicCurrent) return <EmptyState title="Dashboard unavailable" />;
+  if (!overview || !topicCurrent) return <EmptyState title={t('Dashboard unavailable')} />;
 
   const brokerHistoryData = historyPoints(brokerHistory);
   const topicHistoryData = historyPoints(topicHistory);
   const topicRankingRows = topTopics.map((topic) => ({
     name: topic.topic,
     value: topic.totalMsg,
-    detail: `in ${formatDashboardMetric(topic.inTps)} / out ${formatDashboardMetric(topic.outTps)} TPS`
+    detail: t('in {value1} / out {value2} TPS', { value1: formatDashboardMetric(topic.inTps), value2: formatDashboardMetric(topic.outTps) })
   }));
 
   return (
     <div className="operations-dashboard">
       <PageHeader
-        title="Operations overview"
-        description="Live RocketMQ inventory, demand signals, and collection history in one operational workspace."
+        title={t('Operations overview')}
+        description={t('Live RocketMQ inventory, demand signals, and collection history in one operational workspace.')}
         actions={
           <>
             <label className="dashboard-date-field">
               <CalendarDays size={15} aria-hidden="true" />
-              <span className="sr-only">History date</span>
+              <span className="sr-only">{t('History date')}</span>
               <input
-                aria-label="History date"
+                aria-label={t('History date')}
                 type="date"
                 value={historyDate}
                 onChange={(event) => {
@@ -169,43 +174,46 @@ export default function DashboardPage() {
         }
       />
 
-      <Card className="dashboard-health-rail" aria-label="Cluster health summary">
+      <Card className="dashboard-health-rail" aria-label={t('Cluster health summary')}>
         <HealthSignal
           icon={<Activity size={16} />}
-          label="System"
+          label={t('System')}
           value={overview.systemStatus}
           tone={overview.systemStatus.toUpperCase() === 'UP' ? 'success' : 'warning'}
         />
-        <HealthSignal icon={<RadioTower size={16} />} label="Brokers" value={String(overview.brokerCount)} tone={overview.brokerCount > 0 ? 'success' : 'danger'} />
-        <HealthSignal icon={<Layers size={16} />} label="Backlog" value={formatDashboardMetric(overview.messageBacklog)} tone={overview.messageBacklog > 0 ? 'warning' : 'success'} />
-        <HealthSignal icon={<Database size={16} />} label="Topics" value={String(overview.topicCount)} />
-        <HealthSignal icon={<Server size={16} />} label="NameServer" value={overview.currentNamesrv ?? 'Not configured'} tone={overview.currentNamesrv ? 'success' : 'danger'} />
+        <HealthSignal icon={<RadioTower size={16} />} label={t('Brokers')} value={String(overview.brokerCount)} tone={overview.brokerCount > 0 ? 'success' : 'danger'} />
+        <HealthSignal icon={<Layers size={16} />} label={t('Backlog')} value={formatDashboardMetric(overview.messageBacklog)} tone={overview.messageBacklog > 0 ? 'warning' : 'success'} />
+        <HealthSignal icon={<Database size={16} />} label={t('Topics')} value={String(overview.topicCount)} />
+        <HealthSignal icon={<Server size={16} />} label="NameServer" value={overview.currentNamesrv ?? t('Not configured')} tone={overview.currentNamesrv ? 'success' : 'danger'} />
       </Card>
 
       <div className="metric-grid dashboard-metrics dashboard-metrics-flat">
-        <MetricCard label="Brokers" value={overview.brokerCount} detail="Visible broker instances" icon={<RadioTower size={18} />} />
-        <MetricCard label="Topics" value={overview.topicCount} detail="Current route inventory" icon={<Database size={18} />} />
-        <MetricCard label="Consumers" value={overview.consumerGroupCount} detail="Known consumer groups" icon={<Users size={18} />} />
-        <MetricCard label="Backlog" value={formatDashboardMetric(overview.messageBacklog)} detail="Messages awaiting consumption" icon={<Layers size={18} />} />
-        <MetricCard label="Producers" value={overview.producerCount} detail="Known producer groups" icon={<Send size={18} />} />
+        <MetricCard label={t('Brokers')} value={overview.brokerCount} detail={t('Visible broker instances')} icon={<RadioTower size={18} />} />
+        <MetricCard label={t('Topics')} value={overview.topicCount} detail={t('Current route inventory')} icon={<Database size={18} />} accent="blue" />
+        <MetricCard label={t('Consumers')} value={overview.consumerGroupCount} detail={t('Known consumer groups')} icon={<Users size={18} />} accent="pink" />
+        <MetricCard label={t('Backlog')} value={formatDashboardMetric(overview.messageBacklog)} detail={t('Messages awaiting consumption')} icon={<Layers size={18} />} accent="amber" />
+        <MetricCard label={t('Producers')} value={overview.producerCount} detail={t('Known producer groups')} icon={<Send size={18} />} accent="cyan" />
       </div>
 
       <div className="dashboard-main-grid">
         <Card className="dashboard-advisories">
           <CardHeader>
             <div>
-              <CardTitle>Action center</CardTitle>
-              <CardDescription>Evidence-based checks from the current API response.</CardDescription>
+              <CardTitle>{t('Action center')}</CardTitle>
+              <CardDescription>{t('Evidence-based checks from the current API response.')}</CardDescription>
             </div>
-            <StatusBadge status={advisories.length === 0 ? 'No active advisories' : `${advisories.length} active`} tone={advisories.length === 0 ? 'success' : 'warning'} />
+            <StatusBadge status={advisories.length === 0 ? t('No active advisories') : t('{count} active', { count: advisories.length })} tone={advisories.length === 0 ? 'success' : 'warning'} />
           </CardHeader>
           <CardContent>
             {advisories.length === 0 ? (
-              <EmptyState title="No active advisories" detail="The available dashboard signals do not require action." />
+              <EmptyState title={t('No active advisories')} detail={t('The available dashboard signals do not require action.')} />
             ) : (
               <div className="advisory-list">
                 {advisories.map((advisory) => (
                   <article className={`advisory-item advisory-${advisory.tone}`} key={advisory.id}>
+                    <span className="advisory-icon" aria-hidden="true">
+                      {advisory.tone === 'warning' ? <TriangleAlert size={18} /> : advisory.tone === 'destructive' ? <CircleAlert size={18} /> : <Info size={18} />}
+                    </span>
                     <div>
                       <strong>{advisory.title}</strong>
                       <p>{advisory.detail}</p>
@@ -223,17 +231,17 @@ export default function DashboardPage() {
         <Card className="dashboard-ranking-card">
           <CardHeader>
             <div>
-              <CardTitle>Top topics</CardTitle>
-              <CardDescription>Ranked by currently reported total messages.</CardDescription>
+              <CardTitle>{t('Top topics')}</CardTitle>
+              <CardDescription>{t('Ranked by currently reported total messages.')}</CardDescription>
             </div>
-            <StatusBadge status={`${topicCurrent.totalTopics} observed`} />
+            <StatusBadge status={t('{count} observed', { count: topicCurrent.totalTopics })} />
           </CardHeader>
           <CardContent>
             <RankingTable
               rows={topicRankingRows}
-              valueLabel="Messages"
-              emptyTitle="No topic ranking"
-              emptyDetail="Topic metrics are not available for the current cluster."
+              valueLabel={t('Messages')}
+              emptyTitle={t('No topic ranking')}
+              emptyDetail={t('Topic metrics are not available for the current cluster.')}
               formatValue={formatDashboardMetric}
             />
           </CardContent>
@@ -242,28 +250,28 @@ export default function DashboardPage() {
 
       <div className="dashboard-history-grid">
         <HistoryCard
-          title="Broker activity"
-          description="Collected broker count samples for the selected date."
+          title={t('Broker activity')}
+          description={t('Collected broker count samples for the selected date.')}
           series={brokerHistory}
           error={brokerHistoryError}
           loading={historyLoading}
-          errorTitle="Broker history unavailable"
+          errorTitle={t('Broker history unavailable')}
           data={brokerHistoryData}
-          color="var(--info)"
-          label="Broker count"
+          chartSeries={2}
+          label={t('Broker count')}
         />
 
         <Card className="dashboard-history-card">
           <CardHeader>
             <div>
-              <CardTitle>Topic activity</CardTitle>
+              <CardTitle>{t('Topic activity')}</CardTitle>
               <CardDescription>
-                {selectedTopic ? 'Collected total message samples for the selected topic.' : 'Topic count collected across the cluster.'}
+                {selectedTopic ? t('Collected total message samples for the selected topic.') : t('Topic count collected across the cluster.')}
               </CardDescription>
             </div>
             <select
               className="dashboard-topic-select"
-              aria-label="Topic history filter"
+              aria-label={t('Topic history filter')}
               value={selectedTopic}
               onChange={(event) => {
                 setHistoryLoading(true);
@@ -271,7 +279,7 @@ export default function DashboardPage() {
                 setSelectedTopic(event.target.value);
               }}
             >
-              <option value="">All topics</option>
+              <option value="">{t('All topics')}</option>
               {topTopics.map((topic) => (
                 <option key={topic.topic} value={topic.topic}>{topic.topic}</option>
               ))}
@@ -279,40 +287,23 @@ export default function DashboardPage() {
           </CardHeader>
           <CardContent>
             {historyLoading ? (
-              <LoadingState label="Loading topic history" />
+              <LoadingState label={t('Loading topic history')} />
             ) : topicHistoryError ? (
-              <HistoryUnavailable title="Topic history unavailable" detail={topicHistoryError} />
+              <HistoryUnavailable title={t('Topic history unavailable')} detail={topicHistoryError} />
             ) : topicHistory?.collected ? (
               <TrendAreaChart
                 data={topicHistoryData}
-                color="var(--primary)"
-                label={selectedTopic ? 'Total messages' : 'Topic count'}
-                emptyTitle="No topic samples"
-                emptyDetail="No collected topic points match these filters."
+                series={1}
+                label={selectedTopic ? t('Total messages') : t('Topic count')}
+                emptyTitle={t('No topic samples')}
+                emptyDetail={t('No collected topic points match these filters.')}
               />
             ) : (
-              <EmptyState title="Topic history is warming up" detail="The collector has not stored a sample for these filters yet." />
+              <EmptyState title={t('Topic history is warming up')} detail={t('The collector has not stored a sample for these filters yet.')} />
             )}
           </CardContent>
         </Card>
       </div>
-    </div>
-  );
-}
-
-interface HealthSignalProps {
-  icon: ReactNode;
-  label: string;
-  value: string;
-  tone?: 'success' | 'warning' | 'danger';
-}
-
-function HealthSignal({ icon, label, value, tone }: HealthSignalProps) {
-  return (
-    <div className={`health-signal${tone ? ` health-${tone}` : ''}`}>
-      <span className="health-signal-icon" aria-hidden="true">{icon}</span>
-      <span>{label}</span>
-      <strong title={value}>{value}</strong>
     </div>
   );
 }
@@ -325,11 +316,11 @@ interface HistoryCardProps {
   loading: boolean;
   errorTitle: string;
   data: Array<{ time: string; value: number }>;
-  color: string;
+  chartSeries: TrendSeries;
   label: string;
 }
 
-function HistoryCard({ title, description, series, error, loading, errorTitle, data, color, label }: HistoryCardProps) {
+function HistoryCard({ title, description, series, error, loading, errorTitle, data, chartSeries, label }: HistoryCardProps) {
   return (
     <Card className="dashboard-history-card">
       <CardHeader>
@@ -344,19 +335,19 @@ function HistoryCard({ title, description, series, error, loading, errorTitle, d
       </CardHeader>
       <CardContent>
         {loading ? (
-          <LoadingState label={`Loading ${title.toLowerCase()}`} />
+          <LoadingState label={t('Loading {value}', { value: title.toLowerCase() })} />
         ) : error ? (
           <HistoryUnavailable title={errorTitle} detail={error} />
         ) : series?.collected ? (
           <TrendAreaChart
             data={data}
-            color={color}
+            series={chartSeries}
             label={label}
-            emptyTitle="No samples"
-            emptyDetail="No collected points match the selected date."
+            emptyTitle={t('No samples')}
+            emptyDetail={t('No collected points match the selected date.')}
           />
         ) : (
-          <EmptyState title={`${title} is warming up`} detail="The collector has not stored a sample for this date yet." />
+          <EmptyState title={t('{title} is warming up', { title })} detail={t('The collector has not stored a sample for this date yet.')} />
         )}
       </CardContent>
     </Card>
@@ -364,14 +355,14 @@ function HistoryCard({ title, description, series, error, loading, errorTitle, d
 }
 
 function historyStatus(series: DashboardHistorySeries | null, loading: boolean, error: string | null) {
-  if (loading) return 'Loading';
-  if (error) return 'Unavailable';
+  if (loading) return t('Loading');
+  if (error) return t('Unavailable');
   if (series?.health) {
     return series.health.connectivity === 'available'
       ? `${series.health.backend} · ${series.health.role}`
-      : `${series.health.backend} · unavailable`;
+      : t('{backend} · unavailable', { backend: series.health.backend });
   }
-  return series?.collected ? 'Collected' : 'Warming up';
+  return series?.collected ? t('Collected') : t('Warming up');
 }
 
 function HistoryUnavailable({ title, detail }: { title: string; detail: string }) {

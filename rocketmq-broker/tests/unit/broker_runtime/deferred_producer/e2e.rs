@@ -21,34 +21,32 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::constant::consume_init_mode::ConsumeInitMode;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::header::notification_request_header::NotificationRequestHeader;
 use rocketmq_protocol::protocol::header::pop_message_request_header::PopMessageRequestHeader;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::ShutdownDeadline;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::CqExtUnit;
 use rocketmq_store::FlushDiskType;
 use rocketmq_store::MessageFilter;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 
 use crate::broker_runtime::BrokerMessageStore;
 use crate::broker_runtime::BrokerRuntime;
 use crate::config::broker_config::BrokerConfig;
 use crate::deferred_generation_handoff::DeferredGenerationTarget;
-use crate::long_polling::pop_deferred::service::PopDeferredPrepareOutcome;
-use crate::long_polling::pop_deferred::service::PopDeferredRegisterOutcome;
+use crate::long_polling::pop_deferred::service::PopDeferredPreparationStatus;
+use crate::long_polling::pop_deferred::service::PopDeferredRegistrationStatus;
 use crate::long_polling::pop_deferred::service::PopDeferredService;
 use crate::long_polling::pop_deferred::service::PopRetainedEstimate;
 use crate::processor::notification_processor::NotificationProcessor;
@@ -65,7 +63,7 @@ const MATCH_TAG: &str = "match";
 struct PullLeaf(Arc<PullMessageProcessor<BrokerMessageStore>>);
 
 impl RequestProcessor for PullLeaf {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.0.process_shared(request).await
     }
 }
@@ -77,27 +75,27 @@ struct PopLeaf {
 }
 
 impl RequestProcessor for PopLeaf {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         let prepared = match self.service.prepare(
             request,
             None,
             Some(Arc::clone(&self.filter)),
             PopRetainedEstimate::default(),
         ) {
-            Ok(PopDeferredPrepareOutcome::Prepared(prepared)) => *prepared,
-            Ok(PopDeferredPrepareOutcome::Rejected(rejection)) => {
+            Ok(PopDeferredPreparationStatus::Prepared(prepared)) => *prepared,
+            Ok(PopDeferredPreparationStatus::Rejected(rejection)) => {
                 panic!("POP frozen-filter preparation was rejected: {:?}", rejection.kind())
             }
             Err(error) => panic!("POP frozen-filter preparation failed: {:?}", error.kind()),
         };
         let registration = match self.service.register(prepared, request) {
-            Ok(PopDeferredRegisterOutcome::Registered(registration)) => *registration,
-            Ok(PopDeferredRegisterOutcome::Rejected(rejection)) => {
+            Ok(PopDeferredRegistrationStatus::Registered(registration)) => *registration,
+            Ok(PopDeferredRegistrationStatus::Rejected(rejection)) => {
                 panic!("POP frozen-filter registration was rejected: {:?}", rejection.kind())
             }
             Err(error) => panic!("POP frozen-filter registration failed: {:?}", error.kind()),
         };
-        Ok(HandlerOutcome::Deferred(registration))
+        Ok(ResponseAction::Deferred(registration))
     }
 }
 
@@ -121,7 +119,7 @@ impl MessageFilter for FrozenPopTagFilter {
 struct NotificationLeaf(Arc<NotificationProcessor<BrokerMessageStore>>);
 
 impl RequestProcessor for NotificationLeaf {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.0.process_shared(request).await
     }
 }
@@ -152,15 +150,11 @@ async fn wait_until(mut condition: impl FnMut() -> bool, label: &'static str) {
     .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
 }
 
-fn tagged_message(topic: &str, tag: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_slice(topic));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from(format!("{topic}-{tag}")));
-    message.set_wait_store_msg_ok(false);
-    message.set_tags(CheetahString::from_slice(tag));
-    message.tags_code = MessageExtBrokerInner::tags_string_to_tags_code(tag);
-    message.properties_string = MessageDecoder::message_properties_to_string(message.get_properties());
+fn tagged_message(topic: &str, tag: &str) -> AppendMessage {
+    let mut message =
+        crate::test_support::append_message(CheetahString::from_slice(topic), Bytes::from(format!("{topic}-{tag}")));
+    message.message_mut().set_wait_store_msg_ok(false).unwrap();
+    message.message_mut().set_tags(tag).unwrap();
     message
 }
 
@@ -331,8 +325,8 @@ async fn store_replay_workers_resume_three_canonical_sessions_exactly_once_and_r
                     .expect("deferred lifecycle")
                     .pop,
             ),
-            filter: Arc::new(FrozenPopTagFilter(MessageExtBrokerInner::tags_string_to_tags_code(
-                MATCH_TAG,
+            filter: Arc::new(FrozenPopTagFilter(i64::from(
+                rocketmq_model::common::hasher::string_hasher::JavaStringHasher::hash_str(MATCH_TAG),
             ))),
         },
         Arc::clone(&controller),

@@ -30,6 +30,8 @@ rust-version.workspace = true
 
 [features]
 default          = ["local_file_store"]
+# Use mimalloc as the binary's global allocator (production images enable it).
+allocator-mimalloc = ["dep:mimalloc"]
 tls              = ["rocketmq-transport/tls"]
 local_file_store = ["rocketmq-store/local_file_store"]
 rocksdb_store    = ["rocketmq-store/rocksdb_store", "dep:rocketmq-store-rocksdb"]
@@ -58,11 +60,12 @@ production      = ["local_file_store", "production-observability"]
 test-support    = []
 
 [dependencies]
+mimalloc = { workspace = true, optional = true }
 rocketmq-store       = { workspace = true }
 rocketmq-store-rocksdb = { workspace = true, optional = true }
 rocketmq-store-api   = { workspace = true }
 rocketmq-filter      = { workspace = true }
-rocketmq-runtime     = { workspace = true }
+rocketmq-runtime     = { workspace = true, features = ["config-file"] }
 rocketmq-error       = { workspace = true }
 rocketmq-auth        = { workspace = true }
 rocketmq-security-api = { workspace = true }
@@ -98,26 +101,24 @@ local-ip-address = "0.6.13"
 
 cfg-if         = { workspace = true }
 num_cpus       = { workspace = true }
-sysinfo        = { workspace = true }
+fs4            = { version = "1.1.1", default-features = false }
 thiserror      = { workspace = true }
 trait-variant  = { workspace = true }
 cheetah-string = { workspace = true }
 dashmap        = { workspace = true }
 arc-swap       = "1.9"
 
-crossbeam-skiplist = "0.1"
-
 futures = "0.3.32"
 
 [dev-dependencies]
 rocketmq-transport = { workspace = true, features = ["test-support"] }
 criterion            = { version = "0.8", features = ["html_reports"] }
-rocketmq-controller  = { workspace = true }
-rocketmq-namesrv     = { workspace = true }
+# Path-only on purpose: cargo drops path-only dev-dependencies when packaging.
+# A versioned entry must already be on crates.io, and cargo does not order
+# workspace publishing by dev-dependencies.
+rocketmq-controller  = { path = "../rocketmq-controller" }
+rocketmq-namesrv     = { path = "../rocketmq-namesrv" }
 tempfile             = "3.27.0"
-
-[[example]]
-name = "architecture_transaction_performance_collector"
 
 [[bin]]
 name = "rocketmq-broker-rust"
@@ -164,6 +165,10 @@ name    = "send_message_properties_benchmark"
 harness = false
 
 [[bench]]
+name    = "broker_receive_properties"
+harness = false
+
+[[bench]]
 name    = "topic_config_lookup_benchmark"
 harness = false
 
@@ -175,7 +180,7 @@ harness = false
 libc = "0.2.186"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
 ] }

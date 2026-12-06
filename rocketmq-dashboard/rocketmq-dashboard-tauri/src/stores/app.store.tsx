@@ -1,3 +1,4 @@
+import { useTranslation } from '../i18n';
 import type { ConsumerQueryScope } from '../features/consumer/types/consumer.types';
 import React, { createContext, useContext, useEffect, useState, useReducer, useRef, useSyncExternalStore, ReactNode } from 'react';
 import { subscribeAuditWarning } from '../services/invoke';
@@ -36,6 +37,7 @@ interface AppState {
 const AppContext = createContext<AppState | undefined>(undefined);
 
 export const AppProvider = ({ children }: { children: ReactNode }) => {
+    const t = useTranslation();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [isBootstrappingAuth, setIsBootstrappingAuth] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -69,35 +71,35 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
       case 'NameServer':
         return 'NameServer';
       case 'Proxy':
-        return 'Proxy';
+        return t('Proxy');
       case 'Dashboard':
-        return 'System Dashboard';
+        return t('System Dashboard');
       case 'Cluster':
-        return 'Cluster';
+        return t('Cluster');
       case 'Topic':
-        return 'Topics';
+        return t('Topics');
       case 'Consumer':
-        return 'Consumers';
+        return t('Consumers');
       case 'Producer':
-        return 'Producers';
+        return t('Producers');
       case 'Message':
-        return 'Messages';
+        return t('Messages');
       case 'MessageTrace':
-        return 'Message Trace';
+        return t('Message Trace');
       case 'DLQ':
-        return 'Dead-letter messages';
+        return t('Dead-letter messages');
       case 'ACL':
-        return 'Access control';
+        return t('Access control');
       case 'Storage':
-        return 'Storage & diagnostics';
+        return t('Storage & diagnostics');
       case 'Audit':
-        return 'Audit log';
+        return t('Audit log');
       case 'Monitors':
-        return 'Consumer monitors';
+        return t('Consumer monitors');
       case 'Sessions':
-        return 'Sessions';
+        return t('Sessions');
       case 'Account':
-        return 'Account Overview';
+        return t('Account Overview');
       default:
         return tab;
     }
@@ -159,7 +161,7 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     >
       {children}
       {auditWarning && <div role="alert" className="fixed bottom-4 left-4 right-4 z-[100] flex items-center justify-between gap-4 rounded-xl border border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 shadow-lg">
-        <p>{auditWarning}</p><button type="button" className="font-semibold underline" onClick={() => setAuditWarning(null)}>Dismiss</button>
+        <p>{auditWarning}</p><button type="button" className="font-semibold underline" onClick={() => setAuditWarning(null)}>{t('Dismiss')}</button>
       </div>}
     </AppContext.Provider>
   );

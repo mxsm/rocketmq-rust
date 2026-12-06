@@ -13,6 +13,16 @@ Control Plane 是计划、策略和人工审批的唯一入口。模型只能提
 - 执行提交时再次读取 Evidence、锁、quarantine 与计划状态。plan hash、precondition hash、审批有效期或 live state 任一变化都会 fail closed。
 - quarantine 解除需要 approver、目标 cluster scope、原因和至少一个仍有效的人工验证 Evidence。
 
+新增 [ActionReadiness 与精确预检](action-readiness.md)进一步约束自动计划的新进度：
+要求当前诊断修订、精确参数与目标范围、带来源验证的预检及锁后时效复核。首次执行
+还检查独立动作/目标资格与实际补偿能力；当前这两类来源仍未知，首次提交会保持阻断。
+已经接收的执行协调和已完成回执保留原有历史语义。
+
+界面现以九种已接线动作的固定版本表单承接候选，并按白名单评审不可变参数、目标、
+服务端风险及保存的验证/补偿声明；不提供任意 JSON 或命令输入。缺失的 before 值保持
+未知，受管凭据引用隐藏全文，旧版本继续只读。人工批准记录的截止时间驱动当前/历史
+状态显示，记录未到期本身不表示持有派发授权；具体边界见上述 ActionReadiness 文档。
+
 ## 配置
 
 确定性策略保存在 `config/policy/supervised-execution.v1.yaml`。生产模式必须配置：
@@ -27,11 +37,16 @@ ROCKETMQ_SRE_GRANT_SIGNING_KEY=<至少 32 字节的独立随机值>
 
 ```text
 POST /v1/plans
+POST /v1/incidents/{incident_id}/action-readiness
+POST /v1/incidents/{incident_id}/execution-preconditions
 GET  /v1/plans/{id}
 POST /v1/plans/{id}/approve
 POST /v1/plans/{id}/reject
 POST /v1/executions
 GET  /v1/executions/{id}
+GET  /v1/executions/{id}/observation
+POST /v1/executions/lookup
+GET  /v1/plans/{id}/executions?plan_hash=...
 GET  /v1/events/stream
 GET  /v1/audit/{correlation_id}
 GET  /v1/resource-quarantines
@@ -39,3 +54,6 @@ POST /v1/resource-quarantines/{id}/clear
 ```
 
 所有写操作使用或生成同一个 correlation ID，并追加到 PostgreSQL `audit_events`。SSE 只向同 tenant 且具有对应 cluster scope 的订阅者推送脱敏事件。
+
+新增 observation、lookup 和 Plan receipt 列表均只读，不重发执行。提交、效果、策略稳定窗口和业务恢复分别呈现，
+详见 [执行观测与恢复边界](execution-observation.md)。升级时先部署新 Executor，再部署 Control Plane，或配套受控停机升级。

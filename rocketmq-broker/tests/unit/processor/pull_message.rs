@@ -22,12 +22,9 @@ use cheetah_string::CheetahString;
 use parking_lot::Mutex;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
 use rocketmq_model::common::filter::expression_type::ExpressionType;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader;
 use rocketmq_protocol::protocol::heartbeat::consume_type::ConsumeType;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
@@ -36,6 +33,7 @@ use rocketmq_protocol::protocol::LanguageCode;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
 use rocketmq_runtime::ShutdownReport;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::AdmissionController;
@@ -43,9 +41,9 @@ use rocketmq_transport::api::AdmissionLimits;
 use rocketmq_transport::api::DeferredAdmission;
 use rocketmq_transport::api::DeferredExpiryMargins;
 use rocketmq_transport::api::DeferredWaitLimits;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::ServerConfig;
 use rocketmq_transport::api::SessionId;
 use rocketmq_transport::api::SessionRegistry;
@@ -89,7 +87,7 @@ impl ArcHeldPullProcessor {
 }
 
 impl RequestProcessor for ArcHeldPullProcessor {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         let session_id = request.session().id();
         self.sessions.lock().push(session_id);
         if let Some(registration) = &self.broadcast_registration {
@@ -126,7 +124,7 @@ impl TraitPullProcessor {
 }
 
 impl RequestProcessor for TraitPullProcessor {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         let mut processor = self.inner.lock().await;
         Box::pin(RequestProcessor::process(&mut *processor, request)).await
     }
@@ -328,6 +326,48 @@ async fn wait_for_deferred(service: &PullDeferredService) {
 }
 
 #[tokio::test]
+async fn missing_pull_store_status_returns_system_error_without_a_remark() {
+    use crate::filter::expression_for_retry_message_filter::ExpressionForRetryMessageFilter;
+    use crate::processor::pull_message_result_handler::{
+        PullMessageResult, PullMessageResultHandler, PullResponseContext,
+    };
+
+    let (mut runtime, root) = runtime("missing-status", false).await;
+    let handler =
+        DefaultPullMessageResultHandler::new(Arc::new(Vec::new()), runtime.pull_message_context_for_test(), None);
+    let result = handler
+        .handle(
+            rocketmq_store::GetMessageResult::new(),
+            PullMessageRequestHeader::default(),
+            Default::default(),
+            &Default::default(),
+            Arc::new(ExpressionForRetryMessageFilter),
+            RemotingCommand::create_response_command_with_code(ResponseCode::Success).set_remark("previous"),
+            Default::default(),
+            PullResponseContext {
+                effective_peer: ([127, 0, 0, 1], 0).into(),
+                hook_metadata: &Default::default(),
+                broadcast_client_resolver: &|_| Ok(None),
+                allow_suspend: false,
+                begin_time_millis: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let PullMessageResult::Reply(parts) = result else {
+        panic!("expected an immediate error reply")
+    };
+    let ResponseAction::Reply(response) = parts.into_response_action().unwrap() else {
+        panic!("expected a response")
+    };
+    let (head, _) = response.into_embedded_response().into_parts();
+    assert_eq!(head.code(), ResponseCode::SystemError as i32);
+    assert!(head.remark().is_none());
+    runtime.shutdown_message_store_for_test().await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn immediate_reply_is_bound_to_the_original_wire_opaque() {
     const OPAQUE: i32 = 98_471;
     let (mut runtime, root) = runtime("immediate", false).await;
@@ -402,13 +442,12 @@ async fn arc_held_suspension_requires_injected_service_and_retains_one_sealed_le
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn stored_message() -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_static_str("topic-a"));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(b"broadcast-pull"));
-    message.set_wait_store_msg_ok(false);
-    message.properties_string = message_properties_to_string(message.get_properties());
+fn stored_message() -> AppendMessage {
+    let mut message = crate::test_support::append_message(
+        CheetahString::from_static_str("topic-a"),
+        Bytes::from_static(b"broadcast-pull"),
+    );
+    message.message_mut().set_wait_store_msg_ok(false).unwrap();
     message
 }
 
@@ -444,6 +483,7 @@ async fn broadcast_offset_uses_the_canonical_network_session_identity() {
 
     let response = send_and_receive(&mut client, pull_request("group-a", 1, false, OPAQUE)).await;
     assert_eq!(response.code(), ResponseCode::Success as i32);
+    assert_eq!(response.remark().map(CheetahString::as_str), Some("FOUND"));
     assert_eq!(response.opaque(), OPAQUE);
     let observed_session = *sessions.lock().first().expect("observed Pull session");
     assert_eq!(

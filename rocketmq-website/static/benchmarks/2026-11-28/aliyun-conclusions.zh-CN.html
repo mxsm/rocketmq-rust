@@ -1,0 +1,474 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="在阿里云 ECS 上对比 RocketMQ Rust 与 Apache RocketMQ 5.5.0 的 26 个场景，涵盖吞吐量、每条消息的 CPU 时间和尾延迟，并列出实测机器和测试条件。">
+  <meta name="theme-color" content="#fbfaf6">
+  <link rel="canonical" href="https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html">
+  <link rel="alternate" hreflang="en" href="https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://rocketmqrust.com/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html">
+  <title>阿里云多机性能测试结论 | RocketMQ Rust</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fbfaf6;
+      --ink: #172b30;
+      --muted: #4b6061;
+      --line: #cbd3cb;
+      --green: #08675f;
+      --wash: #e9efe7;
+      --copper: #944325;
+      font-family: "Source Sans 3", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; line-height: 1.62; }
+    a { color: var(--green); text-underline-offset: .2em; }
+    a:hover { text-decoration-thickness: 2px; }
+    :focus-visible { outline: 3px solid var(--green); outline-offset: 3px; }
+    .wrap { width: min(1192px, 100% - clamp(36px, 9vw, 128px)); margin-inline: auto; }
+    .skip { position: absolute; top: -5em; left: 1em; background: white; padding: .5rem 1rem; }
+    .skip:focus { top: .3em; }
+    .masthead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; border-bottom: 1px solid var(--ink); padding-block: 16px; }
+    .brand { color: var(--ink); font-size: 1.05rem; font-weight: 750; text-decoration: none; }
+    .masthead small, .meta, .rail h2, thead, .result-label { font-size: .75rem; font-weight: 650; letter-spacing: .075em; text-transform: uppercase; }
+    .masthead small, .meta, .rail h2 { color: var(--muted); }
+    .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, .42fr); gap: clamp(32px, 6vw, 88px); align-items: center; padding-block: clamp(38px, 6vw, 82px); }
+    .meta { display: flex; flex-wrap: wrap; gap: .25rem .85rem; margin: 0 0 14px; }
+    .meta time { font-weight: 500; letter-spacing: .03em; }
+    h1, main h2, .stat { font-family: "STIX Two Text", Georgia, "Songti SC", "SimSun", serif; font-weight: 500; }
+    h1 { font-size: clamp(2.7rem, 5.1vw, 5rem); letter-spacing: -.047em; line-height: 1.04; margin: 0; text-wrap: balance; }
+    .deck { max-width: 63ch; font-size: 1.08rem; color: var(--muted); margin: 1.1rem 0 0; }
+    .headline-result { padding-left: clamp(20px, 3.3vw, 46px); border-left: 1px solid var(--line); }
+    .stat { margin: 0; line-height: 1; font-variant-numeric: lining-nums tabular-nums; color: var(--green); font-size: clamp(3.5rem, 6vw, 6rem); letter-spacing: -.055em; }
+    .stat span { color: var(--muted); font-size: .53em; letter-spacing: -.045em; }
+    .headline-result p:last-child { margin: .5rem 0 0; max-width: 26ch; color: var(--muted); }
+    .spread { display: grid; grid-template-columns: minmax(145px, .25fr) minmax(0, 1fr); gap: clamp(28px, 5vw, 78px); border-top: 1px solid var(--ink); padding-bottom: 64px; }
+    .rail { align-self: start; position: sticky; top: 1rem; padding-block: 1.65rem; }
+    .rail h2 { margin: 0 0 .7rem; }
+    .rail a { display: block; padding: .28rem 0; color: var(--muted); font-size: .92rem; text-decoration: none; }
+    .rail a:hover { color: var(--green); text-decoration: underline; }
+    article { min-width: 0; }
+    article section { padding: clamp(25px, 4vw, 46px) 0; border-bottom: 1px solid var(--line); scroll-margin-top: 1rem; }
+    article section:last-child { border-bottom: 0; padding-bottom: 0; }
+    main h2 { font-size: clamp(1.95rem, 3.3vw, 3rem); line-height: 1.12; letter-spacing: -.035em; margin: 0 0 1rem; }
+    article p, article li, article dd { max-width: 78ch; }
+    article p { margin: .8rem 0; }
+    strong { font-weight: 680; }
+    code { font-family: "IBM Plex Mono", Consolas, monospace; font-size: .9em; }
+    .table-scroll, .chart-scroll { overflow-x: auto; max-width: 100%; }
+    .table-scroll { margin: 1.25rem 0; }
+    table { border-collapse: collapse; width: 100%; line-height: 1.45; font-size: .96rem; }
+    caption { text-align: left; font-weight: 670; margin-bottom: .4rem; }
+    th, td { text-align: left; padding: .64rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+    thead { color: var(--muted); border-block: 1px solid var(--ink); }
+    th:first-child, td:first-child { padding-left: 0; }
+    th:last-child, td:last-child { padding-right: 0; }
+    th[scope="row"] { font-weight: 550; }
+    .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .gap { color: var(--copper); font-weight: 660; }
+    .chart { margin: 1.5rem 0; }
+    .chart figcaption { margin-bottom: .8rem; font-size: .9rem; line-height: 1.45; color: var(--muted); }
+    .chart figcaption strong { display: block; color: var(--ink); font-size: 1.05rem; margin-bottom: .2rem; }
+    .chart-scroll svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+    details { margin: 1rem 0; border-block: 1px solid var(--line); }
+    details + details { margin-top: -1rem; border-top: 0; }
+    summary { color: var(--green); padding: .75rem .2rem; cursor: pointer; font-weight: 650; }
+    details[open] > summary { margin-bottom: .4rem; }
+    details .chart { margin: .65rem 0 1rem; }
+    dl { margin: 1rem 0; }
+    dt { font-weight: 680; margin-top: .75rem; }
+    dd { margin: .15rem 0 .6rem; }
+    aside.funding { border-left: 3px solid var(--green); padding: .78rem 1rem; margin-top: 1rem; background: var(--wash); }
+    .footer { border-top: 1px solid var(--ink); padding-block: 16px 28px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem 1rem; color: var(--muted); font-size: .875rem; }
+    @media (max-width: 760px) {
+      .hero { grid-template-columns: 1fr; gap: 1.2rem; }
+      .headline-result { display: flex; align-items: center; gap: 1rem; border: 0; padding: 0; }
+      .headline-result p:last-child { margin: 0; }
+      .spread { display: block; padding-bottom: 36px; }
+      .rail { position: static; padding: .7rem 0; border-bottom: 1px solid var(--line); }
+      .rail h2 { margin-bottom: .15rem; }
+      .rail a { display: inline-block; margin-right: .9rem; padding: .2rem 0; }
+      table { font-size: .88rem; }
+    }
+    @media print {
+      :root { background: white; color: black; }
+      .wrap { width: 100%; }
+      .rail, .skip, .footer { display: none; }
+      .spread { display: block; }
+      .hero { padding-block: 12px; }
+      article section { padding-block: 12px; }
+      .chart-scroll svg { min-width: 0; }
+      th, td { padding-block: .28rem; }
+      .chart, tr, h2 { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#findings">跳至测试结果</a>
+  <div class="wrap">
+    <header class="masthead">
+      <a class="brand" href="https://rocketmqrust.com/zh-CN/">RocketMQ Rust</a>
+      <a href="aliyun-conclusions.html" hreflang="en" lang="en">English</a>
+    </header>
+    <main>
+      <div class="hero">
+        <div>
+          <p class="meta">阿里云 ECS 多机性能测试 <time datetime="2026-11-28">2026 年 11 月 28 日</time></p>
+          <h1>RocketMQ Rust 与 Apache RocketMQ 5.5.0 性能对比</h1>
+          <p class="deck">Rust 在 gRPC Proxy 上的吞吐量优势最大，同步发送和 LitePull 消费也更快。Java 则在三个高并发 Broker 场景中吞吐量更高。</p>
+        </div>
+        <div class="headline-result">
+          <p class="stat" aria-label="26 项中有 23 项">23<span> / 26</span></p>
+          <p>最终复测的 26 个场景中，有 23 个场景的 Rust 吞吐量达到或超过 Java。</p>
+        </div>
+      </div>
+      <div class="spread">
+        <nav class="rail" aria-label="报告目录">
+          <h2>本页目录</h2>
+          <a href="#findings">吞吐量与延迟</a>
+          <a href="#gaps">Java 领先的场景</a>
+          <a href="#method">测试机器与条件</a>
+          <a href="#implications">部署与后续验证</a>
+        </nav>
+        <article aria-label="性能测试结论">
+          <section id="findings">
+            <h2>吞吐量与延迟</h2>
+            <p>使用 32 条 gRPC 连接、每条连接保持 4 个在途请求时，Rust Proxy 的<strong>吞吐量达到 Java Proxy 的 2.20 倍</strong>，<strong>每条消息占用的 Proxy CPU 时间减少了 62%</strong>。两种 Proxy 均向同一个 Rust Broker 发送消息。</p>
+            <div class="table-scroll">
+              <table>
+                <caption>最终复测中各类负载的吞吐量与 CPU 开销</caption>
+                <thead><tr><th scope="col">负载</th><th scope="col" class="number">吞吐量之比<br>Rust / Java</th><th scope="col">Rust 每条消息的 CPU 时间（相对 Java）</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">gRPC Proxy，同步 / 1 × 256</th><td class="number">1.27× / 1.05×</td><td>分别减少 79% / 34%</td></tr>
+                  <tr><th scope="row">gRPC Proxy，4 × 64 / 32 × 4</th><td class="number">1.46× / 2.20×</td><td>分别减少 39% / 62%</td></tr>
+                  <tr><th scope="row">单 Broker，同步发送</th><td class="number">1.46–1.72×</td><td>消息体从 128 B 到 64 KiB，减少 70%–88%</td></tr>
+                  <tr><th scope="row">单 Broker，LitePull 消费</th><td class="number">1.34–1.43×</td><td>减少 41%–51%</td></tr>
+                  <tr><th scope="row">单 Broker，多连接异步发送（128 B 至 4 KiB）</th><td class="number">1.14–1.23×</td><td>多数场景接近，最多减少 10%</td></tr>
+                  <tr><th scope="row"><code>SYNC_FLUSH</code>，同步 / 异步 4 × 64</th><td class="number">1.32× / 1.22×</td><td>分别减少 43% / 16%</td></tr>
+                  <tr><th scope="row">三副本，同步发送</th><td class="number">1.31×</td><td>三个 Broker 合计减少 32%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>在测过的每种配置下，Rust Proxy 的 p50、p99 和 p99.9 延迟均低于 Java Proxy。单连接保持 256 个在途请求时，<strong>Rust 的 p99 为 6.47 ms，Java 为 8.21 ms</strong>。到 p99.9，两者差距进一步扩大，分别为 7.71 ms 和 27.2 ms。单 Broker 下，Rust 的同步发送和 LitePull 消费也取得了更低的 p99 延迟。</p>
+            <figure class="chart">
+  <figcaption><strong>gRPC Proxy 尾延迟</strong> 发送延迟的第 99 和第 99.9 百分位数，单位为毫秒。两种 Proxy 的后端均为同一个 Rust Broker。</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="gRPC Proxy 尾延迟">
+<svg viewBox="0 0 880 330" width="100%" role="img" aria-label="gRPC Proxy 尾延迟。发送延迟的第 99 和第 99.9 百分位数，单位为毫秒。两种 Proxy 的后端均为同一个 Rust Broker。">
+  <desc>Proxy 1×256 p99。Rust 6.47 毫秒，Java 5.5.0 8.21 毫秒。 Proxy 1×256 p99.9。Rust 7.71 毫秒，Java 5.5.0 27.2 毫秒。 Proxy 4×64 p99。Rust 5.19 毫秒，Java 5.5.0 10.1 毫秒。 Proxy 4×64 p99.9。Rust 7.19 毫秒，Java 5.5.0 28.0 毫秒。 Proxy 32×4 p99。Rust 2.85 毫秒，Java 5.5.0 7.94 毫秒。 Proxy 32×4 p99.9。Rust 4.91 毫秒，Java 5.5.0 25.6 毫秒。</desc>
+  <g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="106" y="1" font-size="12" fill="#374d58">Java 5.5.0</text></g>
+  <line x1="250.0" y1="44" x2="250.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="250.0" y="312" font-size="11" fill="#526772" text-anchor="middle">0 ms</text>
+  <line x1="360.0" y1="44" x2="360.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="360.0" y="312" font-size="11" fill="#526772" text-anchor="middle">8 ms</text>
+  <line x1="470.0" y1="44" x2="470.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="470.0" y="312" font-size="11" fill="#526772" text-anchor="middle">16 ms</text>
+  <line x1="580.0" y1="44" x2="580.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="580.0" y="312" font-size="11" fill="#526772" text-anchor="middle">24 ms</text>
+  <line x1="690.0" y1="44" x2="690.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="690.0" y="312" font-size="11" fill="#526772" text-anchor="middle">32 ms</text>
+  <line x1="800.0" y1="44" x2="800.0" y2="296" stroke="#dbe2e3"></line>
+  <text x="800.0" y="312" font-size="11" fill="#526772" text-anchor="middle">40 ms</text>
+  <g class="mark"><title>Proxy 1×256 p99。Rust 6.47 毫秒，Java 5.5.0 8.21 毫秒。</title><rect x="250" y="50" width="550" height="34" fill="transparent"></rect><rect x="250" y="53" width="88.9" height="12" rx="4" fill="#08675f"></rect><text x="343.9" y="63" font-size="11" fill="#374d58">6.47</text><rect x="250" y="67" width="112.9" height="12" rx="4" fill="#a24d2a"></rect><text x="367.9" y="77" font-size="11" fill="#374d58">8.21</text></g>
+  <text x="240" y="70.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 1×256 p99</text>
+  <g class="mark"><title>Proxy 1×256 p99.9。Rust 7.71 毫秒，Java 5.5.0 27.2 毫秒。</title><rect x="250" y="90" width="550" height="34" fill="transparent"></rect><rect x="250" y="93" width="106.1" height="12" rx="4" fill="#08675f"></rect><text x="361.1" y="103" font-size="11" fill="#374d58">7.71</text><rect x="250" y="107" width="373.8" height="12" rx="4" fill="#a24d2a"></rect><text x="628.8" y="117" font-size="11" fill="#374d58">27.2</text></g>
+  <text x="240" y="110.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 1×256 p99.9</text>
+  <g class="mark"><title>Proxy 4×64 p99。Rust 5.19 毫秒，Java 5.5.0 10.1 毫秒。</title><rect x="250" y="130" width="550" height="34" fill="transparent"></rect><rect x="250" y="133" width="71.3" height="12" rx="4" fill="#08675f"></rect><text x="326.3" y="143" font-size="11" fill="#374d58">5.19</text><rect x="250" y="147" width="139.0" height="12" rx="4" fill="#a24d2a"></rect><text x="394.0" y="157" font-size="11" fill="#374d58">10.1</text></g>
+  <text x="240" y="150.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 4×64 p99</text>
+  <g class="mark"><title>Proxy 4×64 p99.9。Rust 7.19 毫秒，Java 5.5.0 28.0 毫秒。</title><rect x="250" y="170" width="550" height="34" fill="transparent"></rect><rect x="250" y="173" width="98.9" height="12" rx="4" fill="#08675f"></rect><text x="353.9" y="183" font-size="11" fill="#374d58">7.19</text><rect x="250" y="187" width="385.3" height="12" rx="4" fill="#a24d2a"></rect><text x="640.3" y="197" font-size="11" fill="#374d58">28.0</text></g>
+  <text x="240" y="190.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 4×64 p99.9</text>
+  <g class="mark"><title>Proxy 32×4 p99。Rust 2.85 毫秒，Java 5.5.0 7.94 毫秒。</title><rect x="250" y="210" width="550" height="34" fill="transparent"></rect><rect x="250" y="213" width="39.2" height="12" rx="4" fill="#08675f"></rect><text x="294.2" y="223" font-size="11" fill="#374d58">2.85</text><rect x="250" y="227" width="109.2" height="12" rx="4" fill="#a24d2a"></rect><text x="364.2" y="237" font-size="11" fill="#374d58">7.94</text></g>
+  <text x="240" y="230.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 32×4 p99</text>
+  <g class="mark"><title>Proxy 32×4 p99.9。Rust 4.91 毫秒，Java 5.5.0 25.6 毫秒。</title><rect x="250" y="250" width="550" height="34" fill="transparent"></rect><rect x="250" y="253" width="67.5" height="12" rx="4" fill="#08675f"></rect><text x="322.5" y="263" font-size="11" fill="#374d58">4.91</text><rect x="250" y="267" width="352.3" height="12" rx="4" fill="#a24d2a"></rect><text x="607.3" y="277" font-size="11" fill="#374d58">25.6</text></g>
+  <text x="240" y="270.0" font-size="12" fill="#182f3b" text-anchor="end">Proxy 32×4 p99.9</text>
+  <line x1="250" y1="44" x2="250" y2="296" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            <details open><summary>对比全部 26 个场景的吞吐量</summary>
+              <figure class="chart">
+  <figcaption><strong>26 种负载的吞吐差异</strong> 以 Java 的吞吐为基准，比较最终复测中 Rust 的吞吐变化。零点竖线表示两者持平。</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="26 种负载的吞吐差异">
+<svg viewBox="0 0 880 736" width="100%" role="img" aria-label="26 种负载的吞吐差异。以 Java 的吞吐为基准，比较最终复测中 Rust 的吞吐变化。零点竖线表示两者持平。">
+  <desc>Proxy · 32×4。Rust 吞吐为 Java 的 2.20 倍，比 Java 高 120%。 Proxy · 4×64。Rust 吞吐为 Java 的 1.46 倍，比 Java 高 46%。 Proxy · 同步。Rust 吞吐为 Java 的 1.27 倍，比 Java 高 27%。 Proxy · 1×256。Rust 吞吐为 Java 的 1.05 倍，比 Java 高 5%。 单副本 · 1 KiB 同步。Rust 吞吐为 Java 的 1.72 倍，比 Java 高 72%。 单副本 · 128 B 同步。Rust 吞吐为 Java 的 1.69 倍，比 Java 高 69%。 单副本 · 4 KiB 同步。Rust 吞吐为 Java 的 1.65 倍，比 Java 高 65%。 单副本 · 64 KiB 同步。Rust 吞吐为 Java 的 1.46 倍，比 Java 高 46%。 单副本 · 64 KiB LitePull。Rust 吞吐为 Java 的 1.43 倍，比 Java 高 43%。 单副本 · 1 KiB LitePull。Rust 吞吐为 Java 的 1.38 倍，比 Java 高 38%。 单副本 · 128 B LitePull。Rust 吞吐为 Java 的 1.36 倍，比 Java 高 36%。 单副本 · 4 KiB LitePull。Rust 吞吐为 Java 的 1.34 倍，比 Java 高 34%。 单副本 · SYNC_FLUSH 同步。Rust 吞吐为 Java 的 1.32 倍，比 Java 高 32%。 单副本 · 1 KiB 异步 4×64。Rust 吞吐为 Java 的 1.23 倍，比 Java 高 23%。 单副本 · Java 生产者单连接、1 线程。Rust 吞吐为 Java 的 1.23 倍，比 Java 高 23%。 单副本 · SYNC_FLUSH 异步 4×64。Rust 吞吐为 Java 的 1.22 倍，比 Java 高 22%。 单副本 · 1 KiB 异步 16×16。Rust 吞吐为 Java 的 1.17 倍，比 Java 高 17%。 单副本 · 128 B 异步 4×64。Rust 吞吐为 Java 的 1.17 倍，比 Java 高 17%。 单副本 · 4 KiB 异步 4×64。Rust 吞吐为 Java 的 1.14 倍，比 Java 高 14%。 单副本 · SYNC_FLUSH 异步 1×256。Rust 吞吐为 Java 的 1.04 倍，比 Java 高 4%。 单副本 · 1 KiB 异步 1×256。Rust 吞吐为 Java 的 1.03 倍，比 Java 高 3%。 单副本 · 64 KiB 异步 4×64。Rust 吞吐为 Java 的 1.01 倍，比 Java 高 1%。 单副本 · Java 生产者单连接、256 线程。Rust 吞吐为 Java 的 0.92 倍，比 Java 低 8%。 三副本 · 同步。Rust 吞吐为 Java 的 1.31 倍，比 Java 高 31%。 三副本 · 异步 4×64。Rust 吞吐为 Java 的 0.94 倍，比 Java 低 6%。 三副本 · 异步 1×256。Rust 吞吐为 Java 的 0.93 倍，比 Java 低 7%。</desc>
+  <g transform="translate(220,24)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust 吞吐高于 Java</text><rect x="190" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="208" y="1" font-size="12" fill="#374d58">Rust 吞吐低于 Java</text></g>
+  <line x1="240.0" y1="46" x2="240.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="240.0" y="718" font-size="11" fill="#526772" text-anchor="middle">-20%</text>
+  <line x1="320.0" y1="46" x2="320.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="320.0" y="718" font-size="11" fill="#526772" text-anchor="middle">0%（持平）</text>
+  <line x1="420.0" y1="46" x2="420.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="420.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+25%</text>
+  <line x1="520.0" y1="46" x2="520.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="520.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+50%</text>
+  <line x1="620.0" y1="46" x2="620.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="620.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+75%</text>
+  <line x1="720.0" y1="46" x2="720.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="720.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+100%</text>
+  <line x1="820.0" y1="46" x2="820.0" y2="702" stroke="#dbe2e3"></line>
+  <text x="820.0" y="718" font-size="11" fill="#526772" text-anchor="middle">+125%</text>
+  <text x="8" y="66" font-size="13" font-weight="700" fill="#182f3b">Proxy</text>
+  <g class="mark"><title>Proxy · 32×4。Rust 吞吐为 Java 的 2.20 倍，比 Java 高 120%。</title><rect x="220" y="76" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="80.0" width="478.3" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="91.0" font-size="12" fill="#182f3b" text-anchor="end">32×4</text>
+  <text x="804.3" y="91.0" font-size="12" font-weight="600" fill="#374d58">+120%</text>
+  <g class="mark"><title>Proxy · 4×64。Rust 吞吐为 Java 的 1.46 倍，比 Java 高 46%。</title><rect x="220" y="98" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="102.0" width="183.1" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="113.0" font-size="12" fill="#182f3b" text-anchor="end">4×64</text>
+  <text x="509.1" y="113.0" font-size="12" font-weight="600" fill="#374d58">+46%</text>
+  <g class="mark"><title>Proxy · 同步。Rust 吞吐为 Java 的 1.27 倍，比 Java 高 27%。</title><rect x="220" y="120" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="124.0" width="109.3" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="135.0" font-size="12" fill="#182f3b" text-anchor="end">同步</text>
+  <text x="435.3" y="135.0" font-size="12" font-weight="600" fill="#374d58">+27%</text>
+  <g class="mark"><title>Proxy · 1×256。Rust 吞吐为 Java 的 1.05 倍，比 Java 高 5%。</title><rect x="220" y="142" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="146.0" width="18.0" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="157.0" font-size="12" fill="#182f3b" text-anchor="end">1×256</text>
+  <text x="344.0" y="157.0" font-size="12" font-weight="600" fill="#374d58">+5%</text>
+  <text x="8" y="178" font-size="13" font-weight="700" fill="#182f3b">单副本</text>
+  <g class="mark"><title>单副本 · 1 KiB 同步。Rust 吞吐为 Java 的 1.72 倍，比 Java 高 72%。</title><rect x="220" y="188" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="192.0" width="287.4" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="203.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 同步</text>
+  <text x="613.4" y="203.0" font-size="12" font-weight="600" fill="#374d58">+72%</text>
+  <g class="mark"><title>单副本 · 128 B 同步。Rust 吞吐为 Java 的 1.69 倍，比 Java 高 69%。</title><rect x="220" y="210" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="214.0" width="277.4" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="225.0" font-size="12" fill="#182f3b" text-anchor="end">128 B 同步</text>
+  <text x="603.4" y="225.0" font-size="12" font-weight="600" fill="#374d58">+69%</text>
+  <g class="mark"><title>单副本 · 4 KiB 同步。Rust 吞吐为 Java 的 1.65 倍，比 Java 高 65%。</title><rect x="220" y="232" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="236.0" width="261.7" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="247.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB 同步</text>
+  <text x="587.7" y="247.0" font-size="12" font-weight="600" fill="#374d58">+65%</text>
+  <g class="mark"><title>单副本 · 64 KiB 同步。Rust 吞吐为 Java 的 1.46 倍，比 Java 高 46%。</title><rect x="220" y="254" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="258.0" width="184.2" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="269.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB 同步</text>
+  <text x="510.2" y="269.0" font-size="12" font-weight="600" fill="#374d58">+46%</text>
+  <g class="mark"><title>单副本 · 64 KiB LitePull。Rust 吞吐为 Java 的 1.43 倍，比 Java 高 43%。</title><rect x="220" y="276" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="280.0" width="173.4" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="291.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB LitePull</text>
+  <text x="499.4" y="291.0" font-size="12" font-weight="600" fill="#374d58">+43%</text>
+  <g class="mark"><title>单副本 · 1 KiB LitePull。Rust 吞吐为 Java 的 1.38 倍，比 Java 高 38%。</title><rect x="220" y="298" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="302.0" width="150.9" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="313.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB LitePull</text>
+  <text x="476.9" y="313.0" font-size="12" font-weight="600" fill="#374d58">+38%</text>
+  <g class="mark"><title>单副本 · 128 B LitePull。Rust 吞吐为 Java 的 1.36 倍，比 Java 高 36%。</title><rect x="220" y="320" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="324.0" width="145.1" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="335.0" font-size="12" fill="#182f3b" text-anchor="end">128 B LitePull</text>
+  <text x="471.1" y="335.0" font-size="12" font-weight="600" fill="#374d58">+36%</text>
+  <g class="mark"><title>单副本 · 4 KiB LitePull。Rust 吞吐为 Java 的 1.34 倍，比 Java 高 34%。</title><rect x="220" y="342" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="346.0" width="137.6" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="357.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB LitePull</text>
+  <text x="463.6" y="357.0" font-size="12" font-weight="600" fill="#374d58">+34%</text>
+  <g class="mark"><title>单副本 · SYNC_FLUSH 同步。Rust 吞吐为 Java 的 1.32 倍，比 Java 高 32%。</title><rect x="220" y="364" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="368.0" width="126.2" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="379.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH 同步</text>
+  <text x="452.2" y="379.0" font-size="12" font-weight="600" fill="#374d58">+32%</text>
+  <g class="mark"><title>单副本 · 1 KiB 异步 4×64。Rust 吞吐为 Java 的 1.23 倍，比 Java 高 23%。</title><rect x="220" y="386" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="390.0" width="93.6" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="401.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 异步 4×64</text>
+  <text x="419.6" y="401.0" font-size="12" font-weight="600" fill="#374d58">+23%</text>
+  <g class="mark"><title>单副本 · Java 生产者单连接、1 线程。Rust 吞吐为 Java 的 1.23 倍，比 Java 高 23%。</title><rect x="220" y="408" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="412.0" width="93.0" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="423.0" font-size="12" fill="#182f3b" text-anchor="end">Java 生产者 · 1 线程</text>
+  <text x="419.0" y="423.0" font-size="12" font-weight="600" fill="#374d58">+23%</text>
+  <g class="mark"><title>单副本 · SYNC_FLUSH 异步 4×64。Rust 吞吐为 Java 的 1.22 倍，比 Java 高 22%。</title><rect x="220" y="430" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="434.0" width="88.8" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="445.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH 异步 4×64</text>
+  <text x="414.8" y="445.0" font-size="12" font-weight="600" fill="#374d58">+22%</text>
+  <g class="mark"><title>单副本 · 1 KiB 异步 16×16。Rust 吞吐为 Java 的 1.17 倍，比 Java 高 17%。</title><rect x="220" y="452" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="456.0" width="67.8" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="467.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 异步 16×16</text>
+  <text x="393.8" y="467.0" font-size="12" font-weight="600" fill="#374d58">+17%</text>
+  <g class="mark"><title>单副本 · 128 B 异步 4×64。Rust 吞吐为 Java 的 1.17 倍，比 Java 高 17%。</title><rect x="220" y="474" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="478.0" width="67.0" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="489.0" font-size="12" fill="#182f3b" text-anchor="end">128 B 异步 4×64</text>
+  <text x="393.0" y="489.0" font-size="12" font-weight="600" fill="#374d58">+17%</text>
+  <g class="mark"><title>单副本 · 4 KiB 异步 4×64。Rust 吞吐为 Java 的 1.14 倍，比 Java 高 14%。</title><rect x="220" y="496" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="500.0" width="54.5" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="511.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB 异步 4×64</text>
+  <text x="380.5" y="511.0" font-size="12" font-weight="600" fill="#374d58">+14%</text>
+  <g class="mark"><title>单副本 · SYNC_FLUSH 异步 1×256。Rust 吞吐为 Java 的 1.04 倍，比 Java 高 4%。</title><rect x="220" y="518" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="522.0" width="16.1" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="533.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH 异步 1×256</text>
+  <text x="342.1" y="533.0" font-size="12" font-weight="600" fill="#374d58">+4%</text>
+  <g class="mark"><title>单副本 · 1 KiB 异步 1×256。Rust 吞吐为 Java 的 1.03 倍，比 Java 高 3%。</title><rect x="220" y="540" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="544.0" width="12.5" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="555.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 异步 1×256</text>
+  <text x="338.5" y="555.0" font-size="12" font-weight="600" fill="#374d58">+3%</text>
+  <g class="mark"><title>单副本 · 64 KiB 异步 4×64。Rust 吞吐为 Java 的 1.01 倍，比 Java 高 1%。</title><rect x="220" y="562" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="566.0" width="4.3" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="577.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB 异步 4×64</text>
+  <text x="330.3" y="577.0" font-size="12" font-weight="600" fill="#374d58">+1%</text>
+  <g class="mark"><title>单副本 · Java 生产者单连接、256 线程。Rust 吞吐为 Java 的 0.92 倍，比 Java 低 8%。</title><rect x="220" y="584" width="600" height="22" fill="transparent"></rect><rect x="287.2" y="588.0" width="32.8" height="14" rx="4" fill="#a24d2a"></rect></g>
+  <text x="210" y="599.0" font-size="12" fill="#182f3b" text-anchor="end">Java 生产者 · 256 线程</text>
+  <text x="281.2" y="599.0" font-size="12" font-weight="600" fill="#374d58" text-anchor="end">−8%</text>
+  <text x="8" y="620" font-size="13" font-weight="700" fill="#182f3b">三副本</text>
+  <g class="mark"><title>三副本 · 同步。Rust 吞吐为 Java 的 1.31 倍，比 Java 高 31%。</title><rect x="220" y="630" width="600" height="22" fill="transparent"></rect><rect x="320.0" y="634.0" width="123.5" height="14" rx="4" fill="#08675f"></rect></g>
+  <text x="210" y="645.0" font-size="12" fill="#182f3b" text-anchor="end">同步</text>
+  <text x="449.5" y="645.0" font-size="12" font-weight="600" fill="#374d58">+31%</text>
+  <g class="mark"><title>三副本 · 异步 4×64。Rust 吞吐为 Java 的 0.94 倍，比 Java 低 6%。</title><rect x="220" y="652" width="600" height="22" fill="transparent"></rect><rect x="296.3" y="656.0" width="23.7" height="14" rx="4" fill="#a24d2a"></rect></g>
+  <text x="210" y="667.0" font-size="12" fill="#182f3b" text-anchor="end">异步 4×64</text>
+  <text x="290.3" y="667.0" font-size="12" font-weight="600" fill="#374d58" text-anchor="end">−6%</text>
+  <g class="mark"><title>三副本 · 异步 1×256。Rust 吞吐为 Java 的 0.93 倍，比 Java 低 7%。</title><rect x="220" y="674" width="600" height="22" fill="transparent"></rect><rect x="292.9" y="678.0" width="27.1" height="14" rx="4" fill="#a24d2a"></rect></g>
+  <text x="210" y="689.0" font-size="12" fill="#182f3b" text-anchor="end">异步 1×256</text>
+  <text x="286.9" y="689.0" font-size="12" font-weight="600" fill="#374d58" text-anchor="end">−7%</text>
+  <line x1="320.0" y1="46" x2="320.0" y2="702" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+            <details open><summary>对比各场景的吞吐量增幅与 CPU 时间降幅</summary>
+              <figure class="chart">
+  <figcaption><strong>吞吐和每条消息的 CPU 时间</strong> 图中选取 Rust 吞吐较高的负载。两项变化都以 Java 为基准，三副本同步发送的 CPU 时间为三个 Broker 合计值。</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="吞吐和每条消息的 CPU 时间">
+<svg viewBox="0 0 880 758" width="100%" role="img" aria-label="吞吐和每条消息的 CPU 时间。图中选取 Rust 吞吐较高的负载。两项变化都以 Java 为基准，三副本同步发送的 CPU 时间为三个 Broker 合计值。">
+  <desc>Proxy · 32 连接 × 4。Rust 吞吐比 Java 高 120%，每条消息的 CPU 时间比 Java 少 62%。 Proxy · 4 连接 × 64。Rust 吞吐比 Java 高 46%，每条消息的 CPU 时间比 Java 少 39%。 Proxy · 同步。Rust 吞吐比 Java 高 27%，每条消息的 CPU 时间比 Java 少 79%。 Proxy · 1 连接 × 256。Rust 吞吐比 Java 高 5%，每条消息的 CPU 时间比 Java 少 34%。 单副本 · 1 KiB 同步。Rust 吞吐比 Java 高 72%，每条消息的 CPU 时间比 Java 少 70%。 单副本 · 128 B 同步。Rust 吞吐比 Java 高 69%，每条消息的 CPU 时间比 Java 少 71%。 单副本 · 4 KiB 同步。Rust 吞吐比 Java 高 65%，每条消息的 CPU 时间比 Java 少 73%。 单副本 · 64 KiB 同步。Rust 吞吐比 Java 高 46%，每条消息的 CPU 时间比 Java 少 88%。 单副本 · SYNC_FLUSH 同步。Rust 吞吐比 Java 高 32%，每条消息的 CPU 时间比 Java 少 43%。 单副本 · 1 KiB LitePull。Rust 吞吐比 Java 高 38%，每条消息的 CPU 时间比 Java 少 41%。 单副本 · 64 KiB LitePull。Rust 吞吐比 Java 高 43%，每条消息的 CPU 时间比 Java 少 50%。 单副本 · 1 KiB 异步 4×64。Rust 吞吐比 Java 高 23%，每条消息的 CPU 时间比 Java 少 10%。 单副本 · SYNC_FLUSH 异步 4×64。Rust 吞吐比 Java 高 22%，每条消息的 CPU 时间比 Java 少 16%。 单副本 · 1 KiB 异步 16×16。Rust 吞吐比 Java 高 17%，每条消息的 CPU 时间比 Java 少 7%。 三副本 · 同步（三个 Broker 合计 CPU）。Rust 吞吐比 Java 高 31%，每条消息的 CPU 时间比 Java 少 32%。</desc>
+  <g transform="translate(250,24)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">吞吐增幅</text><rect x="244" y="-9" width="12" height="12" rx="3" fill="#485f83"></rect><text x="262" y="1" font-size="12" fill="#374d58">每条消息 CPU 时间降幅</text></g>
+  <line x1="250.0" y1="46" x2="250.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="250.0" y="740" font-size="11" fill="#526772" text-anchor="middle">0%</text>
+  <line x1="360.0" y1="46" x2="360.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="360.0" y="740" font-size="11" fill="#526772" text-anchor="middle">25%</text>
+  <line x1="470.0" y1="46" x2="470.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="470.0" y="740" font-size="11" fill="#526772" text-anchor="middle">50%</text>
+  <line x1="580.0" y1="46" x2="580.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="580.0" y="740" font-size="11" fill="#526772" text-anchor="middle">75%</text>
+  <line x1="690.0" y1="46" x2="690.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="690.0" y="740" font-size="11" fill="#526772" text-anchor="middle">100%</text>
+  <line x1="800.0" y1="46" x2="800.0" y2="724" stroke="#dbe2e3"></line>
+  <text x="800.0" y="740" font-size="11" fill="#526772" text-anchor="middle">125%</text>
+  <text x="8" y="66" font-size="13" font-weight="700" fill="#182f3b">Proxy</text>
+  <g class="mark"><title>Proxy · 32 连接 × 4。Rust 吞吐比 Java 高 120%，每条消息的 CPU 时间比 Java 少 62%。</title><rect x="250" y="74" width="550" height="34" fill="transparent"></rect><rect x="250" y="78" width="526.1" height="13" rx="4" fill="#08675f"></rect><text x="782.1" y="89" font-size="11" font-weight="600" fill="#374d58">+120%</text><rect x="250" y="93" width="274.4" height="13" rx="4" fill="#485f83"></rect><text x="530.4" y="104" font-size="11" font-weight="600" fill="#374d58">−62%</text></g>
+  <text x="240" y="94.0" font-size="12" fill="#182f3b" text-anchor="end">32 连接 × 4</text>
+  <g class="mark"><title>Proxy · 4 连接 × 64。Rust 吞吐比 Java 高 46%，每条消息的 CPU 时间比 Java 少 39%。</title><rect x="250" y="114" width="550" height="34" fill="transparent"></rect><rect x="250" y="118" width="201.5" height="13" rx="4" fill="#08675f"></rect><text x="457.5" y="129" font-size="11" font-weight="600" fill="#374d58">+46%</text><rect x="250" y="133" width="173.6" height="13" rx="4" fill="#485f83"></rect><text x="429.6" y="144" font-size="11" font-weight="600" fill="#374d58">−39%</text></g>
+  <text x="240" y="134.0" font-size="12" fill="#182f3b" text-anchor="end">4 连接 × 64</text>
+  <g class="mark"><title>Proxy · 同步。Rust 吞吐比 Java 高 27%，每条消息的 CPU 时间比 Java 少 79%。</title><rect x="250" y="154" width="550" height="34" fill="transparent"></rect><rect x="250" y="158" width="120.3" height="13" rx="4" fill="#08675f"></rect><text x="376.3" y="169" font-size="11" font-weight="600" fill="#374d58">+27%</text><rect x="250" y="173" width="347.2" height="13" rx="4" fill="#485f83"></rect><text x="603.2" y="184" font-size="11" font-weight="600" fill="#374d58">−79%</text></g>
+  <text x="240" y="174.0" font-size="12" fill="#182f3b" text-anchor="end">同步</text>
+  <g class="mark"><title>Proxy · 1 连接 × 256。Rust 吞吐比 Java 高 5%，每条消息的 CPU 时间比 Java 少 34%。</title><rect x="250" y="194" width="550" height="34" fill="transparent"></rect><rect x="250" y="198" width="19.8" height="13" rx="4" fill="#08675f"></rect><text x="275.8" y="209" font-size="11" font-weight="600" fill="#374d58">+5%</text><rect x="250" y="213" width="149.6" height="13" rx="4" fill="#485f83"></rect><text x="405.6" y="224" font-size="11" font-weight="600" fill="#374d58">−34%</text></g>
+  <text x="240" y="214.0" font-size="12" fill="#182f3b" text-anchor="end">1 连接 × 256</text>
+  <text x="8" y="248" font-size="13" font-weight="700" fill="#182f3b">单副本</text>
+  <g class="mark"><title>单副本 · 1 KiB 同步。Rust 吞吐比 Java 高 72%，每条消息的 CPU 时间比 Java 少 70%。</title><rect x="250" y="256" width="550" height="34" fill="transparent"></rect><rect x="250" y="260" width="316.2" height="13" rx="4" fill="#08675f"></rect><text x="572.2" y="271" font-size="11" font-weight="600" fill="#374d58">+72%</text><rect x="250" y="275" width="308.3" height="13" rx="4" fill="#485f83"></rect><text x="564.3" y="286" font-size="11" font-weight="600" fill="#374d58">−70%</text></g>
+  <text x="240" y="276.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 同步</text>
+  <g class="mark"><title>单副本 · 128 B 同步。Rust 吞吐比 Java 高 69%，每条消息的 CPU 时间比 Java 少 71%。</title><rect x="250" y="296" width="550" height="34" fill="transparent"></rect><rect x="250" y="300" width="305.2" height="13" rx="4" fill="#08675f"></rect><text x="561.2" y="311" font-size="11" font-weight="600" fill="#374d58">+69%</text><rect x="250" y="315" width="311.7" height="13" rx="4" fill="#485f83"></rect><text x="567.7" y="326" font-size="11" font-weight="600" fill="#374d58">−71%</text></g>
+  <text x="240" y="316.0" font-size="12" fill="#182f3b" text-anchor="end">128 B 同步</text>
+  <g class="mark"><title>单副本 · 4 KiB 同步。Rust 吞吐比 Java 高 65%，每条消息的 CPU 时间比 Java 少 73%。</title><rect x="250" y="336" width="550" height="34" fill="transparent"></rect><rect x="250" y="340" width="287.9" height="13" rx="4" fill="#08675f"></rect><text x="543.9" y="351" font-size="11" font-weight="600" fill="#374d58">+65%</text><rect x="250" y="355" width="320.8" height="13" rx="4" fill="#485f83"></rect><text x="576.8" y="366" font-size="11" font-weight="600" fill="#374d58">−73%</text></g>
+  <text x="240" y="356.0" font-size="12" fill="#182f3b" text-anchor="end">4 KiB 同步</text>
+  <g class="mark"><title>单副本 · 64 KiB 同步。Rust 吞吐比 Java 高 46%，每条消息的 CPU 时间比 Java 少 88%。</title><rect x="250" y="376" width="550" height="34" fill="transparent"></rect><rect x="250" y="380" width="202.6" height="13" rx="4" fill="#08675f"></rect><text x="458.6" y="391" font-size="11" font-weight="600" fill="#374d58">+46%</text><rect x="250" y="395" width="385.7" height="13" rx="4" fill="#485f83"></rect><text x="641.7" y="406" font-size="11" font-weight="600" fill="#374d58">−88%</text></g>
+  <text x="240" y="396.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB 同步</text>
+  <g class="mark"><title>单副本 · SYNC_FLUSH 同步。Rust 吞吐比 Java 高 32%，每条消息的 CPU 时间比 Java 少 43%。</title><rect x="250" y="416" width="550" height="34" fill="transparent"></rect><rect x="250" y="420" width="138.8" height="13" rx="4" fill="#08675f"></rect><text x="394.8" y="431" font-size="11" font-weight="600" fill="#374d58">+32%</text><rect x="250" y="435" width="189.1" height="13" rx="4" fill="#485f83"></rect><text x="445.1" y="446" font-size="11" font-weight="600" fill="#374d58">−43%</text></g>
+  <text x="240" y="436.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH 同步</text>
+  <g class="mark"><title>单副本 · 1 KiB LitePull。Rust 吞吐比 Java 高 38%，每条消息的 CPU 时间比 Java 少 41%。</title><rect x="250" y="456" width="550" height="34" fill="transparent"></rect><rect x="250" y="460" width="166.0" height="13" rx="4" fill="#08675f"></rect><text x="422.0" y="471" font-size="11" font-weight="600" fill="#374d58">+38%</text><rect x="250" y="475" width="181.0" height="13" rx="4" fill="#485f83"></rect><text x="437.0" y="486" font-size="11" font-weight="600" fill="#374d58">−41%</text></g>
+  <text x="240" y="476.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB LitePull</text>
+  <g class="mark"><title>单副本 · 64 KiB LitePull。Rust 吞吐比 Java 高 43%，每条消息的 CPU 时间比 Java 少 50%。</title><rect x="250" y="496" width="550" height="34" fill="transparent"></rect><rect x="250" y="500" width="190.7" height="13" rx="4" fill="#08675f"></rect><text x="446.7" y="511" font-size="11" font-weight="600" fill="#374d58">+43%</text><rect x="250" y="515" width="221.9" height="13" rx="4" fill="#485f83"></rect><text x="477.9" y="526" font-size="11" font-weight="600" fill="#374d58">−50%</text></g>
+  <text x="240" y="516.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB LitePull</text>
+  <g class="mark"><title>单副本 · 1 KiB 异步 4×64。Rust 吞吐比 Java 高 23%，每条消息的 CPU 时间比 Java 少 10%。</title><rect x="250" y="536" width="550" height="34" fill="transparent"></rect><rect x="250" y="540" width="102.9" height="13" rx="4" fill="#08675f"></rect><text x="358.9" y="551" font-size="11" font-weight="600" fill="#374d58">+23%</text><rect x="250" y="555" width="42.7" height="13" rx="4" fill="#485f83"></rect><text x="298.7" y="566" font-size="11" font-weight="600" fill="#374d58">−10%</text></g>
+  <text x="240" y="556.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 异步 4×64</text>
+  <g class="mark"><title>单副本 · SYNC_FLUSH 异步 4×64。Rust 吞吐比 Java 高 22%，每条消息的 CPU 时间比 Java 少 16%。</title><rect x="250" y="576" width="550" height="34" fill="transparent"></rect><rect x="250" y="580" width="97.7" height="13" rx="4" fill="#08675f"></rect><text x="353.7" y="591" font-size="11" font-weight="600" fill="#374d58">+22%</text><rect x="250" y="595" width="68.2" height="13" rx="4" fill="#485f83"></rect><text x="324.2" y="606" font-size="11" font-weight="600" fill="#374d58">−16%</text></g>
+  <text x="240" y="596.0" font-size="12" fill="#182f3b" text-anchor="end">SYNC_FLUSH 异步 4×64</text>
+  <g class="mark"><title>单副本 · 1 KiB 异步 16×16。Rust 吞吐比 Java 高 17%，每条消息的 CPU 时间比 Java 少 7%。</title><rect x="250" y="616" width="550" height="34" fill="transparent"></rect><rect x="250" y="620" width="74.6" height="13" rx="4" fill="#08675f"></rect><text x="330.6" y="631" font-size="11" font-weight="600" fill="#374d58">+17%</text><rect x="250" y="635" width="31.0" height="13" rx="4" fill="#485f83"></rect><text x="287.0" y="646" font-size="11" font-weight="600" fill="#374d58">−7%</text></g>
+  <text x="240" y="636.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 异步 16×16</text>
+  <text x="8" y="670" font-size="13" font-weight="700" fill="#182f3b">三副本</text>
+  <g class="mark"><title>三副本 · 同步（三个 Broker 合计 CPU）。Rust 吞吐比 Java 高 31%，每条消息的 CPU 时间比 Java 少 32%。</title><rect x="250" y="678" width="550" height="34" fill="transparent"></rect><rect x="250" y="682" width="135.8" height="13" rx="4" fill="#08675f"></rect><text x="391.8" y="693" font-size="11" font-weight="600" fill="#374d58">+31%</text><rect x="250" y="697" width="141.2" height="13" rx="4" fill="#485f83"></rect><text x="397.2" y="708" font-size="11" font-weight="600" fill="#374d58">−32%</text></g>
+  <text x="240" y="698.0" font-size="12" fill="#182f3b" text-anchor="end">同步（三个 Broker 合计 CPU）</text>
+  <line x1="250" y1="46" x2="250" y2="724" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+            <details open><summary>对比单 Broker 的 p99 延迟</summary>
+              <figure class="chart">
+  <figcaption><strong>单副本 Broker 的 p99 延迟</strong> 同步发送与 LitePull 消费的第 99 百分位延迟，单位为毫秒。</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="单副本 Broker 的 p99 延迟">
+<svg viewBox="0 0 880 210" width="100%" role="img" aria-label="单副本 Broker 的 p99 延迟。同步发送与 LitePull 消费的第 99 百分位延迟，单位为毫秒。">
+  <desc>单副本 1 KiB 同步 p99。Rust 0.20 毫秒，Java 5.5.0 0.36 毫秒。 单副本 64 KiB 同步 p99。Rust 0.38 毫秒，Java 5.5.0 0.67 毫秒。 单副本 1 KiB LitePull p99。Rust 0.26 毫秒，Java 5.5.0 0.36 毫秒。</desc>
+  <g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="106" y="1" font-size="12" fill="#374d58">Java 5.5.0</text></g>
+  <line x1="250.0" y1="44" x2="250.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="250.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0 ms</text>
+  <line x1="360.0" y1="44" x2="360.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="360.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.16 ms</text>
+  <line x1="470.0" y1="44" x2="470.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="470.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.32 ms</text>
+  <line x1="580.0" y1="44" x2="580.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="580.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.48 ms</text>
+  <line x1="690.0" y1="44" x2="690.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="690.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.64 ms</text>
+  <line x1="800.0" y1="44" x2="800.0" y2="176" stroke="#dbe2e3"></line>
+  <text x="800.0" y="192" font-size="11" fill="#526772" text-anchor="middle">0.8 ms</text>
+  <g class="mark"><title>单副本 1 KiB 同步 p99。Rust 0.20 毫秒，Java 5.5.0 0.36 毫秒。</title><rect x="250" y="50" width="550" height="34" fill="transparent"></rect><rect x="250" y="53" width="136.3" height="12" rx="4" fill="#08675f"></rect><text x="391.3" y="63" font-size="11" fill="#374d58">0.20</text><rect x="250" y="67" width="249.9" height="12" rx="4" fill="#a24d2a"></rect><text x="504.9" y="77" font-size="11" fill="#374d58">0.36</text></g>
+  <text x="240" y="70.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB 同步 p99</text>
+  <g class="mark"><title>单副本 64 KiB 同步 p99。Rust 0.38 毫秒，Java 5.5.0 0.67 毫秒。</title><rect x="250" y="90" width="550" height="34" fill="transparent"></rect><rect x="250" y="93" width="260.2" height="12" rx="4" fill="#08675f"></rect><text x="515.2" y="103" font-size="11" fill="#374d58">0.38</text><rect x="250" y="107" width="461.0" height="12" rx="4" fill="#a24d2a"></rect><text x="716.0" y="117" font-size="11" fill="#374d58">0.67</text></g>
+  <text x="240" y="110.0" font-size="12" fill="#182f3b" text-anchor="end">64 KiB 同步 p99</text>
+  <g class="mark"><title>单副本 1 KiB LitePull p99。Rust 0.26 毫秒，Java 5.5.0 0.36 毫秒。</title><rect x="250" y="130" width="550" height="34" fill="transparent"></rect><rect x="250" y="133" width="180.5" height="12" rx="4" fill="#08675f"></rect><text x="435.5" y="143" font-size="11" fill="#374d58">0.26</text><rect x="250" y="147" width="250.8" height="12" rx="4" fill="#a24d2a"></rect><text x="505.8" y="157" font-size="11" fill="#374d58">0.36</text></g>
+  <text x="240" y="150.0" font-size="12" fill="#182f3b" text-anchor="end">1 KiB LitePull p99</text>
+  <line x1="250" y1="44" x2="250" y2="176" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+          </section>
+          <section id="gaps">
+            <h2>Java 吞吐量领先的场景</h2>
+            <p>有三个场景中，Rust 的吞吐量比 Java 低 6%–8%，Broker 处理每条消息消耗的 CPU 时间也更长。单 Broker 测试中，Java 生产者通过一条连接，用 256 个线程同步发送消息。两个三副本场景均使用异步请求。</p>
+            <div class="table-scroll">
+              <table>
+                <caption>Rust 吞吐量低于 Java 的三个场景</caption>
+                <thead><tr><th scope="col">负载</th><th scope="col" class="number">吞吐量之比<br>Rust / Java</th><th scope="col" class="number">每条消息的 CPU 时间<br>Rust / Java</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">单 Broker，Java 生产者，256 个线程</th><td class="number gap">0.92×</td><td class="number">66 / 49 µs</td></tr>
+                  <tr><th scope="row">三副本，异步 1 × 256</th><td class="number gap">0.93×</td><td class="number">101 / 86 µs（主节点）</td></tr>
+                  <tr><th scope="row">三副本，异步 4 × 64</th><td class="number gap">0.94×</td><td class="number">101 / 91 µs（主节点）</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>在两个三副本异步场景中，Rust 主节点处理每条消息执行的用户态指令比 Java 少约 25%，消耗的用户态 CPU 周期却约为 Java 的两倍。后续可进一步分析跨核任务交接、唤醒和共享计数器的开销。部分多连接 Broker 发送场景中，Rust 的 p99 延迟也比 Java 高约 1–2 ms。</p>
+            <details open><summary>查看三副本主节点的 CPU 性能计数器数据</summary>
+              <figure class="chart">
+  <figcaption><strong>三副本主节点的 CPU 计数</strong> 异步发送时，主节点处理每条消息的用户态周期数与指令数，单位为千。</figcaption>
+  <div class="chart-scroll" tabindex="0" role="region" aria-label="三副本主节点的 CPU 计数">
+<svg viewBox="0 0 880 250" width="100%" role="img" aria-label="三副本主节点的 CPU 计数。异步发送时，主节点处理每条消息的用户态周期数与指令数，单位为千。">
+  <desc>异步 1×256 · 用户态周期。Rust 235k，Java 5.5.0 125k。 异步 4×64 · 用户态周期。Rust 242k，Java 5.5.0 118k。 异步 1×256 · 用户态指令。Rust 104k，Java 5.5.0 140k。 异步 4×64 · 用户态指令。Rust 105k，Java 5.5.0 139k。</desc>
+  <g transform="translate(250,22)"><rect x="0" y="-9" width="12" height="12" rx="3" fill="#08675f"></rect><text x="18" y="1" font-size="12" fill="#374d58">Rust</text><rect x="88" y="-9" width="12" height="12" rx="3" fill="#a24d2a"></rect><text x="106" y="1" font-size="12" fill="#374d58">Java 5.5.0</text></g>
+  <line x1="250.0" y1="44" x2="250.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="250.0" y="232" font-size="11" fill="#526772" text-anchor="middle">0k</text>
+  <line x1="360.0" y1="44" x2="360.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="360.0" y="232" font-size="11" fill="#526772" text-anchor="middle">60k</text>
+  <line x1="470.0" y1="44" x2="470.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="470.0" y="232" font-size="11" fill="#526772" text-anchor="middle">120k</text>
+  <line x1="580.0" y1="44" x2="580.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="580.0" y="232" font-size="11" fill="#526772" text-anchor="middle">180k</text>
+  <line x1="690.0" y1="44" x2="690.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="690.0" y="232" font-size="11" fill="#526772" text-anchor="middle">240k</text>
+  <line x1="800.0" y1="44" x2="800.0" y2="216" stroke="#dbe2e3"></line>
+  <text x="800.0" y="232" font-size="11" fill="#526772" text-anchor="middle">300k</text>
+  <g class="mark"><title>异步 1×256 · 用户态周期。Rust 235k，Java 5.5.0 125k。</title><rect x="250" y="50" width="550" height="34" fill="transparent"></rect><rect x="250" y="53" width="430.0" height="12" rx="4" fill="#08675f"></rect><text x="685.0" y="63" font-size="11" fill="#374d58">235k</text><rect x="250" y="67" width="229.0" height="12" rx="4" fill="#a24d2a"></rect><text x="484.0" y="77" font-size="11" fill="#374d58">125k</text></g>
+  <text x="240" y="70.0" font-size="12" fill="#182f3b" text-anchor="end">异步 1×256 · 用户态周期</text>
+  <g class="mark"><title>异步 4×64 · 用户态周期。Rust 242k，Java 5.5.0 118k。</title><rect x="250" y="90" width="550" height="34" fill="transparent"></rect><rect x="250" y="93" width="443.9" height="12" rx="4" fill="#08675f"></rect><text x="698.9" y="103" font-size="11" fill="#374d58">242k</text><rect x="250" y="107" width="216.0" height="12" rx="4" fill="#a24d2a"></rect><text x="471.0" y="117" font-size="11" fill="#374d58">118k</text></g>
+  <text x="240" y="110.0" font-size="12" fill="#182f3b" text-anchor="end">异步 4×64 · 用户态周期</text>
+  <g class="mark"><title>异步 1×256 · 用户态指令。Rust 104k，Java 5.5.0 140k。</title><rect x="250" y="130" width="550" height="34" fill="transparent"></rect><rect x="250" y="133" width="190.8" height="12" rx="4" fill="#08675f"></rect><text x="445.8" y="143" font-size="11" fill="#374d58">104k</text><rect x="250" y="147" width="256.4" height="12" rx="4" fill="#a24d2a"></rect><text x="511.4" y="157" font-size="11" fill="#374d58">140k</text></g>
+  <text x="240" y="150.0" font-size="12" fill="#182f3b" text-anchor="end">异步 1×256 · 用户态指令</text>
+  <g class="mark"><title>异步 4×64 · 用户态指令。Rust 105k，Java 5.5.0 139k。</title><rect x="250" y="170" width="550" height="34" fill="transparent"></rect><rect x="250" y="173" width="192.7" height="12" rx="4" fill="#08675f"></rect><text x="447.7" y="183" font-size="11" fill="#374d58">105k</text><rect x="250" y="187" width="255.4" height="12" rx="4" fill="#a24d2a"></rect><text x="510.4" y="197" font-size="11" fill="#374d58">139k</text></g>
+  <text x="240" y="190.0" font-size="12" fill="#182f3b" text-anchor="end">异步 4×64 · 用户态指令</text>
+  <line x1="250" y1="44" x2="250" y2="216" stroke="#182f3b" stroke-width="1.5"></line>
+</svg>
+  </div>
+</figure>
+            </details>
+          </section>
+          <section id="method">
+            <h2>测试机器与条件</h2>
+            <p>所有主机均位于阿里云北京地域的同一 VPC，使用 Intel Xeon 6982P-C 处理器，运行 Ubuntu 24.04（Linux 6.8）。</p>
+            <div class="table-scroll">
+              <table>
+                <caption>阿里云 ECS 实例与分工（按单台主机列出）</caption>
+                <thead><tr><th scope="col">主机</th><th scope="col">ECS 实例规格</th><th scope="col" class="number">vCPU 数</th><th scope="col" class="number">系统报告的内存</th><th scope="col">用途</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">L</th><td><code>ecs.hfc9i.4xlarge</code></td><td class="number">16</td><td class="number">30 GiB</td><td>运行压测客户端和 NameServer。三副本测试中还运行全部三个 Controller 进程。</td></tr>
+                  <tr><th scope="row">B、B2、B3</th><td><code>ecs.i5.2xlarge</code></td><td class="number">8</td><td class="number">61 GiB</td><td>每台主机运行一个 Broker，消息存储在本地 NVMe 盘上。单 Broker 测试记录的 ext4 卷容量为 1,788 GiB，挂载于 <code>/data</code>。</td></tr>
+                  <tr><th scope="row">P</th><td><code>ecs.hfc9i.2xlarge</code></td><td class="number">8</td><td class="number">14 GiB</td><td>gRPC Proxy 专用主机，分别运行 Rust Proxy 和 Java Proxy。</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>单 Broker 测试使用两台主机（L、B），Proxy 测试使用三台（L、P、B），三副本测试使用四台（L、B、B2、B3）。</p>
+            <p>2026 年 11 月 26 日至 28 日，项目在阿里云 ECS 上进行了三轮测试。最终复测对比了 RocketMQ Rust 和 Apache RocketMQ 5.5.0（Java）。Rust 使用 <code>main</code> 分支提交，按发布镜像方式构建。这些结果对应 v1.1.0 发布准备期间实际测量的提交。各轮均使用新实例，轮内 Rust 与 Java 在同一批实例上交替测试。最终复测中，各场景的结果取 2–4 次测量的均值。 <a href="https://github.com/mxsm/rocketmq-rust/commit/8bed5224026ecac8ccec4fd91b8e75e1be9b6376">测试提交 8bed52240</a></p>
+            <p>最终复测中，主机 P 位于同地域的另一个可用区。L 到 P 的往返延迟约为 0.41 ms，同可用区时约为 0.13 ms。64 KiB 异步发送场景达到网络带宽上限。</p>
+            <p>最终复测的 26 个常规负载场景均为零失败。在单独的副本故障测试中，停止两个从节点后，剩余主节点无法取得写入所需的副本确认。Rust 和 Java 均按预期拒绝写入。</p>
+            <details><summary>如何理解测试负载</summary>
+              <dl>
+                <dt>连接数 × 每条连接的在途请求数</dt><dd>4 × 64 表示使用 4 条连接，每条连接最多有 64 个已发出、尚未收到响应的请求。同步发送方收到上一条消息的响应后才发送下一条。Java 生产者测试另行标注每条连接使用的发送线程数。</dd>
+                <dt>消息体与存储</dt><dd>默认消息体为 1 KiB。LitePull 测量从 Broker 中消费已写入消息的速度。默认的 <code>ASYNC_FLUSH</code> 模式允许在写入操作系统页缓存后返回确认。<code>SYNC_FLUSH</code> 模式等待刷盘完成后才返回确认。</dd>
+                <dt>Broker 拓扑</dt><dd>单副本配置仅使用一个 Broker。在 Controller 模式下，三副本组的每次写入均需主节点和至少一个从节点确认。两种 gRPC Proxy 均通过 Remoting 协议将请求转发给同一个 Rust Broker。</dd>
+              </dl>
+            </details>
+            <aside class="funding"><strong>测试费用。</strong>阿里云测试服务器由项目维护者个人自费租用。</aside>
+          </section>
+          <section id="implications">
+            <h2>部署与后续验证</h2>
+            <p>在本次测试中，收益最大的是以 Proxy 流量、同步发送或 LitePull 消费为主的负载。对于 Broker 高并发异步发送，应根据生产中实际使用的客户端和副本配置评估所需的 CPU 资源。在上述三个吞吐量较低的场景中，Rust Broker 处理每条消息的 CPU 时间比 Java 多约 10%–35%。</p>
+            <p>下一步优化目标是减少每个请求的任务交接和共享原子操作。在同一批实例上重复 Java 客户端的 256 线程测试，有助于区分多次运行自身的波动与实例差异带来的波动。长时间稳定性测试与故障切换测试可以补充本次短时压测未覆盖的运行表现。</p>
+          </section>
+        </article>
+      </div>
+    </main>
+    <footer class="footer">
+      <a href="https://rocketmqrust.com/zh-CN/docs/operations/performance-benchmark">RocketMQ Rust 性能测试文档</a>
+      <a href="https://github.com/mxsm/rocketmq-rust/issues/13229">v1.1.0 发布跟踪</a>
+    </footer>
+  </div>
+</body>
+</html>

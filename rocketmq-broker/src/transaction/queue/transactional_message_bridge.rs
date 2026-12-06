@@ -20,30 +20,31 @@ use std::sync::Weak;
 
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_single::Message;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::sys_flag::message_sys_flag::MessageSysFlag;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::PropertyError;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_model::message::SysFlag;
+use rocketmq_model::utils::string_utils::cheetah_from_integer;
 use rocketmq_protocol::protocol::heartbeat::subscription_data::SubscriptionData;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
+use rocketmq_store::append::{AppendError, AppendMetadata, AppendWait};
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerWriteStore;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::PutMessageStatus;
-use rocketmq_store_api::ReadOutcome;
+use rocketmq_store_api::DecodedReadResult;
 use tokio::sync::Mutex;
 use tracing::error;
 
 use crate::broker_error::BrokerResult;
 use crate::failover::escape_bridge::EscapeBridge;
 use crate::offset::manager::consumer_offset_manager::ConsumerOffsetManager;
-use crate::store_read::decode_transaction_read_outcome;
+use crate::store_read::decode_transaction_read_result;
 use crate::transaction::queue::transaction_message_store::TransactionMessageStore;
 use crate::transaction::queue::transaction_topic_registration::TransactionTopicRegistration;
 use crate::transaction::queue::transactional_message_util::TransactionalMessageUtil;
@@ -134,7 +135,7 @@ where
         queue_id: i32,
         offset: i64,
         nums: i32,
-    ) -> BrokerResult<Option<ReadOutcome<MessageExt>>> {
+    ) -> BrokerResult<Option<DecodedReadResult<StoredMessage>>> {
         self.get_message(
             &CheetahString::from_static_str(TransactionalMessageUtil::build_consumer_group()),
             &CheetahString::from_static_str(TransactionalMessageUtil::build_half_topic()),
@@ -151,7 +152,7 @@ where
         queue_id: i32,
         offset: i64,
         nums: i32,
-    ) -> BrokerResult<Option<ReadOutcome<MessageExt>>> {
+    ) -> BrokerResult<Option<DecodedReadResult<StoredMessage>>> {
         self.get_message(
             &CheetahString::from_static_str(TransactionalMessageUtil::build_consumer_group()),
             &CheetahString::from_static_str(TransactionalMessageUtil::build_op_topic()),
@@ -172,14 +173,14 @@ where
         nums: i32,
         _sub: Option<SubscriptionData>, /* in Java version, this is not used, so we keep it as
                                          * Option */
-    ) -> BrokerResult<Option<ReadOutcome<MessageExt>>> {
+    ) -> BrokerResult<Option<DecodedReadResult<StoredMessage>>> {
         let get_message_result = self
             .message_store
             .get_message(group, topic, queue_id, offset, nums)
             .await?;
 
         if let Some(get_message_result) = get_message_result {
-            decode_transaction_read_outcome(get_message_result).map(Some)
+            decode_transaction_read_result(get_message_result).map(Some)
         } else {
             error!(
                 "Get message from store return null. topic={}, groupId={}, requestOffset={}",
@@ -203,8 +204,10 @@ where
         self.topic_registration.select_or_create_check_max_time_topic().await
     }
 
-    pub async fn put_half_message(&self, mut message: MessageExtBrokerInner) -> PutMessageResult {
-        Self::parse_half_message_inner(&mut message);
+    pub async fn put_half_message(&self, mut message: AppendMessage) -> PutMessageResult {
+        if let Err(error) = Self::parse_half_message_inner(&mut message) {
+            return PutMessageResult::new_default(PutMessageStatus::from_property_error(error));
+        }
         self.message_store.put_message(message).await
     }
 
@@ -227,127 +230,105 @@ where
     /// 4. **Transaction Flag Reset**: Resets the transaction flag to NOT_TYPE
     /// 5. **Topic Redirection**: Changes the topic to the internal half message topic
     /// 6. **Queue Reset**: Sets queue ID to 0 (all half messages go to queue 0)
-    /// 7. **Properties Serialization**: Updates the properties string representation
-    pub fn parse_half_message_inner(message: &mut MessageExtBrokerInner) {
-        let uniq_id = message.user_property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX,
-        ));
-        if let Some(uniq_id) = uniq_id {
-            MessageAccessor::put_property(
-                message,
-                CheetahString::from_static_str(TransactionalMessageUtil::TRANSACTION_ID),
-                uniq_id,
-            );
+    ///
+    /// # Errors
+    ///
+    /// Returns `TooLong` when the properties cannot take the saved route.
+    pub fn parse_half_message_inner(message: &mut AppendMessage) -> Result<(), PropertyError> {
+        let queue_id = message.queue_id();
+        let flags =
+            MessageSysFlag::reset_transaction_value(message.sys_flag().bits(), MessageSysFlag::TRANSACTION_NOT_TYPE);
+        let ext = message.message_mut();
+        if let Some(uniq_id) = ext
+            .properties()
+            .get(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX)
+            .map(CheetahString::from_slice)
+        {
+            ext.put_property(TransactionalMessageUtil::TRANSACTION_ID, uniq_id)?;
         }
-        let topic = message.get_topic().clone();
-        MessageAccessor::put_property(
-            message,
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC),
-            topic,
-        );
-        MessageAccessor::put_property(
-            message,
-            CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID),
-            CheetahString::from_string(message.message_ext_inner.queue_id.to_string()),
-        );
-        message.message_ext_inner.sys_flag = MessageSysFlag::reset_transaction_value(
-            message.message_ext_inner.sys_flag,
-            MessageSysFlag::TRANSACTION_NOT_TYPE,
-        );
-        message.set_topic(CheetahString::from_static_str(
-            TransactionalMessageUtil::build_half_topic(),
-        ));
-
-        //TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC topic is a special topic for half messages
-        // write queue number is always 1, read queue number is always 1
-        message.message_ext_inner.queue_id = 0;
-        let properties_to_string = MessageDecoder::message_properties_to_string(message.get_properties());
-        message.properties_string = properties_to_string;
+        let topic = ext.topic().clone();
+        ext.put_property(MessageConst::PROPERTY_REAL_TOPIC, topic)?;
+        ext.put_property(MessageConst::PROPERTY_REAL_QUEUE_ID, cheetah_from_integer(queue_id))?;
+        ext.set_topic(TransactionalMessageUtil::build_half_topic().into());
+        message.metadata_mut().sys_flag = SysFlag::from_bits(flags);
+        message.metadata_mut().queue_id = 0;
+        Ok(())
     }
 
-    pub fn renew_immunity_half_message_inner(msg_ext: &MessageExt) -> MessageExtBrokerInner {
-        let mut message_inner = Self::renew_half_message_inner(msg_ext);
-        let queue_offset_from_prepare = msg_ext.user_property(&CheetahString::from_static_str(
-            MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET,
-        ));
-        if let Some(queue_offset_from_prepare) = queue_offset_from_prepare {
-            MessageAccessor::put_property(
-                &mut message_inner,
-                CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET),
-                queue_offset_from_prepare,
-            );
-        } else {
-            MessageAccessor::put_property(
-                &mut message_inner,
-                CheetahString::from_static_str(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET),
-                CheetahString::from_string(msg_ext.queue_offset.to_string()),
-            );
+    pub fn renew_immunity_half_message_inner(stored: &StoredMessage) -> Result<AppendMessage, AppendError> {
+        let mut append = AppendMessage::resend(stored)?;
+        let properties = append.message_mut().properties_mut();
+        properties.set(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false")?;
+        if properties
+            .get(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET)
+            .is_none()
+        {
+            properties.set(
+                MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET,
+                &cheetah_from_integer(stored.meta.queue_offset),
+            )?;
         }
-        let properties_to_string = MessageDecoder::message_properties_to_string(message_inner.get_properties());
-        message_inner.properties_string = properties_to_string;
-        message_inner
+        Ok(append)
     }
 
-    #[inline]
-    pub fn renew_half_message_inner(msg_ext: &MessageExt) -> MessageExtBrokerInner {
-        let mut inner = MessageExtBrokerInner {
-            message_ext_inner: msg_ext.clone(),
-            properties_string: MessageDecoder::message_properties_to_string(msg_ext.get_properties()),
-            tags_code: MessageExtBrokerInner::tags_string_to_tags_code(msg_ext.tags().unwrap_or_default().as_str()),
-            encoded_buff: None,
-            encode_completed: false,
-            version: Default::default(),
-        };
-        inner.set_wait_store_msg_ok(false);
-        MessageAccessor::set_properties(&mut inner, msg_ext.get_properties().clone());
-        inner
+    pub fn renew_half_message_inner(stored: &StoredMessage) -> Result<AppendMessage, AppendError> {
+        let mut append = AppendMessage::resend(stored)?;
+        append.set_append_wait(AppendWait::Skip);
+        Ok(append)
     }
 
-    fn make_op_message_inner(&self, message: Message, message_queue: &MessageQueue) -> MessageExtBrokerInner {
-        let mut msg_inner = MessageExtBrokerInner::default();
-        msg_inner.message_ext_inner.message = message;
-        msg_inner.message_ext_inner.queue_id = message_queue.queue_id();
-        msg_inner.tags_code =
-            MessageExtBrokerInner::tags_string_to_tags_code(msg_inner.tags().unwrap_or_default().as_str());
-        msg_inner.message_ext_inner.sys_flag = 0;
-        msg_inner.properties_string = MessageDecoder::message_properties_to_string(msg_inner.get_properties());
-
-        msg_inner.message_ext_inner.born_timestamp = current_millis() as i64;
-        msg_inner.message_ext_inner.born_host = self.store_host;
-        msg_inner.message_ext_inner.store_host = self.store_host;
-        msg_inner.set_wait_store_msg_ok(false);
-        MessageClientIDSetter::set_uniq_id(&mut msg_inner);
-        msg_inner
+    fn make_op_message_inner(
+        &self,
+        mut message: Message,
+        message_queue: &MessageQueue,
+    ) -> Result<AppendMessage, AppendError> {
+        message
+            .properties_mut()
+            .set(MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false")?;
+        MessageClientIDSetter::set_uniq_id(&mut message)?;
+        AppendMessage::from_request(
+            message,
+            AppendMetadata {
+                queue_id: message_queue.queue_id(),
+                born_timestamp: current_millis() as i64,
+                born_host: self.store_host.into(),
+                store_host: self.store_host.into(),
+                ..Default::default()
+            },
+        )
     }
 
-    pub fn look_message_by_offset(&self, offset: i64) -> Option<MessageExt> {
+    pub fn look_message_by_offset(&self, offset: i64) -> Option<StoredMessage> {
         self.message_store.look_message_by_offset(offset)
-    }
-
-    pub async fn write_op(&self, queue_id: i32, message: Message) -> bool {
-        self.write_op_result(queue_id, message).await.put_message_status() == PutMessageStatus::PutOk
     }
 
     pub(crate) async fn write_op_result(&self, queue_id: i32, message: Message) -> PutMessageResult {
         let op_queue = resolve_op_queue(&self.op_queue_map, queue_id, &self.broker_name).await;
-        let inner = self.make_op_message_inner(message, &op_queue);
+        let inner = match self.make_op_message_inner(message, &op_queue) {
+            Ok(inner) => inner,
+            Err(error) => return PutMessageResult::new_default(error.put_status()),
+        };
         self.put_message_return_result(inner).await
     }
 
-    pub async fn put_message_return_result(&self, message_inner: MessageExtBrokerInner) -> PutMessageResult {
-        let result = self.message_store.put_message(message_inner).await;
-        if result.put_message_status() == PutMessageStatus::PutOk {
-            //nothing to do
-        }
-        result
+    pub async fn put_message_return_result(&self, message_inner: AppendMessage) -> PutMessageResult {
+        self.message_store.put_message(message_inner).await
     }
 
-    pub async fn put_message(&self, message_inner: MessageExtBrokerInner) -> bool {
+    pub async fn put_message(&self, message_inner: AppendMessage) -> bool {
         let result = self.put_message_return_result(message_inner).await;
         result.put_message_status() == PutMessageStatus::PutOk
     }
 
-    pub async fn escape_message(&self, message_inner: MessageExtBrokerInner) -> bool {
+    /// Returns whether the live store role is `Slave`, including roles the controller assigned
+    /// after startup.
+    pub(crate) fn is_message_store_slave(&self) -> bool {
+        self.escape_bridge
+            .upgrade()
+            .is_some_and(|escape_bridge| escape_bridge.is_message_store_slave())
+    }
+
+    pub async fn escape_message(&self, message_inner: AppendMessage) -> bool {
         let Some(escape_bridge) = self.escape_bridge.upgrade() else {
             return false;
         };
@@ -371,4 +352,113 @@ pub(crate) async fn resolve_op_queue(
 #[inline]
 fn get_op_queue_by_half(queue_id: i32, broker_name: CheetahString) -> MessageQueue {
     MessageQueue::from_parts(TransactionalMessageUtil::build_op_topic(), broker_name, queue_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use rocketmq_store::MessageStore;
+
+    use super::*;
+
+    type Bridge = TransactionalMessageBridge<MessageStore>;
+
+    fn key(name: &'static str) -> CheetahString {
+        CheetahString::from_static_str(name)
+    }
+
+    fn stored_properties(message: &AppendMessage) -> HashMap<CheetahString, CheetahString> {
+        rocketmq_model::message::Properties::decode_map(&message.message().properties().to_wire_string(), 0)
+    }
+
+    fn half_message_ext() -> StoredMessage {
+        let mut msg_ext = StoredMessage {
+            topic: key(TransactionalMessageUtil::build_half_topic()),
+            body: Some(bytes::Bytes::from_static(b"order")),
+            ..Default::default()
+        };
+        msg_ext.meta.queue_offset = 42;
+        for (name, value) in [
+            (MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX, "uniq-1"),
+            (MessageConst::PROPERTY_TAGS, "TagA"),
+            (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "true"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "orders"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "3"),
+        ] {
+            msg_ext.properties.set(name, value).unwrap();
+        }
+        msg_ext
+    }
+
+    #[test]
+    fn half_message_properties_are_encoded_from_the_final_map() {
+        let mut request = Message::default();
+        request.set_topic("orders".into());
+        let mut message = AppendMessage::from_request(
+            request,
+            AppendMetadata {
+                queue_id: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        message
+            .message_mut()
+            .properties_mut()
+            .set(
+                key(MessageConst::PROPERTY_UNIQ_CLIENT_MESSAGE_ID_KEYIDX),
+                &key("uniq-1"),
+            )
+            .unwrap();
+
+        Bridge::parse_half_message_inner(&mut message).unwrap();
+
+        let stored = stored_properties(&message);
+        assert_eq!(stored.len(), message.message().properties().iter().count());
+        assert!(stored
+            .iter()
+            .all(|(k, v)| message.message().property(k.as_str()) == Some(v.as_str())));
+        assert_eq!(stored[TransactionalMessageUtil::TRANSACTION_ID], "uniq-1");
+        assert_eq!(stored[MessageConst::PROPERTY_REAL_TOPIC], "orders");
+        assert_eq!(stored[MessageConst::PROPERTY_REAL_QUEUE_ID], "3");
+        assert_eq!(message.topic(), TransactionalMessageUtil::build_half_topic());
+        assert_eq!(message.queue_id(), 0);
+    }
+
+    #[test]
+    fn renewed_half_message_skips_the_store_wait_and_keeps_its_stored_properties() {
+        let msg_ext = half_message_ext();
+
+        let renewed = Bridge::renew_half_message_inner(&msg_ext).unwrap();
+
+        assert!(!renewed.waits_for_store());
+        assert_eq!(
+            renewed.message().properties().to_wire_string(),
+            msg_ext.properties.to_wire_string()
+        );
+        assert_eq!(renewed.message().tags(), Some("TagA"));
+    }
+
+    #[test]
+    fn renewed_immunity_half_message_stores_the_prepared_offset() {
+        let mut msg_ext = half_message_ext();
+
+        let renewed = Bridge::renew_immunity_half_message_inner(&msg_ext).unwrap();
+        let stored = stored_properties(&renewed);
+        assert_eq!(stored.len(), renewed.message().properties().iter().count());
+        assert!(stored
+            .iter()
+            .all(|(k, v)| renewed.message().property(k.as_str()) == Some(v.as_str())));
+        assert_eq!(stored[MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET], "42");
+        assert_eq!(stored[MessageConst::PROPERTY_WAIT_STORE_MSG_OK], "false");
+
+        msg_ext
+            .properties
+            .set(MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET, "7")
+            .unwrap();
+        let renewed = Bridge::renew_immunity_half_message_inner(&msg_ext).unwrap();
+        assert_eq!(
+            stored_properties(&renewed)[MessageConst::PROPERTY_TRANSACTION_PREPARED_QUEUE_OFFSET],
+            "7"
+        );
+    }
 }

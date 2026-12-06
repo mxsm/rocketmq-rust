@@ -168,7 +168,7 @@ impl FastFailureAdmission {
             task: Arc::clone(&self.task),
             response_rx: Some(response_rx),
             opaque: self.opaque,
-            _permit: permit,
+            permit: Some(permit),
             settled: false,
         };
         // Cancellation may race the permit/CAS transition. The affine run
@@ -229,11 +229,18 @@ pub(super) struct FastFailureRunGuard {
     task: Arc<FastFailureTask>,
     response_rx: Option<tokio::sync::oneshot::Receiver<Option<RemotingCommand>>>,
     opaque: i32,
-    _permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
     settled: bool,
 }
 
 impl FastFailureRunGuard {
+    /// Takes the queue permit so the caller can release it before the run settles.
+    ///
+    /// The run still counts as running until it completes or finishes.
+    pub(super) fn take_permit(&mut self) -> Option<OwnedSemaphorePermit> {
+        self.permit.take()
+    }
+
     pub(super) async fn complete(
         mut self,
         response: Option<RemotingCommand>,
@@ -363,23 +370,13 @@ pub(super) fn try_admit(
 }
 
 pub(super) fn estimate_retained_bytes(request: &RemotingCommand) -> usize {
-    let mut retained_bytes = std::mem::size_of::<RemotingCommand>();
-    retained_bytes = retained_bytes.saturating_add(request.body().map_or(0, bytes::Bytes::len));
-    retained_bytes = retained_bytes.saturating_add(request.remark().map_or(0, |remark| remark.len()));
-    if let Some(ext_fields) = request.ext_fields() {
-        retained_bytes = retained_bytes.saturating_add(
-            ext_fields
-                .iter()
-                .map(|(key, value)| {
-                    std::mem::size_of_val(key)
-                        .saturating_add(std::mem::size_of_val(value))
-                        .saturating_add(key.len())
-                        .saturating_add(value.len())
-                })
-                .fold(0usize, usize::saturating_add),
-        );
-    }
-    retained_bytes.max(1)
+    let (field_count, text_len) = request.ext_field_lengths();
+    let field_overhead = 2 * std::mem::size_of::<cheetah_string::CheetahString>();
+    std::mem::size_of::<RemotingCommand>()
+        .saturating_add(request.body().map_or(0, bytes::Bytes::len))
+        .saturating_add(request.remark().map_or(0, |remark| remark.len()))
+        .saturating_add(field_count.saturating_mul(field_overhead))
+        .saturating_add(text_len)
 }
 
 fn rejection_from_result(

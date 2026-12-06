@@ -1,5 +1,8 @@
+import { Link } from "react-router-dom";
+
 import type { DiagnosisRevision } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
+import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
 
 import { diagnosisAttribution } from "./incidentPresentation";
 
@@ -8,6 +11,7 @@ export function DiagnosisRevisionList({
 }: {
   revisions: DiagnosisRevision[];
 }) {
+  const m = useActionReadinessMessages();
   if (revisions.length === 0) {
     return <div className="state-message">尚无诊断 revision。</div>;
   }
@@ -73,7 +77,14 @@ export function DiagnosisRevisionList({
               <div>
                 <span>Evidence 引用</span>
                 <p>
-                  {revision.evidence_ids.join(" · ") || "没有可引用证据"}
+                  {revision.evidence_ids.length ? revision.evidence_ids.map((id, index) => (
+                    <span key={id}>
+                      {index > 0 && " · "}
+                      <Link to={{ pathname: "/evidence", search: new URLSearchParams({ evidence_id: id }).toString() }}>
+                        {id}
+                      </Link>
+                    </span>
+                  )) : "没有可引用证据"}
                 </p>
               </div>
               <div>
@@ -97,7 +108,8 @@ export function DiagnosisRevisionList({
             </div>
             <footer>
               <span>{revision.evidence_ids.length} Evidence 引用</span>
-              <code>execution_eligible=false</code>
+              <span>{revision.status === "confirmed" && revision.execution_eligible
+                ? m.diagnosisConfirmed : m.diagnosisUnconfirmed}</span>
             </footer>
           </article>
         );

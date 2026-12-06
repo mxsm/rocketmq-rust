@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Rules-only live qualification for the complete diagnostic-pack catalog.
+//! Rules-only qualification of the explicitly pinned legacy fixture baseline.
+//! New active pack versions require their own evidence and are not covered by
+//! an older version's synthetic scenarios.
 
 mod fixture;
 mod live;
@@ -26,14 +28,14 @@ pub use model::QualificationScenario;
 
 use std::path::Path;
 
-/// Builds the diagnostic qualification manifest from the compiled registry.
+/// Builds the pinned qualification-baseline manifest from the compiled registry.
 ///
 /// # Errors
 ///
 /// Returns an opaque evaluation failure when the registry or fixtures are invalid.
-pub fn generated_manifest() -> Result<crate::EvalOutcome<DiagnosticQualificationManifest>, crate::EvalError> {
+pub fn generated_manifest() -> Result<crate::EvalCompletion<DiagnosticQualificationManifest>, crate::EvalError> {
     match fixture::generated_manifest() {
-        Ok(manifest) => Ok(crate::EvalOutcome::Completed(manifest)),
+        Ok(manifest) => Ok(crate::EvalCompletion::Completed(manifest)),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -45,9 +47,9 @@ pub fn generated_manifest() -> Result<crate::EvalOutcome<DiagnosticQualification
 /// Returns an opaque evaluation failure when the manifest cannot be loaded or validated.
 pub fn load_committed_manifest(
     path: &Path,
-) -> Result<crate::EvalOutcome<DiagnosticQualificationManifest>, crate::EvalError> {
+) -> Result<crate::EvalCompletion<DiagnosticQualificationManifest>, crate::EvalError> {
     match fixture::load_committed_manifest(path) {
-        Ok(manifest) => Ok(crate::EvalOutcome::Completed(manifest)),
+        Ok(manifest) => Ok(crate::EvalCompletion::Completed(manifest)),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -57,9 +59,9 @@ pub fn load_committed_manifest(
 /// # Errors
 ///
 /// Returns an opaque evaluation failure when generation, encoding, or writing fails.
-pub fn write_generated_manifest(path: &Path) -> Result<crate::EvalOutcome<()>, crate::EvalError> {
+pub fn write_generated_manifest(path: &Path) -> Result<crate::EvalCompletion<()>, crate::EvalError> {
     match fixture::write_generated_manifest(path) {
-        Ok(()) => Ok(crate::EvalOutcome::Completed(())),
+        Ok(()) => Ok(crate::EvalCompletion::Completed(())),
         Err(failure) => failure.into_boundary(),
     }
 }
@@ -71,9 +73,9 @@ pub fn write_generated_manifest(path: &Path) -> Result<crate::EvalOutcome<()>, c
 /// Returns an opaque evaluation failure when setup, requests, queries, or assertions fail.
 pub async fn run_live_qualification(
     config: &LiveQualificationConfig,
-) -> Result<crate::EvalOutcome<DiagnosticQualificationReport>, crate::EvalError> {
+) -> Result<crate::EvalCompletion<DiagnosticQualificationReport>, crate::EvalError> {
     match live::run_live_qualification(config).await {
-        Ok(report) => Ok(crate::EvalOutcome::Completed(report)),
+        Ok(report) => Ok(crate::EvalCompletion::Completed(report)),
         Err(failure) => failure.into_boundary(),
     }
 }

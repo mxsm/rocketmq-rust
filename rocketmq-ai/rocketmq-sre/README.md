@@ -27,6 +27,15 @@ mutation surfaces.
 | Enterprise operations | Fleet and regional views, release escort, DR Center, compliance and governance indexes, integrations, notification delivery, postmortems, and FinOps views |
 | Interfaces | Full-width desktop AI SRE UI, versioned HTTP APIs, generated OpenAPI contracts, read-only Rust and TypeScript clients, and an operator CLI |
 
+Forecast input definitions live in `config/forecast/rocketmq-forecast.yaml`. For consumer lag,
+the optional arrival and processing metrics are independent Prometheus gauges in messages per
+second. Supply matching workload labels and observation timestamps on the lag and rate series.
+An exporter can identify a restart with the `source_generation`, `broker_generation`, or
+`process_start_time_seconds` label. The desktop records the generation as a fingerprint and
+shows unknown when the exporter omits it. Missing source metrics leave independent rates unknown.
+A fresh, adequately covered falling lag gauge can still provide a derived net drainage estimate.
+Discontinuous samples and changed source populations start a new observation segment.
+
 The system follows an evidence-first workflow:
 
 ```text
@@ -37,7 +46,25 @@ Rules and typed contracts remain authoritative for safety decisions. A model
 can explain evidence and propose a plan, but it cannot bypass capability,
 policy, approval, credential, lease, fencing, or verification boundaries.
 
+The [reviewed knowledge contract](docs/knowledge-retrieval.md) describes lexical
+retrieval bounds, version applicability, curation scope and historical review
+provenance. Retrieved knowledge grants no execution authority.
+
 Execution is enabled by deployment configuration: every Execution Agent action switch defaults to false, and only fully configured drivers are registered. Control Plane planning, approval and execution coordination are implemented; MCP, Connector and Rust/TypeScript SDK query boundaries remain read-only. Individual crate READMEs describe the current implementation and enablement conditions.
+
+The [execution observation contract](docs/execution-observation.md) separates
+accepted intent, recorded effect, verification windows and business recovery.
+The [action-readiness projection](docs/action-readiness.md) explains nine
+server-owned stages and separates diagnosis confirmation, explicit readonly
+preparation, immutable drafts and human approval. New first execution admission
+requires independent action/target and compensation qualification; these sources
+remain unknown, so a configured handler and an approved Plan alone cannot advance
+a new submission. Exact target-scope rules must also be configured before an
+automatic preparation.
+
+The [execution drill records](docs/execution-drills.md) document bounded
+engineering fault evidence and its offline consistency tool. Drill records do
+not grant execution authority or establish production qualification.
 
 ## Architecture
 
@@ -277,8 +304,10 @@ under `foo/`. Legacy `foo/mod.rs` entry points are rejected.
 
 ### Diagnostic qualification
 
-The versioned qualification manifest covers every built-in Diagnostic Pack with
-isolated normal, fault, and missing-Evidence scenarios. The live harness starts
+The versioned qualification manifest preserves the legacy 32-pack catalog with
+isolated normal, fault, and missing-Evidence scenarios. It pins
+`store-pressure.v1`; it does not qualify the new v2 observation semantics.
+The live harness starts
 a disposable PostgreSQL 17 container, exercises the running Control Plane, and
 verifies persisted results, Evidence citations, schema rejection, and tenant and
 cluster boundaries. It remains rules-only: model network calls, target mutation,
@@ -297,6 +326,16 @@ committed contract is checked independently with:
 ```powershell
 python scripts/check_diagnostic_pack_qualification.py
 ```
+
+### Paired investigation replay
+
+The [paired investigation evaluator](docs/investigation-replay-evaluation.md)
+compares an explicit single-pack baseline and multi-pack run under the same fixed
+Evidence, exact versions, clock and budget. Both use the production planner,
+admission/settlement and conservative final aggregation. Reports keep observed
+fixture calls, known costs, charged admission and unknown reservations separate.
+Independent annotations are separate input; synthetic fixtures and unadjudicated
+results do not establish human adjudication or production qualification.
 
 ### Conversation security qualification
 
@@ -437,6 +476,8 @@ design is intentionally outside the current scope.
 - [Connector transport](docs/connector-control-plane-transport-adr.md)
 - [Connector ReadGateway](docs/read-gateway-contract.md)
 - [Diagnostic Pack catalog](docs/phase02-diagnostic-packs.md)
+- [Store pressure fields, units and source limits](docs/store-pressure-observations.md)
+- [Current NameServer route comparison and source limits](docs/namesrv-route-observations.md)
 - [Execution contracts](docs/phase03-execution-contracts.md)
 - [Plan, policy, approval, and audit](docs/phase03-plan-policy-approval.md)
 - [Operations guide](docs/phase05-operations-guide.md)

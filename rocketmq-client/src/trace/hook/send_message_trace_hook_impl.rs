@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
+use rocketmq_model::common::message::MessageConst;
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
 use rocketmq_runtime::common::time_utils::current_millis;
 
 use crate::hook::send_message_context::SendMessageContext;
-use crate::hook::send_message_context::SendMessageTraceSnapshot;
 use crate::hook::send_message_hook::SendMessageHook;
 use crate::producer::send_status::SendStatus;
 use crate::trace::trace_bean::TraceBean;
@@ -55,10 +55,24 @@ impl SendMessageHook for SendMessageTraceHookImpl {
         if send_result.region_id.is_none() || !send_result.trace_on {
             return;
         }
-        let Some(message_snapshot) = message_trace_snapshot(context) else {
+        let (topic, tags, keys, body_length) = if let Some(message) = context.message {
+            (
+                message.topic(),
+                message.property(MessageConst::PROPERTY_TAGS).unwrap_or_default(),
+                message.property(MessageConst::PROPERTY_KEYS).unwrap_or_default(),
+                message.body().len() as i32,
+            )
+        } else if let Some(snapshot) = &context.message_trace_snapshot {
+            (
+                snapshot.topic.as_str(),
+                snapshot.tags.as_str(),
+                snapshot.keys.as_str(),
+                snapshot.body_length,
+            )
+        } else {
             return;
         };
-        if is_trace_topic(&self.trace_dispatcher, message_snapshot.topic.as_str()) {
+        if is_trace_topic(&self.trace_dispatcher, topic) {
             return;
         }
 
@@ -82,11 +96,11 @@ impl SendMessageHook for SendMessageTraceHookImpl {
         trace_context.cost_time = cost_time;
 
         let trace_bean = TraceBean {
-            topic: CheetahString::from_string(NamespaceUtil::without_namespace(message_snapshot.topic.as_str())),
-            tags: message_snapshot.tags.clone(),
-            keys: message_snapshot.keys.clone(),
+            topic: CheetahString::from_string(NamespaceUtil::without_namespace(topic)),
+            tags: CheetahString::from_slice(tags),
+            keys: CheetahString::from_slice(keys),
             store_host: context.broker_addr.clone().unwrap_or_default(),
-            body_length: message_snapshot.body_length,
+            body_length,
             msg_type: context.msg_type,
             msg_id: send_result.msg_id.clone().unwrap_or_default(),
             offset_msg_id: send_result
@@ -101,13 +115,6 @@ impl SendMessageHook for SendMessageTraceHookImpl {
 
         self.trace_dispatcher.append(&trace_context);
     }
-}
-
-fn message_trace_snapshot(context: &SendMessageContext<'_>) -> Option<SendMessageTraceSnapshot> {
-    if let Some(message) = context.message {
-        return Some(SendMessageTraceSnapshot::from_message(message));
-    }
-    context.message_trace_snapshot.clone()
 }
 
 fn is_trace_topic(trace_dispatcher: &ArcTraceDispatcher, topic: &str) -> bool {
@@ -127,6 +134,7 @@ mod tests {
 
     use super::*;
     use crate::base::access_channel::AccessChannel;
+    use crate::hook::send_message_context::SendMessageTraceSnapshot;
     use crate::implementation::communication_mode::CommunicationMode;
     use crate::producer::send_result::SendResult;
     use crate::trace::trace_dispatcher::TraceDispatcher;
@@ -206,40 +214,44 @@ mod tests {
     }
 
     #[test]
-    fn send_trace_hook_appends_java_pub_context_from_snapshot() {
+    fn send_trace_hook_appends_java_pub_context_from_borrowed_message_and_async_snapshot() {
         let dispatcher = Arc::new(CapturingTraceDispatcher::new("TRACE_TOPIC"));
         let hook = SendMessageTraceHookImpl::new(dispatcher.clone());
         let result = send_result(true);
         let trace_start_time = current_millis();
-        let snapshot = SendMessageTraceSnapshot {
-            topic: CheetahString::from_static_str("ns%TopicA"),
-            tags: CheetahString::from_static_str("tag-a"),
-            keys: CheetahString::from_static_str("key-a"),
-            body_length: 7,
-        };
-
-        hook.send_message_after(&context(snapshot, &result, trace_start_time));
+        let message = rocketmq_model::message::Message::builder()
+            .topic("ns%TopicA")
+            .tags("tag-a")
+            .key("key-a")
+            .body_slice(b"payload")
+            .build_unchecked();
+        let snapshot = SendMessageTraceSnapshot::from_message(&message);
+        let mut context = context(snapshot, &result, trace_start_time);
+        hook.send_message_after(&context);
+        context.as_mut().unwrap().message = Some(&message);
+        hook.send_message_after(&context);
 
         let contexts = dispatcher.contexts.lock().expect("capture lock");
-        assert_eq!(contexts.len(), 1);
-        let trace_context = &contexts[0];
-        assert_eq!(trace_context.trace_type, Some(TraceType::Pub));
-        assert_eq!(trace_context.group_name.as_str(), "ProducerGroup");
-        assert_eq!(trace_context.region_id.as_str(), "DefaultRegion");
-        assert!(trace_context.is_success);
-        assert_eq!(trace_context.time_stamp, trace_start_time);
-        assert!(trace_context.cost_time >= 0);
+        assert_eq!(contexts.len(), 2);
+        for trace_context in contexts.iter() {
+            assert_eq!(trace_context.trace_type, Some(TraceType::Pub));
+            assert_eq!(trace_context.group_name.as_str(), "ProducerGroup");
+            assert_eq!(trace_context.region_id.as_str(), "DefaultRegion");
+            assert!(trace_context.is_success);
+            assert_eq!(trace_context.time_stamp, trace_start_time);
+            assert!(trace_context.cost_time >= 0);
 
-        let bean = &trace_context.trace_beans.as_ref().expect("trace beans")[0];
-        assert_eq!(bean.topic.as_str(), "TopicA");
-        assert_eq!(bean.tags.as_str(), "tag-a");
-        assert_eq!(bean.keys.as_str(), "key-a");
-        assert_eq!(bean.store_host.as_str(), "broker-a:10911");
-        assert_eq!(bean.body_length, 7);
-        assert_eq!(bean.msg_type, Some(MessageType::NormalMsg));
-        assert_eq!(bean.msg_id.as_str(), "UNIQ_ID_001");
-        assert_eq!(bean.offset_msg_id.as_str(), "OFFSET_ID_001");
-        assert!(bean.store_time >= trace_start_time as i64);
+            let bean = &trace_context.trace_beans.as_ref().expect("trace beans")[0];
+            assert_eq!(bean.topic.as_str(), "TopicA");
+            assert_eq!(bean.tags.as_str(), "tag-a");
+            assert_eq!(bean.keys.as_str(), "key-a");
+            assert_eq!(bean.store_host.as_str(), "broker-a:10911");
+            assert_eq!(bean.body_length, 7);
+            assert_eq!(bean.msg_type, Some(MessageType::NormalMsg));
+            assert_eq!(bean.msg_id.as_str(), "UNIQ_ID_001");
+            assert_eq!(bean.offset_msg_id.as_str(), "OFFSET_ID_001");
+            assert!(bean.store_time >= trace_start_time as i64);
+        }
     }
 
     #[test]

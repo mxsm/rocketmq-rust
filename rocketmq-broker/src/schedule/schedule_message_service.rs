@@ -37,16 +37,12 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use parking_lot::Mutex as ParkingMutex;
 use rocketmq_error::SharedError;
-use rocketmq_model::common::message::message_accessor::MessageAccessor;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::message_single;
+
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::running::running_stats::RunningStats;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::data_version_facade::DataVersionExt;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingSerializable;
@@ -55,12 +51,14 @@ use rocketmq_runtime::common::time_utils::current_millis;
 use rocketmq_runtime::BlockingExecutor;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::OperationContext;
+use rocketmq_runtime::ScheduledExecutionPolicy;
 use rocketmq_runtime::ScheduledTaskConfig;
 use rocketmq_runtime::ScheduledTaskGroup;
 use rocketmq_runtime::ScheduledTaskSnapshot;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_runtime::TaskKind;
+use rocketmq_store::append::{AppendError, AppendMessage};
 use rocketmq_store::get_delay_offset_store_path;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerWriteStore;
@@ -72,6 +70,11 @@ use tokio::sync::watch;
 use tokio::sync::Mutex;
 use tokio::sync::OwnedMutexGuard;
 use tokio_util::sync::CancellationToken;
+
+mod shutdown_diagnostics;
+
+use shutdown_diagnostics::schedule_shutdown_failure;
+use shutdown_diagnostics::ScheduleShutdownStage;
 use tracing::error;
 use tracing::info;
 use tracing::warn;
@@ -119,7 +122,7 @@ enum ScheduleStopStage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScheduleStopOutcome {
+enum ScheduleStopStatus {
     Completed,
     TimedOut { generation: u64, stage: ScheduleStopStage },
 }
@@ -640,34 +643,38 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         let period = Duration::from_millis(this.message_store_config.flush_delay_offset_interval.max(1));
         let mut config = ScheduledTaskConfig::fixed_delay("broker.schedule.persist-delay-offset", period);
         config.initial_delay = initial_delay;
-        config.shutdown_timeout = Duration::from_millis(WAIT_FOR_SHUTDOWN);
 
         scheduled_tasks
-            .schedule_fixed_delay_operation(&run_context.operation, config, move || {
-                let service = service.clone();
-                let context = context.clone();
-                let mut activation = activation.clone();
-                let first_persist = first_persist.take();
-                async move {
-                    if !wait_for_schedule_activation(&mut activation, &context.cancellation).await {
-                        return;
+            .schedule_operation(
+                &run_context.operation,
+                config,
+                ScheduledExecutionPolicy::default(),
+                move || {
+                    let service = service.clone();
+                    let context = context.clone();
+                    let mut activation = activation.clone();
+                    let first_persist = first_persist.take();
+                    async move {
+                        if !wait_for_schedule_activation(&mut activation, &context.cancellation).await {
+                            return;
+                        }
+                        let Some(service) = service.upgrade() else {
+                            return;
+                        };
+                        let result = service.persist_generation(&context).await;
+                        if let Err(error) = &result {
+                            warn!(
+                                ?error,
+                                generation = context.generation,
+                                "failed to persist schedule offsets"
+                            );
+                        }
+                        if let Some(completion) = first_persist {
+                            let _ = completion.send(result);
+                        }
                     }
-                    let Some(service) = service.upgrade() else {
-                        return;
-                    };
-                    let result = service.persist_generation(&context).await;
-                    if let Err(error) = &result {
-                        warn!(
-                            ?error,
-                            generation = context.generation,
-                            "failed to persist schedule offsets"
-                        );
-                    }
-                    if let Some(completion) = first_persist {
-                        let _ = completion.send(result);
-                    }
-                }
-            })
+                },
+            )
             .map(|_| ())
             .map_err(schedule_message_service_startup_failed)
     }
@@ -683,8 +690,8 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
     pub(crate) async fn shutdown_until(&self, deadline: ShutdownDeadline) -> Result<()> {
         let timeout_ms = u64::try_from(deadline.remaining().as_millis()).unwrap_or(u64::MAX);
         match self.stop_until(true, deadline).await? {
-            ScheduleStopOutcome::Completed => Ok(()),
-            ScheduleStopOutcome::TimedOut { generation, stage } => {
+            ScheduleStopStatus::Completed => Ok(()),
+            ScheduleStopStatus::TimedOut { generation, stage } => {
                 warn!(
                     generation,
                     ?stage,
@@ -701,7 +708,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
     pub async fn stop(&self) -> Result<bool> {
         self.stop_inner(false)
             .await
-            .map(|outcome| outcome == ScheduleStopOutcome::Completed)
+            .map(|outcome| outcome == ScheduleStopStatus::Completed)
     }
 
     pub(crate) async fn stop_checked(&self) -> Result<()> {
@@ -715,7 +722,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         }
     }
 
-    async fn stop_inner(&self, finalize: bool) -> Result<ScheduleStopOutcome> {
+    async fn stop_inner(&self, finalize: bool) -> Result<ScheduleStopStatus> {
         self.stop_until(
             finalize,
             ShutdownDeadline::after(Duration::from_millis(WAIT_FOR_SHUTDOWN)),
@@ -723,22 +730,22 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         .await
     }
 
-    async fn stop_until(&self, finalize: bool, deadline: ShutdownDeadline) -> Result<ScheduleStopOutcome> {
+    async fn stop_until(&self, finalize: bool, deadline: ShutdownDeadline) -> Result<ScheduleStopStatus> {
         let at = tokio::time::Instant::from_std(deadline.instant());
         let Ok(mut lifecycle) = tokio::time::timeout_at(at, self.lifecycle.lock()).await else {
-            return Ok(ScheduleStopOutcome::TimedOut {
+            return Ok(ScheduleStopStatus::TimedOut {
                 generation: self.active_generation.load(Ordering::Acquire),
                 stage: ScheduleStopStage::Lifecycle,
             });
         };
         if lifecycle.finalized {
-            return Ok(ScheduleStopOutcome::Completed);
+            return Ok(ScheduleStopStatus::Completed);
         }
 
         lifecycle.stopping = true;
         lifecycle.finalize_requested |= finalize;
         let generation = lifecycle.run.as_ref().map_or(0, |run| run.generation);
-        let timed_out = |stage| ScheduleStopOutcome::TimedOut { generation, stage };
+        let timed_out = |stage| ScheduleStopStatus::TimedOut { generation, stage };
         self.started.store(false, Ordering::Release);
         self.active_generation.store(0, Ordering::Release);
 
@@ -755,15 +762,29 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
             if let Some(run) = lifecycle.run.as_ref() {
                 let joined = run
                     .operation
-                    .cancel_and_wait(&run.task_group, deadline.remaining())
+                    .cancel_and_wait_until(&run.task_group, deadline)
                     .await
-                    .map_err(schedule_message_service_shutdown_failed)?;
+                    .map_err(|error| {
+                        schedule_shutdown_failure(
+                            ScheduleShutdownStage::GenerationDrain,
+                            generation,
+                            &run.task_group,
+                            Some(run.operation.active_task_count()),
+                            error,
+                        )
+                    })?;
                 if !joined {
                     return Ok(timed_out(ScheduleStopStage::Drain));
                 }
-                run.scheduled_tasks
-                    .clear_completed()
-                    .map_err(schedule_message_service_shutdown_failed)?;
+                run.scheduled_tasks.clear_completed().map_err(|error| {
+                    schedule_shutdown_failure(
+                        ScheduleShutdownStage::ScheduleRegistry,
+                        generation,
+                        &run.task_group,
+                        Some(run.operation.active_task_count()),
+                        error,
+                    )
+                })?;
             }
             if deadline.is_expired() {
                 return Ok(timed_out(ScheduleStopStage::FinalPersist));
@@ -771,7 +792,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
             let Ok(guard) = tokio::time::timeout_at(at, Arc::clone(&self.persistence_gate).lock_owned()).await else {
                 return Ok(timed_out(ScheduleStopStage::FinalPersist));
             };
-            lifecycle.final_persist = Some(self.persistence_future(guard));
+            lifecycle.final_persist = Some(self.persistence_future(guard, generation));
         }
 
         // Keep the future inside the stopping owner. Dropping this caller or
@@ -794,7 +815,7 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
             finalized = lifecycle.finalized,
             "ScheduleMessageService stopped after final offset persistence"
         );
-        Ok(ScheduleStopOutcome::Completed)
+        Ok(ScheduleStopStatus::Completed)
     }
 
     pub fn is_started(&self) -> bool {
@@ -843,11 +864,12 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         if !self.is_generation_active(run_context.generation) || run_context.cancellation.is_cancelled() {
             return Ok(());
         }
-        self.persistence_future(guard).await
+        self.persistence_future(guard, run_context.generation).await
     }
 
-    fn persistence_future(&self, guard: OwnedMutexGuard<()>) -> SchedulePersistFuture {
+    fn persistence_future(&self, guard: OwnedMutexGuard<()>, generation: u64) -> SchedulePersistFuture {
         let blocking = self.runtime_capabilities().blocking.clone();
+        let task_group = self.runtime_capabilities().task_group.clone();
         let json = self.encode_pretty(true);
         let file_name = self.config_file_path();
         #[cfg(test)]
@@ -863,8 +885,24 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
                     file_utils::string_to_file(json.as_str(), file_name.as_str())
                 })
                 .await
-                .map_err(schedule_message_service_shutdown_failed)?
-                .map_err(schedule_message_service_shutdown_failed)?;
+                .map_err(|error| {
+                    schedule_shutdown_failure(
+                        ScheduleShutdownStage::PersistAdmission,
+                        generation,
+                        &task_group,
+                        None,
+                        error,
+                    )
+                })?
+                .map_err(|error| {
+                    schedule_shutdown_failure(
+                        ScheduleShutdownStage::PersistWrite,
+                        generation,
+                        &task_group,
+                        None,
+                        error,
+                    )
+                })?;
             Ok(())
         })
     }
@@ -1004,57 +1042,31 @@ impl<MS: BrokerWriteStore> ScheduleMessageService<MS> {
         true
     }
 
-    fn message_time_up(msg_ext: MessageExt) -> MessageExtBrokerInner {
-        let mut inner = MessageExtBrokerInner::default();
-        let sys_flag = msg_ext.sys_flag();
-        let born_timestamp = msg_ext.born_timestamp();
-        let born_host = msg_ext.born_host();
-        let store_host = msg_ext.store_host();
-        let reconsume_times = msg_ext.reconsume_times();
-        let message = msg_ext.message;
-        let message_properties = message.properties().as_map().clone();
-        if let Some(body) = message.get_body() {
-            inner.set_body(body.clone());
+    fn message_time_up(source: &StoredMessage) -> std::result::Result<AppendMessage, AppendError> {
+        let topic = source
+            .properties
+            .get(MessageConst::PROPERTY_REAL_TOPIC)
+            .filter(|topic| !topic.is_empty() && topic.len() <= i16::MAX as usize)
+            .ok_or(AppendError::InvalidTopic)?;
+        let mut append = AppendMessage::resend(source)?;
+        let message = append.message_mut();
+        message.set_topic(CheetahString::from_slice(topic));
+        message.set_wait_store_msg_ok(false)?;
+        for property in [
+            MessageConst::PROPERTY_DELAY_TIME_LEVEL,
+            MessageConst::PROPERTY_TIMER_DELIVER_MS,
+            MessageConst::PROPERTY_TIMER_DELAY_SEC,
+        ] {
+            message.clear_property(property);
         }
-        inner.set_flag(message.flag());
-        MessageAccessor::set_properties(&mut inner, message_properties);
-        let topic_filter_type = message_single::parse_topic_filter_type(inner.sys_flag());
-        let tags_code = MessageExtBrokerInner::tags_string2tags_code(
-            &topic_filter_type,
-            inner.tags().as_ref().unwrap_or(&CheetahString::empty()),
-        );
-        inner.tags_code = tags_code;
-        inner.properties_string = MessageDecoder::message_properties_to_string(inner.get_properties());
-        inner.message_ext_inner.sys_flag = sys_flag;
-        inner.message_ext_inner.born_timestamp = born_timestamp;
-        inner.message_ext_inner.born_host = born_host;
-        inner.message_ext_inner.store_host = store_host;
-        inner.message_ext_inner.reconsume_times = reconsume_times;
-        inner.set_wait_store_msg_ok(false);
-        MessageAccessor::clear_property(&mut inner, MessageConst::PROPERTY_DELAY_TIME_LEVEL);
-        MessageAccessor::clear_property(&mut inner, MessageConst::PROPERTY_TIMER_DELIVER_MS);
-        MessageAccessor::clear_property(&mut inner, MessageConst::PROPERTY_TIMER_DELAY_SEC);
-        let topic = inner.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_TOPIC));
-        if let Some(topic) = topic {
-            inner.set_topic(topic);
-        }
-        let queue_id = inner.property(&CheetahString::from_static_str(MessageConst::PROPERTY_REAL_QUEUE_ID));
-        if let Some(queue_id_str) = queue_id {
-            match queue_id_str.parse::<i32>() {
-                Ok(qid) => {
-                    inner.message_ext_inner.queue_id = qid;
-                }
-                Err(e) => {
-                    error!(
-                        "Failed to parse queue_id '{}': {}. Using default queue_id=0",
-                        queue_id_str, e
-                    );
-                    inner.message_ext_inner.queue_id = 0;
-                }
-            }
-        }
-
-        inner
+        let metadata = append.metadata_mut();
+        metadata.prepared_transaction_offset = 0;
+        metadata.queue_id = source
+            .properties
+            .get(MessageConst::PROPERTY_REAL_QUEUE_ID)
+            .and_then(|queue| queue.parse::<i32>().ok())
+            .unwrap_or(0);
+        Ok(append)
     }
 
     pub(crate) async fn load_async(&self) -> Result<bool> {
@@ -1319,10 +1331,14 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
             return Ok(());
         }
         let cq = cq.unwrap();
-        // Read one unit at a time so the queue guard is never held across delivery awaits.
+        // Read one unit at a time so the queue guard is never held across delivery awaits. The
+        // count bounds the read to that unit: an unbounded one copies the rest of the active
+        // ConsumeQueue file, for every delivered message and for every tick of a level that is
+        // not yet due.
         let first_cq_unit = {
             let cq = cq.read();
-            cq.iterate_from(self.offset).and_then(|mut iter| iter.next())
+            cq.iterate_from_with_count(self.offset, 1)
+                .and_then(|mut iter| iter.next())
         };
         let mut next_cq_unit = match first_cq_unit {
             Some(unit) => Some(unit),
@@ -1389,7 +1405,8 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
             next_offset = curr_offset + cq_unit.batch_num as i64;
             next_cq_unit = {
                 let cq = cq.read();
-                cq.iterate_from(next_offset).and_then(|mut iter| iter.next())
+                cq.iterate_from_with_count(next_offset, 1)
+                    .and_then(|mut iter| iter.next())
             };
 
             // Detect clock skew/backwards
@@ -1417,7 +1434,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
 
             // Look up the actual message
             let msg_ext = match delivery_runtime.with_message_store(|message_store| {
-                message_store.look_message_by_offset_with_size(physical_offset, physical_size)
+                message_store.look_stored_message_by_offset_with_size(physical_offset, physical_size)
             }) {
                 Some(msg) => msg,
                 None => {
@@ -1428,15 +1445,16 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
                     continue;
                 }
             };
-            let msg_id = msg_ext.msg_id().clone();
+            let msg_id = CheetahString::from_slice(msg_ext.offset_msg_id().as_str());
             // Process the message for delivery
-            let msg_inner = ScheduleMessageService::<MS>::message_time_up(msg_ext);
+            let msg_inner = ScheduleMessageService::<MS>::message_time_up(&msg_ext)
+                .map_err(crate::broker_error::storage_read_source)?;
 
             // Check for transaction half messages which should be discarded
-            if msg_inner.get_topic() == TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC {
+            if msg_inner.topic() == TopicValidator::RMQ_SYS_TRANS_HALF_TOPIC {
                 error!(
                     "[BUG] the real topic of schedule msg is {}, discard the msg. msg={:?}",
-                    msg_inner.get_topic(),
+                    msg_inner.topic(),
                     msg_inner
                 );
                 continue;
@@ -1502,7 +1520,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     /// Deliver a message synchronously
     async fn sync_deliver(
         &self,
-        msg_inner: MessageExtBrokerInner,
+        msg_inner: AppendMessage,
         msg_id: CheetahString,
         offset: i64,
         offset_py: i64,
@@ -1528,7 +1546,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     /// Deliver a message asynchronously
     async fn async_deliver(
         &self,
-        msg_inner: MessageExtBrokerInner,
+        msg_inner: AppendMessage,
         msg_id: CheetahString,
         offset: i64,
         offset_py: i64,
@@ -1603,7 +1621,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     /// Deliver a message and return a process to track the result
     async fn deliver_message(
         &self,
-        msg_inner: MessageExtBrokerInner,
+        msg_inner: AppendMessage,
         msg_id: CheetahString,
         offset: i64,
         offset_py: i64,
@@ -1612,7 +1630,7 @@ impl<MS: BrokerWriteStore> DeliverDelayedMessageTimerTask<MS> {
     ) -> Result<PutResultProcess<MS>> {
         // Create a channel for the async result
 
-        let topic = msg_inner.get_topic().clone();
+        let topic = msg_inner.topic().clone();
         let schedule_service = self
             .schedule_service
             .upgrade()
@@ -1754,49 +1772,9 @@ impl<MS: BrokerWriteStore> PutResultProcess<MS> {
         self
     }
 
-    /// Get the topic
-    pub fn get_topic(&self) -> &str {
-        &self.topic
-    }
-
-    /// Get the offset
-    pub fn get_offset(&self) -> i64 {
-        self.offset
-    }
-
     /// Get the next offset
     pub fn get_next_offset(&self) -> i64 {
         self.offset + 1
-    }
-
-    /// Get the physical offset
-    pub fn get_physic_offset(&self) -> i64 {
-        self.physic_offset
-    }
-
-    /// Get the physical size
-    pub fn get_physic_size(&self) -> i32 {
-        self.physic_size
-    }
-
-    /// Get the delay level
-    pub fn get_delay_level(&self) -> i32 {
-        self.delay_level
-    }
-
-    /// Get the message ID
-    pub fn get_msg_id(&self) -> &str {
-        &self.msg_id
-    }
-
-    /// Check if auto-resend is enabled
-    pub fn is_auto_resend(&self) -> bool {
-        self.auto_resend
-    }
-
-    /// Get the resend count
-    pub fn get_resend_count(&self) -> i32 {
-        self.resend_count.load(Ordering::Relaxed)
     }
 
     /// Handle the processing after completing the future
@@ -1867,11 +1845,18 @@ impl<MS: BrokerWriteStore> PutResultProcess<MS> {
         };
         // Look up the message and resend it
         match escape_bridge.with_message_store(|message_store| {
-            message_store.look_message_by_offset_with_size(self.physic_offset, self.physic_size)
+            message_store.look_stored_message_by_offset_with_size(self.physic_offset, self.physic_size)
         }) {
             Some(msg_ext) => {
                 // Convert to inner message
-                let msg_inner = ScheduleMessageService::<MS>::message_time_up(msg_ext);
+                let Ok(msg_inner) = ScheduleMessageService::<MS>::message_time_up(&msg_ext) else {
+                    self.status.store(if self.need2_skip() {
+                        ProcessStatus::Skip
+                    } else {
+                        ProcessStatus::Exception
+                    });
+                    return false;
+                };
 
                 // Try to put the message
                 let result = escape_bridge.put_message(msg_inner).await;
@@ -2142,6 +2127,9 @@ pub fn delay_level_to_queue_id(delay_level: i32) -> i32 {
 }
 
 #[cfg(test)]
+mod shutdown_tests;
+
+#[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::Barrier;
@@ -2156,6 +2144,48 @@ mod tests {
     use super::*;
     use crate::broker_runtime::BrokerRuntime;
     use crate::schedule::delay_offset_serialize_wrapper::DelayOffsetSerializeWrapper;
+
+    #[tokio::test]
+    async fn delay_level_delivery_persists_edited_properties_to_commit_log() {
+        let runtime = BrokerRuntime::new_commit_log_readback_test("schedule-property-readback").await;
+        let admin = runtime.admin_runtime_for_test();
+        let mut source =
+            crate::test_support::stored_message("SCHEDULE_TOPIC_XXXX".into(), bytes::Bytes::from_static(b"scheduled"));
+        source.meta.prepared_transaction_offset = 721;
+        for (key, value) in [
+            ("OrderId", "A-17"),
+            (MessageConst::PROPERTY_REAL_TOPIC, "OrderTopic"),
+            (MessageConst::PROPERTY_REAL_QUEUE_ID, "1"),
+            (MessageConst::PROPERTY_DELAY_TIME_LEVEL, "1"),
+            (MessageConst::PROPERTY_TIMER_DELIVER_MS, "1000"),
+            (MessageConst::PROPERTY_TIMER_DELAY_SEC, "1"),
+        ] {
+            source.properties.set(key, value).unwrap();
+        }
+        let message =
+            ScheduleMessageService::<crate::broker_runtime::BrokerMessageStore>::message_time_up(&source).unwrap();
+        let append = admin.put_message(message).await.unwrap();
+        let offset = append.append_message_result().unwrap().wrote_offset;
+        let stored = admin
+            .message_store()
+            .unwrap()
+            .look_stored_message_by_offset(offset)
+            .unwrap();
+        assert_eq!(stored.topic.as_str(), "OrderTopic");
+        assert_eq!(stored.meta.queue_id, 1);
+        assert_eq!(stored.meta.prepared_transaction_offset, 0);
+        assert_eq!(
+            stored.properties.iter().collect::<HashMap<_, _>>(),
+            HashMap::from([
+                ("OrderId", "A-17"),
+                (MessageConst::PROPERTY_REAL_TOPIC, "OrderTopic"),
+                (MessageConst::PROPERTY_REAL_QUEUE_ID, "1"),
+                (MessageConst::PROPERTY_WAIT_STORE_MSG_OK, "false"),
+            ])
+        );
+        drop(admin);
+        runtime.finish_commit_log_readback_test().await;
+    }
 
     #[test]
     fn schedule_offset_state_advances_version_on_exact_threshold() {
@@ -2386,7 +2416,7 @@ mod tests {
             assert!(entered.is_ok_and(|result| result.is_ok()));
             assert_eq!(
                 outcome.unwrap(),
-                ScheduleStopOutcome::TimedOut {
+                ScheduleStopStatus::TimedOut {
                     generation,
                     stage: if final_write {
                         ScheduleStopStage::FinalPersist
@@ -2397,7 +2427,7 @@ mod tests {
             );
             assert!(retained);
             assert!(restarted.is_err());
-            assert_eq!(completed.unwrap(), ScheduleStopOutcome::Completed);
+            assert_eq!(completed.unwrap(), ScheduleStopStatus::Completed);
             assert_eq!(service.task_count(), 0);
 
             ScheduleMessageService::start_persist_task_for_probe(service.clone(), Duration::from_secs(60))

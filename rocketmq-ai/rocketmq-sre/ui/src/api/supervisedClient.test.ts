@@ -17,6 +17,29 @@ afterEach(() => {
 });
 
 describe("createSupervisedSreApi", () => {
+  it("reads observation and original-intent discovery through fixed scoped endpoints without resubmitting", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }));
+    const api = createSupervisedSreApi({ token: "synthetic-token", tenantId: "tenant-a", clusterIds: ["cluster-a"], subject: "operator-a", roles: ["operator"] });
+    const signal = new AbortController().signal;
+    const input = { plan_id: "plan/one", plan_hash: "sha256:" + "a".repeat(64), precondition_hash: "sha256:" + "b".repeat(64), idempotency_key: "original-key" };
+    await api.getExecutionObservation("execution/one", signal);
+    await api.lookupExecution(input, signal);
+    await api.listPlanExecutions("plan/one", input.plan_hash, signal);
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      "/v1/executions/execution%2Fone/observation", "/v1/executions/lookup",
+      "/v1/plans/plan%2Fone/executions?plan_hash=sha256%3A" + "a".repeat(64),
+    ]);
+    expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST", "GET"]);
+    expect(fetch.mock.calls.every(([, init]) => init?.signal === signal)).toBe(true);
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual(input);
+    for (const [, init] of fetch.mock.calls) {
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("Bearer synthetic-token");
+      expect(headers.get("X-RocketMQ-Subject")).toBe("operator-a");
+    }
+    expect(fetch.mock.calls.some(([url]) => String(url) === "/v1/executions")).toBe(false);
+  });
   it("uses the complete Phase 3 supervised workflow surface and scoped headers", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -80,6 +103,8 @@ describe("createSupervisedSreApi", () => {
     await api.getAudit("correlation/one");
     await api.listQuarantines("cluster/one", true);
     await api.clearQuarantine("quarantine/one", clear);
+    const readinessSignal = new AbortController().signal;
+    await api.readActionReadiness("incident/one", precondition, readinessSignal);
 
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
       "/v1/incidents/incident%2Fone/diagnosis-revisions/revision%2Fone/confirm-execution",
@@ -94,6 +119,7 @@ describe("createSupervisedSreApi", () => {
       "/v1/audit/correlation%2Fone",
       "/v1/resource-quarantines?cluster_id=cluster%2Fone&include_cleared=true",
       "/v1/resource-quarantines/quarantine%2Fone/clear",
+      "/v1/incidents/incident%2Fone/action-readiness",
     ]);
     const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
     expect(headers.get("Authorization")).toBe("Bearer phase3-token");
@@ -113,6 +139,9 @@ describe("createSupervisedSreApi", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[5]?.[1]?.body))).toEqual(
       decision,
     );
+    expect(fetchMock.mock.calls[12]?.[1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[12]?.[1]?.signal).toBe(readinessSignal);
+    expect(JSON.parse(String(fetchMock.mock.calls[12]?.[1]?.body))).toEqual(precondition);
   });
 
   it("preserves the stable backend error code", async () => {

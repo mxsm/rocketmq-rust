@@ -14,6 +14,7 @@
 
 //! Real Topic inventory Table, applied filters, and bounded typed Sheet.
 
+use crate::i18n::{tr, tr_format};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _, IntoElement,
@@ -90,6 +91,10 @@ impl TableDelegate for TopicTableDelegate {
         &self.columns[index]
     }
 
+    fn render_th(&mut self, index: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        crate::i18n::table_header(self.column(index, cx))
+    }
+
     fn loading(&self, _: &App) -> bool {
         self.loading
     }
@@ -111,11 +116,13 @@ impl TableDelegate for TopicTableDelegate {
             5 => optional_number(item.read_queue_count),
             6 => optional_number(item.write_queue_count),
             7 => permission_label(item.permission),
-            8 => item.ordered.map_or_else(|| "Unknown".into(), |value| value.to_string()),
+            8 => item
+                .ordered
+                .map_or_else(|| tr("Unknown").into(), |value| value.to_string()),
             _ => {
                 return div().px_2().child(
                     Button::new(("open-topic-row", row))
-                        .label("Open")
+                        .label(tr("Open"))
                         .small()
                         .outline()
                         .on_click({
@@ -142,7 +149,7 @@ impl TableDelegate for TopicTableDelegate {
             .justify_center()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child("No Topics match the applied filters.")
+            .child(tr("No Topics match the applied filters."))
     }
 }
 
@@ -166,7 +173,9 @@ impl EventEmitter<TopicsIntent> for TopicsView {}
 
 impl TopicsView {
     pub fn new(window: &mut Window, services: AppServices, revision: u64, cx: &mut Context<Self>) -> Self {
-        let keyword = cx.new(|cx| InputState::new(window, cx).placeholder("Search Topic name"));
+        let keyword = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(crate::i18n::placeholder("Search Topic name", window, cx))
+        });
         let table = cx.new(|cx| {
             TableState::new(TopicTableDelegate::new(), window, cx)
                 .col_movable(false)
@@ -221,6 +230,25 @@ impl TopicsView {
         if loaded {
             self.refresh(cx);
         }
+    }
+
+    pub fn clear_for_environment(&mut self, revision: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.revision = revision;
+        self.inventory_task = None;
+        self.pending_route = None;
+        self.detail_subscription = None;
+        self.detail = None;
+        if let Some(form) = self.dialog_form.take() {
+            form.update(cx, |form, cx| form.clear_sensitive(window, cx));
+        }
+        self.store.inventory.clear();
+        self.store.close_detail();
+        self.store.draft_filter = Default::default();
+        self.store.applied_filter = Default::default();
+        self.store.page = 1;
+        self.keyword.update(cx, |input, cx| input.set_value("", window, cx));
+        self.table.update(cx, |table, cx| table.clear_selection(cx));
+        self.sync_table(cx);
     }
 
     pub fn ensure_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -363,24 +391,12 @@ impl TopicsView {
                 }
                 TopicDetailIntent::ReplaceRoute(route) => cx.emit(TopicsIntent::ReplaceRoute(route.clone())),
                 TopicDetailIntent::NavigateConsumer(route) => cx.emit(TopicsIntent::Navigate(route.clone())),
-                TopicDetailIntent::EditTarget {
-                    target,
-                    expected_version,
-                    read_queue_count,
-                    write_queue_count,
-                } => {
+                TopicDetailIntent::EditTarget { target, targets } => {
                     let topic = detail_topic.clone();
-                    view.open_topic_dialog(
-                        TopicDialogKind::Edit(TopicEditDraft {
-                            topic,
-                            target: target.clone(),
-                            expected_version: *expected_version,
-                            read_queue_count: *read_queue_count,
-                            write_queue_count: *write_queue_count,
-                        }),
-                        window,
-                        cx,
-                    );
+                    let Some(draft) = TopicEditDraft::new(topic, target, targets.clone()) else {
+                        return;
+                    };
+                    view.open_topic_dialog(TopicDialogKind::Edit(draft), window, cx);
                 }
                 TopicDetailIntent::Send(topic) => {
                     view.open_topic_dialog(TopicDialogKind::Send(TopicSendDraft::new(topic.clone())), window, cx)
@@ -534,14 +550,14 @@ impl Render for TopicsView {
         let page = self.store.visible_page();
         let refreshing = matches!(self.store.inventory.state, Loadable::Refreshing(_));
         let initial_error = match &self.store.inventory.state {
-            Loadable::Failed { previous: None, error } => Some(error.summary().to_owned()),
+            Loadable::Failed { previous: None, error } => Some(error.localized_summary().to_owned()),
             _ => None,
         };
         let refresh_error = match &self.store.inventory.state {
             Loadable::Failed {
                 previous: Some(_),
                 error,
-            } => Some((error.summary().to_owned(), error.is_retryable())),
+            } => Some((error.localized_summary().to_owned(), error.is_retryable())),
             _ => None,
         };
         let partial = self
@@ -560,12 +576,12 @@ impl Render for TopicsView {
                     .failures
                     .iter()
                     .map(|failure| {
-                        format!(
-                            "{} · stage={} · code={} · retryable={}",
-                            failure.target,
-                            topic_failure_stage_label(failure.stage),
-                            topic_failure_code_label(failure.code),
-                            failure.retryable
+                        tr_format!(
+                            "%{target} · stage=%{stage} · code=%{code} · retryable=%{retryable}",
+                            target = failure.target,
+                            stage = topic_failure_stage_label(failure.stage),
+                            code = topic_failure_code_label(failure.code),
+                            retryable = failure.retryable,
                         )
                     })
                     .collect::<Vec<_>>()
@@ -575,18 +591,18 @@ impl Render for TopicsView {
             .store
             .draft_filter
             .category
-            .map_or("All categories", category_label);
+            .map_or(tr("All categories"), category_label);
         let message_type = self
             .store
             .draft_filter
             .message_type
-            .map_or("All message types", message_type_label);
+            .map_or(tr("All message types"), message_type_label);
         let create_enabled = self.store.inventory.state.value().is_some_and(|inventory| {
             matches!(inventory.completeness, TopicCompleteness::Complete) && !inventory.targets.is_empty()
         });
         let body = if let Some(error) = initial_error {
             crate::components::states::error_state(
-                "Topic inventory unavailable",
+                tr("Topic inventory unavailable"),
                 &error,
                 cx.theme().foreground,
                 cx.theme().muted_foreground,
@@ -613,7 +629,9 @@ impl Render for TopicsView {
                         .p_3()
                         .rounded_md()
                         .bg(cx.theme().warning.opacity(0.12))
-                        .child("Partial inventory — counts are lower bounds and missing targets are not assumed empty.")
+                        .child(tr(
+                            "Partial inventory — counts are lower bounds and missing targets are not assumed empty.",
+                        ))
                         .children(partial_failures.clone()),
                 )
             })
@@ -628,7 +646,7 @@ impl Render for TopicsView {
                         .when(retryable, |this| {
                             this.child(
                                 Button::new("retry-topic-refresh")
-                                    .label("Retry")
+                                    .label(tr("Retry"))
                                     .outline()
                                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                             )
@@ -642,7 +660,7 @@ impl Render for TopicsView {
                     .gap_2()
                     .child(
                         Button::new("topic-create")
-                            .label("Create Topic")
+                            .label(tr("Create Topic"))
                             .primary()
                             .disabled(!create_enabled)
                             .debug_selector(|| "topic-create".to_owned())
@@ -663,25 +681,25 @@ impl Render for TopicsView {
                     )
                     .child(
                         Button::new("topic-sort")
-                            .label("Sort")
+                            .label(tr("Sort"))
                             .outline()
                             .on_click(cx.listener(|view, _, _, cx| view.cycle_sort(cx))),
                     )
                     .child(
                         Button::new("topic-search")
-                            .label("Search")
+                            .label(tr("Search"))
                             .primary()
                             .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
                     )
                     .child(
                         Button::new("topic-reset")
-                            .label("Reset")
+                            .label(tr("Reset"))
                             .outline()
                             .on_click(cx.listener(|view, _, window, cx| view.reset(window, cx))),
                     )
                     .child(
                         Button::new("topic-refresh")
-                            .label(if refreshing { "Refreshing…" } else { "Refresh" })
+                            .label(if refreshing { tr("Refreshing…") } else { tr("Refresh") })
                             .outline()
                             .disabled(refreshing)
                             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
@@ -693,9 +711,11 @@ impl Render for TopicsView {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(format!(
-                        "Page {} of {} · {} Topics",
-                        page.page, page.page_count, page.total
+                    .child(tr_format!(
+                        "Page %{page} of %{total} · %{count} Topics",
+                        page = page.page,
+                        total = page.page_count,
+                        count = page.total,
                     ))
                     .child(
                         div()
@@ -703,7 +723,7 @@ impl Render for TopicsView {
                             .gap_2()
                             .child(
                                 Button::new("topics-previous")
-                                    .label("Previous")
+                                    .label(tr("Previous"))
                                     .outline()
                                     .disabled(page.page == 1)
                                     .on_click(cx.listener(|view, _, _, cx| {
@@ -713,7 +733,7 @@ impl Render for TopicsView {
                             )
                             .child(
                                 Button::new("topics-next")
-                                    .label("Next")
+                                    .label(tr("Next"))
                                     .outline()
                                     .disabled(page.page >= page.page_count)
                                     .on_click(cx.listener(|view, _, _, cx| {
@@ -730,17 +750,17 @@ fn render_counts(store: &TopicsStore, cx: &mut Context<TopicsView>) -> gpui::Div
     let counts = store.category_counts();
     div().flex().flex_wrap().gap_3().children(
         [
-            (TopicCategory::Application, "Application"),
-            (TopicCategory::Retry, "Retry"),
-            (TopicCategory::Dlq, "DLQ"),
-            (TopicCategory::System, "System"),
+            (TopicCategory::Application, tr("Application")),
+            (TopicCategory::Retry, tr("Retry")),
+            (TopicCategory::Dlq, tr("DLQ")),
+            (TopicCategory::System, tr("System")),
         ]
         .into_iter()
         .map(|(category, label)| {
             let value = match counts.get(&category).copied().unwrap_or(TopicCountEvidence::Unknown) {
                 TopicCountEvidence::Exact(value) => value.to_string(),
                 TopicCountEvidence::LowerBound(value) => format!("≥ {value}"),
-                TopicCountEvidence::Unknown => "Unknown".into(),
+                TopicCountEvidence::Unknown => tr("Unknown").into(),
             };
             div()
                 .p_3()
@@ -748,26 +768,26 @@ fn render_counts(store: &TopicsStore, cx: &mut Context<TopicsView>) -> gpui::Div
                 .border_1()
                 .border_color(cx.theme().border)
                 .rounded_md()
-                .child(format!("{label}: {value}"))
+                .child(tr_format!("%{label}: %{value}", label = label, value = value,))
         }),
     )
 }
 
 fn compact_names(values: &[String]) -> String {
     match values {
-        [] => "Unknown".into(),
+        [] => tr("Unknown").into(),
         [only] => only.clone(),
         [first, ..] => format!("{first} +{}", values.len() - 1),
     }
 }
 
 fn optional_number(value: Option<u32>) -> String {
-    value.map_or_else(|| "Unknown".into(), |value| value.to_string())
+    value.map_or_else(|| tr("Unknown").into(), |value| value.to_string())
 }
 
-fn permission_label(permission: Option<TopicPermission>) -> String {
+pub(super) fn permission_label(permission: Option<TopicPermission>) -> String {
     permission.map_or_else(
-        || "Unknown".into(),
+        || tr("Unknown").into(),
         |permission| {
             format!(
                 "{}{}{}",
@@ -779,31 +799,31 @@ fn permission_label(permission: Option<TopicPermission>) -> String {
     )
 }
 
-fn category_label(category: TopicCategory) -> &'static str {
+pub(super) fn category_label(category: TopicCategory) -> &'static str {
     match category {
-        TopicCategory::Application => "Application",
-        TopicCategory::Retry => "Retry",
-        TopicCategory::Dlq => "DLQ",
-        TopicCategory::System => "System",
-        TopicCategory::Unknown => "Unknown",
+        TopicCategory::Application => tr("Application"),
+        TopicCategory::Retry => tr("Retry"),
+        TopicCategory::Dlq => tr("DLQ"),
+        TopicCategory::System => tr("System"),
+        TopicCategory::Unknown => tr("Unknown"),
     }
 }
 
-fn message_type_label(message_type: TopicMessageType) -> &'static str {
+pub(super) fn message_type_label(message_type: TopicMessageType) -> &'static str {
     match message_type {
-        TopicMessageType::Normal => "Normal",
-        TopicMessageType::Delay => "Delay",
-        TopicMessageType::Fifo => "FIFO",
-        TopicMessageType::Transaction => "Transaction",
-        TopicMessageType::Retry => "Retry",
-        TopicMessageType::Dlq => "DLQ",
-        TopicMessageType::System => "System",
-        TopicMessageType::Unspecified => "Unspecified",
-        TopicMessageType::Unknown => "Unknown",
+        TopicMessageType::Normal => tr("Normal"),
+        TopicMessageType::Delay => tr("Delay"),
+        TopicMessageType::Fifo => tr("FIFO"),
+        TopicMessageType::Transaction => tr("Transaction"),
+        TopicMessageType::Retry => tr("Retry"),
+        TopicMessageType::Dlq => tr("DLQ"),
+        TopicMessageType::System => tr("System"),
+        TopicMessageType::Unspecified => tr("Unspecified"),
+        TopicMessageType::Unknown => tr("Unknown"),
     }
 }
 
-fn topic_failure_stage_label(stage: TopicFailureStage) -> &'static str {
+pub(super) fn topic_failure_stage_label(stage: TopicFailureStage) -> &'static str {
     match stage {
         TopicFailureStage::CatalogConfig => "catalog_config",
         TopicFailureStage::CatalogRoute => "catalog_route",
@@ -815,11 +835,12 @@ fn topic_failure_stage_label(stage: TopicFailureStage) -> &'static str {
     }
 }
 
-fn topic_failure_code_label(code: TopicFailureCode) -> &'static str {
+pub(super) fn topic_failure_code_label(code: TopicFailureCode) -> &'static str {
     match code {
         TopicFailureCode::NotFound => "not_found",
         TopicFailureCode::InvalidData => "invalid_data",
         TopicFailureCode::Unavailable => "unavailable",
         TopicFailureCode::Conflict => "conflict",
+        TopicFailureCode::Unconfirmed => tr("outcome unknown; refresh before retrying"),
     }
 }

@@ -28,20 +28,16 @@ description.workspace  = true
 rust-version.workspace = true
 
 [features]
-default = []
-async_fs = ["tokio/fs"]
+default = ["config-file"]
+config-file = ["dep:config"]
 
 [dependencies]
-cheetah-string.workspace = true
 chrono = { version = "0.4", features = ["serde"] }
-config.workspace = true
-cron = "0.17"
+config = { workspace = true, optional = true }
 dashmap.workspace = true
-futures = { version = "0.3", features = ["default", "thread-pool"] }
-local-ip-address = "0.6.13"
-num_cpus.workspace = true
+futures = "0.3"
 parking_lot.workspace = true
-rocketmq-error = { path = "../rocketmq-error" }
+rocketmq-error.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
@@ -61,7 +57,7 @@ tokio = { workspace = true, features = ["test-util"] }
 trybuild = "1.0.116"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Threading"] }
 
 [[test]]
 name = "service_context_scope_compile_fail"
@@ -89,4 +85,12 @@ harness = false
 
 [[bench]]
 name    = "metadata_io_bench"
+harness = false
+
+[[bench]]
+name    = "runtime_convergence_bench"
+harness = false
+
+[[bench]]
+name    = "runtime_boundaries_bench"
 harness = false

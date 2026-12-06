@@ -57,7 +57,7 @@ use rocketmq_store::BrokerAdminStore;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::ServerRequestCommand;
-use rocketmq_transport::api::ServerRequestOutcome;
+use rocketmq_transport::api::ServerRequestResult;
 use tracing::warn;
 
 use crate::broker::broker_admin_runtime::BrokerAdminRuntime;
@@ -525,19 +525,13 @@ impl ConsumerRequestHandler {
             ));
         };
 
+        // Java encodes the manager even when it holds no modes, so an empty map is a successful
+        // answer; slaves rely on it to clear modes the master no longer has.
         let message_request_mode_map = query_assignment_processor
             .message_request_mode_manager()
             .message_request_mode_map()
             .lock()
             .clone();
-        if message_request_mode_map.is_empty() {
-            return Ok(Some(
-                response
-                    .set_code(ResponseCode::SystemError)
-                    .set_remark("No message request mode in this broker"),
-            ));
-        }
-
         let body = MessageRequestModeSerializeWrapper::from_inner(message_request_mode_map);
         Ok(Some(
             RemotingCommand::create_success_response_command().set_body(body.encode()?),
@@ -842,11 +836,11 @@ impl ConsumerRequestHandler {
             .request(command, Duration::from_millis(5_000))
             .await
         {
-            Ok(ServerRequestOutcome::Responded(result)) => Ok(Some(result.into_command())),
+            Ok(ServerRequestResult::Responded(result)) => Ok(Some(result.into_command())),
             Ok(
-                ServerRequestOutcome::QueueSaturated
-                | ServerRequestOutcome::DeadlineExpired
-                | ServerRequestOutcome::SessionClosed,
+                ServerRequestResult::QueueSaturated
+                | ServerRequestResult::DeadlineExpired
+                | ServerRequestResult::SessionClosed,
             ) => {
                 let (code, remark) = consumer_request_rejection_response();
                 response = response.set_code(code).set_remark(remark);
@@ -1020,8 +1014,6 @@ mod tests {
     use bytes::Bytes;
     use cheetah_string::CheetahString;
     use rocketmq_model::common::config::TopicConfig;
-    use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-    use rocketmq_model::common::message::MessageTrait;
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::admin::consume_stats_list::ConsumeStatsList;
@@ -1107,12 +1099,10 @@ mod tests {
         admin: &mut crate::broker::broker_admin_runtime::BrokerAdminRuntime<MS>,
         topic: &str,
     ) -> String {
-        let mut message = MessageExtBrokerInner::default();
-        message.set_topic(CheetahString::from_string(topic.to_string()));
-        message.set_body(Bytes::from_static(b"hello-admin"));
-        message.message_ext_inner.queue_id = 0;
-        message.message_ext_inner.born_host = "127.0.0.1:10000".parse::<SocketAddr>().expect("parse born host");
-        message.message_ext_inner.store_host = "127.0.0.1:10911".parse::<SocketAddr>().expect("parse store host");
+        let mut message =
+            crate::test_support::append_message(CheetahString::from_slice(topic), Bytes::from_static(b"hello-admin"));
+        message.metadata_mut().born_host = "127.0.0.1:10000".parse::<SocketAddr>().unwrap().into();
+        message.metadata_mut().store_host = "127.0.0.1:10911".parse::<SocketAddr>().unwrap().into();
 
         let put_result = admin.put_message(message).await.expect("message store should exist");
         assert!(put_result.is_ok(), "put test message should succeed");
@@ -1163,6 +1153,34 @@ mod tests {
             .get(&CheetahString::from_static_str("topic-a"))
             .and_then(|group_map| group_map.get(&CheetahString::from_static_str("group-a")))
             .is_some());
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    #[tokio::test]
+    async fn get_all_message_request_mode_returns_empty_modes_as_success() {
+        let mut runtime = new_test_runtime("message-mode-empty").await;
+        let _ = runtime.init_processor_checked().expect("initialize request processors");
+        let admin = runtime.admin_runtime_for_test();
+
+        let handler = ConsumerRequestHandler::new();
+        let mut request =
+            RemotingCommand::create_request_command(RequestCode::GetAllMessageRequestMode, EmptyHeader {});
+        let mut response = handler
+            .get_all_message_request_mode(&admin, RequestCode::GetAllMessageRequestMode, &mut request)
+            .await
+            .expect("get all message request mode should succeed")
+            .expect("get all message request mode should return response");
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        let body = MessageRequestModeSerializeWrapper::decode(
+            response
+                .take_body()
+                .expect("empty message request mode response should contain body")
+                .as_ref(),
+        )
+        .expect("decode empty message request mode body");
+        assert!(body.message_request_mode_map().is_empty());
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }

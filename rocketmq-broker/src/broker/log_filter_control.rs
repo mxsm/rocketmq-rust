@@ -276,6 +276,9 @@ enum TtlCommand {
 }
 
 pub(crate) struct BrokerLogFilterControl {
+    /// Deployment-provided immutable workload identifier and this controller's incarnation.
+    instance_id: Option<String>,
+    generation: u128,
     handle: LogFilterHandle,
     baseline: ResolvedLogFilter,
     blocking: BlockingExecutor,
@@ -320,6 +323,14 @@ impl BrokerLogFilterControl {
             .map_err(|error| BrokerLogFilterControlError::Scheduling(Box::new(error)))?;
 
         Ok(Arc::new(Self {
+            instance_id: std::env::var("ROCKETMQ_SRE_BROKER_INSTANCE_ID").ok().filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            }),
+            generation: rand::random(),
             handle,
             baseline,
             blocking: service_context.storage_io().clone(),
@@ -330,6 +341,10 @@ impl BrokerLogFilterControl {
             last_completed_operation_id,
             next_generation: AtomicU64::new(1),
         }))
+    }
+
+    pub(crate) fn target_identity(&self) -> Option<(&str, u128)> {
+        Some((self.instance_id.as_deref()?, self.generation))
     }
 
     pub(crate) fn baseline(&self) -> &ResolvedLogFilter {

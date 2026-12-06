@@ -27,7 +27,12 @@ use crate::protocol::SerializeType;
 
 const JAVA_DEFAULT_RESPONSE_REMARK: &str = "not set any response code";
 
-/// Wire defaults shared by all business command factories in a process.
+/// Immutable wire version and serialization defaults for a [`RemotingCommandFactory`].
+///
+/// Factories created with [`RemotingCommandFactory::new`] own independent
+/// defaults and may use different settings in the same process. The
+/// application compatibility path, [`application_remoting_command_factory`],
+/// instead shares one process-wide value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemotingCommandDefaults {
     version: i32,
@@ -219,15 +224,28 @@ fn initialize_defaults(
     }
 }
 
-/// Initializes the immutable defaults used by business command factories.
+/// Initializes the process-wide wire defaults for the application compatibility path.
+///
+/// Call this before the first compatibility access to use non-default settings.
+/// Otherwise, the first access initializes the defaults lazily to
+/// `RemotingCommandDefaults::default()` (the current protocol version and JSON
+/// serialization).
+///
+/// A compatibility access is a call to [`application_remoting_command_factory`],
+/// either directly or through a [`RemotingCommand`] constructor that uses it,
+/// such as [`RemotingCommand::create_remoting_command`]. The free command
+/// functions in [`remoting_command_compat`](crate::protocol::remoting_command_compat)
+/// resolve their own settings and do not read these defaults.
 ///
 /// Repeating initialization with the same value is idempotent. A different
-/// value is rejected so wire defaults cannot change after command creation.
+/// value is rejected once the compatibility defaults have been initialized,
+/// including by lazy initialization. Explicit factories created with
+/// [`RemotingCommandFactory::new`] are independent of these defaults.
 ///
 /// # Errors
 ///
-/// Returns [`RemotingCommandDefaultsConflict`] when different defaults were
-/// initialized earlier in the process.
+/// Returns [`RemotingCommandDefaultsConflict`] when different compatibility
+/// defaults were already initialized, explicitly or by a previous compatibility access.
 pub fn initialize_remoting_command_defaults(
     defaults: RemotingCommandDefaults,
 ) -> Result<(), RemotingCommandDefaultsConflict> {
@@ -238,7 +256,15 @@ pub(crate) fn application_remoting_command_defaults() -> RemotingCommandDefaults
     *APPLICATION_DEFAULTS.get_or_init(RemotingCommandDefaults::default)
 }
 
-/// Returns the immutable compatibility factory selected by the application.
+/// Returns a factory using the process-wide application compatibility defaults.
+///
+/// If these defaults have not been initialized, this access initializes them
+/// with `RemotingCommandDefaults::default()` (the current protocol version and
+/// `SerializeType::JSON`). Call [`initialize_remoting_command_defaults`] before
+/// the first compatibility access to select non-default values.
+///
+/// Factories created explicitly with [`RemotingCommandFactory::new`] own
+/// independent defaults and do not read or initialize this shared value.
 ///
 /// Instance owners should capture this value once at their composition
 /// boundary and pass it to request/response producers. The returned factory

@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../i18n';
 import { Activity, ListRestart, MoreHorizontal, Pencil, Plus, RotateCcw, Trash2, Users } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -48,12 +49,12 @@ function consumerScopeKey(scope: { mode: string; proxyAddress?: string }) {
 }
 
 const SORT_OPTIONS: Array<{ key: ConsumerSortKey; label: string }> = [
-  { key: 'rawGroupName', label: 'Group' },
-  { key: 'connectionCount', label: 'Connections' },
+  { key: 'rawGroupName', get label() { return t('Group'); } },
+  { key: 'connectionCount', get label() { return t('Connections'); } },
   { key: 'consumeTps', label: 'TPS' },
-  { key: 'diffTotal', label: 'Total lag' },
-  { key: 'version', label: 'Version' },
-  { key: 'updateTimestamp', label: 'Updated' }
+  { key: 'diffTotal', get label() { return t('Total lag'); } },
+  { key: 'version', get label() { return t('Version'); } },
+  { key: 'updateTimestamp', get label() { return t('Updated'); } }
 ];
 
 export default function ConsumerListPage() {
@@ -63,8 +64,8 @@ export default function ConsumerListPage() {
   const [data, setData] = useState<ConsumerGroupListView | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [initialError, setInitialError] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [initialError, setInitialError] = useFeedback<string | null>(null);
+  const [refreshError, setRefreshError] = useFeedback<string | null>(null);
   const [filters, setFilters] = useState<ConsumerFilters>(DEFAULT_CONSUMER_FILTERS);
   const [sort, setSort] = useState<ConsumerSort>(DEFAULT_CONSUMER_SORT);
   const [page, setPage] = useState(1);
@@ -112,7 +113,7 @@ export default function ConsumerListPage() {
       setData(next);
     } catch (error) {
       if (token !== requestToken.current || !isCurrentScope(requestScope)) return;
-      const message = userErrorMessage(error, 'Unable to load consumer groups.');
+      const message = () => userErrorMessage(error, t('Unable to load consumer groups.'));
       if (isRefresh) setRefreshError(message);
       else setInitialError(message);
     } finally {
@@ -165,7 +166,7 @@ export default function ConsumerListPage() {
   const columns: AppDataTableColumn<ConsumerGroupListItem>[] = [
     {
       id: 'group',
-      header: 'Consumer group',
+      header: t('Consumer group'),
       width: '260px',
       cell: (consumer) => (
         <div className="entity-name-cell">
@@ -173,215 +174,212 @@ export default function ConsumerListPage() {
           {consumer.rawGroupName !== consumer.displayGroupName ? (
             <span className="mono entity-raw-name">{consumer.rawGroupName}</span>
           ) : null}
-          <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}`}>Open workspace</Link>
+          <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}`}>{t('Open workspace')}</Link>
         </div>
       )
     },
     {
       id: 'category',
-      header: 'Category',
+      header: t('Category'),
       width: '110px',
       cell: (consumer) => (
         <StatusBadge status={consumerCategoryOf(consumer)} tone={isSystemConsumerGroup(consumer) ? 'neutral' : 'info'} />
       )
     },
-    { id: 'connections', header: 'Connections', width: '110px', cell: (consumer) => consumer.connectionCount },
+    { id: 'connections', header: t('Connections'), width: '110px', cell: (consumer) => consumer.connectionCount },
     {
       id: 'version',
-      header: 'Version',
+      header: t('Version'),
       width: '110px',
       cell: (consumer) => consumer.versionDesc || '-'
     },
     {
       id: 'consumeType',
-      header: 'Consume type',
+      header: t('Consume type'),
       width: '140px',
       cell: (consumer) => <StatusBadge status={normalizeConsumerValue(consumer.consumeType)} tone="info" />
     },
     {
       id: 'messageModel',
-      header: 'Message model',
+      header: t('Message model'),
       width: '150px',
       cell: (consumer) => <StatusBadge status={normalizeConsumerValue(consumer.messageModel)} tone="success" />
     },
     { id: 'tps', header: 'TPS', width: '90px', align: 'right', cell: (consumer) => consumer.consumeTps },
     {
       id: 'lag',
-      header: 'Total lag',
+      header: t('Total lag'),
       width: '120px',
       cell: (consumer) => <StatusBadge status={String(consumer.diffTotal)} tone={consumer.diffTotal > 0 ? 'warning' : 'success'} />
     },
     {
       id: 'targets',
-      header: 'Targets',
+      header: t('Targets'),
       width: '150px',
       cell: (consumer) => <span title={consumer.brokerNames.join(', ')}>{summarizeConsumerTargets(consumer)}</span>
     },
     {
       id: 'updated',
-      header: 'Updated',
+      header: t('Updated'),
       width: '160px',
       cell: (consumer) => formatTimestamp(consumer.updateTimestamp)
     },
     {
       id: 'actions',
-      header: 'Actions',
+      header: t('Actions'),
       width: '88px',
       align: 'right',
       cell: (consumer) => (
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
-            <Button type="button" variant="ghost" size="icon" aria-label={`Actions for ${consumer.rawGroupName}`}>
+            <Button type="button" variant="ghost" size="icon" aria-label={t('Actions for {rawGroupName}', { rawGroupName: consumer.rawGroupName })}>
               <MoreHorizontal size={16} aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem asChild>
-              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}`}>Open workspace</Link>
+              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}`}>{t('Open workspace')}</Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}?tab=clients`}>View clients</Link>
+              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}?tab=clients`}>{t('View clients')}</Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}?tab=progress`}>View progress</Link>
+              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}?tab=progress`}>{t('View progress')}</Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}?tab=config`}>View configuration</Link>
+              <Link to={`/consumers/${encodeURIComponent(consumer.rawGroupName)}?tab=config`}>{t('View configuration')}</Link>
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => { setMutationMode('edit'); setMutationConsumer(consumer); }}>
-              <Pencil size={15} aria-hidden="true" /> Edit configuration
-            </DropdownMenuItem>
+              <Pencil size={15} aria-hidden="true" /> {t('Edit configuration')}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setDeleteTarget(consumer)}>
-              <Trash2 size={15} aria-hidden="true" /> Delete group
-            </DropdownMenuItem>
+              <Trash2 size={15} aria-hidden="true" /> {t('Delete group')}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       )
     }
   ];
 
-  if (loading) return <LoadingState label="Loading consumers" />;
+  if (loading) return <LoadingState label={t('Loading consumers')} />;
   if (initialError) return <ErrorState message={initialError} onRetry={() => void load(false)} />;
 
   return (
     <div className="entity-workspace consumer-workspace">
       <PageHeader
-        title="Consumer groups"
-        description="Monitor group identity, connected clients, queue lag, and protected offset maintenance."
+        title={t('Consumer groups')}
+        description={t('Monitor group identity, connected clients, queue lag, and protected offset maintenance.')}
         actions={<>
           <Button type="button" variant="outline" onClick={() => { setMutationMode('create'); setMutationConsumer(null); }}>
-            <Plus size={15} aria-hidden="true" /> Create group
-          </Button>
+            <Plus size={15} aria-hidden="true" /> {t('Create group')}</Button>
           <RefreshButton refreshing={refreshing} onRefresh={() => void load(true)} />
         </>}
       />
 
       <div className="metric-grid entity-metrics">
-        <MetricCard label="Consumer groups" value={metrics.groups} detail="Visible API inventory" icon={<Users size={18} />} />
-        <MetricCard label="Connected clients" value={metrics.connectedClients} detail="Across all groups" icon={<Activity size={18} />} />
-        <MetricCard label="Total lag" value={metrics.totalLag} detail="Aggregate diffTotal" icon={<RotateCcw size={18} />} />
-        <MetricCard label="Lagging groups" value={metrics.laggingGroups} detail="Groups with lag above zero" icon={<ListRestart size={18} />} />
+        <MetricCard label={t('Consumer groups')} value={metrics.groups} detail={t('Visible API inventory')} icon={<Users size={18} />} />
+        <MetricCard label={t('Connected clients')} value={metrics.connectedClients} detail={t('Across all groups')} icon={<Activity size={18} />} accent="blue" />
+        <MetricCard label={t('Total lag')} value={metrics.totalLag} detail={t('Aggregate diffTotal')} icon={<RotateCcw size={18} />} accent="amber" />
+        <MetricCard label={t('Lagging groups')} value={metrics.laggingGroups} detail={t('Groups with lag above zero')} icon={<ListRestart size={18} />} accent="pink" />
       </div>
 
-      <section className="entity-table-card">
+      <section className="entity-table-card" data-surface="panel">
         {refreshError ? (
           <div className="notice notice-danger" role="alert">
             <span>{refreshError}</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => void load(true)}>Retry refresh</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => void load(true)}>{t('Retry refresh')}</Button>
           </div>
         ) : null}
 
         <QueryToolbar
           searchValue={filters.query}
-          searchPlaceholder="Filter consumer groups"
+          searchPlaceholder={t('Filter consumer groups')}
           onSearchChange={(value) => { setFilters((current) => ({ ...current, query: value })); setPage(1); }}
           onReset={resetFilters}
         >
           <label className="native-filter-field">
-            <span>Category</span>
-            <select aria-label="Category filter" value={filters.categories[0] ?? 'all'} onChange={(event) => {
+            <span>{t('Category')}</span>
+            <select aria-label={t('Category filter')} value={filters.categories[0] ?? 'all'} onChange={(event) => {
               const value = event.target.value;
               setFilters((current) => ({ ...current, categories: value === 'all' ? [] : [value as ConsumerCategory] }));
               setPage(1);
             }}>
-              <option value="all">All categories</option>
-              <option value="NORMAL">Normal</option>
+              <option value="all">{t('All categories')}</option>
+              <option value="NORMAL">{t('Normal')}</option>
               <option value="FIFO">FIFO</option>
-              <option value="SYSTEM">System</option>
+              <option value="SYSTEM">{t('System')}</option>
             </select>
           </label>
           <label className="native-filter-field">
-            <span>Consume type</span>
-            <select aria-label="Consume type filter" value={filters.consumeTypes[0] ?? 'all'} onChange={(event) => {
+            <span>{t('Consume type')}</span>
+            <select aria-label={t('Consume type filter')} value={filters.consumeTypes[0] ?? 'all'} onChange={(event) => {
               const value = event.target.value;
               setFilters((current) => ({ ...current, consumeTypes: value === 'all' ? [] : [value] }));
               setPage(1);
             }}>
-              <option value="all">All consume types</option>
+              <option value="all">{t('All consume types')}</option>
               {consumeTypes.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
           </label>
           <label className="native-filter-field">
-            <span>Message model</span>
-            <select aria-label="Message model filter" value={filters.messageModels[0] ?? 'all'} onChange={(event) => {
+            <span>{t('Message model')}</span>
+            <select aria-label={t('Message model filter')} value={filters.messageModels[0] ?? 'all'} onChange={(event) => {
               const value = event.target.value;
               setFilters((current) => ({ ...current, messageModels: value === 'all' ? [] : [value] }));
               setPage(1);
             }}>
-              <option value="all">All message models</option>
+              <option value="all">{t('All message models')}</option>
               {messageModels.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
           </label>
           <label className="native-filter-field">
-            <span>Lag</span>
-            <select aria-label="Lag filter" value={filters.lag} onChange={(event) => {
+            <span>{t('Lag')}</span>
+            <select aria-label={t('Lag filter')} value={filters.lag} onChange={(event) => {
               setFilters((current) => ({ ...current, lag: event.target.value as ConsumerLagFilter }));
               setPage(1);
             }}>
-              <option value="all">Any lag</option>
-              <option value="lagging">Lagging</option>
-              <option value="clear">No lag</option>
+              <option value="all">{t('Any lag')}</option>
+              <option value="lagging">{t('Lagging')}</option>
+              <option value="clear">{t('No lag')}</option>
             </select>
           </label>
           <label className="native-filter-field">
             <span>Broker</span>
-            <select aria-label="Broker filter" value={filters.brokers[0] ?? 'all'} onChange={(event) => {
+            <select aria-label={t('Broker filter')} value={filters.brokers[0] ?? 'all'} onChange={(event) => {
               const value = event.target.value;
               setFilters((current) => ({ ...current, brokers: value === 'all' ? [] : [value] }));
               setPage(1);
             }}>
-              <option value="all">All brokers</option>
+              <option value="all">{t('All brokers')}</option>
               {brokers.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
           </label>
           <label className="native-filter-field">
-            <span>Version</span>
-            <select aria-label="Version filter" value={filters.versions[0] ?? 'all'} onChange={(event) => {
+            <span>{t('Version')}</span>
+            <select aria-label={t('Version filter')} value={filters.versions[0] ?? 'all'} onChange={(event) => {
               const value = event.target.value;
               setFilters((current) => ({ ...current, versions: value === 'all' ? [] : [value] }));
               setPage(1);
             }}>
-              <option value="all">All versions</option>
+              <option value="all">{t('All versions')}</option>
               {versions.map((value) => <option key={value} value={value}>{value}</option>)}
             </select>
           </label>
           <label className="native-filter-field">
-            <span>Sort</span>
-            <select aria-label="Sort by" value={`${sort.key}:${sort.direction}`} onChange={(event) => {
+            <span>{t('Sort')}</span>
+            <select aria-label={t('Sort by')} value={`${sort.key}:${sort.direction}`} onChange={(event) => {
               const [key, direction] = event.target.value.split(':') as [ConsumerSortKey, ConsumerSort['direction']];
               setSort({ key, direction });
               setPage(1);
             }}>
               {SORT_OPTIONS.flatMap((option) => [
-                <option key={`${option.key}:asc`} value={`${option.key}:asc`}>{option.label} (asc)</option>,
-                <option key={`${option.key}:desc`} value={`${option.key}:desc`}>{option.label} (desc)</option>
+                <option key={`${option.key}:asc`} value={`${option.key}:asc`}>{option.label} {t('(asc)')}</option>,
+                <option key={`${option.key}:desc`} value={`${option.key}:desc`}>{option.label} {t('(desc)')}</option>
               ])}
             </select>
           </label>
         </QueryToolbar>
 
         <AppDataTable
-          ariaLabel="Consumer group inventory"
+          ariaLabel={t('Consumer group inventory')}
           rows={visible}
           columns={columns}
           getRowId={(consumer) => consumer.rawGroupName}
@@ -389,8 +387,8 @@ export default function ConsumerListPage() {
           pageSize={PAGE_SIZE}
           total={sorted.length}
           onPageChange={setPage}
-          emptyTitle="No consumer groups match"
-          emptyDetail="Adjust the group, category, type, model, broker, or lag filters."
+          emptyTitle={t('No consumer groups match')}
+          emptyDetail={t('Adjust the group, category, type, model, broker, or lag filters.')}
         />
       </section>
 
@@ -416,5 +414,5 @@ export default function ConsumerListPage() {
 
 function formatTimestamp(value: number): string {
   if (!value) return '-';
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(getFormatLocale());
 }

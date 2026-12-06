@@ -163,18 +163,20 @@ pub trait CommandCustomHeader: AsAny {
         })
     }
 
-    /// Writes the provided `key` to the `out` buffer if the `value` is not empty.
+    /// Appends one binary header field to `out` when `value` is nonempty.
+    ///
+    /// Writes the UTF-8 `key` preceded by its two-byte big-endian byte length,
+    /// then the UTF-8 `value` preceded by its four-byte big-endian byte length.
+    /// An empty `value` leaves `out` untouched.
+    ///
+    /// For example, key `"a"` and value `"bc"` encode as
+    /// `00 01 61 00 00 00 02 62 63`.
     ///
     /// # Arguments
     ///
-    /// * `out` - A mutable reference to a `BytesMut` buffer where the `key` will be written.
-    /// * `key` - A string slice that represents the key to be written.
-    /// * `value` - A string slice that represents the value associated with the key.
-    ///
-    /// # Behavior
-    ///
-    /// If `value` is not empty, the function will write the `key` to the `out` buffer twice,
-    /// first with a short length prefix and then with a long length prefix.
+    /// * `out` - Destination buffer that receives the encoded header entry.
+    /// * `key` - UTF-8 header key written with a 2-byte big-endian length prefix.
+    /// * `value` - UTF-8 header value written with a 4-byte big-endian length prefix when nonempty.
     fn write_if_not_null(&self, out: &mut bytes::BytesMut, key: &str, value: &str) {
         if !value.is_empty() {
             RocketMQSerializable::write_str(out, true, key);

@@ -67,6 +67,47 @@
       ],
       "type": "object"
     },
+    "ShiftIncidentActivity": {
+      "description": "Additional groups and per-group limits available on newer handoff responses.",
+      "properties": {
+        "awaiting_acknowledgement": {
+          "description": "Visible unresolved incidents for which no human acknowledgement is recorded.",
+          "items": {
+            "$ref": "#/$defs/OperationsFinding"
+          },
+          "type": "array"
+        },
+        "ended_incidents": {
+          "description": "Incidents with a recorded resolved or escalated transition in the window.",
+          "items": {
+            "$ref": "#/$defs/OperationsFinding"
+          },
+          "type": "array"
+        },
+        "truncated_groups": {
+          "items": {
+            "$ref": "#/$defs/ShiftIncidentGroup"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ended_incidents",
+        "awaiting_acknowledgement",
+        "truncated_groups"
+      ],
+      "type": "object"
+    },
+    "ShiftIncidentGroup": {
+      "description": "Independently bounded collections on the incident handoff.",
+      "enum": [
+        "new",
+        "ended",
+        "unresolved",
+        "awaiting_acknowledgement"
+      ],
+      "type": "string"
+    },
     "TenantId": {
       "description": "Stable tenant boundary identifier.",
       "format": "uuid",
@@ -76,6 +117,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Shift-change read model assembled from current operational state.",
   "properties": {
+    "assigned_transfers": {
+      "description": "Incidents with an open handoff addressed to this subject, across shift windows.",
+      "items": {
+        "$ref": "#/$defs/OperationsFinding"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "assigned_transfers_truncated": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "capacity_risks": {
       "items": {
         "$ref": "#/$defs/OperationsFinding"
@@ -91,6 +148,17 @@
     "generated_at": {
       "format": "date-time",
       "type": "string"
+    },
+    "incident_activity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ShiftIncidentActivity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Absence identifies an older producer that did not evaluate these groups."
     },
     "new_incidents": {
       "items": {

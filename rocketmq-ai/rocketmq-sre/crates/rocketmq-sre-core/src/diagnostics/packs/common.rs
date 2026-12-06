@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::super::DiagnosticContext;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::RuleMatch;
 use super::super::Severity;
 
@@ -23,7 +23,7 @@ pub(super) fn conclusion(
     reason_code: &'static str,
     root_cause: &'static str,
     severity: Severity,
-    outcome: FindingOutcome,
+    outcome: FindingVerdict,
     rationale: &'static str,
 ) -> Option<RuleMatch> {
     context
@@ -43,7 +43,7 @@ pub(super) fn incomplete(
         reason_code,
         "Required fields are absent from the available evidence snapshot",
         Severity::Warning,
-        FindingOutcome::Inconclusive,
+        FindingVerdict::Inconclusive,
         "The snapshot exists but does not contain every field required by this pack",
     )?;
     for field in missing_fields {

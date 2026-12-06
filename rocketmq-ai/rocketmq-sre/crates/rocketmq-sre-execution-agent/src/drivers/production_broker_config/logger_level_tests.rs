@@ -44,6 +44,7 @@ fn ttl_rounds_up_and_rejects_expired_or_unbounded_windows() {
 #[test]
 fn admin_state_requires_supported_bounded_level() {
     let supported = logger_state(BrokerLogFilterState {
+        target_identity: None,
         schema_version: "rocketmq-admin.broker-log-filter-state.v1".to_owned(),
         supported: true,
         logger: "rocketmq_broker::processor".to_owned(),
@@ -58,6 +59,7 @@ fn admin_state_requires_supported_bounded_level() {
 
     assert!(
         logger_state(BrokerLogFilterState {
+            target_identity: None,
             schema_version: "rocketmq-admin.broker-log-filter-state.v1".to_owned(),
             supported: false,
             logger: "rocketmq_broker::processor".to_owned(),
@@ -104,6 +106,7 @@ async fn logger_journal_is_append_only_and_idempotent() {
     ));
 
     let observed = LoggerLevelState {
+        target_identity: None,
         level: "DEBUG".to_owned(),
         active_operation_id: Some(before.forward_operation_id.clone()),
         last_completed_operation_id: None,
@@ -144,15 +147,16 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .await
         .expect("empty-schema migrations");
     let runtime = RuntimeContext::from_current("phase4-logger-driver-smoke");
+    let config = BrokerAdminDriverConfig {
+        namesrv_addr,
+        use_tls: false,
+        request_timeout: Duration::from_secs(10),
+        shutdown_timeout: Duration::from_secs(10),
+        read_credentials: test_credentials("READ"),
+        mutation_credentials: test_credentials("MUTATION"),
+    };
     let client = ProductionBrokerConfigPatchClient::start(
-        &BrokerAdminDriverConfig {
-            namesrv_addr,
-            use_tls: false,
-            request_timeout: Duration::from_secs(10),
-            shutdown_timeout: Duration::from_secs(10),
-            read_credentials: test_credentials("READ"),
-            mutation_credentials: test_credentials("MUTATION"),
-        },
+        &config,
         pool.clone(),
         runtime.service_context("broker-logger-driver"),
     )
@@ -163,6 +167,15 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .live_logger_state(COMPONENT, &broker_addr, logger)
         .await
         .expect("read logger state");
+    if let Ok(expected) = std::env::var("ROCKETMQ_SRE_TEST_LOGGER_INSTANCE_ID") {
+        let identity = before
+            .target_identity
+            .as_ref()
+            .expect("Broker exposes its configured deployment identity");
+        assert_eq!(identity.instance_id, expected);
+        assert_ne!(u128::from_str_radix(&identity.generation, 16).unwrap(), 0);
+        assert!(!identity.software_version.is_empty());
+    }
     let execution_id = ExecutionId::new();
     let plan_step_id = PlanStepId::new();
     let forward_operation = format!("phase4-logger-forward-{}", Uuid::new_v4());
@@ -185,6 +198,7 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .expect("verify logger TTL");
     assert_eq!(active.level, "DEBUG");
     assert_eq!(active.active_operation_id.as_deref(), Some(forward_operation.as_str()));
+    assert_eq!(active.target_identity, before.target_identity);
 
     let restore_operation = format!("phase4-logger-restore-{}", Uuid::new_v4());
     client
@@ -203,13 +217,107 @@ async fn real_broker_logger_ttl_applies_verifies_and_restores() {
         .await
         .expect("verify logger restoration");
     assert_eq!(restored.level, before.level);
+    assert_eq!(restored.target_identity, before.target_identity);
     assert_eq!(restored.active_operation_id, None);
     assert_eq!(
         restored.last_completed_operation_id.as_deref(),
         Some(forward_operation.as_str())
     );
 
+    // Stop the original adapter while the Broker owns a second, independently expiring TTL.
+    let expiring = LoggerLevelTtlWrite {
+        component: COMPONENT.into(),
+        broker_addr: broker_addr.clone(),
+        logger: logger.into(),
+        level: "DEBUG".into(),
+        expires_at: Utc::now() + TimeDelta::seconds(60),
+        operation_id: format!("expiry-{}", Uuid::new_v4()),
+        execution_id: ExecutionId::new(),
+        plan_step_id: PlanStepId::new(),
+    };
+    client.set_logger_level_ttl(&expiring).await.unwrap();
     client.shutdown().await;
+    let restarted = ProductionBrokerConfigPatchClient::start(
+        &config,
+        pool.clone(),
+        runtime.service_context("restarted-logger-driver"),
+    )
+    .await
+    .unwrap();
+    let expired = tokio::time::timeout(Duration::from_secs(85), async {
+        let mut probe = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            probe.tick().await;
+            let live = restarted
+                .live_logger_state(COMPONENT, &broker_addr, logger)
+                .await
+                .unwrap();
+            if live.active_operation_id.is_none()
+                && live.last_completed_operation_id.as_deref() == Some(expiring.operation_id.as_str())
+            {
+                break live;
+            }
+        }
+    })
+    .await
+    .expect("Broker must expire the TTL without an explicit restore");
+    assert_eq!(expired.level, before.level);
+    assert_eq!(expired.target_identity, before.target_identity);
+    let inverse = LoggerLevelTtlRestore {
+        component: COMPONENT.into(),
+        broker_addr: broker_addr.clone(),
+        logger: logger.into(),
+        execution_id: expiring.execution_id,
+        plan_step_id: expiring.plan_step_id,
+        operation_id: format!("reconcile-{}", Uuid::new_v4()),
+    };
+    restarted
+        .restore_logger_level(&inverse)
+        .await
+        .expect("recover the original operation from its durable before state");
+    let other = LoggerLevelTtlWrite {
+        component: COMPONENT.into(),
+        broker_addr: broker_addr.clone(),
+        logger: logger.into(),
+        level: "DEBUG".into(),
+        expires_at: Utc::now() + TimeDelta::seconds(60),
+        operation_id: format!("other-{}", Uuid::new_v4()),
+        execution_id: ExecutionId::new(),
+        plan_step_id: PlanStepId::new(),
+    };
+    restarted.set_logger_level_ttl(&other).await.unwrap();
+    assert!(
+        restarted.restore_logger_level(&inverse).await.is_err(),
+        "old inverse must not undo the newer operation"
+    );
+    let still_active = restarted
+        .live_logger_state(COMPONENT, &broker_addr, logger)
+        .await
+        .unwrap();
+    assert_eq!(
+        still_active.active_operation_id.as_deref(),
+        Some(other.operation_id.as_str())
+    );
+    restarted
+        .restore_logger_level(&LoggerLevelTtlRestore {
+            component: COMPONENT.into(),
+            broker_addr: broker_addr.clone(),
+            logger: logger.into(),
+            execution_id: other.execution_id,
+            plan_step_id: other.plan_step_id,
+            operation_id: format!("cleanup-{}", Uuid::new_v4()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        restarted
+            .live_logger_state(COMPONENT, &broker_addr, logger)
+            .await
+            .unwrap()
+            .level,
+        before.level
+    );
+    restarted.shutdown().await;
     let shutdown = runtime.shutdown_tasks(Duration::from_secs(10)).await;
     cleanup_schema(&pool, &schema).await;
     assert!(shutdown.is_healthy(), "runtime shutdown report: {shutdown:?}");

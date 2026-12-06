@@ -1,3 +1,4 @@
+import { translate } from '../../i18n';
 import type { ConnectionSettingsView } from '../../services/connection.store';
 import type { ConsumerQueryScope } from './types/consumer.types';
 
@@ -9,7 +10,7 @@ export function resolveConsumerScope(settings: ConnectionSettingsView | null, mo
 }
 
 export const consumerScopeKey = (scope: ConsumerQueryScope) => scope.mode === 'name_server' ? 'name_server' : `proxy:${scope.endpointId}`;
-export const consumerScopeLabel = (scope: ConsumerQueryScope) => scope.mode === 'name_server' ? 'NameServer discovery' : 'Configured Proxy';
+export const consumerScopeLabel = (scope: ConsumerQueryScope) => scope.mode === 'name_server' ? translate('NameServer discovery') : translate('Configured Proxy');
 
 // A later request or page disposal invalidates every callback from the older request.
 export class ConsumerRequestGeneration {

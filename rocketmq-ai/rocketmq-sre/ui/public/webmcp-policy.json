@@ -1,0 +1,6 @@
+{
+  "enabled": true,
+  "domains": [],
+  "tenants": [],
+  "legacyIncidentQueue": true
+}

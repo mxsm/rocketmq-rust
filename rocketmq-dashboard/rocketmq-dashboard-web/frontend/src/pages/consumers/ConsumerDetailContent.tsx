@@ -1,3 +1,4 @@
+import { getFormatLocale, t, useFeedback } from '../../i18n';
 import { ListChecks, Network, RadioTower, RotateCcw, Settings2, Users } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { consumerApi } from '../../api/consumer_api';
@@ -41,33 +42,33 @@ interface ConsumerDetailContentProps {
 }
 
 const connectionColumns: AppDataTableColumn<ConsumerConnectionItem>[] = [
-  { id: 'clientId', header: 'Client ID', cell: (row) => row.clientId },
-  { id: 'clientAddr', header: 'Address', cell: (row) => row.clientAddr },
-  { id: 'language', header: 'Language', cell: (row) => row.language },
-  { id: 'version', header: 'Version', cell: (row) => row.versionDesc || String(row.version) }
+  { id: 'clientId', get header() { return t('Client ID'); }, cell: (row) => row.clientId },
+  { id: 'clientAddr', get header() { return t('Address'); }, cell: (row) => row.clientAddr },
+  { id: 'language', get header() { return t('Language'); }, cell: (row) => row.language },
+  { id: 'version', get header() { return t('Version'); }, cell: (row) => row.versionDesc || String(row.version) }
 ];
 
 const subscriptionColumns: AppDataTableColumn<ConsumerSubscriptionItem>[] = [
-  { id: 'topic', header: 'Topic', cell: (row) => row.topic },
-  { id: 'expression', header: 'Expression', cell: (row) => row.subString },
-  { id: 'type', header: 'Type', cell: (row) => row.expressionType },
-  { id: 'tags', header: 'Tags', cell: (row) => row.tagsSet.join(', ') },
-  { id: 'version', header: 'Version', cell: (row) => row.subVersion }
+  { id: 'topic', get header() { return t('Topic'); }, cell: (row) => row.topic },
+  { id: 'expression', get header() { return t('Expression'); }, cell: (row) => row.subString },
+  { id: 'type', get header() { return t('Type'); }, cell: (row) => row.expressionType },
+  { id: 'tags', get header() { return t('Tags'); }, cell: (row) => row.tagsSet.join(', ') },
+  { id: 'version', get header() { return t('Version'); }, cell: (row) => row.subVersion }
 ];
 
 const queueColumns: AppDataTableColumn<ConsumerProgressQueue>[] = [
   { id: 'broker', header: 'Broker', width: '150px', cell: (row) => row.brokerName },
-  { id: 'queue', header: 'Queue', width: '80px', cell: (row) => row.queueId },
-  { id: 'brokerOffset', header: 'Broker offset', width: '130px', cell: (row) => row.brokerOffset },
-  { id: 'consumerOffset', header: 'Consumer offset', width: '140px', cell: (row) => row.consumerOffset },
-  { id: 'client', header: 'Client', width: '180px', cell: (row) => <span title={row.clientInfo}>{row.clientInfo || '-'}</span> },
+  { id: 'queue', get header() { return t('Queue'); }, width: '80px', cell: (row) => row.queueId },
+  { id: 'brokerOffset', get header() { return t('Broker offset'); }, width: '130px', cell: (row) => row.brokerOffset },
+  { id: 'consumerOffset', get header() { return t('Consumer offset'); }, width: '140px', cell: (row) => row.consumerOffset },
+  { id: 'client', get header() { return t('Client'); }, width: '180px', cell: (row) => <span title={row.clientInfo}>{row.clientInfo || '-'}</span> },
   {
     id: 'lag',
-    header: 'Lag',
+    get header() { return t('Lag'); },
     width: '100px',
     cell: (row) => <StatusBadge status={String(row.diffTotal)} tone={row.diffTotal > 0 ? 'warning' : 'success'} />
   },
-  { id: 'lastConsume', header: 'Last consume time', width: '180px', cell: (row) => formatTimestamp(row.lastTimestamp) }
+  { id: 'lastConsume', get header() { return t('Last consume time'); }, width: '180px', cell: (row) => formatTimestamp(row.lastTimestamp) }
 ];
 
 export default function ConsumerDetailContent({
@@ -84,15 +85,15 @@ export default function ConsumerDetailContent({
   const [config, setConfig] = useState<ConsumerConfigView | null>(null);
   const [clientsLoading, setClientsLoading] = useState(false);
   const [configLoading, setConfigLoading] = useState(false);
-  const [clientsError, setClientsError] = useState<string | null>(null);
-  const [configError, setConfigError] = useState<string | null>(null);
+  const [clientsError, setClientsError] = useFeedback<string | null>(null);
+  const [configError, setConfigError] = useFeedback<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
+  const [notice, setNotice] = useFeedback<string | null>(null);
   const [resetTopic, setResetTopic] = useState('');
   const [resetTime, setResetTime] = useState('');
   const [forceReset, setForceReset] = useState(false);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useFeedback<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
   const requestToken = useRef(0);
@@ -116,7 +117,7 @@ export default function ConsumerDetailContent({
       setResetTopic((current) => current || nextProgress.topics[0]?.topic || '');
     } catch (requestError) {
       if (token === requestToken.current) {
-        setError(userErrorMessage(requestError, 'Unable to load the consumer workspace.'));
+        setError(() => userErrorMessage(requestError, t('Unable to load the consumer workspace.')));
       }
     } finally {
       if (token === requestToken.current) setLoading(false);
@@ -135,7 +136,7 @@ export default function ConsumerDetailContent({
       }
     } catch (requestError) {
       if (token === clientsRequestToken.current && ownerIdentity === `${currentGroupRef.current}|${scopeKey}`) {
-        setClientsError(userErrorMessage(requestError, 'Unable to load consumer clients.'));
+        setClientsError(() => userErrorMessage(requestError, t('Unable to load consumer clients.')));
       }
     } finally {
       if (token === clientsRequestToken.current && ownerIdentity === `${currentGroupRef.current}|${scopeKey}`) {
@@ -154,7 +155,7 @@ export default function ConsumerDetailContent({
       setConfig(nextConfig);
     } catch (requestError) {
       if (token === configRequestToken.current) {
-        setConfigError(userErrorMessage(requestError, 'Unable to load consumer configuration.'));
+        setConfigError(() => userErrorMessage(requestError, t('Unable to load consumer configuration.')));
       }
     } finally {
       if (token === configRequestToken.current) setConfigLoading(false);
@@ -210,11 +211,11 @@ export default function ConsumerDetailContent({
   const reviewReset = () => {
     const timestamp = parseLocalDateTime(resetTime);
     if (!resetTopic) {
-      setValidationError('Select a topic before resetting offsets.');
+      setValidationError(() => t('Select a topic before resetting offsets.'));
       return;
     }
     if (timestamp === null) {
-      setValidationError('Select a valid reset time.');
+      setValidationError(() => t('Select a valid reset time.'));
       return;
     }
     setValidationError(null);
@@ -224,7 +225,7 @@ export default function ConsumerDetailContent({
   const resetOffsets = async () => {
     const resetTimestamp = parseLocalDateTime(resetTime);
     if (resetTimestamp === null) {
-      setValidationError('Select a valid reset time.');
+      setValidationError(() => t('Select a valid reset time.'));
       setConfirmOpen(false);
       return;
     }
@@ -240,12 +241,12 @@ export default function ConsumerDetailContent({
       });
       if (operationToken !== resetOperationToken.current || currentGroupRef.current !== operationGroup) return;
       setConfirmOpen(false);
-      setNotice(`Offsets reset for ${operationGroup} on ${operationTopic}.`);
+      setNotice(() => t('Offsets reset for {operationGroup} on {operationTopic}.', { operationGroup, operationTopic }));
       await load();
     } catch (requestError) {
       if (operationToken !== resetOperationToken.current || currentGroupRef.current !== operationGroup) return;
       setConfirmOpen(false);
-      setValidationError(userErrorMessage(requestError, 'Unable to reset offsets.'));
+      setValidationError(() => userErrorMessage(requestError, t('Unable to reset offsets.')));
     } finally {
       if (operationToken === resetOperationToken.current && currentGroupRef.current === operationGroup) {
         setResetting(false);
@@ -253,24 +254,24 @@ export default function ConsumerDetailContent({
     }
   };
 
-  if (loading && !progress) return <LoadingState label="Loading consumer workspace" />;
+  if (loading && !progress) return <LoadingState label={t('Loading consumer workspace')} />;
   if (error && !progress) return <ErrorState message={error} onRetry={() => void load()} />;
 
   return (
     <div className="entity-detail-content consumer-detail-content">
       {notice ? <div className="notice notice-success" role="status">{notice}</div> : null}
       {!loading && error && progress ? (
-        <ErrorState message={error} onRetry={() => void load()} retryLabel="Retry workspace refresh" />
+        <ErrorState message={error} onRetry={() => void load()} retryLabel={t('Retry workspace refresh')} />
       ) : null}
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as typeof activeTab)}>
         <div className="consumer-detail-tab-bar">
-          <TabsList aria-label="Consumer detail sections">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="clients">Clients</TabsTrigger>
-            <TabsTrigger value="progress">Progress</TabsTrigger>
-            <TabsTrigger value="config">Configuration</TabsTrigger>
-            <TabsTrigger value="reset">Reset offset</TabsTrigger>
+          <TabsList aria-label={t('Consumer detail sections')}>
+            <TabsTrigger value="overview">{t('Overview')}</TabsTrigger>
+            <TabsTrigger value="clients">{t('Clients')}</TabsTrigger>
+            <TabsTrigger value="progress">{t('Progress')}</TabsTrigger>
+            <TabsTrigger value="config">{t('Configuration')}</TabsTrigger>
+            <TabsTrigger value="reset">{t('Reset offset')}</TabsTrigger>
           </TabsList>
           <div className="consumer-detail-refresh-control">
             <RefreshButton refreshing={refreshing} onRefresh={() => void refreshActiveTab()} />
@@ -279,35 +280,35 @@ export default function ConsumerDetailContent({
 
         <TabsContent value="overview">
           <div className="metric-grid entity-detail-metrics">
-            <MetricCard label="Topics" value={progress?.topicCount ?? 0} detail="Tracked by queue progress" icon={<ListChecks size={18} />} />
-            <MetricCard label="Total lag" value={progress?.totalDiff ?? summary?.diffTotal ?? 0} detail="Aggregate offset difference" icon={<RotateCcw size={18} />} />
-            <MetricCard label="Connections" value={summary?.connectionCount ?? 0} detail="Consumer group summary" icon={<Users size={18} />} />
-            <MetricCard label="TPS" value={summary?.consumeTps ?? 0} detail="Reported consume throughput" icon={<RadioTower size={18} />} />
+            <MetricCard label={t('Topics')} value={progress?.topicCount ?? 0} detail={t('Tracked by queue progress')} icon={<ListChecks size={18} />} />
+            <MetricCard label={t('Total lag')} value={progress?.totalDiff ?? summary?.diffTotal ?? 0} detail={t('Aggregate offset difference')} icon={<RotateCcw size={18} />} accent="amber" />
+            <MetricCard label={t('Connections')} value={summary?.connectionCount ?? 0} detail={t('Consumer group summary')} icon={<Users size={18} />} accent="blue" />
+            <MetricCard label="TPS" value={summary?.consumeTps ?? 0} detail={t('Reported consume throughput')} icon={<RadioTower size={18} />} accent="cyan" />
           </div>
-          <dl className="entity-description-grid">
-            <div><dt>Consumer group</dt><dd className="mono">{summary?.group ?? group}</dd></div>
-            <div><dt>Category</dt><dd>{summary?.category ?? '-'}</dd></div>
-            <div><dt>Consume type</dt><dd>{normalizeConsumerValue(summary?.consumeType ?? '')}</dd></div>
-            <div><dt>Message model</dt><dd>{normalizeConsumerValue(summary?.messageModel ?? '')}</dd></div>
-            <div><dt>Version</dt><dd>{summary?.versionDesc ?? '-'}</dd></div>
-            <div><dt>Brokers</dt><dd className="mono">{summary?.brokerNames.join(', ') ?? '-'}</dd></div>
+          <dl className="entity-description-grid" data-surface="panel">
+            <div><dt>{t('Consumer group')}</dt><dd className="mono">{summary?.group ?? group}</dd></div>
+            <div><dt>{t('Category')}</dt><dd>{summary?.category ?? '-'}</dd></div>
+            <div><dt>{t('Consume type')}</dt><dd>{normalizeConsumerValue(summary?.consumeType ?? '')}</dd></div>
+            <div><dt>{t('Message model')}</dt><dd>{normalizeConsumerValue(summary?.messageModel ?? '')}</dd></div>
+            <div><dt>{t('Version')}</dt><dd>{summary?.versionDesc ?? '-'}</dd></div>
+            <div><dt>{t('Brokers')}</dt><dd className="mono">{summary?.brokerNames.join(', ') ?? '-'}</dd></div>
           </dl>
         </TabsContent>
 
         <TabsContent value="clients">
-          {clientsLoading ? <LoadingState label="Loading clients" /> : null}
+          {clientsLoading ? <LoadingState label={t('Loading clients')} /> : null}
           {clientsError ? <ErrorState message={clientsError} onRetry={() => void loadClients()} /> : null}
           {connections ? (
             <>
-              <dl className="entity-description-grid">
-                <div><dt>Consume type</dt><dd>{normalizeConsumerValue(connections.consumeType)}</dd></div>
-                <div><dt>Message model</dt><dd>{normalizeConsumerValue(connections.messageModel)}</dd></div>
-                <div><dt>Consume from</dt><dd>{connections.consumeFromWhere}</dd></div>
+              <dl className="entity-description-grid" data-surface="panel">
+                <div><dt>{t('Consume type')}</dt><dd>{normalizeConsumerValue(connections.consumeType)}</dd></div>
+                <div><dt>{t('Message model')}</dt><dd>{normalizeConsumerValue(connections.messageModel)}</dd></div>
+                <div><dt>{t('Consume from')}</dt><dd>{connections.consumeFromWhere}</dd></div>
               </dl>
               <section className="consumer-resource-section">
-                <h3>Client connections</h3>
+                <h3>{t('Client connections')}</h3>
                 <AppDataTable
-                  ariaLabel="Consumer connections"
+                  ariaLabel={t('Consumer connections')}
                   rows={connections.connections}
                   columns={connectionColumns}
                   getRowId={(row) => row.clientId}
@@ -315,14 +316,14 @@ export default function ConsumerDetailContent({
                   pageSize={Math.max(connections.connections.length, 1)}
                   total={connections.connections.length}
                   onPageChange={() => undefined}
-                  emptyTitle="No client connections"
-                  emptyDetail="This group has no connected clients in the current response."
+                  emptyTitle={t('No client connections')}
+                  emptyDetail={t('This group has no connected clients in the current response.')}
                 />
               </section>
               <section className="consumer-resource-section">
-                <h3>Subscriptions</h3>
+                <h3>{t('Subscriptions')}</h3>
                 <AppDataTable
-                  ariaLabel="Consumer subscriptions"
+                  ariaLabel={t('Consumer subscriptions')}
                   rows={connections.subscriptions}
                   columns={subscriptionColumns}
                   getRowId={(row) => row.topic}
@@ -330,8 +331,8 @@ export default function ConsumerDetailContent({
                   pageSize={Math.max(connections.subscriptions.length, 1)}
                   total={connections.subscriptions.length}
                   onPageChange={() => undefined}
-                  emptyTitle="No subscriptions"
-                  emptyDetail="This group has no subscription entries in the current response."
+                  emptyTitle={t('No subscriptions')}
+                  emptyDetail={t('This group has no subscription entries in the current response.')}
                 />
               </section>
             </>
@@ -340,16 +341,16 @@ export default function ConsumerDetailContent({
 
         <TabsContent value="progress">
           {topics.length === 0 ? (
-            <div className="notice notice-neutral" role="status">No Topic progress is currently reported for this group.</div>
+            <div className="notice notice-neutral" role="status">{t('No Topic progress is currently reported for this group.')}</div>
           ) : null}
           {topics.map((topic) => (
             <section key={topic.topic} className="consumer-progress-section">
               <header>
                 <h3>{topic.topic}</h3>
-                <span>Lag {topic.diffTotal}</span>
+                <span>{t('Lag')} {topic.diffTotal}</span>
               </header>
               <AppDataTable
-                ariaLabel={`Progress for ${topic.topic}`}
+                ariaLabel={t('Progress for {topic}', { topic: topic.topic })}
                 rows={topic.queues}
                 columns={queueColumns}
                 getRowId={(row) => `${topic.topic}:${row.brokerName}:${row.queueId}`}
@@ -357,43 +358,42 @@ export default function ConsumerDetailContent({
                 pageSize={Math.max(topic.queues.length, 1)}
                 total={topic.queues.length}
                 onPageChange={() => undefined}
-                emptyTitle="No queue progress"
-                emptyDetail="This Topic has no queue offset entries in the current response."
+                emptyTitle={t('No queue progress')}
+                emptyDetail={t('This Topic has no queue offset entries in the current response.')}
               />
             </section>
           ))}
         </TabsContent>
 
         <TabsContent value="config">
-          {configLoading ? <LoadingState label="Loading configuration" /> : null}
+          {configLoading ? <LoadingState label={t('Loading configuration')} /> : null}
           {configError ? <ErrorState message={configError} onRetry={() => void loadConfig()} /> : null}
           {config ? (
             <>
               {config.inconsistentFields.length > 0 ? (
                 <div className="notice notice-warning" role="alert">
-                  {config.inconsistentFields.length} fields differ across brokers.
-                </div>
+                  {config.inconsistentFields.length} {t('fields differ across brokers.')}</div>
               ) : null}
               <section className="consumer-configuration-summary" aria-labelledby="effective-configuration-heading">
                 <header className="consumer-configuration-heading">
                   <div>
-                    <h3 id="effective-configuration-heading">Effective settings</h3>
-                    <p>The values currently shared across the selected brokers.</p>
+                    <h3 id="effective-configuration-heading">{t('Effective settings')}</h3>
+                    <p>{t('The values currently shared across the selected brokers.')}</p>
                   </div>
-                  <span className="consumer-configuration-count">{config.targets.length} broker{config.targets.length === 1 ? '' : 's'}</span>
+                  <span className="consumer-configuration-count">{config.targets.length} {config.targets.length === 1 ? t('broker') : t('brokers')}</span>
                 </header>
-                <dl className="entity-description-grid">
-                  <div><dt>Effective retry queues</dt><dd>{config.effective?.retryQueueNums ?? '-'}</dd></div>
-                  <div><dt>Effective max retries</dt><dd>{config.effective?.retryMaxTimes ?? '-'}</dd></div>
-                  <div><dt>Consume timeout</dt><dd>{config.effective?.consumeTimeoutMinute ?? '-'}</dd></div>
-                  <div><dt>Consume enabled</dt><dd>{config.effective?.consumeEnable ?? false ? 'Yes' : 'No'}</dd></div>
+                <dl className="entity-description-grid" data-surface="panel">
+                  <div><dt>{t('Effective retry queues')}</dt><dd>{config.effective?.retryQueueNums ?? '-'}</dd></div>
+                  <div><dt>{t('Effective max retries')}</dt><dd>{config.effective?.retryMaxTimes ?? '-'}</dd></div>
+                  <div><dt>{t('Consume timeout')}</dt><dd>{config.effective?.consumeTimeoutMinute ?? '-'}</dd></div>
+                  <div><dt>{t('Consume enabled')}</dt><dd>{config.effective?.consumeEnable ?? false ? t('Yes') : t('No')}</dd></div>
                 </dl>
               </section>
               <section className="consumer-configuration-targets" aria-labelledby="broker-configuration-heading">
                 <header className="consumer-configuration-heading">
                   <div>
-                    <h3 id="broker-configuration-heading">Broker settings</h3>
-                    <p>Review the per-broker behavior before making a configuration change.</p>
+                    <h3 id="broker-configuration-heading">{t('Broker settings')}</h3>
+                    <p>{t('Review the per-broker behavior before making a configuration change.')}</p>
                   </div>
                 </header>
                 {config.targets.map((target) => <ConsumerConfigurationTargetCard key={target.brokerName} target={target} />)}
@@ -405,15 +405,12 @@ export default function ConsumerDetailContent({
         <TabsContent value="reset">
           <section className="danger-zone consumer-reset-panel">
             <div>
-              <h3>Reset consumer offsets</h3>
-              <p>
-                Choose a time before the messages you want to replay. Selecting the current time moves the group to
-                the queue tail, so no messages or lag will remain.
-              </p>
+              <h3>{t('Reset consumer offsets')}</h3>
+              <p>{t('Choose a time before the messages you want to replay. Selecting the current time moves the group to the queue tail, so no messages or lag will remain.')}</p>
             </div>
             <div className="form-grid consumer-reset-form">
               <div className="field">
-                <Label htmlFor="consumer-reset-topic">Topic</Label>
+                <Label htmlFor="consumer-reset-topic">{t('Topic')}</Label>
                 <select
                   id="consumer-reset-topic"
                   className="ui-select-native"
@@ -424,7 +421,7 @@ export default function ConsumerDetailContent({
                 </select>
               </div>
               <div className="field">
-                <Label htmlFor="consumer-reset-time">Reset time</Label>
+                <Label htmlFor="consumer-reset-time">{t('Reset time')}</Label>
                 <Input
                   id="consumer-reset-time"
                   type="datetime-local"
@@ -439,26 +436,22 @@ export default function ConsumerDetailContent({
                   type="checkbox"
                   checked={forceReset}
                   onChange={(event) => setForceReset(event.target.checked)}
-                />
-                Force reset
-              </label>
+                />{t('Force reset')}</label>
             </div>
             {validationError ? <div className="inline-validation" role="alert">{validationError}</div> : null}
             <Button type="button" variant="destructive" onClick={reviewReset}>
-              <RotateCcw size={15} aria-hidden="true" /> Review reset
-            </Button>
+              <RotateCcw size={15} aria-hidden="true" /> {t('Review reset')}</Button>
           </section>
         </TabsContent>
       </Tabs>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
-          <AlertDialogTitle>Reset consumer offset?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Reset {group} on {resetTopic} to {formatResetTime(resetTime)}{forceReset ? ' with force enabled' : ''}?
+          <AlertDialogTitle>{t('Reset consumer offset?')}</AlertDialogTitle>
+          <AlertDialogDescription>{t(forceReset ? 'Reset {group} on {topic} to {time} with force enabled?' : 'Reset {group} on {topic} to {time}?', { group, topic: resetTopic, time: formatResetTime(resetTime) })}
           </AlertDialogDescription>
           <div className="ui-alert-dialog-actions">
-            <AlertDialogCancel disabled={resetting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={resetting}>{t('Cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={resetting}
               onClick={(event) => {
@@ -466,7 +459,7 @@ export default function ConsumerDetailContent({
                 void resetOffsets();
               }}
             >
-              {resetting ? 'Resetting' : 'Confirm reset'}
+              {resetting ? t('Resetting') : t('Confirm reset')}
             </AlertDialogAction>
           </div>
         </AlertDialogContent>
@@ -477,12 +470,12 @@ export default function ConsumerDetailContent({
 
 function formatTimestamp(value: number): string {
   if (!value) return '-';
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString(getFormatLocale());
 }
 
 function formatResetTime(value: string): string {
   const timestamp = parseLocalDateTime(value);
-  return timestamp === null ? 'the selected local time' : new Date(timestamp).toLocaleString();
+  return timestamp === null ? t('the selected local time') : new Date(timestamp).toLocaleString(getFormatLocale());
 }
 
 interface ConsumerConfigurationTargetCardProps {
@@ -493,14 +486,14 @@ function ConsumerConfigurationTargetCard({ target }: ConsumerConfigurationTarget
   const retryPolicy = describeRetryPolicy(target.config?.groupRetryPolicyJson);
 
   return (
-    <article className="consumer-configuration-target">
+    <article className="consumer-configuration-target" data-surface="panel">
       <header className="consumer-configuration-target-header">
         <div>
           <h4>{target.brokerName}</h4>
           {target.brokerAddress ? <code>{target.brokerAddress}</code> : null}
         </div>
         <StatusBadge
-          status={target.error ? 'Unavailable' : target.config ? 'Configured' : 'Not reported'}
+          status={target.error ? t('Unavailable') : target.config ? t('Configured') : t('Not reported')}
           tone={target.error ? 'danger' : target.config ? 'success' : 'neutral'}
         />
       </header>
@@ -508,23 +501,23 @@ function ConsumerConfigurationTargetCard({ target }: ConsumerConfigurationTarget
       {target.config ? (
         <>
           <div className="consumer-configuration-groups">
-            <ConsumerConfigurationGroup title="Consumption" fields={consumptionFields(target.config)} />
-            <ConsumerConfigurationGroup title="Retry and routing" fields={retryAndRoutingFields(target.config)} />
+            <ConsumerConfigurationGroup title={t('Consumption')} fields={consumptionFields(target.config)} />
+            <ConsumerConfigurationGroup title={t('Retry and routing')} fields={retryAndRoutingFields(target.config)} />
           </div>
           <details className="consumer-retry-policy">
             <summary>
-              <span>Retry policy</span>
+              <span>{t('Retry policy')}</span>
               <span>{retryPolicy.summary}</span>
             </summary>
             <pre>{retryPolicy.content}</pre>
           </details>
         </>
       ) : (
-        <p className="consumer-configuration-unavailable">No configuration was reported by this broker.</p>
+        <p className="consumer-configuration-unavailable">{t('No configuration was reported by this broker.')}</p>
       )}
       {target.subscriptionTopics.length > 0 ? (
-        <section className="consumer-configuration-subscriptions" aria-label={`Subscriptions on ${target.brokerName}`}>
-          <h5>Subscriptions</h5>
+        <section className="consumer-configuration-subscriptions" aria-label={t('Subscriptions on {brokerName}', { brokerName: target.brokerName })}>
+          <h5>{t('Subscriptions')}</h5>
           <div>
             {target.subscriptionTopics.map((topic) => <span key={topic} className="consumer-configuration-topic">{topic}</span>)}
           </div>
@@ -532,7 +525,7 @@ function ConsumerConfigurationTargetCard({ target }: ConsumerConfigurationTarget
       ) : null}
       {target.attributes.length > 0 ? (
         <details className="consumer-configuration-attributes">
-          <summary>Additional attributes · {target.attributes.length}</summary>
+          <summary>{t('Additional attributes ·')} {target.attributes.length}</summary>
           <dl>
             {target.attributes.map((attribute) => (
               <div key={attribute.key}>
@@ -576,43 +569,43 @@ function ConsumerConfigurationGroup({ title, fields }: ConsumerConfigurationGrou
 
 function consumptionFields(config: ConsumerConfigValue): ConsumerConfigurationField[] {
   return [
-    { label: 'Consume enabled', value: config.consumeEnable ? 'Yes' : 'No' },
-    { label: 'Start from minimum offset', value: config.consumeFromMinEnable ? 'Yes' : 'No' },
-    { label: 'Broadcast consumption', value: config.consumeBroadcastEnable ? 'Yes' : 'No' },
-    { label: 'Orderly consumption', value: config.consumeMessageOrderly ? 'Yes' : 'No' },
-    { label: 'Notify consumer IDs changed', value: config.notifyConsumerIdsChangedEnable ? 'Yes' : 'No' }
+    { label: t('Consume enabled'), value: config.consumeEnable ? t('Yes') : t('No') },
+    { label: t('Start from minimum offset'), value: config.consumeFromMinEnable ? t('Yes') : t('No') },
+    { label: t('Broadcast consumption'), value: config.consumeBroadcastEnable ? t('Yes') : t('No') },
+    { label: t('Orderly consumption'), value: config.consumeMessageOrderly ? t('Yes') : t('No') },
+    { label: t('Notify consumer IDs changed'), value: config.notifyConsumerIdsChangedEnable ? t('Yes') : t('No') }
   ];
 }
 
 function retryAndRoutingFields(config: ConsumerConfigValue): ConsumerConfigurationField[] {
   return [
-    { label: 'Retry queues', value: config.retryQueueNums },
-    { label: 'Maximum retries', value: config.retryMaxTimes },
-    { label: 'Consume timeout', value: `${config.consumeTimeoutMinute} min` },
-    { label: 'Broker ID', value: config.brokerId, mono: true },
-    { label: 'Slow consumer broker', value: config.whichBrokerWhenConsumeSlowly, mono: true },
-    { label: 'Group system flag', value: config.groupSysFlag, mono: true }
+    { label: t('Retry queues'), value: config.retryQueueNums },
+    { label: t('Maximum retries'), value: config.retryMaxTimes },
+    { label: t('Consume timeout'), value: `${config.consumeTimeoutMinute} min` },
+    { label: t('Broker ID'), value: config.brokerId, mono: true },
+    { label: t('Slow consumer broker'), value: config.whichBrokerWhenConsumeSlowly, mono: true },
+    { label: t('Group system flag'), value: config.groupSysFlag, mono: true }
   ];
 }
 
 function describeRetryPolicy(value: string | undefined): { summary: string; content: string } {
-  if (!value) return { summary: 'No policy reported', content: 'No retry policy was reported.' };
+  if (!value) return { summary: t('No policy reported'), content: t('No retry policy was reported.') };
 
   try {
     const parsed: unknown = JSON.parse(value);
     const policy = isRecord(parsed) && isRecord(parsed.retryPolicy) ? parsed.retryPolicy : undefined;
     const type = readString(policy?.type) ?? readString(isRecord(parsed) ? parsed.type : undefined);
     const intervals = Array.isArray(policy?.next) ? policy.next.length : undefined;
-    const summary = [type, intervals === undefined ? undefined : `${intervals} retry intervals`]
+    const summary = [type, intervals === undefined ? undefined : t('{count} retry intervals', { count: intervals })]
       .filter((part): part is string => Boolean(part))
       .join(' · ');
 
     return {
-      summary: summary || 'Configured JSON policy',
+      summary: summary || t('Configured JSON policy'),
       content: JSON.stringify(parsed, null, 2)
     };
   } catch {
-    return { summary: 'Raw policy value', content: value };
+    return { summary: t('Raw policy value'), content: value };
   }
 }
 

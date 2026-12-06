@@ -41,7 +41,7 @@ use crate::PostgresRepository;
 use crate::auth::AuthContext;
 use crate::{ControlPlaneError, ControlPlaneRequestFailure};
 
-const EVIDENCE_RETENTION_DAYS: i64 = 30;
+pub(super) const EVIDENCE_RETENTION_DAYS: i64 = 30;
 
 impl PostgresRepository {
     pub(crate) async fn message_journey_evidence(
@@ -82,9 +82,33 @@ impl PostgresRepository {
         incident_id: Option<IncidentId>,
         content_digest: &str,
     ) -> Result<EvidenceSnapshot, ControlPlaneRequestFailure> {
+        let mut transaction = self.pool.begin().await?;
+        let persisted = self
+            .persist_evidence_in(
+                auth,
+                snapshot,
+                investigation_id,
+                incident_id,
+                content_digest,
+                &mut transaction,
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(persisted)
+    }
+
+    /// Shares the caller's Incident admission transaction for CP-owned preparation.
+    pub(crate) async fn persist_evidence_in(
+        &self,
+        auth: &AuthContext,
+        snapshot: &EvidenceSnapshot,
+        investigation_id: Option<InvestigationId>,
+        incident_id: Option<IncidentId>,
+        content_digest: &str,
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<EvidenceSnapshot, ControlPlaneRequestFailure> {
         enforce_evidence_scope(auth, snapshot)?;
         let query_hash = query_hash(snapshot);
-        let mut transaction = self.pool.begin().await?;
         let existing = sqlx::query(evidence_query(
             "
              WHERE e.tenant_id = $1 AND e.cluster_id = $2 AND e.query_hash = $3
@@ -98,7 +122,7 @@ impl PostgresRepository {
         .bind(snapshot.time_range.start)
         .bind(snapshot.time_range.end)
         .bind(snapshot.content_hash.as_str())
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(&mut **transaction)
         .await?;
         let persisted = if let Some(row) = existing {
             evidence_from_row(&row)?
@@ -168,7 +192,7 @@ impl PostgresRepository {
             .bind(content_digest)
             .bind(&query_hash)
             .bind(expires_at)
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
             snapshot.clone()
         };
@@ -185,10 +209,9 @@ impl PostgresRepository {
             .bind(investigation_id.map(InvestigationId::as_uuid))
             .bind(incident_id.map(IncidentId::as_uuid))
             .bind(Utc::now())
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await?;
         }
-        transaction.commit().await?;
         Ok(persisted)
     }
 
@@ -300,6 +323,8 @@ impl PostgresRepository {
                ))
                AND ($4::TEXT IS NULL OR e.source = $4)
                AND ($5::UUID IS NULL OR e.id < $5)
+               AND ($7::TEXT IS NULL OR e.resource = $7)
+               AND ($8::TIMESTAMPTZ IS NULL OR e.observed_at BETWEEN $8 AND $9)
              ORDER BY e.id DESC LIMIT $6",
         ))
         .bind(auth.tenant_id.as_uuid())
@@ -308,6 +333,9 @@ impl PostgresRepository {
         .bind(query.source.as_deref())
         .bind(cursor)
         .bind(i64::from(limit) + 1)
+        .bind(query.target.resource.as_deref())
+        .bind(query.target.observed_from)
+        .bind(query.target.observed_to)
         .fetch_all(&self.pool)
         .await?;
         let has_more = rows.len() > limit as usize;
@@ -328,6 +356,47 @@ impl PostgresRepository {
             next_cursor,
             partial,
         })
+    }
+
+    pub(crate) async fn coverage_evidence(
+        &self,
+        auth: &AuthContext,
+        cluster_id: ClusterId,
+        resource: Option<&str>,
+    ) -> Result<(Vec<EvidenceSnapshot>, bool), ControlPlaneRequestFailure> {
+        if !auth.clusters.contains(&cluster_id) {
+            return Err(ControlPlaneRequestFailure::forbidden(
+                "cluster_not_allowed",
+                "coverage cluster is outside the authenticated scope",
+            ));
+        }
+        // Observation order, rather than arrival order, selects the latest sample.
+        // No object-store fan-out is performed by the coverage read operation.
+        const LIMIT: usize = 64;
+        let rows = sqlx::query(evidence_query(
+            " WHERE e.tenant_id = $1 AND e.cluster_id = $2
+                AND ($3::text IS NULL OR e.resource = $3)
+                AND e.id IN (
+                    SELECT DISTINCT ON (source, resource) id FROM evidence_snapshots
+                    WHERE tenant_id = $1 AND cluster_id = $2
+                        AND ($3::text IS NULL OR resource = $3)
+                        AND (expires_at IS NULL OR expires_at > NOW())
+                    ORDER BY source, resource, observed_at DESC, collected_at DESC, id DESC
+                )
+              ORDER BY e.observed_at DESC, e.id DESC LIMIT 65",
+        ))
+        .bind(auth.tenant_id.as_uuid())
+        .bind(cluster_id.as_uuid())
+        .bind(resource)
+        .fetch_all(&self.pool)
+        .await?;
+        let partial = rows.len() > LIMIT;
+        let snapshots = rows
+            .iter()
+            .take(LIMIT)
+            .map(evidence_from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((snapshots, partial))
     }
 }
 

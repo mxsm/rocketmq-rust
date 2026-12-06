@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use crate::base::client_config::ClientConfig;
 #[cfg(feature = "admin-full")]
-use crate::base::mq_client_admin::MqClientAdminInner;
+use crate::base::mq_client_admin::MqClientAdmin;
 use crate::consumer::ack_callback::AckCallback;
 use crate::consumer::ack_result::AckResult;
 use crate::consumer::ack_status::AckStatus;
@@ -56,6 +56,7 @@ use crate::common::retry_policy::RetryIdempotency;
 use crate::common::retry_policy::RetryInput;
 use crate::common::retry_policy::RetryOperation;
 use crate::common::retry_policy::RetryPolicy;
+use crate::utils::java_long_to_u64_field;
 use crate::ClientError;
 use crate::ClientResult;
 use rocketmq_model::common::attribute::attribute_parser::AttributeParser;
@@ -67,22 +68,18 @@ use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::file_readahead_mode;
 #[cfg(feature = "admin-mutation")]
 use rocketmq_model::common::lite::LiteSubscriptionDTO;
-use rocketmq_model::common::message::message_batch::MessageBatch;
-use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
 use rocketmq_model::common::message::message_enum::MessageRequestMode;
 use rocketmq_model::common::message::message_enum::MessageType;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
 use rocketmq_model::common::message::MessageConst;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::sys_flag::pull_sys_flag::PullSysFlag;
 use rocketmq_model::common::topic::TopicValidator;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 #[cfg(feature = "admin-full")]
 use rocketmq_protocol::protocol::admin::consume_stats::ConsumeStats;
 #[cfg(feature = "admin-full")]
@@ -208,7 +205,6 @@ use rocketmq_protocol::protocol::header::list_acl_request_header::ListAclRequest
 use rocketmq_protocol::protocol::header::list_users_request_header::ListUsersRequestHeader;
 use rocketmq_protocol::protocol::header::lock_batch_mq_request_header::LockBatchMqRequestHeader;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header::SendMessageRequestHeader;
-use rocketmq_protocol::protocol::header::message_operation_header::send_message_request_header_v2::SendMessageRequestHeaderV2;
 use rocketmq_protocol::protocol::header::message_operation_header::send_message_response_header::SendMessageResponseHeader;
 use rocketmq_protocol::protocol::header::namesrv::broker_request::GetBrokerMemberGroupRequestHeader;
 #[cfg(feature = "admin-mutation")]
@@ -266,7 +262,7 @@ use rocketmq_transport::api::ConnectionNetEvent;
 use rocketmq_transport::api::DefaultTopAddressing;
 use rocketmq_transport::api::HeartbeatV2Result;
 use rocketmq_transport::api::NameServerUpdateCallback;
-use rocketmq_transport::api::OutboundRequestOutcome;
+use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::RemotingClient;
 use rocketmq_transport::api::RequestDeadline;
 use rocketmq_transport::api::TopAddressing;
@@ -319,19 +315,21 @@ use tokio_util::task::TaskTracker;
 use tracing::error;
 use tracing::warn;
 
-static SEND_SMART_MSG: LazyLock<bool> = LazyLock::new(|| {
-    std::env::var("org.apache.rocketmq.client.sendSmartMsg")
-        .unwrap_or("false".to_string())
-        .parse()
-        .unwrap_or(false)
-});
+/// Environment variable that turns compact `SendMessageV2` request headers off.
+const SEND_SMART_MSG_ENV: &str = "org.apache.rocketmq.client.sendSmartMsg";
 
-fn java_long_to_u64_field(operation: &'static str, field: &'static str, value: i64) -> crate::ClientResult<u64> {
-    u64::try_from(value).map_err(|_| {
-        ClientError::illegal_argument(format!(
-            "{operation} {field} is negative and cannot be represented as Rust u64"
-        ))
-    })
+static SEND_SMART_MSG: LazyLock<bool> =
+    LazyLock::new(|| send_smart_msg_enabled(std::env::var(SEND_SMART_MSG_ENV).ok().as_deref()));
+
+/// Reads the `sendSmartMsg` switch like Java's `MQClientAPIImpl`: on by default, and once set,
+/// on only for a case-insensitive `true` (`Boolean.parseBoolean`).
+fn send_smart_msg_enabled(value: Option<&str>) -> bool {
+    value.is_none_or(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// Whether sends use the compact `SendMessageV2` / `SendReplyMessageV2` request headers.
+pub(crate) fn send_smart_msg() -> bool {
+    *SEND_SMART_MSG
 }
 
 fn trace_on_from_ext_fields(ext_fields: Option<&HashMap<CheetahString, CheetahString>>) -> bool {
@@ -365,8 +363,9 @@ struct AsyncRetryRequest {
 }
 
 impl AsyncRetryRequest {
-    fn new(mut request: RemotingCommand) -> Self {
-        request.materialize_custom_header_to_ext_fields();
+    fn new(request: RemotingCommand) -> Self {
+        // The typed header is shared by every clone, so retries re-encode it directly instead of
+        // carrying a materialized field map in each attempt.
         Self {
             template: Some(request),
         }
@@ -386,11 +385,14 @@ impl AsyncRetryRequest {
             .expect("async retry final request should be available")
     }
 
-    fn set_retry_opaque(&mut self, opaque: i32) {
+    fn template_mut(&mut self) -> &mut RemotingCommand {
         self.template
             .as_mut()
             .expect("async retry request template should be available")
-            .set_opaque_mut(opaque);
+    }
+
+    fn set_retry_opaque(&mut self, opaque: i32) {
+        self.template_mut().set_opaque_mut(opaque);
     }
 
     #[cfg(test)]
@@ -425,9 +427,25 @@ where
     true
 }
 
+pub(crate) fn encode_topic_attributes(attributes: &HashMap<CheetahString, CheetahString>) -> Option<CheetahString> {
+    if attributes.is_empty() {
+        return None;
+    }
+
+    let encoded = AttributeParser::parse_to_string(
+        &attributes
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect::<HashMap<String, String>>(),
+    );
+    (!encoded.is_empty()).then(|| CheetahString::from_string(encoded))
+}
+
 mod admin;
 mod callback_executor;
 mod consumer;
+#[cfg(feature = "admin-read")]
+mod nameserver_observation;
 mod producer;
 mod producer_client;
 mod producer_retry;
@@ -439,6 +457,9 @@ mod transaction;
 mod transport;
 mod transport_error;
 
+pub(super) use admin::admin_message_matches_query;
+#[cfg(feature = "admin-full")]
+pub(crate) use admin::cluster_names_for_topic_route;
 pub use admin::AdminClient;
 pub use consumer::ConsumerClient;
 pub use producer_client::ProducerClient;

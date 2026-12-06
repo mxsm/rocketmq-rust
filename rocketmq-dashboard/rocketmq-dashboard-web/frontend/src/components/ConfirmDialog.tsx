@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { AlertTriangle } from 'lucide-react';
 import type { ReactNode } from 'react';
 import {
@@ -21,7 +22,7 @@ interface ConfirmDialogProps {
 export default function ConfirmDialog({
   title,
   description,
-  confirmLabel = 'Confirm',
+  confirmLabel = t('Confirm'),
   children,
   onConfirm
 }: ConfirmDialogProps) {
@@ -35,7 +36,7 @@ export default function ConfirmDialog({
         </AlertDialogTitle>
         <AlertDialogDescription>{description}</AlertDialogDescription>
         <div className="dialog-actions">
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{t('Cancel')}</AlertDialogCancel>
           <AlertDialogAction onClick={onConfirm}>{confirmLabel}</AlertDialogAction>
         </div>
       </AlertDialogContent>

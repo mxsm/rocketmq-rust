@@ -89,7 +89,6 @@ mod utils;
 pub use crate::base::query_result::QueryResult;
 pub use crate::base::MQAdmin;
 pub use crate::base::MqClientAdmin;
-pub use crate::base::MqClientAdminInner;
 pub use crate::client_error::ClientError;
 pub use crate::client_error::ClientResult;
 pub use crate::common::acl::AclConstants;
@@ -106,6 +105,7 @@ pub use crate::common::session_credentials::SessionCredentials;
 pub use crate::common::thread_local_index::ThreadLocalIndex;
 pub use crate::consumer::pop_retry_policy::pop_retry_subscription_topics;
 pub use crate::consumer::pop_retry_policy::resolve_pop_retry_topic;
+pub use rocketmq_model::message::StoredMessage;
 
 mod cluster_session {
     use std::collections::HashMap;
@@ -120,9 +120,9 @@ mod cluster_session {
     use rocketmq_transport::api::RPCHook;
 
     pub use rocketmq_model::common::boundary_type::BoundaryType;
-    pub use rocketmq_model::common::message::message_ext::MessageExt;
     pub use rocketmq_model::common::message::message_queue::MessageQueue;
     pub use rocketmq_model::common::message::message_queue_assignment::MessageQueueAssignment;
+    pub use rocketmq_model::message::StoredMessage;
 
     pub type ClientRpcHook = dyn RPCHook;
 
@@ -396,12 +396,14 @@ mod cluster_session {
             self.inner.get_broker_name_from_message_queue(queue).await
         }
 
-        pub async fn pull_outcome_from_broker(
+        /// Pulls once from `broker_addr`. A complete record that cannot be decoded is logged and
+        /// left out of the response, so a caller that moves to its next offset passes over it.
+        pub async fn pull_response_from_broker(
             &self,
             broker_addr: &str,
             request: rocketmq_protocol::protocol::header::pull_message_request_header::PullMessageRequestHeader,
             timeout_millis: u64,
-        ) -> crate::ClientResult<rocketmq_model::result::PullOutcome<MessageExt>> {
+        ) -> crate::ClientResult<rocketmq_model::result::PullResponse<StoredMessage>> {
             let _operation = self.operation().await;
             let result = self
                 .inner
@@ -415,7 +417,7 @@ mod cluster_session {
             &self,
             broker_addr: &str,
             broker_name: Option<&str>,
-            message: &MessageExt,
+            message: &StoredMessage,
             consumer_group: &str,
             delay_level: i32,
             timeout_millis: u64,
@@ -887,8 +889,7 @@ pub use crate::consumer::consumer_impl::pull_request_ext::PullResultExt;
 pub use crate::consumer::listener::message_listener_concurrently::ArcMessageListenerConcurrently;
 pub use crate::consumer::listener::message_listener_orderly::ArcMessageListenerOrderly;
 pub use crate::consumer::notify_result::NotifyResult;
-pub use crate::consumer::pull_result::PullOutcome;
-pub use crate::consumer::AbstractAllocateMessageQueueStrategy;
+pub use crate::consumer::pull_result::PullResponse;
 pub use crate::consumer::AckCallback;
 pub use crate::consumer::AckCallbackFn;
 pub use crate::consumer::AckResult;
@@ -959,18 +960,14 @@ pub use crate::implementation::mq_client_api_impl::ProducerClient;
 pub use crate::implementation::mq_client_api_impl::RouteClient;
 pub use crate::implementation::mq_client_api_impl::TransactionClient;
 pub use crate::implementation::mq_client_manager::ClientPool;
+pub use crate::latency::BrokerEndpointResolver;
+pub use crate::latency::BrokerEndpointResolver as Resolver;
 pub use crate::latency::BrokerFilter;
+pub use crate::latency::BrokerReachabilityProbe;
+pub use crate::latency::BrokerReachabilityProbe as ServiceDetector;
 pub use crate::latency::MQFaultStrategy;
-pub use crate::latency::Resolver;
-pub use crate::latency::ServiceDetector;
-#[allow(deprecated)]
-pub use crate::legacy::ConsumeMessageOpenTracingHookImpl;
-pub use crate::legacy::ConsumeRequest;
 #[allow(deprecated)]
 pub use crate::legacy::DefaultMQPullConsumerImpl;
-pub use crate::legacy::DoNothingClientRemotingProcessor;
-#[allow(deprecated)]
-pub use crate::legacy::EndTransactionOpenTracingHookImpl;
 #[allow(deprecated)]
 pub use crate::legacy::MQHelper;
 #[allow(deprecated)]
@@ -979,15 +976,6 @@ pub use crate::legacy::MQPullConsumerScheduleService;
 pub use crate::legacy::PullTaskCallback;
 #[allow(deprecated)]
 pub use crate::legacy::PullTaskContext;
-#[allow(deprecated)]
-pub use crate::legacy::PullTaskImpl;
-pub use crate::legacy::RebalanceImpl;
-#[allow(deprecated)]
-pub use crate::legacy::RebalancePullImpl;
-#[allow(deprecated)]
-pub use crate::legacy::SendMessageOpenTracingHookImpl;
-#[allow(deprecated)]
-pub use crate::legacy::TransactionCheckListener;
 pub use crate::lock::ReadWriteCASLock;
 pub use crate::producer::send_callback::ArcSendCallback;
 pub use crate::producer::transaction_listener::ArcTransactionListener;

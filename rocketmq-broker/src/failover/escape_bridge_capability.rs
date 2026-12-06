@@ -23,10 +23,9 @@ use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use parking_lot::RwLock;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::mix_all::MASTER_ID;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_store::append::{AppendBatch, AppendMessage};
 use rocketmq_store::store_append_receipt;
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BrokerAdminStore;
@@ -34,9 +33,11 @@ use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
 use rocketmq_store::BrokerWriteStore;
+use rocketmq_store::EpochLog;
 use rocketmq_store::GetMessageResult;
 use rocketmq_store::HAConnectionStateNotificationRequest;
 use rocketmq_store::HAService;
+use rocketmq_store::MessageStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::MessageStoreHealthCapability;
 use rocketmq_store::PutMessageResult;
@@ -44,9 +45,7 @@ use rocketmq_store::QueryMessageRequest;
 use rocketmq_store::QueryMessageResult;
 use rocketmq_store::SelectMappedBufferResult;
 use rocketmq_store::StoreAppendReceipt;
-use rocketmq_store::StoreError as BackendStoreError;
 use rocketmq_store::StoreHealthSnapshot;
-use rocketmq_store::StorePorts;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreHealth;
 use rocketmq_store_api::StoreOperation;
@@ -56,6 +55,12 @@ use crate::controller::replicas_manager::BrokerReplicaRole;
 use crate::failover::escape_bridge::MessageStoreUnavailable;
 
 /// Immutable failover policy generation published by the broker composition root.
+/// What a new master reports of its CommitLog, for a replica that joins it.
+pub(crate) struct MasterLog {
+    pub(crate) epochs: EpochLog,
+    pub(crate) end_offset: i64,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct EscapeBridgePolicy {
     pub(crate) broker_name: CheetahString,
@@ -194,7 +199,7 @@ impl EscapeBridgePolicyState {
     }
 }
 
-struct SharedAppendOutcome {
+struct SharedStoreAppendReport {
     result: PutMessageResult,
     appended_watermark: i64,
     durable_watermark: i64,
@@ -202,37 +207,34 @@ struct SharedAppendOutcome {
 
 #[derive(Clone)]
 struct SharedStoreAppendPort {
-    store: Weak<StorePorts>,
+    store: Weak<MessageStore>,
 }
 
 impl SharedStoreAppendPort {
-    fn new(store: &Arc<StorePorts>) -> Self {
+    fn new(store: &Arc<MessageStore>) -> Self {
         Self {
             store: Arc::downgrade(store),
         }
     }
 
-    fn store(&self) -> Result<Arc<StorePorts>, MessageStoreUnavailable> {
+    fn store(&self) -> Result<Arc<MessageStore>, MessageStoreUnavailable> {
         self.store.upgrade().ok_or(MessageStoreUnavailable)
     }
 
-    async fn put_message(
-        &self,
-        message: MessageExtBrokerInner,
-    ) -> Result<SharedAppendOutcome, MessageStoreUnavailable> {
+    async fn put_message(&self, message: AppendMessage) -> Result<SharedStoreAppendReport, MessageStoreUnavailable> {
         let store = self.store()?;
-        let result = store.put_message_shared(message).await;
-        Ok(SharedAppendOutcome {
+        let result = store.append_message_shared(message).await;
+        Ok(SharedStoreAppendReport {
             result,
             appended_watermark: store.get_max_phy_offset(),
             durable_watermark: store.get_flushed_where(),
         })
     }
 
-    async fn put_messages(&self, batch: MessageExtBatch) -> Result<SharedAppendOutcome, MessageStoreUnavailable> {
+    async fn put_messages(&self, batch: AppendBatch) -> Result<SharedStoreAppendReport, MessageStoreUnavailable> {
         let store = self.store()?;
-        let result = store.put_messages_shared(batch).await;
-        Ok(SharedAppendOutcome {
+        let result = store.append_messages_shared(batch).await;
+        Ok(SharedStoreAppendReport {
             result,
             appended_watermark: store.get_max_phy_offset(),
             durable_watermark: store.get_flushed_where(),
@@ -315,39 +317,39 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         self.with_store(|store| MessageStoreHealthCapability::new(store).health_snapshot())
     }
 
-    pub(crate) async fn append_message(&self, message: MessageExtBrokerInner) -> Result<StoreAppendReceipt, StoreError>
+    pub(crate) async fn append_message(&self, message: AppendMessage) -> Result<StoreAppendReceipt, StoreError>
     where
         MS: BrokerWriteStore,
     {
         let append = self
             .shared_append()
             .map_err(|_| StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Append))?;
-        let outcome = append
+        let shared_store_append_report = append
             .put_message(message)
             .await
             .map_err(|_| StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Append))?;
         Ok(store_append_receipt(
-            outcome.result,
-            outcome.appended_watermark,
-            outcome.durable_watermark,
+            shared_store_append_report.result,
+            shared_store_append_report.appended_watermark,
+            shared_store_append_report.durable_watermark,
         ))
     }
 
-    pub(crate) async fn append_batch(&self, batch: MessageExtBatch) -> Result<StoreAppendReceipt, StoreError>
+    pub(crate) async fn append_batch(&self, batch: AppendBatch) -> Result<StoreAppendReceipt, StoreError>
     where
         MS: BrokerWriteStore,
     {
         let append = self
             .shared_append()
             .map_err(|_| StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Append))?;
-        let outcome = append
+        let shared_store_append_report = append
             .put_messages(batch)
             .await
             .map_err(|_| StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Append))?;
         Ok(store_append_receipt(
-            outcome.result,
-            outcome.appended_watermark,
-            outcome.durable_watermark,
+            shared_store_append_report.result,
+            shared_store_append_report.appended_watermark,
+            shared_store_append_report.durable_watermark,
         ))
     }
 
@@ -427,6 +429,32 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         self.with_store(|store| store.sync_controller_sync_state_set(local_broker_id, sync_state_set))
     }
 
+    /// Returns the sync state set the HA service proposes, or `None` outside controller mode.
+    pub(crate) fn sync_state_set_proposal(&self) -> Result<Option<HashSet<i64>>, MessageStoreUnavailable>
+    where
+        MS: BrokerReplicationStore,
+    {
+        self.with_store(|store| {
+            store
+                .get_ha_service()
+                .and_then(|ha_service| ha_service.maybe_shrink_sync_state_set())
+        })
+    }
+
+    /// Subscribes to HA sync-state-set proposal changes, or `None` outside controller mode.
+    pub(crate) fn subscribe_sync_state_set_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>>
+    where
+        MS: BrokerReplicationStore,
+    {
+        self.with_store(|store| {
+            store
+                .get_ha_service()
+                .and_then(|ha_service| ha_service.subscribe_sync_state_set_changes())
+        })
+        .ok()
+        .flatten()
+    }
+
     pub(crate) async fn apply_controller_role(
         &self,
         previous_store_role: BrokerRole,
@@ -434,6 +462,7 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         controller_broker_id: u64,
         master_address: Option<&CheetahString>,
         master_epoch: i32,
+        master_log: Option<&MasterLog>,
     ) -> Result<bool, StoreError>
     where
         MS: BrokerReplicationStore,
@@ -462,7 +491,16 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
                     return Ok(false);
                 };
                 let current_master_address = ha_service.get_runtime_info(0).ha_client_runtime_info.master_addr;
-                if previous_store_role == BrokerRole::Slave && current_master_address == master_address.as_str() {
+                // Also for the same master: one that came back may hold less than it did.
+                if let Some(master_log) = master_log {
+                    ha_service
+                        .join_master(&master_log.epochs, master_log.end_offset)
+                        .await?;
+                }
+                if master_log.is_none()
+                    && previous_store_role == BrokerRole::Slave
+                    && current_master_address == master_address.as_str()
+                {
                     ha_service
                         .change_to_slave_when_master_not_change(master_address.as_str(), master_epoch)
                         .await
@@ -539,33 +577,23 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
         self.with_store(|store| store.select_one_message_by_offset(offset))
     }
 
-    pub(crate) async fn put_message(
-        &self,
-        message: MessageExtBrokerInner,
-    ) -> Result<PutMessageResult, MessageStoreUnavailable>
+    pub(crate) async fn put_message(&self, message: AppendMessage) -> Result<PutMessageResult, MessageStoreUnavailable>
     where
         MS: BrokerWriteStore,
     {
         Ok(self.shared_append()?.put_message(message).await?.result)
     }
 
-    pub(crate) async fn put_messages(&self, batch: MessageExtBatch) -> Result<PutMessageResult, MessageStoreUnavailable>
-    where
-        MS: BrokerWriteStore,
-    {
-        Ok(self.shared_append()?.put_messages(batch).await?.result)
-    }
-
     pub(crate) fn set_commitlog_read_mode(
         &self,
         read_ahead_mode: rocketmq_store::CommitLogReadMode,
-    ) -> Result<(), BackendStoreError>
+    ) -> Result<(), StoreError>
     where
         MS: BrokerAdminStore,
     {
-        let store = self.store().map_err(|_| {
-            BackendStoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Admin)
-        })?;
+        let store = self
+            .store()
+            .map_err(|_| StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Admin))?;
         store.set_commitlog_read_mode(read_ahead_mode)
     }
 
@@ -641,8 +669,11 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
             .await)
     }
 
-    pub(crate) fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.with_store(|store| store.look_message_by_offset(offset))
+    pub(crate) fn look_stored_message_by_offset(
+        &self,
+        offset: i64,
+    ) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.with_store(|store| store.look_stored_message_by_offset(offset))
     }
 
     pub(crate) fn state_machine_version(&self) -> Result<i64, MessageStoreUnavailable> {
@@ -685,8 +716,8 @@ impl<MS: BrokerReadStore> EscapeBridgeStoreCapability<MS> {
     }
 }
 
-impl EscapeBridgeStoreCapability<StorePorts> {
-    pub(crate) fn bind_owned(&self, store: &Arc<StorePorts>) {
+impl EscapeBridgeStoreCapability<MessageStore> {
+    pub(crate) fn bind_owned(&self, store: &Arc<MessageStore>) {
         self.bind(store);
         *self.shared_append.write() = Some(SharedStoreAppendPort::new(store));
     }
@@ -697,8 +728,8 @@ mod tests {
     use crate::config::broker_config::BrokerConfig;
     use cheetah_string::CheetahString;
     use rocketmq_model::common::broker::broker_role::BrokerRole;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
-    use rocketmq_store::StorePorts;
 
     use super::EscapeBridgePolicyState;
     use super::EscapeBridgeStoreCapability;
@@ -774,11 +805,11 @@ mod tests {
 
     #[tokio::test]
     async fn controller_role_change_is_a_noop_before_store_binding() {
-        let store = EscapeBridgeStoreCapability::<StorePorts>::default();
+        let store = EscapeBridgeStoreCapability::<MessageStore>::default();
 
         assert!(matches!(
             store
-                .apply_controller_role(BrokerRole::Slave, BrokerReplicaRole::Master, 0, None, 1)
+                .apply_controller_role(BrokerRole::Slave, BrokerReplicaRole::Master, 0, None, 1, None)
                 .await,
             Ok(false)
         ));
@@ -786,7 +817,7 @@ mod tests {
 
     #[test]
     fn controller_observations_fail_closed_before_store_binding() {
-        let store = EscapeBridgeStoreCapability::<StorePorts>::default();
+        let store = EscapeBridgeStoreCapability::<MessageStore>::default();
 
         assert_eq!(store.controller_heartbeat_state(), (None, None, None));
         assert!(!store.is_local_writeable());

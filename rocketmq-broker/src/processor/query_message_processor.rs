@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::Weak;
 
@@ -35,10 +34,10 @@ use rocketmq_store::SelectMappedBufferResult;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
 use rocketmq_transport::api::error_response as remoting_error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use tracing::info;
 use tracing::warn;
 
@@ -67,11 +66,9 @@ fn query_store_unavailable() -> StoreError {
 }
 
 /// Narrow storage operations required by [`QueryMessageProcessor`].
-pub trait QueryMessageStore: Send + Sync {
-    fn query_message(
-        &self,
-        request: &QueryMessageRequest,
-    ) -> impl Future<Output = Result<Option<QueryMessageResult>, StoreError>> + Send;
+#[trait_variant::make(Send)]
+pub trait QueryMessageStore: Sync {
+    async fn query_message(&self, request: &QueryMessageRequest) -> Result<Option<QueryMessageResult>, StoreError>;
 
     fn select_message_by_offset(&self, offset: i64) -> Result<Option<SelectMappedBufferResult>, StoreError>;
 }
@@ -150,8 +147,8 @@ impl QueryResponseParts {
         Ok(parts)
     }
 
-    fn into_handler_outcome(self) -> crate::broker_error::BrokerResult<HandlerOutcome> {
-        self.into_broker_response_parts()?.into_handler_outcome()
+    fn into_response_action(self) -> crate::broker_error::BrokerResult<ResponseAction> {
+        self.into_broker_response_parts()?.into_response_action()
     }
 }
 
@@ -159,7 +156,7 @@ impl<S> RequestProcessor for QueryMessageProcessor<S>
 where
     S: QueryMessageStore + Clone + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 }
@@ -171,7 +168,7 @@ where
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original = request.original_identity();
         match self
             .process_command(
@@ -193,7 +190,7 @@ where
                         opaque: original.original_opaque(),
                     },
                 ))?
-                .into_handler_outcome()
+                .into_response_action()
             }
             Err(error) => Err(error),
         }
@@ -241,7 +238,7 @@ where
         request: &mut RemotingCommand,
         original_code: i32,
         original_opaque: i32,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let request_code = RequestCode::from(original_code);
         info!("QueryMessageProcessor received request code: {:?}", request_code);
         let parts = match request_code {
@@ -261,7 +258,7 @@ where
                 ))
             }
         };
-        parts.into_handler_outcome()
+        parts.into_response_action()
     }
 
     async fn query_message_parts(
@@ -385,106 +382,6 @@ where
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy)]
-pub(crate) enum QueryWireFixtureKind {
-    Query,
-    View,
-}
-
-#[cfg(test)]
-#[derive(Clone, Default)]
-struct QueryWireFixtureStore {
-    query_body: Option<bytes::Bytes>,
-    view_body: Option<bytes::Bytes>,
-}
-
-#[cfg(test)]
-impl QueryMessageStore for QueryWireFixtureStore {
-    async fn query_message(&self, _request: &QueryMessageRequest) -> Result<Option<QueryMessageResult>, StoreError> {
-        let Some(body) = self.query_body.clone() else {
-            return Ok(None);
-        };
-        let Some(selected) = SelectMappedBufferResult::from_bytes(0, body) else {
-            return Ok(None);
-        };
-        let mut result = QueryMessageResult {
-            index_last_update_phyoffset: 17,
-            index_last_update_timestamp: 23,
-            ..QueryMessageResult::default()
-        };
-        result.add_message(selected);
-        Ok(Some(result))
-    }
-
-    fn select_message_by_offset(&self, _offset: i64) -> Result<Option<SelectMappedBufferResult>, StoreError> {
-        Ok(self
-            .view_body
-            .clone()
-            .and_then(|body| SelectMappedBufferResult::from_bytes(0, body)))
-    }
-}
-
-#[cfg(test)]
-async fn query_wire_fixture_response(
-    kind: QueryWireFixtureKind,
-    body: Option<&[u8]>,
-) -> crate::broker_error::BrokerResult<QueryResponseParts> {
-    use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandDefaults;
-
-    let body = body.map(bytes::Bytes::copy_from_slice);
-    let store = match kind {
-        QueryWireFixtureKind::Query => QueryWireFixtureStore {
-            query_body: body,
-            view_body: None,
-        },
-        QueryWireFixtureKind::View => QueryWireFixtureStore {
-            query_body: None,
-            view_body: body,
-        },
-    };
-    let factory = RemotingCommandFactory::new(RemotingCommandDefaults::default());
-    let processor = QueryMessageProcessor::new_with_factory(64, store, factory);
-    let mut request = match kind {
-        QueryWireFixtureKind::Query => factory.create_request_command(
-            RequestCode::QueryMessage,
-            QueryMessageRequestHeader {
-                topic: CheetahString::from_static_str("TopicA"),
-                key: CheetahString::from_static_str("KeyA"),
-                max_num: 32,
-                begin_timestamp: 0,
-                end_timestamp: i64::MAX,
-                index_type: None,
-                last_key: None,
-                topic_request_header: None,
-            },
-        ),
-        QueryWireFixtureKind::View => factory.create_request_command(
-            RequestCode::ViewMessageById,
-            ViewMessageRequestHeader {
-                topic: Some(CheetahString::from_static_str("TopicA")),
-                offset: 41,
-            },
-        ),
-    };
-    request.make_custom_header_to_net();
-    let response = match kind {
-        QueryWireFixtureKind::Query => processor.query_message_parts(&mut request).await?,
-        QueryWireFixtureKind::View => processor.view_message_by_id_parts(&mut request).await?,
-    };
-    Ok(response)
-}
-
-#[cfg(test)]
-pub(crate) async fn query_wire_fixture_parts(
-    kind: QueryWireFixtureKind,
-    body: Option<&[u8]>,
-) -> crate::broker_error::BrokerResult<BrokerResponseParts> {
-    query_wire_fixture_response(kind, body)
-        .await?
-        .into_broker_response_parts()
-}
-
-#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::time::Duration;
@@ -493,8 +390,8 @@ mod tests {
     use bytes::Bytes;
     use rocketmq_runtime::RuntimeConfig;
     use rocketmq_runtime::RuntimeOwner;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::QueryMessageResult;
-    use rocketmq_store::StorePorts;
     use rocketmq_transport::api::ResponseBodyKind;
     use rocketmq_transport::api::ServerConfig;
     use rocketmq_transport::api::TransportServer;
@@ -591,7 +488,7 @@ mod tests {
         fn call_shared<'a>(
             leaf: &'a Arc<QueryMessageProcessor<TestQueryStore>>,
             request: &'a mut RemotingRequest,
-        ) -> impl Future<Output = crate::broker_error::BrokerResult<HandlerOutcome>> + 'a {
+        ) -> impl Future<Output = crate::broker_error::BrokerResult<ResponseAction>> + 'a {
             leaf.process_shared(request)
         }
 
@@ -694,7 +591,7 @@ mod tests {
 
     #[tokio::test]
     async fn query_store_capability_fails_closed_after_provider_shutdown() {
-        let capability = QueryMessageStoreCapability::<StorePorts> {
+        let capability = QueryMessageStoreCapability::<MessageStore> {
             escape_bridge: Weak::new(),
         };
         let topic = CheetahString::from_static_str("TopicA");
@@ -731,7 +628,7 @@ mod tests {
             .process_command(&mut request, RequestCode::QueryMessage as i32, 0)
             .await
             .expect("query remoting response");
-        let HandlerOutcome::Reply(response) = outcome else {
+        let ResponseAction::Reply(response) = outcome else {
             panic!("query success must return an inline reply");
         };
 
@@ -837,7 +734,7 @@ mod tests {
             .process_command(&mut request, RequestCode::ViewMessageById as i32, 0)
             .await
             .expect("view remoting response");
-        let HandlerOutcome::Reply(response) = outcome else {
+        let ResponseAction::Reply(response) = outcome else {
             panic!("view success must return an inline reply");
         };
 
@@ -856,7 +753,7 @@ mod tests {
             .process_command(&mut request, RequestCode::QueryMessage as i32, 0)
             .await
             .expect("not-found remoting response");
-        let HandlerOutcome::Reply(response) = outcome else {
+        let ResponseAction::Reply(response) = outcome else {
             panic!("query not found must return an inline reply");
         };
 

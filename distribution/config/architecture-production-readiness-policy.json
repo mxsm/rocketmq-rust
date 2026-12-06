@@ -145,7 +145,7 @@
         ],
         "source_contracts": [
           {
-            "path": "rocketmq-proxy/src/bin/rocketmq-proxy-rust.rs",
+            "path": "rocketmq-proxy/src/bin/rocketmq_proxy_rust.rs",
             "required_markers": [
               "validate_proxy_security",
               "register_proxy_release_identity",
@@ -157,7 +157,7 @@
             "required_markers": [
               "ProxyAuthRuntime::from_proxy_config_with_metadata_service",
               ".start(health_source, &service_context, lifecycle.clone())",
-              "remaining_listeners",
+              "remaining_listener_count",
               ".mark_ready()"
             ]
           },
@@ -184,7 +184,7 @@
         ],
         "source_contracts": [
           {
-            "path": "rocketmq-ai/rocketmq-mcp/src/main.rs",
+            "path": "rocketmq-ai/rocketmq-mcp-query/src/entrypoint.rs",
             "required_markers": [
               "prepare_mcp_bootstrap",
               "McpApp::bootstrap_validated(bootstrap_handoff, service_context)",
@@ -193,7 +193,7 @@
             ]
           },
           {
-            "path": "rocketmq-ai/rocketmq-mcp/src/app.rs",
+            "path": "rocketmq-ai/rocketmq-mcp-query/src/app.rs",
             "required_markers": [
               "register_mcp_release_identity",
               "release_identity_registered"

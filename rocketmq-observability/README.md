@@ -30,6 +30,10 @@ A handle cannot shut down providers. Closing the guard makes surviving handles s
 SDK providers are owned by the guard; initialization does not install global OpenTelemetry
 meter or tracer providers. The tracing subscriber and optional text-map propagator are process-level state.
 
+Internally, `TelemetryBinding::Noop` is permanently closed; `Shared` keeps clones bound to the same
+`SharedTelemetryState` even after closing. Its atomic `TelemetryState::{Active, Closing, Closed}`
+controls recording independently of the binding. The guard remains the sole provider and shutdown owner.
+
 Import configuration, bootstrap functions, handles and propagation helpers from the crate root.
 Modules such as `config`, `init`, `logging` and `propagation` are private implementation details.
 The public `metrics`, `trace`, `logs`, `semantic`, `statistics` and `stats` modules expose their
@@ -139,17 +143,40 @@ A local log exporter still needs its corresponding `otel-*` feature.
 
 Role recorders cover broker, client, transport, NameServer, Controller, proxy, store, tiered
 store, runtime, dashboard and SRE components. Label policies bound topic/group cardinality.
-Use recorder instances derived from the injected handle; metric SDK constructors that take
-a meter are available where the relevant feature and API expose them.
+Use recorder instances derived from the injected handle. Recording methods that accept
+attributes take `MetricAttributes`, a crate-owned set that can be built once and reused for
+repeated measurements. OpenTelemetry SDK types such as meters, instruments and key-value pairs
+stay inside this crate and are not part of its public API.
 
-With `otel-traces`, root exports such as `inject_current_context_with_handle`,
-`extract_context_with_handle` and `set_span_parent_from_properties_with_handle` propagate
-context using message property maps and the handle's trace policy. The shared
-`TRACEPARENT` and `TRACESTATE` constants identify the wire property names.
+With `otel-traces`, root exports such as `inject_current_context_with_handle` and
+`set_span_parent_from_properties_with_handle` propagate context using message property maps
+and the handle's trace policy; a failed parent assignment is reported as `SpanParentError`.
+The shared `TRACEPARENT` and `TRACESTATE` constants identify the wire property names.
 
 `rocketmq-client-rust/observability` enables client traces;
 `observability-metrics` enables client metrics. Client metrics over OTLP also require
 a direct `rocketmq-observability/otlp-metrics` dependency; the client has no feature with that name.
+
+The dashboard storage metric label enum is `DashboardStorageEngine`, exposed both as
+`rocketmq_observability::DashboardStorageEngine` and
+`rocketmq_observability::metrics::dashboard::DashboardStorageEngine`. It is the fixed,
+low-cardinality storage-engine classification accepted by the Dashboard metrics recorder;
+it carries a metric-label value, not a storage connection or backend service. The previous
+`DashboardStorageBackend` name was removed without a deprecated alias or compatibility
+wrapper, so downstream imports, type annotations and variant qualifications referring to
+the old enum require source updates, and external links to the old enum's Rustdoc page
+also change.
+
+Dashboard storage metrics use `semantic::labels::STORAGE_ENGINE` (`storage_engine`),
+with fixed values `file`, `sqlite`, `mysql`, and `postgres`. The public `BACKEND`
+constant is removed; external Rust imports must use `STORAGE_ENGINE`. The five
+`rocketmq_dashboard_storage_*` metric names and engine values are unchanged.
+
+Monitoring consumers of these metrics must update old `backend` label selectors,
+grouping/aggregation and vector-matching labels, recording/alert rules, and Grafana
+variables/legends. Existing stored time series retain their original labels, and
+old/new instances expose different label schemas during rollout. Queries and rules
+must account for the intended data window and deployment state.
 
 ## Owned runtime diagnostics
 

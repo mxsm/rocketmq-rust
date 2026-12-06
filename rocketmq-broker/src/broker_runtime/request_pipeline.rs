@@ -315,10 +315,7 @@ impl BrokerRuntime {
         let pop_lite_subscription_group_lookup = self.composition.state.subscription_group_manager().config_lookup();
         let pop_lite_event_dispatcher = self.composition.state.lite_event_dispatcher().clone();
         let pop_lite_service_context = self.composition.state.service_context.clone();
-        let pop_lite_queue_lock_manager = pop_lite_service_context
-            .clone()
-            .map(QueueLockManager::new_with_service_context)
-            .expect("BrokerRuntime always has an injected ChildServiceContext");
+        let pop_lite_queue_lock_manager = QueueLockManager::new_with_service_context(pop_lite_service_context.clone());
         let pop_lite_offset_manager = self.composition.state.consumer_offset_manager_handle();
         let pop_lite_escape_bridge = self.composition.state.escape_bridge();
         let pop_lite_message_processor = PopLiteMessageProcessor::new(
@@ -326,7 +323,8 @@ impl BrokerRuntime {
                 PopLiteMessagePolicy::from_config(
                     &self.composition.state.broker_config(),
                     self.composition.state.broker_permission_state(),
-                ),
+                )
+                .with_client_event_limit(self.composition.state.lite_client_event_limit()),
                 pop_lite_topic_config_manager,
                 pop_lite_subscription_group_lookup,
                 PopLiteOffsetCapability::new(&pop_lite_offset_manager),
@@ -443,13 +441,6 @@ impl BrokerRuntime {
             .composition
             .state
             .service_context
-            .as_ref()
-            .ok_or_else(|| {
-                BrokerStartupError::initialization(
-                    "deferred_producers",
-                    "Broker deferred producers require an injected service context".to_owned(),
-                )
-            })?
             .try_component("broker.deferred-producers")
             .map_err(|error| BrokerStartupError::initialization_source("deferred_producers", error))?;
         let deferred_producer_task_group = deferred_producer_context.task_group().clone();
@@ -493,7 +484,8 @@ impl BrokerRuntime {
                 .state
                 .broker_config()
                 .lite_event_full_dispatch_delay_time_for_wildcard_group,
-        );
+        )
+        .with_client_event_limit(self.composition.state.lite_client_event_limit());
         let listener_installed = match self.composition.state.message_store_exclusive_mut() {
             Some(message_store) => {
                 message_store.set_message_arriving_listener(Some(Arc::new(Box::new(message_arriving_listener))));
@@ -526,13 +518,10 @@ impl BrokerRuntime {
         }
         let mut broker_request_processor =
             BrokerRequestProcessor::new_with_factory(self.composition.state.command_factory());
-        let request_processor_task_group = self.lifecycle.request_processor_task_group.clone().or_else(|| {
-            self.broker_task_group_or_current(
-                "rocketmq-broker.request-processor",
-                "failed to initialize broker request processor task group outside Tokio runtime",
-            )
-        });
-        self.lifecycle.request_processor_task_group = request_processor_task_group;
+        if self.lifecycle.request_processor_task_group.is_none() {
+            self.lifecycle.request_processor_task_group =
+                Some(self.broker_component_task_group("rocketmq-broker.request-processor"));
+        }
         if let Some(auth_runtime) = &self.composition.request_pipeline.auth_runtime {
             broker_request_processor.set_auth_runtime(auth_runtime.clone());
         }
@@ -569,18 +558,7 @@ impl BrokerRuntime {
                     "maintenance API requires the Broker-owned Store".to_string(),
                 )
             })?;
-            let service_context = self
-                .composition
-                .state
-                .service_context
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| {
-                    BrokerStartupError::initialization(
-                        "maintenance_request_processor",
-                        "maintenance API requires a lifecycle-owned service context".to_string(),
-                    )
-                })?;
+            let service_context = self.composition.state.broker_service_context();
             let checkpoint_service = Arc::new(rocketmq_store::StoreReleaseCheckpointService::new(
                 store,
                 std::path::PathBuf::from(broker_config.maintenance_checkpoint_root.as_str()),
@@ -832,7 +810,8 @@ impl BrokerRuntime {
                 LiteManagerPolicy::from_configs(
                     &self.composition.state.broker_config(),
                     &self.composition.state.message_store_config(),
-                ),
+                )
+                .with_client_event_limit(self.composition.state.lite_client_event_limit()),
                 self.composition.state.topic_config_manager_handle(),
                 self.composition.state.subscription_group_manager().clone(),
                 self.composition.state.lite_subscription_registry().clone(),
@@ -848,6 +827,11 @@ impl BrokerRuntime {
             )
             .with_command_factory(self.composition.state.command_factory())
         }));
+        // All three Lite default consumers now share the published generation.
+        // This records wiring capability, not service readiness or target version.
+        if listener_installed {
+            self.composition.state.config_state.mark_client_event_limit_wired();
+        }
         broker_request_processor.register_processor(
             RequestCode::GetBrokerLiteInfo as i32,
             BrokerProcessorType::LiteManager(Arc::clone(&lite_manager_processor)),

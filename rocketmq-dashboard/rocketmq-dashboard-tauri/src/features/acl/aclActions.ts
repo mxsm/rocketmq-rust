@@ -1,3 +1,5 @@
+import { InputError } from '../../i18n/feedback';
+import type { MessageKey } from '../../i18n/messages';
 import type { AclPolicy, AclPolicyChange, AclPolicyDelete, AclPolicyDraftEntry, AclPolicyResult, AclScope, AclUser, AclUserChange, AclUserResult } from './types';
 import { aclScopeKey } from './types';
 
@@ -19,15 +21,15 @@ export interface AclTarget {
 }
 export interface AclReceipt {
     target: AclTarget; context: AclContext; finishedAt: number;
-    acknowledged: boolean; readBackAvailable: boolean; message: string;
+    acknowledged: boolean; readBackAvailable: boolean; message: MessageKey;
 }
 
 export const aclContextMatches = (expected: AclContext, current: AclContext | null) => Boolean(current && expected.revision === current.revision && expected.environmentId === current.environmentId);
 export function captureAclAction(action: AclAction, scope: AclScope, expected: AclContext, current: AclContext | null) {
-    if (!aclContextMatches(expected, current)) throw new Error('Connection settings changed. Refresh the Broker scope before opening an action.');
-    if (!scope.clusterName.trim() || !scope.brokerName.trim() || !scope.brokerAddr.trim()) throw new Error('Choose an explicit master Broker.');
-    if ('user' in action && (!action.user.username.trim() || action.user.username !== action.user.username.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(action.user.username))) throw new Error('The selected Broker username is incomplete or malformed. Refresh the directory.');
-    if (action.kind === 'policy_delete' && aclScopeKey(action.request.scope) !== aclScopeKey(scope)) throw new Error('The resource belongs to a different Broker scope.');
+    if (!aclContextMatches(expected, current)) throw new InputError('Connection settings changed. Refresh the Broker scope before opening an action.');
+    if (!scope.clusterName.trim() || !scope.brokerName.trim() || !scope.brokerAddr.trim()) throw new InputError('Choose an explicit master Broker.');
+    if ('user' in action && (!action.user.username.trim() || action.user.username !== action.user.username.trim() || /[\u0000-\u001f\u007f-\u009f]/.test(action.user.username))) throw new InputError('The selected Broker username is incomplete or malformed. Refresh the directory.');
+    if (action.kind === 'policy_delete' && aclScopeKey(action.request.scope) !== aclScopeKey(scope)) throw new InputError('The resource belongs to a different Broker scope.');
     return { action: structuredClone(action), scope: { ...scope }, context: { ...expected } };
 }
 

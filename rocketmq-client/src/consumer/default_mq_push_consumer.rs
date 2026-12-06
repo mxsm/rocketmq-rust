@@ -18,14 +18,14 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::consumer::consume_from_where::ConsumeFromWhere;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
 use rocketmq_protocol::protocol::body::consumer_running_info::ConsumerRunningInfo;
 use rocketmq_protocol::protocol::heartbeat::message_model::MessageModel;
 use rocketmq_protocol::protocol::namespace_util::NamespaceUtil;
+use rocketmq_runtime::common::time_utils;
 use rocketmq_runtime::common::time_utils::current_millis;
-use rocketmq_runtime::common::util_all;
 use rocketmq_transport::api::RPCHook;
 
 use crate::base::client_config::ClientConfig;
@@ -420,7 +420,7 @@ impl Default for ConsumerConfig {
             sub_expression: CheetahString::new(),
             message_model: MessageModel::Clustering,
             consume_from_where: ConsumeFromWhere::ConsumeFromLastOffset,
-            consume_timestamp: Some(CheetahString::from_string(util_all::time_millis_to_human_string3(
+            consume_timestamp: Some(CheetahString::from_string(time_utils::time_millis_to_human_string3(
                 (current_millis() - (1000 * 60 * 30)) as i64,
             ))),
             allocate_message_queue_strategy: Some(Arc::new(AllocateMessageQueueAveragely)),
@@ -558,7 +558,7 @@ impl MQConsumer for DefaultMQPushConsumer {
             .await
     }
 
-    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         let topic = self.client_config.with_namespace(CheetahString::from(topic));
         let consumer_impl = self
             .default_mqpush_consumer_impl
@@ -573,7 +573,7 @@ impl MQConsumer for DefaultMQPushConsumer {
 
     async fn send_message_back(
         &mut self,
-        mut msg: MessageExt,
+        mut msg: StoredMessage,
         delay_level: i32,
         broker_name: &str,
     ) -> crate::ClientResult<()> {
@@ -582,7 +582,7 @@ impl MQConsumer for DefaultMQPushConsumer {
             .as_mut()
             .ok_or_else(|| crate::ClientError::not_initialized("DefaultMQPushConsumerImpl"))?;
         let topic = msg.topic().clone();
-        msg.set_topic(self.client_config.with_namespace(topic));
+        msg.topic = self.client_config.with_namespace(topic);
         let broker_name = (!broker_name.is_empty()).then(|| CheetahString::from(broker_name));
         consumer_impl
             .send_message_back_with_broker_name(&mut msg, delay_level, broker_name, None)
@@ -793,13 +793,13 @@ impl DefaultMQPushConsumer {
         <Self as MQConsumer>::query_message(self, topic, key, max_num, begin, end).await
     }
 
-    pub async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<MessageExt> {
+    pub async fn view_message(&mut self, topic: &str, msg_id: &str) -> crate::ClientResult<StoredMessage> {
         <Self as MQConsumer>::view_message(self, topic, msg_id).await
     }
 
     pub async fn send_message_back(
         &mut self,
-        msg: MessageExt,
+        msg: StoredMessage,
         delay_level: i32,
         broker_name: &str,
     ) -> crate::ClientResult<()> {
@@ -808,7 +808,7 @@ impl DefaultMQPushConsumer {
 
     pub async fn send_message_back_to_origin_broker(
         &mut self,
-        msg: MessageExt,
+        msg: StoredMessage,
         delay_level: i32,
     ) -> crate::ClientResult<()> {
         <Self as MQConsumer>::send_message_back_to_origin_broker(self, msg, delay_level).await
@@ -1496,7 +1496,7 @@ mod tests {
     impl MessageListenerConcurrently for TestConcurrentListener {
         fn consume_message(
             &self,
-            _msgs: &[&MessageExt],
+            _msgs: &[&StoredMessage],
             _context: &ConsumeConcurrentlyContext,
         ) -> crate::ClientResult<ConsumeConcurrentlyStatus> {
             Ok(ConsumeConcurrentlyStatus::ConsumeSuccess)
@@ -1680,7 +1680,7 @@ mod tests {
             .is_concurrently());
 
         consumer.register_message_listener_orderly(
-            |_messages: &[&MessageExt], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success),
+            |_messages: &[&StoredMessage], _context: &mut ConsumeOrderlyContext| Ok(ConsumeOrderlyStatus::Success),
         );
 
         assert!(consumer

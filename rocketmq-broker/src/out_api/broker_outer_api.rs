@@ -20,6 +20,7 @@ use crate::out_api::pull::decode_pull_response;
 use crate::out_api::pull::process_pull_response;
 use crate::out_api::send::build_send_message_request;
 use crate::out_api::send::process_send_response;
+use crate::out_api::topic_route_lookup::TopicRouteLookups;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use dns_lookup::lookup_host;
@@ -29,11 +30,11 @@ use rocketmq_error::SharedError;
 use rocketmq_model::common::broker::broker_identity::BrokerIdentity;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::message::message_client_id_setter::MessageClientIDSetter;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::topic::TopicValidator;
-use rocketmq_model::result::PullOutcome;
+use rocketmq_model::message::StoredMessage;
+use rocketmq_model::result::PullResponse;
 use rocketmq_model::result::SendResult;
 use rocketmq_model::utils::crc32_utils;
 use rocketmq_model::utils::serde_json_utils::SerdeJsonUtils;
@@ -46,6 +47,7 @@ use rocketmq_protocol::protocol::body::broker_body::register_broker_body::Regist
 use rocketmq_protocol::protocol::body::consumer_offset_serialize_wrapper::ConsumerOffsetSerializeWrapper;
 use rocketmq_protocol::protocol::body::controller_write_lease::ControllerWriteLeaseGrant;
 use rocketmq_protocol::protocol::body::elect_master_response_body::ElectMasterResponseBody;
+use rocketmq_protocol::protocol::body::epoch_entry_cache::EpochEntryCache;
 use rocketmq_protocol::protocol::body::kv_table::KVTable;
 use rocketmq_protocol::protocol::body::message_request_mode_serialize_wrapper::MessageRequestModeSerializeWrapper;
 use rocketmq_protocol::protocol::body::response::lock_batch_response_body::LockBatchResponseBody;
@@ -67,11 +69,7 @@ use rocketmq_protocol::protocol::header::controller::register_broker_to_controll
 use rocketmq_protocol::protocol::header::elect_master_response_header::ElectMasterResponseHeader;
 use rocketmq_protocol::protocol::header::exchange_ha_info_request_header::ExchangeHAInfoRequestHeader;
 use rocketmq_protocol::protocol::header::exchange_ha_info_response_header::ExchangeHaInfoResponseHeader;
-use rocketmq_protocol::protocol::header::get_max_offset_request_header::GetMaxOffsetRequestHeader;
-use rocketmq_protocol::protocol::header::get_max_offset_response_header::GetMaxOffsetResponseHeader;
 use rocketmq_protocol::protocol::header::get_meta_data_response_header::GetMetaDataResponseHeader;
-use rocketmq_protocol::protocol::header::get_min_offset_request_header::GetMinOffsetRequestHeader;
-use rocketmq_protocol::protocol::header::get_min_offset_response_header::GetMinOffsetResponseHeader;
 use rocketmq_protocol::protocol::header::get_topic_config_request_header::GetTopicConfigRequestHeader;
 use rocketmq_protocol::protocol::header::get_topic_stats_info_request_header::GetTopicStatsInfoRequestHeader;
 use rocketmq_protocol::protocol::header::lock_batch_mq_request_header::LockBatchMqRequestHeader;
@@ -96,6 +94,7 @@ use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::ChildServiceContext;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::TimerCheckpointSnapshot;
 use rocketmq_store::TimerMetricsSerializeWrapper;
 use rocketmq_transport::api::ClientMetadata;
@@ -103,9 +102,9 @@ use rocketmq_transport::api::ClientShutdownReport;
 use rocketmq_transport::api::DefaultRequestProcessor;
 use rocketmq_transport::api::OutboundRequestContract;
 use rocketmq_transport::api::OutboundRequestContractReason;
-use rocketmq_transport::api::OutboundRequestOutcome;
 use rocketmq_transport::api::OutboundRequestRejection;
 use rocketmq_transport::api::OutboundRequestRejectionReason;
+use rocketmq_transport::api::OutboundRequestResult;
 use rocketmq_transport::api::RPCHook;
 use rocketmq_transport::api::RemotingClient;
 use rocketmq_transport::api::RpcClient;
@@ -120,43 +119,13 @@ use tracing::error;
 use tracing::info;
 use tracing::warn;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct OnewayBroadcastReport {
-    pub attempted: usize,
-    pub succeeded: usize,
-    pub failures: Vec<OnewayTargetFailure>,
-}
-
-impl OnewayBroadcastReport {
-    #[must_use]
-    pub fn is_healthy(&self) -> bool {
-        self.failures.is_empty()
-    }
-
-    fn record(&mut self, address: CheetahString, result: crate::broker_error::BrokerResult<()>) {
-        self.attempted = self.attempted.saturating_add(1);
-        match result {
-            Ok(()) => self.succeeded = self.succeeded.saturating_add(1),
-            Err(error) => self.failures.push(OnewayTargetFailure {
-                address,
-                error: error.to_string(),
-            }),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OnewayTargetFailure {
-    pub address: CheetahString,
-    pub error: String,
-}
-
 #[derive(Clone)]
 pub struct BrokerOuterAPI {
     remoting_client: Arc<RemotingClient<DefaultRequestProcessor>>,
     name_server_address: Option<String>,
     rpc_client: RpcClientImpl,
     client_metadata: Arc<ClientMetadata>,
+    topic_route_lookups: Arc<TopicRouteLookups>,
     command_factory: RemotingCommandFactory,
 }
 
@@ -197,6 +166,24 @@ fn broker_request_contract_error(contract: OutboundRequestContract) -> SharedErr
 }
 
 impl BrokerOuterAPI {
+    pub(crate) fn bind_remoting_diagnostics(&self, sources: &rocketmq_observability::RuntimeDiagnosticsSources) {
+        let client = Arc::downgrade(&self.remoting_client);
+        sources.set_component_counters(move || {
+            let state = client.upgrade()?.snapshot();
+            Some(rocketmq_observability::ComponentCounters::BrokerRemoting {
+                pending_requests: state.pending.count as u64,
+                pending_bytes: state.pending.retained_bytes as u64,
+                rejected_requests: state.pending.rejected_count as u64,
+                connections: state.connection_count as u64,
+                connecting: state.connect_flight_count as u64,
+                configured_name_servers: state.configured_name_server_count as u64,
+                healthy_name_servers: state.healthy_name_server_count as u64,
+                probing_name_servers: state.probing_name_server_count as u64,
+                open_circuits: state.circuit_open_name_server_count as u64,
+            })
+        });
+    }
+
     pub fn new(
         tokio_client_config: Arc<TransportClientConfig>,
         service_context: ChildServiceContext,
@@ -216,37 +203,6 @@ impl BrokerOuterAPI {
         telemetry: TransportTelemetry,
         command_factory: RemotingCommandFactory,
     ) -> Self {
-        Self::new_with_hook_and_remoting_command_factory(
-            tokio_client_config,
-            None,
-            service_context,
-            telemetry,
-            command_factory,
-        )
-    }
-
-    pub fn new_with_hook(
-        tokio_client_config: Arc<TransportClientConfig>,
-        rpc_hook: Option<Arc<dyn RPCHook>>,
-        service_context: ChildServiceContext,
-        telemetry: TransportTelemetry,
-    ) -> Self {
-        Self::new_with_hook_and_remoting_command_factory(
-            tokio_client_config,
-            rpc_hook,
-            service_context,
-            telemetry,
-            application_remoting_command_factory(),
-        )
-    }
-
-    pub fn new_with_hook_and_remoting_command_factory(
-        tokio_client_config: Arc<TransportClientConfig>,
-        rpc_hook: Option<Arc<dyn RPCHook>>,
-        service_context: ChildServiceContext,
-        telemetry: TransportTelemetry,
-        command_factory: RemotingCommandFactory,
-    ) -> Self {
         let client = Arc::new(
             RemotingClient::builder(tokio_client_config, DefaultRequestProcessor, service_context)
                 .telemetry(telemetry)
@@ -254,14 +210,12 @@ impl BrokerOuterAPI {
                 .expect("clamped broker remoting client budgets must be valid"),
         );
         let client_metadata = Arc::new(ClientMetadata::new());
-        if let Some(rpc_hook) = rpc_hook {
-            client.register_rpc_hook(rpc_hook);
-        }
         Self {
             remoting_client: client.clone(),
             name_server_address: None,
             rpc_client: RpcClientImpl::new(Arc::clone(&client_metadata), client.transport_client()),
             client_metadata,
+            topic_route_lookups: Arc::default(),
             command_factory,
         }
     }
@@ -410,7 +364,7 @@ impl BrokerOuterAPI {
             .invoke_request(Some(namesrv_addr), request, timeout_mills)
             .await
         {
-            Ok(OutboundRequestOutcome::Response(response)) => match From::from(response.code()) {
+            Ok(OutboundRequestResult::Response(response)) => match From::from(response.code()) {
                 ResponseCode::Success => {
                     info!(
                         "Register broker to name remoting_server success, namesrv_addr={} response_body_len={}",
@@ -431,10 +385,10 @@ impl BrokerOuterAPI {
                 }
                 _ => Ok(None),
             },
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 Err(broker_request_rejection_error("register_broker", rejection))
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => Err(broker_request_contract_error(contract)),
             Err(error) => Err(crate::broker_error::from_shared(error.into_shared_error())),
         }
     }
@@ -455,11 +409,11 @@ impl BrokerOuterAPI {
             let client = self.remoting_client.clone();
             async move {
                 match client.invoke_request(Some(&addr), cloned_request, timeout_mills).await {
-                    Ok(OutboundRequestOutcome::Response(_)) => Ok(()),
-                    Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                    Ok(OutboundRequestResult::Response(_)) => Ok(()),
+                    Ok(OutboundRequestResult::Rejected(rejection)) => {
                         Err(broker_request_rejection_error("register_single_topic_all", rejection))
                     }
-                    Ok(OutboundRequestOutcome::Contract(contract)) => Err(broker_request_contract_error(contract)),
+                    Ok(OutboundRequestResult::Contract(contract)) => Err(broker_request_contract_error(contract)),
                     Err(error) => Err(crate::broker_error::from_shared(error.into_shared_error())),
                 }
             }
@@ -473,139 +427,6 @@ impl BrokerOuterAPI {
 
     pub async fn shutdown_with_report(&mut self, timeout: std::time::Duration) -> ClientShutdownReport {
         self.remoting_client.shutdown_with_report(timeout).await
-    }
-
-    pub fn refresh_metadata(&self) {}
-
-    /// Send heartbeat to name servers
-    ///
-    /// # Arguments
-    /// * `cluster_name` - Cluster name
-    /// * `broker_addr` - Broker address
-    /// * `broker_name` - Broker name
-    /// * `broker_id` - Broker ID
-    /// * `timeout_millis` - Request timeout in milliseconds
-    /// * `is_in_broker_container` - Whether broker is in container
-    pub async fn send_heartbeat(
-        &self,
-        cluster_name: CheetahString,
-        broker_addr: CheetahString,
-        broker_name: CheetahString,
-        broker_id: i64,
-        timeout_millis: u64,
-        _is_in_broker_container: bool,
-    ) -> OnewayBroadcastReport {
-        let name_server_address_list = self.remoting_client.get_available_name_srv_list();
-        if name_server_address_list.is_empty() {
-            warn!("No available name server for sending heartbeat");
-            return OnewayBroadcastReport::default();
-        }
-
-        let request_header = BrokerHeartbeatRequestHeader {
-            cluster_name,
-            broker_addr,
-            broker_name,
-            broker_id: Some(broker_id),
-            epoch: None,
-            max_offset: None,
-            confirm_offset: None,
-            store_ready: None,
-            heartbeat_timeout_mills: None,
-            election_priority: None,
-        };
-
-        // Parallel heartbeat to all NameServers
-        let futures = name_server_address_list.iter().map(|namesrv_addr| {
-            let addr = namesrv_addr.clone();
-            let header = request_header.clone();
-            let client = self.remoting_client.clone();
-
-            async move {
-                let request = self
-                    .command_factory
-                    .create_request_command(RequestCode::BrokerHeartbeat, header);
-                let result = client.invoke_request_oneway(&addr, request, timeout_millis).await;
-                (addr, result)
-            }
-        });
-        let mut report = OnewayBroadcastReport::default();
-        for (addr, result) in futures::future::join_all(futures).await {
-            if let Err(error) = &result {
-                warn!(remote_addr = %addr, error_code = %error.descriptor().code(), "name server heartbeat failed");
-            }
-            report.record(addr, result);
-        }
-        report
-    }
-
-    /// Send heartbeat with data version to name servers
-    ///
-    /// This method sends data version along with heartbeat to allow
-    /// name server to determine if broker metadata has changed.
-    pub async fn send_heartbeat_via_data_version(
-        &self,
-        cluster_name: CheetahString,
-        broker_addr: CheetahString,
-        broker_name: CheetahString,
-        broker_id: u64,
-        timeout_millis: u64,
-        data_version: &DataVersion,
-        _is_in_broker_container: bool,
-    ) -> OnewayBroadcastReport {
-        let name_server_address_list = self.remoting_client.get_available_name_srv_list();
-        if name_server_address_list.is_empty() {
-            return OnewayBroadcastReport::default();
-        }
-
-        let request_header = QueryDataVersionRequestHeader {
-            broker_addr,
-            broker_name,
-            broker_id,
-            cluster_name,
-        };
-
-        let body = match data_version.encode() {
-            Ok(body) => body,
-            Err(error) => {
-                let error = error.to_string();
-                return OnewayBroadcastReport {
-                    attempted: name_server_address_list.len(),
-                    succeeded: 0,
-                    failures: name_server_address_list
-                        .into_iter()
-                        .map(|address| OnewayTargetFailure {
-                            address,
-                            error: error.clone(),
-                        })
-                        .collect(),
-                };
-            }
-        };
-
-        let futures = name_server_address_list.iter().map(|namesrv_addr| {
-            let addr = namesrv_addr.clone();
-            let header = request_header.clone();
-            let body_clone = body.clone();
-            let client = self.remoting_client.clone();
-
-            async move {
-                let mut request = self
-                    .command_factory
-                    .create_request_command(RequestCode::QueryDataVersion, header);
-                request.set_body_mut_ref(bytes::Bytes::from(body_clone));
-
-                let result = client.invoke_request_oneway(&addr, request, timeout_millis).await;
-                (addr, result)
-            }
-        });
-        let mut report = OnewayBroadcastReport::default();
-        for (addr, result) in futures::future::join_all(futures).await {
-            if let Err(error) = &result {
-                warn!(remote_addr = %addr, error_code = %error.descriptor().code(), "data-version heartbeat failed");
-            }
-            report.record(addr, result);
-        }
-        report
     }
 
     /// Check if broker needs to register to name servers
@@ -666,7 +487,7 @@ impl BrokerOuterAPI {
                 request.set_body_mut_ref(bytes::Bytes::from(body));
 
                 match client.invoke_request(Some(&addr), request, timeout_millis).await {
-                    Ok(OutboundRequestOutcome::Response(response)) => match ResponseCode::from(response.code()) {
+                    Ok(OutboundRequestResult::Response(response)) => match ResponseCode::from(response.code()) {
                         ResponseCode::Success => {
                             if let Ok(response_header) =
                                 response.decode_command_custom_header::<QueryDataVersionResponseHeader>()
@@ -693,7 +514,7 @@ impl BrokerOuterAPI {
                             Some(true)
                         }
                     },
-                    Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+                    Ok(OutboundRequestResult::Rejected(rejection)) => {
                         warn!(
                             address = %addr,
                             reason = ?rejection.reason(),
@@ -702,7 +523,7 @@ impl BrokerOuterAPI {
                         );
                         Some(true)
                     }
-                    Ok(OutboundRequestOutcome::Contract(contract)) => {
+                    Ok(OutboundRequestResult::Contract(contract)) => {
                         warn!(
                             address = %addr,
                             reason = ?contract.reason(),
@@ -723,99 +544,36 @@ impl BrokerOuterAPI {
         results.into_iter().flatten().collect()
     }
 
-    /// Get maximum offset of a message queue
-    ///
-    /// # Arguments
-    /// * `addr` - Broker address
-    /// * `topic` - Topic name
-    /// * `queue_id` - Queue ID
-    /// * `committed` - Whether to get committed offset
-    ///
-    /// # Returns
-    /// Maximum offset or error
-    pub async fn get_max_offset(
+    /// The master terms of the Broker at `addr`, and where its CommitLog ends.
+    pub async fn get_broker_epoch_cache(
         &self,
         addr: &CheetahString,
-        topic: CheetahString,
-        queue_id: i32,
-        committed: bool,
-    ) -> crate::broker_error::BrokerResult<i64> {
-        let request_header = GetMaxOffsetRequestHeader {
-            topic,
-            queue_id,
-            committed,
-            topic_request_header: None,
-        };
-
+        timeout_millis: u64,
+    ) -> crate::broker_error::BrokerResult<EpochEntryCache> {
         let request = self
             .command_factory
-            .create_request_command(RequestCode::GetMaxOffset, request_header);
-
-        let response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
-                return Err(broker_request_rejection_error("get_max_offset", rejection));
+            .create_remoting_command(RequestCode::GetBrokerEpochCache);
+        let response = match self
+            .remoting_client
+            .invoke_request(Some(addr), request, timeout_millis)
+            .await
+        {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
+                return Err(broker_request_rejection_error("get_broker_epoch_cache", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => {
+                return Err(broker_request_contract_error(contract));
+            }
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
-
-        match ResponseCode::from(response.code()) {
-            ResponseCode::Success => {
-                let response_header = response.decode_command_custom_header::<GetMaxOffsetResponseHeader>()?;
-                Ok(response_header.offset)
-            }
+        let code = response.code();
+        match (ResponseCode::from(code), response.get_body()) {
+            (ResponseCode::Success, Some(body)) => EpochEntryCache::decode(body)
+                .map_err(|error| crate::broker_error::invalid_argument(format!("invalid broker epoch cache: {error}"))),
             _ => Err(crate::broker_error::broker_operation_failed_with_address(
-                "get_max_offset",
-                response.code(),
-                response.remark().map_or("".to_string(), |s| s.to_string()),
-                Some(addr.to_string()),
-            )),
-        }
-    }
-
-    /// Get minimum offset of a message queue
-    ///
-    /// # Arguments
-    /// * `addr` - Broker address
-    /// * `topic` - Topic name
-    /// * `queue_id` - Queue ID
-    ///
-    /// # Returns
-    /// Minimum offset or error
-    pub async fn get_min_offset(
-        &self,
-        addr: &CheetahString,
-        topic: CheetahString,
-        queue_id: i32,
-    ) -> crate::broker_error::BrokerResult<i64> {
-        let request_header = GetMinOffsetRequestHeader {
-            topic,
-            queue_id,
-            topic_request_header: None,
-        };
-
-        let request = self
-            .command_factory
-            .create_request_command(RequestCode::GetMinOffset, request_header);
-
-        let response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
-                return Err(broker_request_rejection_error("get_min_offset", rejection));
-            }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
-            Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
-        };
-
-        match ResponseCode::from(response.code()) {
-            ResponseCode::Success => {
-                let response_header = response.decode_command_custom_header::<GetMinOffsetResponseHeader>()?;
-                Ok(response_header.offset)
-            }
-            _ => Err(crate::broker_error::broker_operation_failed_with_address(
-                "get_min_offset",
-                response.code(),
+                "get_broker_epoch_cache",
+                code,
                 response.remark().map_or("".to_string(), |s| s.to_string()),
                 Some(addr.to_string()),
             )),
@@ -841,7 +599,7 @@ impl BrokerOuterAPI {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         match result {
-            Ok(OutboundRequestOutcome::Response(response)) => {
+            Ok(OutboundRequestResult::Response(response)) => {
                 if ResponseCode::from(response.code()) == ResponseCode::Success {
                     let lock_batch_response_body = LockBatchResponseBody::decode(response.get_body().unwrap()).unwrap();
                     Ok(lock_batch_response_body.lock_ok_mq_set)
@@ -859,10 +617,10 @@ impl BrokerOuterAPI {
                     ))
                 }
             }
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 Err(broker_request_rejection_error("lock_batch_mq", rejection))
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => Err(broker_request_contract_error(contract)),
             Err(error) => Err(crate::broker_error::from_shared(error.into_shared_error())),
         }
     }
@@ -882,7 +640,7 @@ impl BrokerOuterAPI {
             .invoke_request(Some(addr), request, timeout_millis)
             .await;
         match result {
-            Ok(OutboundRequestOutcome::Response(response)) => {
+            Ok(OutboundRequestResult::Response(response)) => {
                 if ResponseCode::from(response.code()) == ResponseCode::Success {
                     Ok(())
                 } else {
@@ -894,10 +652,10 @@ impl BrokerOuterAPI {
                     ))
                 }
             }
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 Err(broker_request_rejection_error("unlock_batch_mq", rejection))
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => Err(broker_request_contract_error(contract)),
             Err(error) => Err(crate::broker_error::from_shared(error.into_shared_error())),
         }
     }
@@ -908,6 +666,7 @@ impl BrokerOuterAPI {
         timeout_millis: u64,
         allow_topic_not_exist: bool,
     ) -> crate::broker_error::BrokerResult<TopicRouteData> {
+        let lookup = self.topic_route_lookups.begin(topic);
         let header = GetRouteInfoRequestHeader {
             topic: topic.clone(),
             ..Default::default()
@@ -917,14 +676,14 @@ impl BrokerOuterAPI {
             .create_request_command(RequestCode::GetRouteinfoByTopic, header);
         let response = self.remoting_client.invoke_request(None, request, timeout_millis).await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "get_topic_route_info_from_name_server",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         match ResponseCode::from(response.code()) {
@@ -935,9 +694,7 @@ impl BrokerOuterAPI {
             ResponseCode::Success => {
                 if let Some(body) = response.body() {
                     let topic_route_data = TopicRouteData::decode(body)?;
-                    self.client_metadata
-                        .fresh_topic_route(topic, Some(topic_route_data.clone()));
-                    return Ok(topic_route_data);
+                    return Ok(lookup.apply(&self.client_metadata, topic_route_data));
                 }
             }
             _ => {}
@@ -1019,27 +776,27 @@ impl BrokerOuterAPI {
         &self,
         broker_addr: &CheetahString,
         broker_name: &CheetahString,
-        msg: MessageExt,
+        msg: AppendMessage,
         group: CheetahString,
         timeout_millis: u64,
     ) -> crate::broker_error::BrokerResult<SendResult> {
-        let uniq_msg_id = MessageClientIDSetter::get_uniq_id(&msg);
-        let queue_id = msg.queue_id;
+        let uniq_msg_id = MessageClientIDSetter::get_uniq_id(msg.message());
+        let queue_id = msg.queue_id();
         let topic = msg.topic().clone();
-        let request = build_send_message_request(&self.command_factory, msg, group);
+        let request = build_send_message_request(&self.command_factory, msg, group)?;
         let response = self
             .remoting_client
             .invoke_request(Some(broker_addr), request, timeout_millis)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "send_message_to_specific_broker",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1056,7 +813,8 @@ impl BrokerOuterAPI {
         offset: i64,
         max_nums: i32,
         timeout_millis: u64,
-    ) -> crate::broker_error::BrokerResult<(Option<PullOutcome<MessageExt>>, String, bool)> {
+        decompress_body: bool,
+    ) -> crate::broker_error::BrokerResult<(Option<PullResponse<StoredMessage>>, String, bool)> {
         let request_command = build_pull_message_request(
             &self.command_factory,
             broker_name,
@@ -1071,20 +829,20 @@ impl BrokerOuterAPI {
             .invoke_request(Some(broker_addr), request_command, timeout_millis)
             .await
         {
-            Ok(OutboundRequestOutcome::Response(response)) => {
+            Ok(OutboundRequestResult::Response(response)) => {
                 let code = response.code();
                 let pull_response = match process_pull_response(response, broker_addr) {
                     Ok(value) => value,
                     Err(_) => return Ok((None, format!("Response Code:{code}"), true)),
                 };
-                let outcome = decode_pull_response(pull_response, broker_name, queue_id);
-                let name = outcome.pull_status().to_string();
-                Ok((Some(outcome), name, false))
+                let response = decode_pull_response(pull_response, queue_id, decompress_body)?;
+                let name = response.pull_status().to_string();
+                Ok((Some(response), name, false))
             }
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 Ok((None, format!("request rejected: {:?}", rejection.reason()), true))
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => {
+            Ok(OutboundRequestResult::Contract(contract)) => {
                 Ok((None, format!("request contract failed: {:?}", contract.reason()), true))
             }
             Err(error) => Ok((None, error.to_string(), true)),
@@ -1141,11 +899,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(namesrv_addr), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("unregister_broker", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1172,11 +930,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(mix_all::broker_vip_channel(true, addr).as_ref()), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_all_topic_config", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1204,11 +962,11 @@ impl BrokerOuterAPI {
             .create_remoting_command(RequestCode::GetAllConsumerOffset);
         // let addr_ = mix_all::broker_vip_channel(true, addr);
         let response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_all_consumer_offset", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1232,11 +990,11 @@ impl BrokerOuterAPI {
             .command_factory
             .create_remoting_command(RequestCode::GetAllDelayOffset);
         let mut response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_delay_offset", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1262,14 +1020,14 @@ impl BrokerOuterAPI {
             .command_factory
             .create_remoting_command(RequestCode::GetAllSubscriptionGroupConfig);
         let mut response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "get_all_subscription_group_config",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1295,11 +1053,11 @@ impl BrokerOuterAPI {
             .command_factory
             .create_remoting_command(RequestCode::GetAllMessageRequestMode);
         let mut response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_message_request_mode", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1325,11 +1083,11 @@ impl BrokerOuterAPI {
             .command_factory
             .create_remoting_command(RequestCode::GetTimerMetrics);
         let mut response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_timer_metrics", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1357,11 +1115,11 @@ impl BrokerOuterAPI {
             .command_factory
             .create_remoting_command(RequestCode::GetTimerCheckPoint);
         let mut response = match self.remoting_client.invoke_request(Some(addr), request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_timer_check_point", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1404,11 +1162,11 @@ impl BrokerOuterAPI {
             .command_factory
             .create_request_command(RequestCode::GetBrokerMemberGroup, request_header);
         let mut response = match self.remoting_client.invoke_request(None, request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_broker_member_group", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1441,14 +1199,14 @@ impl BrokerOuterAPI {
             .command_factory
             .create_request_command(RequestCode::GetRouteinfoByTopic, request_header);
         let mut response = match self.remoting_client.invoke_request(None, request, 3000).await {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "get_broker_member_group_compatible",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1477,11 +1235,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_controller_metadata", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         match ResponseCode::from(response.code()) {
@@ -1513,14 +1271,14 @@ impl BrokerOuterAPI {
             .invoke_request(Some(&controller_address), request, timeout_millis)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "send_heartbeat_to_controller",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         match ResponseCode::from(response.code()) {
@@ -1552,14 +1310,14 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, timeout_millis)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "send_heartbeat_to_controller_sync",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1608,11 +1366,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("alter_sync_state_set", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1663,11 +1421,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("broker_elect", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1721,11 +1479,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_next_broker_id", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1771,11 +1529,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("apply_broker_id", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1823,14 +1581,14 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error(
                     "register_broker_to_controller",
                     rejection,
                 ));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1887,11 +1645,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(controller_address), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("get_replica_info", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -1946,11 +1704,11 @@ impl BrokerOuterAPI {
             .invoke_request(Some(broker_addr), request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("send_broker_ha_info", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
         if ResponseCode::from(response.code()) == ResponseCode::Success {
@@ -1978,11 +1736,11 @@ impl BrokerOuterAPI {
             .invoke_request(master_broker_addr, request, 3000)
             .await;
         let response = match response {
-            Ok(OutboundRequestOutcome::Response(response)) => response,
-            Ok(OutboundRequestOutcome::Rejected(rejection)) => {
+            Ok(OutboundRequestResult::Response(response)) => response,
+            Ok(OutboundRequestResult::Rejected(rejection)) => {
                 return Err(broker_request_rejection_error("retrieve_broker_ha_info", rejection));
             }
-            Ok(OutboundRequestOutcome::Contract(contract)) => return Err(broker_request_contract_error(contract)),
+            Ok(OutboundRequestResult::Contract(contract)) => return Err(broker_request_contract_error(contract)),
             Err(error) => return Err(crate::broker_error::from_shared(error.into_shared_error())),
         };
 
@@ -2090,6 +1848,78 @@ mod tests {
     use rocketmq_protocol::protocol::SerializeType;
 
     use super::*;
+
+    #[tokio::test]
+    async fn late_ordinary_route_reply_preserves_the_newer_static_mapping() {
+        use std::time::Duration;
+
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
+        use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_utils::TopicQueueMappingUtils;
+        use rocketmq_transport::test_support::Connection;
+
+        let runtime = rocketmq_runtime::RuntimeContext::from_current("overlapping-topic-routes");
+        let mut api = BrokerOuterAPI::new(
+            Arc::new(TransportClientConfig::default()),
+            runtime.service_context("broker-outer-api"),
+            TransportTelemetry::noop(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        api.update_name_server_address_list(listener.local_addr().unwrap().to_string().into())
+            .await;
+        api.start().await;
+        let topic = CheetahString::from_static_str("StaticTopic");
+        let broker = CheetahString::from_static_str("broker-a");
+        let mapping = TopicQueueMappingInfo {
+            curr_id_map: Some(HashMap::from([(0, 0)])),
+            ..TopicQueueMappingInfo::new(topic.clone(), 1, broker.clone(), 1)
+        };
+        let static_route = TopicRouteData {
+            topic_queue_mapping_by_broker: Some(HashMap::from([(broker.clone(), mapping)])),
+            ..Default::default()
+        };
+        let queue = MessageQueue::from_parts(
+            &topic,
+            TopicQueueMappingUtils::get_mock_broker_name(mix_all::METADATA_SCOPE_GLOBAL),
+            0,
+        );
+        let reply = |opaque, route: &TopicRouteData| {
+            rocketmq_protocol::RemotingCommand::create_response_command_with_code(ResponseCode::Success)
+                .set_opaque(opaque)
+                .set_body(route.encode().unwrap())
+        };
+        let older = api.get_topic_route_info_from_name_server(&topic, 5000, true);
+        let peer = api.clone();
+        let name_server = async {
+            let mut conn = Connection::new(listener.accept().await.unwrap().0);
+            let first = conn.receive_command().await.unwrap().unwrap();
+            let newer = peer.get_topic_route_info_from_name_server(&topic, 5000, true);
+            let serve_newer = async {
+                let second = conn.receive_command().await.unwrap().unwrap();
+                conn.send_command(reply(second.opaque(), &static_route)).await.unwrap();
+            };
+            let (newer, ()) = tokio::join!(newer, serve_newer);
+            assert_eq!(newer.unwrap(), static_route);
+            assert_eq!(
+                api.client_metadata.get_broker_name_from_message_queue(&queue).as_ref(),
+                Some(&broker)
+            );
+            conn.send_command(reply(first.opaque(), &TopicRouteData::default()))
+                .await
+                .unwrap();
+            conn
+        };
+        let (older, _connection) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(older, name_server) })
+                .await
+                .unwrap();
+        let older = older.unwrap();
+        assert_eq!(
+            api.client_metadata.get_broker_name_from_message_queue(&queue).as_ref(),
+            Some(&broker)
+        );
+        assert_eq!(older, static_route);
+        assert!(api.shutdown_with_report(Duration::from_secs(5)).await.is_healthy());
+    }
 
     #[test]
     fn cloned_outer_api_shares_the_remoting_client() {

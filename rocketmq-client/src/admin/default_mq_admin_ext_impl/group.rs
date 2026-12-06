@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::utils::java_long_to_u64_field;
 use crate::MQClientException;
 pub(super) fn get_system_group_set() -> &'static HashSet<CheetahString> {
     SYSTEM_GROUP_SET.get_or_init(|| {
@@ -47,25 +48,6 @@ pub(super) fn offset_to_java_long(operation: &'static str, offset: u64) -> crate
         .map_err(|_| ClientError::illegal_argument(format!("{operation} offset exceeds Java long range")))
 }
 
-pub(super) fn timestamp_to_java_long(operation: &'static str, timestamp: u64) -> crate::ClientResult<i64> {
-    i64::try_from(timestamp)
-        .map_err(|_| ClientError::illegal_argument(format!("{operation} timestamp exceeds Java long range")))
-}
-
-pub(super) fn timeout_millis_to_u64(timeout_millis: Duration) -> crate::ClientResult<u64> {
-    u64::try_from(timeout_millis.as_millis()).map_err(|_| {
-        ClientError::illegal_argument("DefaultMQAdminExt timeoutMillis exceeds Rust u64 millisecond range")
-    })
-}
-
-pub(super) fn java_long_to_u64(operation: &'static str, field: &'static str, value: i64) -> crate::ClientResult<u64> {
-    u64::try_from(value).map_err(|_| {
-        ClientError::illegal_argument(format!(
-            "{operation} {field} is negative and cannot be represented as Rust u64"
-        ))
-    })
-}
-
 pub(super) fn merge_consume_status_result(
     target: &mut HashMap<CheetahString, HashMap<MessageQueue, u64>>,
     source: HashMap<CheetahString, HashMap<MessageQueue, i64>>,
@@ -73,7 +55,7 @@ pub(super) fn merge_consume_status_result(
     for (client_id, offsets) in source {
         let target_offsets = target.entry(client_id).or_default();
         for (mq, offset) in offsets {
-            target_offsets.insert(mq, java_long_to_u64("getConsumeStatus", "offset", offset)?);
+            target_offsets.insert(mq, java_long_to_u64_field("getConsumeStatus", "offset", offset)?);
         }
     }
     Ok(())
@@ -193,7 +175,7 @@ impl DefaultMQAdminExtImpl {
             if queue.topic() == &topic {
                 has_consumed = true;
                 rollback_stats_list.push(
-                    self.reset_offset_consume_offset(
+                    self.reset_queue_offset(
                         broker_addr.clone(),
                         consumer_group.clone(),
                         queue.clone(),
@@ -230,7 +212,7 @@ impl DefaultMQAdminExtImpl {
                 offset_wrapper.set_broker_offset(topic_offset.get_max_offset());
                 offset_wrapper.set_consumer_offset(topic_offset.get_min_offset());
                 rollback_stats_list.push(
-                    self.reset_offset_consume_offset(
+                    self.reset_queue_offset(
                         broker_addr.clone(),
                         consumer_group.clone(),
                         queue,
@@ -246,63 +228,9 @@ impl DefaultMQAdminExtImpl {
         Ok(rollback_stats_list)
     }
 
-    pub(super) async fn reset_offset_consume_offset(
-        &self,
-        broker_addr: CheetahString,
-        consumer_group: CheetahString,
-        queue: MessageQueue,
-        offset_wrapper: &OffsetWrapper,
-        timestamp: i64,
-        force: bool,
-    ) -> crate::ClientResult<RollbackStats> {
-        let reset_offset = if timestamp == -1 {
-            self.mq_client_api()?
-                .get_max_offset(broker_addr.as_str(), &queue, self.remoting_timeout_millis()?)
-                .await?
-        } else {
-            self.mq_client_api()?
-                .search_offset_by_timestamp(
-                    broker_addr.as_str(),
-                    &queue,
-                    timestamp,
-                    rocketmq_model::common::boundary_type::BoundaryType::Lower,
-                    self.remoting_timeout_millis()?,
-                )
-                .await?
-        };
-
-        let mut rollback_stats = RollbackStats {
-            broker_name: queue.broker_name().clone(),
-            queue_id: queue.queue_id() as i64,
-            broker_offset: offset_wrapper.get_broker_offset(),
-            consumer_offset: offset_wrapper.get_consumer_offset(),
-            timestamp_offset: reset_offset,
-            rollback_offset: offset_wrapper.get_consumer_offset(),
-        };
-
-        if force || reset_offset <= offset_wrapper.get_consumer_offset() {
-            rollback_stats.rollback_offset = reset_offset;
-            self.mq_client_api()?
-                .update_consumer_offset(
-                    &broker_addr,
-                    UpdateConsumerOffsetRequestHeader {
-                        consumer_group,
-                        topic: queue.topic().clone(),
-                        queue_id: queue.queue_id(),
-                        commit_offset: reset_offset,
-                        topic_request_header: None,
-                    },
-                    self.remoting_timeout_millis()?,
-                )
-                .await?;
-        }
-
-        Ok(rollback_stats)
-    }
-
     pub(super) async fn message_consumed_by_group(
         &self,
-        msg: &MessageExt,
+        msg: &StoredMessage,
         group: &CheetahString,
     ) -> crate::ClientResult<bool> {
         let consume_stats = self
@@ -312,35 +240,6 @@ impl DefaultMQAdminExtImpl {
 
         Ok(is_message_consumed(msg, &consume_stats, &cluster_info))
     }
-}
-
-pub(super) fn select_consumer_direct_connection(
-    consumer_group: &CheetahString,
-    consumer_connection: &ConsumerConnection,
-    requested_client_id: Option<&CheetahString>,
-) -> crate::ClientResult<(CheetahString, CheetahString)> {
-    let requested = requested_client_id.filter(|client_id| !client_id.is_empty());
-    let connection = consumer_connection
-        .get_connection_set()
-        .iter()
-        .find(|connection| {
-            requested
-                .map(|client_id| connection.get_client_id() == *client_id)
-                .unwrap_or_else(|| !connection.get_client_id().is_empty())
-        })
-        .ok_or_else(|| {
-            let message = requested
-                .map(|client_id| {
-                    format!(
-                        "Client `{}` was not found in consumer group `{}`",
-                        client_id, consumer_group
-                    )
-                })
-                .unwrap_or_else(|| format!("NO CONSUMER for consumer group `{}`", consumer_group));
-            crate::ClientError::illegal_argument(message)
-        })?;
-
-    Ok((connection.get_client_id(), connection.get_client_addr()))
 }
 
 #[allow(deprecated)]
@@ -353,12 +252,12 @@ pub(super) fn build_message_track(consumer_group: &str) -> MessageTrack {
 }
 
 #[allow(deprecated)]
-pub(super) fn resolve_consumed_track_type(msg: &MessageExt, consumer_connection: &ConsumerConnection) -> TrackType {
+pub(super) fn resolve_consumed_track_type(msg: &StoredMessage, consumer_connection: &ConsumerConnection) -> TrackType {
     let Some(subscription_data) = consumer_connection.get_subscription_table().get(msg.topic()) else {
         return TrackType::Consumed;
     };
 
-    let Some(message_tag) = msg.get_tags() else {
+    let Some(message_tag) = msg.tags() else {
         return TrackType::Consumed;
     };
 
@@ -366,7 +265,7 @@ pub(super) fn resolve_consumed_track_type(msg: &MessageExt, consumer_connection:
         || subscription_data
             .tags_set
             .contains(&CheetahString::from_static_str(SubscriptionData::SUB_ALL))
-        || subscription_data.tags_set.contains(&message_tag)
+        || subscription_data.tags_set.contains(message_tag)
     {
         TrackType::Consumed
     } else {
@@ -374,13 +273,17 @@ pub(super) fn resolve_consumed_track_type(msg: &MessageExt, consumer_connection:
     }
 }
 
-pub(super) fn is_message_consumed(msg: &MessageExt, consume_stats: &ConsumeStats, cluster_info: &ClusterInfo) -> bool {
+pub(super) fn is_message_consumed(
+    msg: &StoredMessage,
+    consume_stats: &ConsumeStats,
+    cluster_info: &ClusterInfo,
+) -> bool {
     consume_stats.get_offset_table().iter().any(|(queue, offset_wrapper)| {
         queue.topic() == msg.topic()
             && queue.queue_id() == msg.queue_id()
             && resolve_master_broker_addr(cluster_info, queue)
                 .map(|broker_addr| {
-                    broker_addr_matches_store_host(broker_addr, msg.store_host())
+                    broker_addr_matches_store_host(broker_addr, std::net::SocketAddr::from(msg.meta.store_host))
                         && offset_wrapper.get_consumer_offset() > msg.queue_offset()
                 })
                 .unwrap_or(false)
@@ -440,21 +343,6 @@ pub(super) fn map_topic_config_lookup_result<T>(result: crate::ClientResult<T>) 
         Err(error) if response_code_from_error(&error) == Some(ResponseCode::TopicNotExist) => Ok(false),
         Err(error) => Err(error),
     }
-}
-
-pub(super) fn parse_response_code_from_message(message: &str) -> Option<ResponseCode> {
-    let code_start = message.find("CODE:")?;
-    let digits = message[code_start + "CODE:".len()..]
-        .trim_start()
-        .chars()
-        .take_while(|ch| ch.is_ascii_digit() || *ch == '-')
-        .collect::<String>();
-
-    if digits.is_empty() {
-        return None;
-    }
-
-    digits.parse::<i32>().ok().map(ResponseCode::from)
 }
 
 pub(super) fn track_exception_desc(error: &ClientError) -> String {

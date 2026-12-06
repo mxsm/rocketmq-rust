@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use cheetah_string::CheetahString;
 
+use super::NotificationContinuationDecision;
 use super::NotificationContinuationOperationalError;
-use super::NotificationContinuationOutcome;
 use super::NotificationContinuationRejection;
 use crate::long_polling::notification_deferred::index::NotificationArrivalView;
 use crate::long_polling::notification_deferred::index::NotificationScanCursor;
@@ -41,7 +41,7 @@ impl OwnedNotificationArrival {
         arrival: NotificationArrivalView<'_>,
         cursor: &NotificationScanCursor,
     ) -> Result<usize, NotificationContinuationOperationalError> {
-        let mut bytes = size_of::<NotificationArrivalContinuation>()
+        let mut bytes = size_of::<NotificationPendingArrival>()
             .checked_add(
                 cursor
                     .try_retained_bytes()
@@ -163,10 +163,10 @@ impl NotificationPendingArrival {
         cursor: NotificationScanCursor,
         remaining_conflicts: usize,
         max_conflicts: usize,
-    ) -> Result<NotificationContinuationOutcome<Self>, NotificationContinuationOperationalError> {
+    ) -> Result<NotificationContinuationDecision<Self>, NotificationContinuationOperationalError> {
         let retained_bytes = OwnedNotificationArrival::retained_bytes(arrival, &cursor)?;
         let owned = OwnedNotificationArrival::try_from_view(arrival)?;
-        Ok(NotificationContinuationOutcome::Continued(Self {
+        Ok(NotificationContinuationDecision::Ready(Self {
             owned,
             cursor,
             remaining_conflicts,
@@ -189,14 +189,6 @@ impl PendingArrivalValue for NotificationPendingArrival {
     fn coalesce_refresh(&mut self) {
         self.rewind_from_start();
     }
-}
-
-#[must_use]
-pub(crate) struct NotificationArrivalContinuation {
-    pub(super) owned: OwnedNotificationArrival,
-    pub(super) cursor: NotificationScanCursor,
-    pub(super) remaining_conflicts: usize,
-    pub(super) _permit: ContinuationPermit,
 }
 
 fn byte_allocation_bound(len: usize) -> Option<usize> {
@@ -229,12 +221,12 @@ impl ContinuationAdmission {
     pub(super) fn reserve(
         self: &Arc<Self>,
         bytes: usize,
-    ) -> Result<NotificationContinuationOutcome<ContinuationPermit>, NotificationContinuationOperationalError> {
+    ) -> Result<NotificationContinuationDecision<ContinuationPermit>, NotificationContinuationOperationalError> {
         let count = self.count.fetch_add(1, Ordering::AcqRel);
         if count >= self.max_count {
             self.count.fetch_sub(1, Ordering::AcqRel);
             self.rejected.fetch_add(1, Ordering::Relaxed);
-            return Ok(NotificationContinuationOutcome::Rejected(
+            return Ok(NotificationContinuationDecision::Rejected(
                 NotificationContinuationRejection::CountFull,
             ));
         }
@@ -248,7 +240,7 @@ impl ContinuationAdmission {
             if next > self.max_bytes {
                 self.count.fetch_sub(1, Ordering::AcqRel);
                 self.rejected.fetch_add(1, Ordering::Relaxed);
-                return Ok(NotificationContinuationOutcome::Rejected(
+                return Ok(NotificationContinuationDecision::Rejected(
                     NotificationContinuationRejection::BytesFull,
                 ));
             }
@@ -260,7 +252,7 @@ impl ContinuationAdmission {
                 Err(observed) => current = observed,
             }
         }
-        Ok(NotificationContinuationOutcome::Continued(ContinuationPermit {
+        Ok(NotificationContinuationDecision::Ready(ContinuationPermit {
             admission: Arc::clone(self),
             bytes,
         }))
@@ -291,4 +283,39 @@ pub(super) struct ContinuationSnapshot {
     pub(super) count: usize,
     pub(super) bytes: usize,
     pub(super) rejected: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn continuation_admission_enforces_independent_count_and_byte_limits() {
+        let admission = Arc::new(ContinuationAdmission::new(1, 4096));
+        let permit = match admission.reserve(64).expect("first admission") {
+            NotificationContinuationDecision::Ready(permit) => permit,
+            NotificationContinuationDecision::Rejected(rejection) => panic!("first admission: {rejection:?}"),
+        };
+        assert_eq!(admission.snapshot().count, 1);
+        assert!(matches!(
+            admission.reserve(64),
+            Ok(NotificationContinuationDecision::Rejected(
+                NotificationContinuationRejection::CountFull
+            ))
+        ));
+        drop(permit);
+        assert_eq!(admission.snapshot().count, 0);
+        assert_eq!(admission.snapshot().bytes, 0);
+        assert_eq!(admission.snapshot().rejected, 1);
+
+        let bytes_limited = Arc::new(ContinuationAdmission::new(2, 4));
+        assert!(matches!(
+            bytes_limited.reserve(5),
+            Ok(NotificationContinuationDecision::Rejected(
+                NotificationContinuationRejection::BytesFull
+            ))
+        ));
+        assert_eq!(bytes_limited.snapshot().count, 0);
+        assert_eq!(bytes_limited.snapshot().bytes, 0);
+    }
 }

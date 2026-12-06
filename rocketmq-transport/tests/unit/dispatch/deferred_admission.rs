@@ -34,7 +34,7 @@ use crate::admission::AdmissionScope;
 use crate::admission::PartialFramePermit;
 use crate::admission::ResourceLimit;
 use crate::contract::TransportContractViolation;
-use crate::dispatch::DeferredAdmissionAcquireOutcome;
+use crate::dispatch::DeferredWaitAdmissionResult;
 use crate::dispatch::ResponseState;
 use crate::request_ordering::RequestOrdering;
 use crate::session_executor::SessionDispatchAttempt;
@@ -65,7 +65,7 @@ fn closed_dynamic_parent_is_not_reported_as_deferred_capacity_exhaustion() {
     key.close();
     assert!(matches!(
         admission.try_reserve(retained(8)),
-        DeferredAdmissionAcquireOutcome::Closed
+        DeferredWaitAdmissionResult::Closed
     ));
     assert_eq!(admission.snapshot().waiting_count(), 0);
     assert_eq!(root.snapshot().current_count, 0);
@@ -73,65 +73,65 @@ fn closed_dynamic_parent_is_not_reported_as_deferred_capacity_exhaustion() {
 
 fn expect_acquired(admission: &DeferredAdmission, retained: DeferredRetainedSize, context: &str) -> DeferredWaitPermit {
     match admission.try_reserve(retained) {
-        DeferredAdmissionAcquireOutcome::Closed => panic!("deferred admission unexpectedly closed"),
-        DeferredAdmissionAcquireOutcome::Acquired(permit) => permit,
-        DeferredAdmissionAcquireOutcome::WaiterCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::Closed => panic!("deferred admission unexpectedly closed"),
+        DeferredWaitAdmissionResult::Acquired(permit) => permit,
+        DeferredWaitAdmissionResult::WaiterCapacityExhausted(_) => {
             panic!("{context}: waiter capacity was unexpectedly exhausted")
         }
-        DeferredAdmissionAcquireOutcome::RetainedByteCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::RetainedByteCapacityExhausted(_) => {
             panic!("{context}: retained-byte capacity was unexpectedly exhausted")
         }
-        DeferredAdmissionAcquireOutcome::ParentCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::ParentCapacityExhausted(_) => {
             panic!("{context}: parent capacity was unexpectedly exhausted")
         }
     }
 }
 
-fn expect_waiter_capacity_exhausted(outcome: DeferredAdmissionAcquireOutcome) -> BudgetRejection {
+fn expect_waiter_capacity_exhausted(outcome: DeferredWaitAdmissionResult) -> BudgetRejection {
     match outcome {
-        DeferredAdmissionAcquireOutcome::Closed => panic!("deferred admission unexpectedly closed"),
-        DeferredAdmissionAcquireOutcome::Acquired(_) => {
+        DeferredWaitAdmissionResult::Closed => panic!("deferred admission unexpectedly closed"),
+        DeferredWaitAdmissionResult::Acquired(_) => {
             panic!("reservation unexpectedly acquired waiter capacity")
         }
-        DeferredAdmissionAcquireOutcome::WaiterCapacityExhausted(rejection) => rejection,
-        DeferredAdmissionAcquireOutcome::RetainedByteCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::WaiterCapacityExhausted(rejection) => rejection,
+        DeferredWaitAdmissionResult::RetainedByteCapacityExhausted(_) => {
             panic!("reservation exhausted retained-byte capacity instead of waiter capacity")
         }
-        DeferredAdmissionAcquireOutcome::ParentCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::ParentCapacityExhausted(_) => {
             panic!("reservation exhausted parent capacity instead of waiter capacity")
         }
     }
 }
 
-fn expect_retained_byte_capacity_exhausted(outcome: DeferredAdmissionAcquireOutcome) -> BudgetRejection {
+fn expect_retained_byte_capacity_exhausted(outcome: DeferredWaitAdmissionResult) -> BudgetRejection {
     match outcome {
-        DeferredAdmissionAcquireOutcome::Closed => panic!("deferred admission unexpectedly closed"),
-        DeferredAdmissionAcquireOutcome::Acquired(_) => {
+        DeferredWaitAdmissionResult::Closed => panic!("deferred admission unexpectedly closed"),
+        DeferredWaitAdmissionResult::Acquired(_) => {
             panic!("reservation unexpectedly acquired retained-byte capacity")
         }
-        DeferredAdmissionAcquireOutcome::WaiterCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::WaiterCapacityExhausted(_) => {
             panic!("reservation exhausted waiter capacity instead of retained-byte capacity")
         }
-        DeferredAdmissionAcquireOutcome::RetainedByteCapacityExhausted(rejection) => rejection,
-        DeferredAdmissionAcquireOutcome::ParentCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::RetainedByteCapacityExhausted(rejection) => rejection,
+        DeferredWaitAdmissionResult::ParentCapacityExhausted(_) => {
             panic!("reservation exhausted parent capacity instead of retained-byte capacity")
         }
     }
 }
 
-fn expect_parent_capacity_exhausted(outcome: DeferredAdmissionAcquireOutcome) -> BudgetRejection {
+fn expect_parent_capacity_exhausted(outcome: DeferredWaitAdmissionResult) -> BudgetRejection {
     match outcome {
-        DeferredAdmissionAcquireOutcome::Closed => panic!("deferred admission unexpectedly closed"),
-        DeferredAdmissionAcquireOutcome::Acquired(_) => {
+        DeferredWaitAdmissionResult::Closed => panic!("deferred admission unexpectedly closed"),
+        DeferredWaitAdmissionResult::Acquired(_) => {
             panic!("reservation unexpectedly acquired parent capacity")
         }
-        DeferredAdmissionAcquireOutcome::WaiterCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::WaiterCapacityExhausted(_) => {
             panic!("reservation exhausted waiter capacity instead of parent capacity")
         }
-        DeferredAdmissionAcquireOutcome::RetainedByteCapacityExhausted(_) => {
+        DeferredWaitAdmissionResult::RetainedByteCapacityExhausted(_) => {
             panic!("reservation exhausted retained-byte capacity instead of parent capacity")
         }
-        DeferredAdmissionAcquireOutcome::ParentCapacityExhausted(rejection) => rejection,
+        DeferredWaitAdmissionResult::ParentCapacityExhausted(rejection) => rejection,
     }
 }
 
@@ -381,11 +381,11 @@ fn concurrent_reservations_stop_at_the_shared_cap_and_finish_at_zero() {
             workers.push(scope.spawn(move || {
                 start.wait();
                 let permit = match admission.try_reserve(size) {
-                    DeferredAdmissionAcquireOutcome::Closed => panic!("deferred admission unexpectedly closed"),
-                    DeferredAdmissionAcquireOutcome::Acquired(permit) => Some(permit),
-                    DeferredAdmissionAcquireOutcome::WaiterCapacityExhausted(_) => None,
-                    DeferredAdmissionAcquireOutcome::RetainedByteCapacityExhausted(_) => None,
-                    DeferredAdmissionAcquireOutcome::ParentCapacityExhausted(_) => None,
+                    DeferredWaitAdmissionResult::Closed => panic!("deferred admission unexpectedly closed"),
+                    DeferredWaitAdmissionResult::Acquired(permit) => Some(permit),
+                    DeferredWaitAdmissionResult::WaiterCapacityExhausted(_) => None,
+                    DeferredWaitAdmissionResult::RetainedByteCapacityExhausted(_) => None,
+                    DeferredWaitAdmissionResult::ParentCapacityExhausted(_) => None,
                 };
                 acquired.wait();
                 release.wait();
@@ -423,6 +423,15 @@ async fn deferred_permit_is_independent_from_real_session_execution_and_baseline
     let controller = AdmissionController::try_new_with_budget(limits, &service.process_budget())
         .expect("lifecycle-owned admission controller");
     let baseline_before = controller.snapshot();
+    let wait_for_baseline = || async {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while controller.snapshot() != baseline_before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("request admission did not drain: {:?}", controller.snapshot()));
+    };
     let size = retained(5);
     let admission = DeferredAdmission::try_configure(&controller, DeferredWaitLimits::new(4, size.bytes() * 4))
         .expect("independent deferred admission");
@@ -450,24 +459,11 @@ async fn deferred_permit_is_independent_from_real_session_execution_and_baseline
             |_operation, _error| async {},
         )
         .expect("first real session task");
-    assert!(matches!(first_attempt, SessionDispatchAttempt::Accepted(_)));
+    assert!(matches!(first_attempt, SessionDispatchAttempt::Accepted));
     let deferred = permit_rx
         .await
         .expect("first task must execute and transfer its permit");
-    assert!(
-        executor
-            .operation_context()
-            .wait(service.task_group(), Duration::from_secs(1))
-            .await
-            .expect("wait for first session task"),
-        "first session task must finish"
-    );
-
-    let after_first = controller.snapshot();
-    assert_eq!(after_first.queued.current_count, 0);
-    assert_eq!(after_first.inflight.current_count, 0);
-    assert_eq!(after_first.processors.current_count, 0);
-    assert_eq!(after_first, baseline_before);
+    wait_for_baseline().await;
     assert_eq!(admission.snapshot().waiting_count(), 1);
 
     let (second_tx, second_rx) = tokio::sync::oneshot::channel();
@@ -483,17 +479,9 @@ async fn deferred_permit_is_independent_from_real_session_execution_and_baseline
             |_operation, _error| async {},
         )
         .expect("second real session task must be admitted with processor capacity one");
-    assert!(matches!(second_attempt, SessionDispatchAttempt::Accepted(_)));
+    assert!(matches!(second_attempt, SessionDispatchAttempt::Accepted));
     second_rx.await.expect("second real session task must execute");
-    assert!(
-        executor
-            .operation_context()
-            .wait(service.task_group(), Duration::from_secs(1))
-            .await
-            .expect("wait for second session task"),
-        "second session task must finish"
-    );
-    assert_eq!(controller.snapshot(), baseline_before);
+    wait_for_baseline().await;
     assert_eq!(admission.snapshot().waiting_count(), 1);
 
     deferred.release();
@@ -562,8 +550,11 @@ async fn closed_session_dispatch_recovers_the_unconsumed_partial_frame_without_a
         .expect("runtime owner tasks must drain");
 }
 
+// Inline request tasks are counted by the session executor and never bind the request
+// operation to an owner, so a closed task group is the only answer here. The owner invariant
+// still guards deferred resumes, which run as operation tasks (see deferred_resume.rs).
 #[tokio::test]
-async fn closed_task_group_does_not_mask_an_operation_owner_invariant() {
+async fn inline_requests_ignore_the_operation_owner_and_report_a_closed_task_group() {
     let runtime = RuntimeOwner::plan(RuntimeConfig::server_default("session-dispatch-owner-invariant"))
         .expect("test runtime configuration is valid")
         .build()
@@ -595,17 +586,17 @@ async fn closed_task_group_does_not_mask_an_operation_owner_invariant() {
     );
     let _ = service.task_group().shutdown_now();
 
-    let error = executor
+    let attempt = executor
         .try_execute(
             64,
             AdmissionClass::Data,
             None,
             RequestOrdering::Concurrent,
-            |_operation| async { panic!("owner mismatch must not execute the request") },
-            |_operation, _rejection| async { panic!("owner mismatch must not run rejection handling") },
+            |_operation| async { panic!("a closed task group must not execute the request") },
+            |_operation, _rejection| async { panic!("a closed task group must not run rejection handling") },
         )
-        .expect_err("operation-owner invariant must remain an operational error");
-    assert_eq!(error.operation(), rocketmq_runtime::RuntimeOperation::OperationOwner);
+        .expect("a closed task group is not an operational error");
+    assert!(matches!(attempt, SessionDispatchAttempt::SessionClosed { .. }));
     assert_eq!(controller.snapshot().queued.current_count, 0);
     assert_eq!(controller.snapshot().inflight.current_count, 0);
 
@@ -625,7 +616,7 @@ fn dispatcher_is_fail_closed_until_explicit_configuration_and_then_shares_owner(
         async fn process(
             &mut self,
             _request: &mut crate::dispatch::RemotingRequest,
-        ) -> Result<crate::dispatch::HandlerOutcome, rocketmq_error::SharedError> {
+        ) -> Result<crate::dispatch::ResponseAction, rocketmq_error::SharedError> {
             Err(crate::error_helpers::argument_invalid())
         }
     }

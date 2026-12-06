@@ -132,8 +132,7 @@ impl ExprNode {
         match self {
             ExprNode::Literal(value) => Ok(value.clone()),
             ExprNode::Property(name) => Ok(context
-                .get(name.as_str())
-                .cloned()
+                .get_string(name.as_str())
                 .map(Value::String)
                 .unwrap_or(Value::Null)),
             ExprNode::Now => Ok(Value::Long(current_millis() as i64)),
@@ -148,10 +147,13 @@ impl ExprNode {
                 Some(value) => Value::Boolean(!value),
                 None => Value::Null,
             }),
-            ExprNode::Logical { op, left, right } => Ok(match op.eval(left, right, context)? {
-                Some(value) => Value::Boolean(value),
-                None => Value::Null,
-            }),
+            ExprNode::Logical { op, left, right } => {
+                let left = left.evaluate_bool(context)?;
+                Ok(match op.eval(left, || right.evaluate_bool(context))? {
+                    Some(value) => Value::Boolean(value),
+                    None => Value::Null,
+                })
+            }
             ExprNode::Compare { op, left, right } => {
                 let left = left.evaluate(context)?;
                 let right = right.evaluate(context)?;
@@ -170,15 +172,16 @@ impl ExprNode {
                     return Ok(Value::Null);
                 }
 
-                let mut matched = false;
+                let mut result_if_unmatched = Value::Boolean(*negated);
                 for item in items {
-                    if eval_compare_values(CompareOp::Eq, &value, item)? == Some(true) {
-                        matched = true;
-                        break;
+                    match eval_compare_values(CompareOp::Eq, &value, item)? {
+                        Some(true) => return Ok(Value::Boolean(!*negated)),
+                        Some(false) => {}
+                        None => result_if_unmatched = Value::Null,
                     }
                 }
 
-                Ok(Value::Boolean(if *negated { !matched } else { matched }))
+                Ok(result_if_unmatched)
             }
             ExprNode::Between {
                 expr,
@@ -187,27 +190,15 @@ impl ExprNode {
                 negated,
             } => {
                 let value = expr.evaluate(context)?;
-                let low = low.evaluate(context)?;
-                let high = high.evaluate(context)?;
-
-                let result = if *negated {
-                    let lower = eval_compare_values(CompareOp::Lt, &value, &low)?;
-                    let upper = eval_compare_values(CompareOp::Gt, &value, &high)?;
-                    match (lower, upper) {
-                        (Some(true), _) | (_, Some(true)) => Some(true),
-                        (Some(false), Some(false)) => Some(false),
-                        _ => None,
-                    }
+                let (logical, lower_op, upper_op) = if *negated {
+                    (LogicalOp::Or, CompareOp::Lt, CompareOp::Gt)
                 } else {
-                    let lower = eval_compare_values(CompareOp::Gte, &value, &low)?;
-                    let upper = eval_compare_values(CompareOp::Lte, &value, &high)?;
-                    match (lower, upper) {
-                        (Some(false), _) | (_, Some(false)) => Some(false),
-                        (Some(true), Some(true)) => Some(true),
-                        _ => None,
-                    }
+                    (LogicalOp::And, CompareOp::Gte, CompareOp::Lte)
                 };
-
+                let lower = eval_compare_values(lower_op, &value, &low.evaluate(context)?)?;
+                let result = logical.eval(lower, || {
+                    eval_compare_values(upper_op, &value, &high.evaluate(context)?)
+                })?;
                 Ok(match result {
                     Some(value) => Value::Boolean(value),
                     None => Value::Null,
@@ -255,17 +246,15 @@ enum LogicalOp {
 impl LogicalOp {
     fn eval(
         self,
-        left: &ExprNode,
-        right: &ExprNode,
-        context: &dyn EvaluationContext,
+        left: Option<bool>,
+        evaluate_right: impl FnOnce() -> Result<Option<bool>, EvaluationError>,
     ) -> Result<Option<bool>, EvaluationError> {
-        let left = left.evaluate_bool(context)?;
         match self {
             LogicalOp::And => {
                 if left == Some(false) {
                     return Ok(Some(false));
                 }
-                let right = right.evaluate_bool(context)?;
+                let right = evaluate_right()?;
                 Ok(match (left, right) {
                     (Some(true), Some(false)) | (None, Some(false)) => Some(false),
                     (Some(true), Some(true)) => Some(true),
@@ -277,7 +266,7 @@ impl LogicalOp {
                 if left == Some(true) {
                     return Ok(Some(true));
                 }
-                let right = right.evaluate_bool(context)?;
+                let right = evaluate_right()?;
                 Ok(match (left, right) {
                     (Some(false), Some(true)) | (None, Some(true)) => Some(true),
                     (Some(false), Some(false)) => Some(false),
@@ -311,6 +300,12 @@ fn eval_compare_values(op: CompareOp, left: &Value, right: &Value) -> Result<Opt
         return Ok(None);
     }
 
+    match (op, left, right) {
+        (CompareOp::Eq, Value::String(left), Value::String(right)) => return Ok(Some(left == right)),
+        (CompareOp::Ne, Value::String(left), Value::String(right)) => return Ok(Some(left != right)),
+        _ => {}
+    }
+
     if let (Some(left), Some(right)) = (coerce_numeric(left), coerce_numeric(right)) {
         let ordering = left.partial_cmp(&right).ok_or_else(|| {
             EvaluationError::InvalidOperation(CheetahString::from_static_str(
@@ -319,8 +314,8 @@ fn eval_compare_values(op: CompareOp, left: &Value, right: &Value) -> Result<Opt
         })?;
 
         return Ok(Some(match op {
-            CompareOp::Eq => numeric_eq(left, right),
-            CompareOp::Ne => !numeric_eq(left, right),
+            CompareOp::Eq => ordering == Ordering::Equal,
+            CompareOp::Ne => ordering != Ordering::Equal,
             CompareOp::Gt => ordering == Ordering::Greater,
             CompareOp::Gte => matches!(ordering, Ordering::Greater | Ordering::Equal),
             CompareOp::Lt => ordering == Ordering::Less,
@@ -374,25 +369,37 @@ fn coerce_boolean_literal(value: &Value) -> Option<bool> {
     }
 }
 
-fn coerce_numeric(value: &Value) -> Option<f64> {
+enum Number {
+    Long(i64),
+    Double(f64),
+}
+
+impl Number {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Long(left), Self::Long(right)) => Some(left.cmp(right)),
+            (Self::Double(left), Self::Double(right)) => left.partial_cmp(right),
+            (Self::Long(left), Self::Double(right)) => (*left as f64).partial_cmp(right),
+            (Self::Double(left), Self::Long(right)) => left.partial_cmp(&(*right as f64)),
+        }
+    }
+}
+
+fn coerce_numeric(value: &Value) -> Option<Number> {
     match value {
-        Value::Long(number) => Some(*number as f64),
-        Value::Double(number) => Some(*number),
+        Value::Long(number) => Some(Number::Long(*number)),
+        Value::Double(number) => Some(Number::Double(*number)),
         Value::String(string) => {
             if let Ok(number) = string.parse::<i64>() {
-                Some(number as f64)
+                Some(Number::Long(number))
             } else if let Ok(number) = string.parse::<f64>() {
-                number.is_finite().then_some(number)
+                number.is_finite().then_some(Number::Double(number))
             } else {
                 None
             }
         }
         _ => None,
     }
-}
-
-fn numeric_eq(left: f64, right: f64) -> bool {
-    (left - right).abs() <= f64::EPSILON
 }
 
 fn stringify_value(value: &Value) -> String {
@@ -550,19 +557,20 @@ impl<'a> Lexer<'a> {
     fn read_string(&mut self, position: usize) -> Result<Token, FilterCompileError> {
         self.cursor += 1;
         let mut string = String::new();
+        let mut start = self.cursor;
         while self.cursor < self.bytes.len() {
-            let byte = self.bytes[self.cursor];
-            if byte == b'\'' {
+            if self.bytes[self.cursor] == b'\'' {
+                string.push_str(&self.input[start..self.cursor]);
                 if self.peek_byte(1) == Some(b'\'') {
                     string.push('\'');
                     self.cursor += 2;
+                    start = self.cursor;
                     continue;
                 }
                 self.cursor += 1;
                 return Ok(Token::String(CheetahString::from_string(string)));
             }
 
-            string.push(byte as char);
             self.cursor += 1;
         }
 
@@ -1028,6 +1036,58 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_adjacent_large_integer_properties() {
+        let pairs = [("id", "9007199254740993")];
+        for (selector, expected) in [
+            ("id = 9007199254740992", false),
+            ("id > 9007199254740992", true),
+            ("id IN (9007199254740992, 9007199254740994)", false),
+            ("id BETWEEN 9007199254740993 AND 9007199254740993", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &pairs).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn evaluate_distinct_small_floats_consistently() {
+        let value = evaluate("ratio <> 1e-17 AND ratio < 1e-17", &[("ratio", "0.0")]).unwrap();
+        assert_eq!(value, Value::Boolean(true));
+    }
+
+    #[test]
+    fn string_equality_preserves_spelling_in_comparisons_and_in_lists() {
+        let pairs = [("code", "001"), ("flag", "TRUE")];
+        for (selector, expected) in [
+            ("code = '1'", false),
+            ("code <> '1'", true),
+            ("code IN ('1', '002')", false),
+            ("code NOT IN ('1', '002')", true),
+            ("code NOT IN ('001', '002')", false),
+            ("flag = 'true'", false),
+            ("code = 1 AND flag = TRUE", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &pairs).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn compile_rejects_reversed_adjacent_large_integer_bounds() {
+        let error = compile_error("id BETWEEN 9223372036854775807 AND 9223372036854775806");
+        assert_eq!(
+            error.kind(),
+            rocketmq_error::FilterCompileErrorKind::InvalidBetweenBounds
+        );
+    }
+
+    #[test]
     fn evaluate_boolean_cast_and_null_logic() {
         let expression = compile_expression("flag OR missing").expect("expression should compile");
         let mut context = MessageEvaluationContext::new();
@@ -1061,12 +1121,58 @@ mod tests {
     }
 
     #[test]
+    fn evaluate_in_lists_with_null_members() {
+        let properties = [("region", "cd")];
+        for (selector, expected) in [
+            ("region NOT IN ('hz', NULL)", Value::Null),
+            ("region IN (NULL, 'hz')", Value::Null),
+            ("region IN (NULL, 'cd')", Value::Boolean(true)),
+            ("region NOT IN (NULL, 'cd')", Value::Boolean(false)),
+            ("region IN ('cd', NULL)", Value::Boolean(true)),
+            ("region NOT IN ('cd', NULL)", Value::Boolean(false)),
+        ] {
+            assert_eq!(evaluate(selector, &properties).unwrap(), expected, "{selector}");
+        }
+    }
+
+    #[test]
     fn evaluate_between_and_not_between() {
         let value = evaluate("price BETWEEN 10 AND 20", &[("price", "15")]).expect("evaluation should succeed");
         assert_eq!(value, Value::Boolean(true));
 
         let value = evaluate("price NOT BETWEEN 10 AND 20", &[("price", "25")]).expect("evaluation should succeed");
         assert_eq!(value, Value::Boolean(true));
+    }
+
+    #[test]
+    fn range_predicates_only_compare_the_upper_bound_when_needed() {
+        for (selector, expected) in [
+            ("price BETWEEN 10 AND upper", false),
+            ("price NOT BETWEEN 10 AND upper", true),
+        ] {
+            assert_eq!(
+                evaluate(selector, &[("price", "5"), ("upper", "bad")]).unwrap(),
+                Value::Boolean(expected),
+                "{selector}"
+            );
+            assert!(matches!(
+                evaluate(selector, &[("price", "12"), ("upper", "bad")]),
+                Err(EvaluationError::InvalidOperation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn range_predicates_combine_unknown_lower_bounds_with_the_upper_bound() {
+        let properties = [("price", "5")];
+        for (selector, expected) in [
+            ("price BETWEEN missing AND 4", Value::Boolean(false)),
+            ("price NOT BETWEEN missing AND 4", Value::Boolean(true)),
+            ("price BETWEEN missing AND 6", Value::Null),
+            ("price NOT BETWEEN missing AND 6", Value::Null),
+        ] {
+            assert_eq!(evaluate(selector, &properties).unwrap(), expected, "{selector}");
+        }
     }
 
     #[test]

@@ -71,9 +71,9 @@ mod management;
 
 const DEFAULT_BROKER_CHANNEL_EXPIRED_TIME: u64 = 1000 * 60 * 2; // 2 minutes
 
-/// Result of looking up route data for a topic.
+/// Classification of a local published-route lookup for a topic.
 #[derive(Clone, Debug, PartialEq)]
-pub enum TopicRouteLookupOutcome<T> {
+pub enum TopicRouteLookupStatus<T> {
     /// The requested topic has published route data.
     Found(T),
     /// The requested topic has no published route data.
@@ -127,9 +127,10 @@ pub struct RouteInfoManager {
     filter_server_table: FilterServerTable,
     topic_queue_mapping_info_table: TopicQueueMappingInfoTable,
     route_mutations: RouteMutationCoordinator,
+    observation_incarnation: uuid::Uuid,
 
     // Runtime and lifecycle components
-    name_server_runtime_inner: NameServerRuntimeHandle,
+    name_server_runtime_handle: NameServerRuntimeHandle,
     session_registry: Arc<SessionRegistry>,
     un_register_service: Arc<BatchUnregistrationService>,
     metrics: rocketmq_observability::metrics::namesrv::NameServerMetrics,
@@ -148,7 +149,7 @@ pub struct RouteInfoManager {
 impl RouteInfoManager {
     /// Create a route manager with mutable source tables and snapshot publication.
     pub(crate) fn new(
-        name_server_runtime_inner: NameServerRuntimeHandle,
+        name_server_runtime_handle: NameServerRuntimeHandle,
         session_registry: Arc<SessionRegistry>,
         queue_capacity: usize,
         unregister_batch_size: usize,
@@ -159,7 +160,7 @@ impl RouteInfoManager {
         metrics: rocketmq_observability::metrics::namesrv::NameServerMetrics,
     ) -> Self {
         let un_register_service = Arc::new(BatchUnregistrationService::new(
-            name_server_runtime_inner.clone(),
+            name_server_runtime_handle.clone(),
             queue_capacity,
             unregister_batch_size,
             unregister_batch_time,
@@ -175,8 +176,9 @@ impl RouteInfoManager {
             filter_server_table: FilterServerTable::with_capacity(128),
             topic_queue_mapping_info_table: TopicQueueMappingInfoTable::with_capacity(256),
             route_mutations: RouteMutationCoordinator::with_metrics(metrics.clone()),
+            observation_incarnation: uuid::Uuid::new_v4(),
 
-            name_server_runtime_inner,
+            name_server_runtime_handle,
             session_registry,
             un_register_service,
             metrics,
@@ -268,8 +270,14 @@ impl RouteInfoManager {
 
     /// Start the route manager
     pub fn start(&self) {
+        if let Err(error) = self.try_start() {
+            warn!("RouteInfoManager cannot start batch unregistration: {error}");
+        }
+    }
+
+    pub(crate) fn try_start(&self) -> crate::NameServerResult<()> {
         info!("Starting RouteInfoManager with DashMap tables");
-        self.un_register_service.start();
+        self.un_register_service.start()
     }
 
     /// Find broker info by stable transport session identity.
@@ -332,6 +340,13 @@ impl RouteInfoManager {
     pub async fn shutdown(&self) -> Option<rocketmq_runtime::ShutdownReport> {
         info!("Shutting down RouteInfoManager");
         self.un_register_service.shutdown().await
+    }
+
+    pub(crate) async fn shutdown_until(
+        &self,
+        deadline: rocketmq_runtime::ShutdownDeadline,
+    ) -> Option<rocketmq_runtime::ShutdownReport> {
+        self.un_register_service.shutdown_until(deadline).await
     }
 }
 
@@ -481,7 +496,7 @@ impl RouteInfoManager {
         }
 
         let delta_enabled = self
-            .name_server_runtime_inner
+            .name_server_runtime_handle
             .name_server_config()
             .enable_registration_delta;
         if !delta_enabled || broker_topology_changed || filter_servers_changed {
@@ -510,7 +525,7 @@ impl RouteInfoManager {
         // Step 8: Notify if min broker ID changed
         if is_min_broker_id_changed
             && self
-                .name_server_runtime_inner
+                .name_server_runtime_handle
                 .name_server_config()
                 .notify_min_broker_id_changed
         {
@@ -694,7 +709,7 @@ impl RouteInfoManager {
         // Delete topics that don't exist in tcTable from the current broker
         // Static topic is not supported if topicQueueMappingInfoMap is empty
         if self
-            .name_server_runtime_inner
+            .name_server_runtime_handle
             .name_server_config()
             .delete_topic_with_broker_registration
             && topic_queue_mapping_info_map.is_empty()
@@ -962,7 +977,7 @@ impl RouteInfoManager {
 
         // Create remoting command
         let request = build_min_broker_id_change_request(
-            &self.name_server_runtime_inner.remoting_command_factory(),
+            &self.name_server_runtime_handle.remoting_command_factory(),
             request_header,
         );
         let notification_version = self.min_broker_notify_sequence.fetch_add(1, Ordering::Relaxed) + 1;
@@ -970,16 +985,13 @@ impl RouteInfoManager {
             .insert(broker_name.clone(), notification_version);
 
         // Send notification to each broker asynchronously
-        let Some(task_group) = self.name_server_runtime_inner.task_group() else {
-            warn!("skip min broker id notification because NameServer task group is unavailable");
-            return;
-        };
-        let remoting_client = self.name_server_runtime_inner.clone();
+        let task_group = self.name_server_runtime_handle.task_group();
+        let name_server_runtime_handle = self.name_server_runtime_handle.clone();
         let broker_name = broker_name.clone();
         let notification_versions = Arc::clone(&self.min_broker_notify_versions);
         let concurrency = self.min_broker_notify_concurrency;
         if let Err(error) = task_group.spawn_service("namesrv.notify-min-broker-id", async move {
-            let Some(runtime) = remoting_client.upgrade() else {
+            let Some(runtime) = name_server_runtime_handle.upgrade() else {
                 return;
             };
             let client = runtime.remoting_client().clone();
@@ -1470,7 +1482,7 @@ impl RouteInfoManager {
         // Step 6: Notify min broker ID changed if needed
         if !need_notify_broker_map.is_empty()
             && self
-                .name_server_runtime_inner
+                .name_server_runtime_handle
                 .name_server_config()
                 .notify_min_broker_id_changed
         {
@@ -1555,18 +1567,18 @@ impl RouteInfoManager {
     ///
     /// This method loads one immutable snapshot. Source tables are consulted only
     /// by the serialized write model when publishing a replacement snapshot.
-    pub fn pickup_topic_route_data(&self, topic: &str) -> RouteResult<TopicRouteLookupOutcome<TopicRouteData>> {
+    pub fn pickup_topic_route_data(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteData>> {
         self.load_topic_route_view(topic).map(|outcome| match outcome {
-            TopicRouteLookupOutcome::Found(view) => TopicRouteLookupOutcome::Found(view.route_data().as_ref().clone()),
-            TopicRouteLookupOutcome::NotFound => TopicRouteLookupOutcome::NotFound,
+            TopicRouteLookupStatus::Found(view) => TopicRouteLookupStatus::Found(view.route_data().as_ref().clone()),
+            TopicRouteLookupStatus::NotFound => TopicRouteLookupStatus::NotFound,
         })
     }
 
-    pub(crate) fn load_topic_route_view(&self, topic: &str) -> RouteResult<TopicRouteLookupOutcome<TopicRouteView>> {
+    pub(crate) fn load_topic_route_view(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteView>> {
         use rocketmq_model::common::topic::TopicValidator;
 
         let Some(snapshot) = self.route_mutations.load(topic) else {
-            return Ok(TopicRouteLookupOutcome::NotFound);
+            return Ok(TopicRouteLookupStatus::NotFound);
         };
         debug!(
             "Loaded topic route snapshot: topic={}, version={}, published_at={}",
@@ -1574,15 +1586,15 @@ impl RouteInfoManager {
         );
 
         if !self
-            .name_server_runtime_inner
+            .name_server_runtime_handle
             .name_server_config()
             .support_acting_master
             || topic.starts_with(TopicValidator::SYNC_BROKER_MEMBER_GROUP_PREFIX)
         {
-            return Ok(TopicRouteLookupOutcome::Found(snapshot.base_view()));
+            return Ok(TopicRouteLookupStatus::Found(snapshot.base_view()));
         }
 
-        Ok(TopicRouteLookupOutcome::Found(
+        Ok(TopicRouteLookupStatus::Found(
             snapshot.acting_master_view(build_acting_master_route_data),
         ))
     }
@@ -1648,6 +1660,48 @@ impl RouteInfoManager {
     ) {
         self.metrics
             .record_registration_decode(wire_bytes, decoded_bytes, elapsed);
+    }
+
+    /// Pins endpoint membership to the exact route response. Heartbeat times are the local
+    /// NameServer's most recent registration or heartbeat observations for every member.
+    pub(crate) fn observation_origin(
+        &self,
+        topic: &str,
+        view: &TopicRouteView,
+    ) -> Option<rocketmq_protocol::protocol::route::NameserverRouteOrigin> {
+        let _guard = self.route_mutations.begin_management_read();
+        let snapshot = self.route_mutations.load(topic)?;
+        if snapshot.version != view.version() {
+            return None;
+        }
+        let mut oldest = u64::MAX;
+        let mut newest = 0;
+        let mut count = 0u16;
+        for broker in &view.route_data().broker_datas {
+            for address in broker.broker_addrs().values() {
+                if count >= 256 {
+                    return None;
+                }
+                let key = BrokerAddrInfo::new(CheetahString::from(broker.cluster()), address.clone());
+                let refresh = self.broker_live_table.get(&key)?.last_update_timestamp();
+                oldest = oldest.min(refresh);
+                newest = newest.max(refresh);
+                count += 1;
+            }
+        }
+        let now = current_millis();
+        if count == 0 || oldest == 0 || newest > now || snapshot.published_at > now {
+            return None;
+        }
+        Some(rocketmq_protocol::protocol::route::NameserverRouteOrigin {
+            incarnation: self.observation_incarnation.simple().to_string(),
+            generation: snapshot.version,
+            published_at_ms: snapshot.published_at,
+            sampled_at_ms: now,
+            oldest_broker_refresh_ms: oldest,
+            newest_broker_refresh_ms: newest,
+            broker_endpoints: count,
+        })
     }
 
     pub(crate) fn route_freshness_millis(&self, route: &TopicRouteData) -> Option<u64> {
@@ -2060,10 +2114,10 @@ mod tests {
     use super::*;
     use crate::bootstrap::Builder;
 
-    fn expect_found<T>(result: RouteResult<TopicRouteLookupOutcome<T>>, expectation: &str) -> T {
+    fn expect_found<T>(result: RouteResult<TopicRouteLookupStatus<T>>, expectation: &str) -> T {
         match result.expect(expectation) {
-            TopicRouteLookupOutcome::Found(value) => value,
-            TopicRouteLookupOutcome::NotFound => panic!("{expectation}"),
+            TopicRouteLookupStatus::Found(value) => value,
+            TopicRouteLookupStatus::NotFound => panic!("{expectation}"),
         }
     }
 
@@ -2558,7 +2612,7 @@ mod tests {
         );
         assert!(matches!(
             manager.pickup_topic_route_data(topic.as_str()),
-            Ok(TopicRouteLookupOutcome::NotFound)
+            Ok(TopicRouteLookupStatus::NotFound)
         ));
     }
 
@@ -2619,21 +2673,21 @@ mod tests {
         manager.delete_topic(topic.clone(), None);
         assert!(matches!(
             manager.pickup_topic_route_data(topic.as_str()),
-            Ok(TopicRouteLookupOutcome::NotFound)
+            Ok(TopicRouteLookupStatus::NotFound)
         ));
     }
 
     #[test]
-    fn missing_topic_is_an_explicit_normal_lookup_outcome() {
+    fn missing_topic_is_an_explicit_normal_lookup_status() {
         let (_bootstrap, manager) = test_route_manager();
 
         assert!(matches!(
             manager.pickup_topic_route_data("missing-topic"),
-            Ok(TopicRouteLookupOutcome::NotFound)
+            Ok(TopicRouteLookupStatus::NotFound)
         ));
         assert!(matches!(
             manager.load_topic_route_view("missing-topic"),
-            Ok(TopicRouteLookupOutcome::NotFound)
+            Ok(TopicRouteLookupStatus::NotFound)
         ));
     }
 

@@ -49,12 +49,13 @@ use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_store::BrokerAdminStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use tracing::warn;
 
+use crate::broker::broker_runtime_config_state::BrokerClientEventLimit;
 use crate::failover::escape_bridge::EscapeBridge;
 use crate::lite::lite_consumer_lag_calculator::LiteConsumerLagCalculator;
 use crate::lite::lite_consumer_lag_calculator::LiteConsumerLagDataSource;
@@ -73,7 +74,7 @@ pub(crate) struct LiteManagerPolicy {
     store_type: CheetahString,
     max_lmq_num: i32,
     broker_name: CheetahString,
-    max_client_event_count: i32,
+    max_client_event_count: BrokerClientEventLimit,
     dispatch_delay_millis: u64,
     wildcard_dispatch_delay_millis: u64,
 }
@@ -84,10 +85,15 @@ impl LiteManagerPolicy {
             store_type: CheetahString::from_slice(message_store_config.store_type.get_store_type()),
             max_lmq_num: message_store_config.max_lmq_consume_queue_num as i32,
             broker_name: broker_config.broker_name().clone(),
-            max_client_event_count: broker_config.max_client_event_count,
+            max_client_event_count: BrokerClientEventLimit::fixed(broker_config.max_client_event_count.max(1) as usize),
             dispatch_delay_millis: broker_config.lite_event_full_dispatch_delay_time,
             wildcard_dispatch_delay_millis: broker_config.lite_event_full_dispatch_delay_time_for_wildcard_group,
         }
+    }
+
+    pub(crate) fn with_client_event_limit(mut self, limit: BrokerClientEventLimit) -> Self {
+        self.max_client_event_count = limit;
+        self
     }
 }
 
@@ -306,7 +312,7 @@ impl<MS: BrokerAdminStore> LiteManagerProcessor<MS> {
 }
 
 impl<MS: BrokerAdminStore + 'static> RequestProcessor for LiteManagerProcessor<MS> {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 }
@@ -315,7 +321,7 @@ impl<MS: BrokerAdminStore> LiteManagerProcessor<MS> {
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original_opaque = request.original_identity().original_opaque();
         let command_factory = self.context.command_factory;
         let result = self.process_command(request.command_mut()).await;
@@ -830,8 +836,11 @@ impl<MS: BrokerAdminStore> LiteManagerProcessor<MS> {
             .as_ref()
             .map(|config| config.max_client_event_count())
             .filter(|count| *count > 0)
-            .unwrap_or(self.context.policy.max_client_event_count)
-            .max(1) as usize;
+            .map_or_else(
+                || self.context.policy.max_client_event_count.get(),
+                |count| count as usize,
+            )
+            .max(1);
         let delay = if group_config.is_some_and(|config| config.lite_sub_wildcard()) {
             self.context.policy.wildcard_dispatch_delay_millis
         } else {
@@ -970,10 +979,10 @@ mod tests {
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
-    use rocketmq_transport::api::EmbeddedDispatchOutcome;
-    use rocketmq_transport::api::HandlerOutcome;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::RemotingRequest;
     use rocketmq_transport::api::RequestProcessor;
+    use rocketmq_transport::api::ResponseAction;
     use rocketmq_transport::api::TransportSecurity;
     use rocketmq_transport::test_support::EmbeddedRequestHarness;
 
@@ -1004,7 +1013,7 @@ mod tests {
         async fn process(
             &mut self,
             request: &mut RemotingRequest,
-        ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+        ) -> crate::broker_error::BrokerResult<ResponseAction> {
             self.inner.lock().await.process(request).await
         }
     }
@@ -1064,7 +1073,7 @@ mod tests {
     async fn dispatch_request(
         processor: LiteManagerProcessor<BrokerMessageStore>,
         command: RemotingCommand,
-    ) -> EmbeddedDispatchOutcome {
+    ) -> EmbeddedDispatchResult {
         let dispatcher = Arc::new(AuthorizedCommandDispatcher::new(
             SharedLiteManagerProcessor {
                 inner: Arc::new(tokio::sync::Mutex::new(processor)),
@@ -1103,7 +1112,7 @@ mod tests {
         assert_eq!(policy.store_type, message_store_config.store_type.get_store_type());
         assert_eq!(policy.max_lmq_num, 23);
         assert_eq!(policy.broker_name, *broker_config.broker_name());
-        assert_eq!(policy.max_client_event_count, 17);
+        assert_eq!(policy.max_client_event_count.get(), 17);
         assert_eq!(policy.dispatch_delay_millis, 29);
     }
 
@@ -1114,7 +1123,7 @@ mod tests {
         let request =
             RemotingCommand::create_request_command(RequestCode::GetBrokerLiteInfo, EmptyHeader {}).set_opaque(8_808);
 
-        let EmbeddedDispatchOutcome::Reply(plan) = dispatch_request(processor, request).await else {
+        let EmbeddedDispatchResult::Reply(plan) = dispatch_request(processor, request).await else {
             panic!("Lite manager must return an inline remoting response");
         };
 

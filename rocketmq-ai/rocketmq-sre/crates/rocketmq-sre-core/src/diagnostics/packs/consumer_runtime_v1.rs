@@ -15,7 +15,7 @@
 use super::super::DiagnosticContext;
 use super::super::DiagnosticPack;
 use super::super::EvidenceRequirement;
-use super::super::FindingOutcome;
+use super::super::FindingVerdict;
 use super::super::FollowUpQuery;
 use super::super::PackVersion;
 use super::super::RuleMatch;
@@ -78,6 +78,30 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
         OPTIONAL
     }
 
+    fn evidence_fields(&self, requirement_key: &str) -> Vec<rocketmq_sre_contracts::EvidenceFieldContract> {
+        use rocketmq_sre_contracts::{EvidenceFieldContract, EvidenceFieldKind};
+        if requirement_key != "runtime" {
+            return Vec::new();
+        }
+        [
+            ("connected", EvidenceFieldKind::Boolean),
+            ("running_info_available", EvidenceFieldKind::Boolean),
+            ("rebalance_in_progress", EvidenceFieldKind::Boolean),
+            ("unassigned_queues", EvidenceFieldKind::Number),
+            ("process_rt_ms", EvidenceFieldKind::Number),
+            ("paused", EvidenceFieldKind::Boolean),
+            ("commit_failures", EvidenceFieldKind::Number),
+            ("seek_operations", EvidenceFieldKind::Number),
+            ("client_version_supported", EvidenceFieldKind::Boolean),
+        ]
+        .into_iter()
+        .map(|(path, kind)| EvidenceFieldContract {
+            path: path.to_owned(),
+            kind,
+        })
+        .collect()
+    }
+
     fn rule_codes(&self) -> &'static [&'static str] {
         RULES
     }
@@ -132,7 +156,7 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
                 "CONSUMER_CONNECTION_LOST",
                 "The consumer connection or running information is unavailable",
                 Severity::Critical,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The read-only runtime snapshot reports a disconnected client",
             ));
         }
@@ -148,7 +172,7 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
                     "CONSUMER_REBALANCE_STALLED",
                     "Rebalance is in progress while queues remain unassigned",
                     Severity::Critical,
-                    FindingOutcome::Fault,
+                    FindingVerdict::Fault,
                     "Rebalance and allocation fields jointly match the stalled rule",
                 )
                 .map(|finding| finding.with_matched_signals(2)),
@@ -164,7 +188,7 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
                 "CONSUMER_PROCESSING_SLOW",
                 "Consumer processing latency exceeds the one-second Wave A threshold",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime snapshot reports elevated process RT",
             ));
         }
@@ -182,7 +206,7 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
                 "CONSUMER_OFFSET_CONTROL_ANOMALY",
                 "Pause, commit failure, or seek activity can interrupt normal offset progress",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime snapshot reports offset-control activity",
             ));
         }
@@ -193,7 +217,7 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
                 "CONSUMER_CLIENT_VERSION_UNSUPPORTED",
                 "The consumer client version is outside the supported compatibility range",
                 Severity::Warning,
-                FindingOutcome::Fault,
+                FindingVerdict::Fault,
                 "The runtime snapshot marks the client version unsupported",
             ));
         }
@@ -205,7 +229,7 @@ impl DiagnosticPack for ConsumerRuntimeV1 {
                 "CONSUMER_RUNTIME_HEALTHY",
                 "Connection, rebalance, allocation, processing, and offset controls are healthy",
                 Severity::Info,
-                FindingOutcome::Healthy,
+                FindingVerdict::Healthy,
                 "The complete consumer runtime snapshot crosses no deterministic threshold",
             ));
         }

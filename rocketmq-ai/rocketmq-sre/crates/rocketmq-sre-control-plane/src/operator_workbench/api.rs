@@ -25,12 +25,14 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::get;
+use axum::routing::post;
 use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::IncidentId;
 use rocketmq_sre_contracts::IncidentOperationRequest;
 use rocketmq_sre_contracts::IncidentOperationResult;
 use rocketmq_sre_contracts::IncidentOperationsState;
 use rocketmq_sre_contracts::ShiftHandoffSummary;
+use rocketmq_sre_contracts::{IncidentHandoffCommand, IncidentHandoffPage, IncidentHandoffVersion};
 
 use super::model::OperationsReportFormat;
 use super::model::OperationsReportQuery;
@@ -49,8 +51,31 @@ pub(crate) fn routes() -> Router<AppState> {
                 .post(apply_incident_operation)
                 .layer(DefaultBodyLimit::max(16 * 1024)),
         )
+        .route(
+            "/v1/incidents/{id}/shift-handoffs",
+            get(get_incident_handoffs)
+                .post(apply_incident_handoff)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/v1/notifications/deliveries/{id}/acknowledgements",
+            post(acknowledge_delivery),
+        )
         .route("/v1/operations/shift-handoff", get(get_shift_handoff))
         .route("/v1/operations/reports", get(get_operations_report))
+}
+
+async fn acknowledge_delivery(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    headers: HeaderMap,
+) -> Result<Json<super::repository::notification_ack::NotificationAck>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state
+        .operations
+        .acknowledge_delivery(&auth, id, correlation_id(&headers))
+        .await
+        .map(Json)
 }
 
 async fn get_incident_operations(
@@ -76,6 +101,39 @@ async fn apply_incident_operation(
     state
         .operations
         .apply_incident_operation(&auth, parse_incident_id(&id)?, &request, correlation_id(&headers))
+        .await
+        .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+struct HandoffHistoryQuery {
+    before: Option<uuid::Uuid>,
+}
+
+async fn get_incident_handoffs(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<HandoffHistoryQuery>,
+) -> Result<Json<IncidentHandoffPage>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state
+        .operations
+        .incident_handoffs(&auth, parse_incident_id(&id)?, query.before)
+        .await
+        .map(Json)
+}
+
+async fn apply_incident_handoff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(command): Json<IncidentHandoffCommand>,
+) -> Result<Json<IncidentHandoffVersion>, ControlPlaneRequestFailure> {
+    let auth = state.auth.authorize(&headers, None).await?;
+    state
+        .operations
+        .apply_handoff(&auth, parse_incident_id(&id)?, &command)
         .await
         .map(Json)
 }

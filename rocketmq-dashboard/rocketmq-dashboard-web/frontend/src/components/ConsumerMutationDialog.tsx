@@ -1,3 +1,4 @@
+import { t, useFeedback } from '../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { brokerApi } from '../api/broker_api';
 import { userErrorMessage } from '../api/client';
@@ -83,7 +84,7 @@ export default function ConsumerMutationDialog({
   const [brokers, setBrokers] = useState<string[]>([]);
   const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFeedback<string | null>(null);
   const [result, setResult] = useState<ConsumerOperationResult | null>(null);
   const mutationKind = mode === 'create' ? 'create' : 'update';
   const mutationTarget = mode === 'create' ? group.trim() : consumerGroup;
@@ -215,7 +216,7 @@ export default function ConsumerMutationDialog({
         if (!cancelled && isCurrentOperation(identity, requestGeneration, operationTarget)) setReady(true);
       } catch (reason) {
         if (!cancelled && isCurrentOperation(identity, requestGeneration, operationTarget)) {
-          setError(userErrorMessage(reason, 'Unable to load consumer targets.'));
+          setError(() => userErrorMessage(reason, t('Unable to load consumer targets.')));
         }
       }
     })();
@@ -226,11 +227,11 @@ export default function ConsumerMutationDialog({
 
   const submit = async () => {
     if (mode === 'create' && !group.trim()) {
-      setError('Consumer group is required.');
+      setError(() => t('Consumer group is required.'));
       return;
     }
     if (form.brokerNameList.length === 0) {
-      setError('Select at least one broker target.');
+      setError(() => t('Select at least one broker target.'));
       return;
     }
     const submittedGroup = mode === 'create' ? group.trim() : consumerGroup || group;
@@ -267,7 +268,7 @@ export default function ConsumerMutationDialog({
       }
     } catch (reason) {
       if (isCurrentOperation(identity, requestGeneration, submittedGroup)) {
-        setError(userErrorMessage(reason, 'Unable to save the consumer group.'));
+        setError(() => userErrorMessage(reason, t('Unable to save the consumer group.')));
       }
     } finally {
       finishConsumerMutation(ticket);
@@ -294,22 +295,20 @@ export default function ConsumerMutationDialog({
         onInteractOutside={preventLockedDismiss}
       >
         <DialogHeader>
-          <DialogTitle>{mode === 'create' ? 'Create consumer group' : `Edit ${consumer?.rawGroupName ?? group}`}</DialogTitle>
-          <DialogDescription>
-            Configure subscription group targets and broker-side limits.
-          </DialogDescription>
+          <DialogTitle>{mode === 'create' ? t('Create consumer group') : t('Edit {value}', { value: consumer?.rawGroupName ?? group })}</DialogTitle>
+          <DialogDescription>{t('Configure subscription group targets and broker-side limits.')}</DialogDescription>
         </DialogHeader>
 
         <div className="consumer-mutation-form">
           {mode === 'create' ? (
             <div className="field">
-              <Label htmlFor="consumer-mutation-group">Consumer group</Label>
+              <Label htmlFor="consumer-mutation-group">{t('Consumer group')}</Label>
               <Input id="consumer-mutation-group" value={group} disabled={mutationLocked} onChange={(event) => setGroup(event.target.value)} />
             </div>
           ) : null}
 
           <div className="field">
-            <Label>Broker targets</Label>
+            <Label>{t('Broker targets')}</Label>
             <div className="consumer-target-checkboxes">
               {brokers.map((broker) => (
                 <label key={broker} className="compact-check">
@@ -325,18 +324,18 @@ export default function ConsumerMutationDialog({
           </div>
 
           <div className="form-grid consumer-mutation-grid">
-            <NumberField label="Retry queue nums" value={form.retryQueueNums} onChange={(value) => setForm((current) => ({ ...current, retryQueueNums: value }))} />
-            <NumberField label="Retry max times" value={form.retryMaxTimes} onChange={(value) => setForm((current) => ({ ...current, retryMaxTimes: value }))} />
-            <NumberField label="Broker id" value={form.brokerId} onChange={(value) => setForm((current) => ({ ...current, brokerId: value }))} />
-            <NumberField label="Slow broker id" value={form.whichBrokerWhenConsumeSlowly} onChange={(value) => setForm((current) => ({ ...current, whichBrokerWhenConsumeSlowly: value }))} />
-            <NumberField label="Consume timeout minutes" value={form.consumeTimeoutMinute} onChange={(value) => setForm((current) => ({ ...current, consumeTimeoutMinute: value }))} />
+            <NumberField label={t('Retry queue nums')} value={form.retryQueueNums} onChange={(value) => setForm((current) => ({ ...current, retryQueueNums: value }))} />
+            <NumberField label={t('Retry max times')} value={form.retryMaxTimes} onChange={(value) => setForm((current) => ({ ...current, retryMaxTimes: value }))} />
+            <NumberField label={t('Broker id')} value={form.brokerId} onChange={(value) => setForm((current) => ({ ...current, brokerId: value }))} />
+            <NumberField label={t('Slow broker id')} value={form.whichBrokerWhenConsumeSlowly} onChange={(value) => setForm((current) => ({ ...current, whichBrokerWhenConsumeSlowly: value }))} />
+            <NumberField label={t('Consume timeout minutes')} value={form.consumeTimeoutMinute} onChange={(value) => setForm((current) => ({ ...current, consumeTimeoutMinute: value }))} />
           </div>
 
           <div className="consumer-mutation-flags">
-            <CheckboxField label="Consume enabled" checked={form.consumeEnable} onChange={(checked) => setForm((current) => ({ ...current, consumeEnable: checked }))} />
-            <CheckboxField label="Consume from minimum" checked={form.consumeFromMinEnable} onChange={(checked) => setForm((current) => ({ ...current, consumeFromMinEnable: checked }))} />
-            <CheckboxField label="Broadcast consume" checked={form.consumeBroadcastEnable} onChange={(checked) => setForm((current) => ({ ...current, consumeBroadcastEnable: checked }))} />
-            <CheckboxField label="Orderly consume" checked={form.consumeMessageOrderly} onChange={(checked) => setForm((current) => ({ ...current, consumeMessageOrderly: checked }))} />
+            <CheckboxField label={t('Consume enabled')} checked={form.consumeEnable} onChange={(checked) => setForm((current) => ({ ...current, consumeEnable: checked }))} />
+            <CheckboxField label={t('Consume from minimum')} checked={form.consumeFromMinEnable} onChange={(checked) => setForm((current) => ({ ...current, consumeFromMinEnable: checked }))} />
+            <CheckboxField label={t('Broadcast consume')} checked={form.consumeBroadcastEnable} onChange={(checked) => setForm((current) => ({ ...current, consumeBroadcastEnable: checked }))} />
+            <CheckboxField label={t('Orderly consume')} checked={form.consumeMessageOrderly} onChange={(checked) => setForm((current) => ({ ...current, consumeMessageOrderly: checked }))} />
           </div>
         </div>
 
@@ -345,8 +344,8 @@ export default function ConsumerMutationDialog({
             {result.targets.map((target) => (
               <div key={`${target.kind}:${target.target}`} className={target.success ? 'notice notice-success' : 'notice notice-danger'}>
                 <strong>{target.target}</strong> {target.kind} · {target.success
-                  ? target.message ?? 'Consumer target operation completed'
-                  : `${target.error?.code ?? 'CONSUMER_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? 'Consumer target operation failed'}`}
+                  ? target.message ?? t('Consumer target operation completed')
+                  : `${target.error?.code ?? 'CONSUMER_TARGET_OPERATION_FAILED'}: ${target.error?.message ?? t('Consumer target operation failed')}`}
               </div>
             ))}
           </div>
@@ -354,9 +353,9 @@ export default function ConsumerMutationDialog({
         {error ? <div className="inline-validation" role="alert">{error}</div> : null}
 
         <DialogFooter>
-          <Button type="button" variant="outline" disabled={mutationLocked} onClick={() => requestOpenChange(false)}>Cancel</Button>
+          <Button type="button" variant="outline" disabled={mutationLocked} onClick={() => requestOpenChange(false)}>{t('Cancel')}</Button>
           <Button type="button" disabled={mutationLocked || loading || (mode === 'edit' && !ready)} onClick={() => void submit()}>
-            {loading ? 'Saving' : mode === 'create' ? 'Create group' : 'Update group'}
+            {loading ? t('Saving') : mode === 'create' ? t('Create group') : t('Update group')}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -20,20 +20,18 @@ use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
 use rocketmq_model::common::FAQUrl;
 use rocketmq_protocol::code::response_code::ResponseCode;
-use rocketmq_protocol::common::message::message_decoder::message_properties_to_string;
 use rocketmq_protocol::protocol::header::notification_request_header::NotificationRequestHeader;
 use rocketmq_protocol::protocol::header::notification_response_header::NotificationResponseHeader;
 use rocketmq_protocol::protocol::subscription::subscription_group_config::SubscriptionGroupConfig;
 use rocketmq_runtime::common::time_utils::current_millis;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_transport::api::DeferredWakeReason;
 
-use super::super::core::NotificationCoreOutcome;
+use super::super::core::NotificationCoreDecision;
 use super::super::NotificationPolicy;
 use super::super::NotificationPopOffsetCapability;
 use super::super::NotificationProcessor;
@@ -44,7 +42,7 @@ use crate::broker_runtime::BrokerMessageStore;
 use crate::broker_runtime::BrokerRuntime;
 use crate::failover::escape_bridge::EscapeBridge;
 use crate::long_polling::notification_deferred::deadline::NotificationWaitDeadline;
-use crate::long_polling::notification_deferred::deadline::NotificationWaitDeadlineOutcome;
+use crate::long_polling::notification_deferred::deadline::NotificationWaitDecision;
 use crate::long_polling::notification_deferred::index::NotificationMatchCriteria;
 use crate::long_polling::notification_deferred::service::NotificationRequestData;
 use crate::long_polling::notification_deferred::service::ResumeNotification;
@@ -169,8 +167,8 @@ fn resume_request() -> ResumeNotification {
     let deadline = match NotificationWaitDeadline::checked(now, 60_000, now, tokio::time::Instant::now())
         .expect("live Notification test deadline must not overflow")
     {
-        NotificationWaitDeadlineOutcome::Pending(deadline) => deadline,
-        NotificationWaitDeadlineOutcome::Rejected(rejection) => {
+        NotificationWaitDecision::Pending(deadline) => deadline,
+        NotificationWaitDecision::Rejected(rejection) => {
             panic!("live Notification test deadline was rejected: {rejection:?}")
         }
     };
@@ -181,17 +179,16 @@ fn resume_request() -> ResumeNotification {
     )
 }
 
-fn stored_message() -> MessageExtBrokerInner {
+fn stored_message() -> AppendMessage {
     stored_message_for("topic-a")
 }
 
-fn stored_message_for(topic: &str) -> MessageExtBrokerInner {
-    let mut message = MessageExtBrokerInner::default();
-    message.set_topic(CheetahString::from_string(topic.to_owned()));
-    message.message_ext_inner.set_queue_id(0);
-    message.set_body(Bytes::from_static(b"deferred-notification-message"));
-    message.set_wait_store_msg_ok(false);
-    message.properties_string = message_properties_to_string(message.get_properties());
+fn stored_message_for(topic: &str) -> AppendMessage {
+    let mut message = crate::test_support::append_message(
+        CheetahString::from_string(topic.to_owned()),
+        Bytes::from_static(b"deferred-notification-message"),
+    );
+    message.message_mut().set_wait_store_msg_ok(false).unwrap();
     message
 }
 
@@ -224,8 +221,8 @@ async fn notification_core_finds_message_from_configured_retry_topic() {
         .await
         .expect("retry-store Notification core")
     {
-        NotificationCoreOutcome::Ready(ready) => ready,
-        NotificationCoreOutcome::Reply(response) => {
+        NotificationCoreDecision::Ready(ready) => ready,
+        NotificationCoreDecision::Reply(response) => {
             panic!("retry-store Notification core failed with code {}", response.code())
         }
     };
@@ -359,8 +356,8 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
             .await
             .expect("owner-controlled Notification validation response")
         {
-            NotificationCoreOutcome::Reply(response) => response,
-            NotificationCoreOutcome::Ready(_) => panic!("Notification validation failure must be terminal"),
+            NotificationCoreDecision::Reply(response) => response,
+            NotificationCoreDecision::Ready(_) => panic!("Notification validation failure must be terminal"),
         };
         assert_eq!(response.code(), expected as i32);
         assert_eq!(response.opaque(), 20_002);
@@ -471,8 +468,8 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         .await
         .expect("unblocked order Notification core")
     {
-        NotificationCoreOutcome::Ready(ready) => ready,
-        NotificationCoreOutcome::Reply(response) => {
+        NotificationCoreDecision::Ready(ready) => ready,
+        NotificationCoreDecision::Reply(response) => {
             panic!("unblocked order request failed with code {}", response.code())
         }
     };
@@ -484,8 +481,8 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         .await
         .expect("same-attempt order Notification core")
     {
-        NotificationCoreOutcome::Ready(ready) => ready,
-        NotificationCoreOutcome::Reply(response) => {
+        NotificationCoreDecision::Ready(ready) => ready,
+        NotificationCoreDecision::Reply(response) => {
             panic!("same-attempt order request failed with code {}", response.code())
         }
     };
@@ -497,8 +494,8 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         .await
         .expect("blocked order Notification core")
     {
-        NotificationCoreOutcome::Ready(ready) => ready,
-        NotificationCoreOutcome::Reply(response) => {
+        NotificationCoreDecision::Ready(ready) => ready,
+        NotificationCoreDecision::Reply(response) => {
             panic!("blocked order request failed with code {}", response.code())
         }
     };
@@ -520,8 +517,8 @@ async fn notification_core_characterizes_permission_topic_group_queue_filter_and
         .await
         .expect("filter parse remains an owner-controlled response")
     {
-        NotificationCoreOutcome::Reply(response) => response,
-        NotificationCoreOutcome::Ready(_) => panic!("enabled invalid Notification filter must be terminal"),
+        NotificationCoreDecision::Reply(response) => response,
+        NotificationCoreDecision::Ready(_) => panic!("enabled invalid Notification filter must be terminal"),
     };
     assert_eq!(response.code(), ResponseCode::SubscriptionParseFailed as i32);
     assert_eq!(response.opaque(), 20_008);

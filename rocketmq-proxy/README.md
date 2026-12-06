@@ -47,6 +47,11 @@ The runtime is assembled by `ProxyRuntimeBuilder`:
 - `ClusterServiceManager` forwards work to the configured RocketMQ cluster.
 - `LocalServiceManager` runs against an embedded broker facade.
 
+Automatically assembled Cluster and Local services use an internal `dependency_service_context` derived from
+the application's injected parent context. Injected service managers and custom processors do not create this child
+context. Cleanup stops dependency health, the Broker Remoting handler, the dependency task group, authentication,
+and the parent Proxy task group, in that order, using one shared deadline and collecting cleanup failures.
+
 ## Protocol Surface
 
 ### gRPC
@@ -175,6 +180,7 @@ CLI options override the loaded file for the fields they control:
 rocketmq-proxy-rust [-c <proxy.toml>] [--mode cluster|local]
   [--grpcListenAddr <host:port>]
   [--enableRemoting] [--remotingListenAddr <host:port>]
+  [--remotingAccessAddr <host[:port]>]
   [--namesrvAddr <host:port>] [--printConfig]
 ```
 
@@ -248,7 +254,9 @@ aclFileWatchEnabled = false
 | `grpc.listenAddr` | `0.0.0.0:8081` | gRPC bind address for the v2 `MessagingService`. |
 | `remoting.enabled` | `false` | Enables the remoting compatibility ingress. |
 | `remoting.listenAddr` | `0.0.0.0:8080` | Remoting bind address when enabled. |
+| `remoting.accessAddr` | unset | Address that Remoting route responses return for every Broker, as `host` or `host:port` (a bare host keeps the listen port), so Remoting clients send and pull through the proxy. Unset uses the listen address, or this host's address when listening on all interfaces. Set it behind NAT, in containers, or behind a load balancer. |
 | `cluster.namesrvAddr` | unset | NameServer address used by cluster mode. |
+| `cluster.brokerClusterName` | `DefaultCluster` | Broker cluster that cluster mode serves; also the ACL `Cluster` resource unless `auth.clusterName` is set. |
 | `cluster.routeCacheTtlMs` | `5000` | Route cache TTL used by cluster clients. |
 | `runtime.consumerResponsePermits` | `1024` | Maximum concurrent Receive/Pull response streams retaining broker results. |
 | `runtime.consumerResponseBytes` | `67108864` | Hard retained-byte budget shared by Receive/Pull response streams. |
@@ -260,6 +268,7 @@ aclFileWatchEnabled = false
 | `session.receiptHandleTtlMs` | `300000` | Receipt handle tracking TTL. |
 | `auth.authenticationEnabled` | `false` | Enables request authentication. |
 | `auth.authorizationEnabled` | `false` | Enables ACL authorization. |
+| `auth.clusterName` | blank | Overrides the mode's `brokerClusterName` for Broker selection in cluster mode and for the ACL `Cluster` resource. Blank follows the mode. |
 
 ## Authentication
 
@@ -293,8 +302,16 @@ async fn run_proxy(config: ProxyConfig, context: ChildServiceContext) -> ProxyRe
 ```
 
 Use `ProxyRuntime::builder` to inject a custom `ServiceManager`,
-`ClientSessionRegistry`, `ProxyAuthRuntime`, request hooks, metrics, or remoting
-backend.
+`ClientSessionRegistry`, `ProxyAuthRuntime`, request hooks, metrics, or the
+optional broker remoting handler via `with_broker_remoting_handler`. The handler
+receives decoded commands for the broker-routed remoting request codes
+(`ForwardToBroker` and the queue-lock routes) and returns `EmbeddedDispatchResult`.
+Supply it alongside an injected `ServiceManager`; without a custom service manager,
+automatic dependency construction selects `LocalBrokerRemotingAdapter` or
+`ClusterBrokerRemotingAdapter` for the configured mode and ignores the handler
+override. A custom service manager without a handler leaves broker-routed remoting
+requests unsupported. `with_remoting_backend(...)` is a deprecated wrapper for
+`with_broker_remoting_handler(...)`; migrate by renaming the call.
 
 ## Crate Layout
 
@@ -313,6 +330,65 @@ rocketmq-proxy/
   src/observability.rs   Hooks, in-memory metrics, optional OTel metric records
   tests/                 gRPC and remoting ingress integration tests
 ```
+
+## Backend and Remoting TLS
+
+Build the Proxy with `--features tls` to enable TLS for its cluster client and
+Remoting listener as well as gRPC. Cluster-only builds use
+`--no-default-features --features cluster-mode,tls`. The three transports are
+configured independently; configuring gRPC does not secure backend connections.
+
+The backend client uses the canonical transport configuration:
+
+```toml
+[cluster.tlsConfig]
+enable = true
+configFile = ""
+testModeEnable = false
+
+[cluster.tlsConfig.client]
+authServer = true
+trustCertPath = "/run/secrets/backend-ca.pem"
+# Optional mutual TLS: configure both certPath and keyPath together.
+```
+
+Both metadata reads and send producers use this configuration. A missing
+`trustCertPath` retains the transport's native trust-store semantics. The peer's
+actual DNS name or IP must match its certificate SAN. Internal RPC authentication
+remains separate: enable `enableAclRpcHookForClusterMode` and provide the existing
+private inner-client credentials on both the signer and receiving auth providers.
+
+Remoting ingress can use its own mounted server identity:
+
+```toml
+[remoting]
+enabled = true
+listenAddr = "0.0.0.0:8080"
+
+[remoting.tlsConfig]
+enable = true
+configFile = ""
+testModeEnable = false
+
+[remoting.tlsConfig.server]
+mode = "enforcing"
+certPath = "/run/secrets/proxy.pem"
+keyPath = "/run/secrets/proxy.key"
+needClientAuth = "none"
+```
+
+To require client certificates, use `needClientAuth = "require"`,
+`authClient = true` and `trustCertPath` under the server table. RPC authentication
+and authorization still apply. Bootstrap security-profile material checks do not
+enable any transport automatically.
+
+These new startup-only fields default to TLS off for existing configurations.
+Enabled fields require direct typed settings (`configFile = ""`); implicit TLS
+properties-file overrides, test mode and unverified backend certificates are
+rejected. Configuration errors and Debug output do not echo their private material
+paths. Certificate parsing and CA/SAN validation remain owned by the transport;
+invalid material never establishes a verified connection. No execution or action
+qualification follows from TLS or readiness.
 
 ## Feature Flags
 

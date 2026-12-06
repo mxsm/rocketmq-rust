@@ -34,11 +34,9 @@ use rocketmq_runtime::BudgetLimit;
 use rocketmq_runtime::BudgetedItem;
 use rocketmq_runtime::BudgetedQueue;
 use rocketmq_runtime::FullPolicy;
-use rocketmq_runtime::QueuePushOutcome;
-use rocketmq_runtime::RateLimit;
+use rocketmq_runtime::QueueEnqueueStatus;
 use rocketmq_runtime::ResourceBudget;
 use rocketmq_runtime::ResourcePermit;
-use rocketmq_runtime::Shutdown;
 use serde::Serialize;
 use tokio::sync::Mutex;
 use tokio::time::Instant as TokioInstant;
@@ -229,7 +227,7 @@ impl PullRequestDispatcher {
         let shard = &self.shards[shard_index];
         shard.metrics.record_submitted();
         let retained_bytes = request.retained_bytes();
-        if let QueuePushOutcome::Rejected { rejection, .. } = shard.queue.try_push_data(request, retained_bytes) {
+        if let QueueEnqueueStatus::Rejected { rejection, .. } = shard.queue.try_push_data(request, retained_bytes) {
             shard.metrics.record_rejected();
             warn!(
                 shard_index = shard.index,
@@ -353,10 +351,10 @@ impl DelayedSchedulePayload {
                 if let Some(tx) = tx {
                     let retained_bytes = request.retained_bytes();
                     match tx.try_push_data(Box::new(request), retained_bytes) {
-                        QueuePushOutcome::Enqueued
-                        | QueuePushOutcome::Coalesced { .. }
-                        | QueuePushOutcome::DroppedStale { .. } => None,
-                        QueuePushOutcome::Rejected { item, rejection } => {
+                        QueueEnqueueStatus::Enqueued
+                        | QueueEnqueueStatus::Coalesced { .. }
+                        | QueueEnqueueStatus::DroppedStale { .. } => None,
+                        QueueEnqueueStatus::Rejected { item, rejection } => {
                             warn!(
                                 "POP request queue rejected a delayed request; retrying: {:?}",
                                 rejection
@@ -698,7 +696,8 @@ impl PullMessageService {
         let shard_queues = (0..self.shard_count)
             .map(|index| self.build_request_queue(format!("pull-worker-shard-{index}"), FullPolicy::Reject))
             .collect::<Result<Vec<BudgetedQueue<PullRequest>>, ClientError>>()?;
-        let (mut shutdown, tx_shutdown) = Shutdown::new(1);
+        // The main loop and every shard worker subscribe to one shutdown signal.
+        let (tx_shutdown, mut shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let pop_instance = instance.clone();
         let service_context = instance.service_context().component("pull-message-service");
         *self
@@ -714,7 +713,7 @@ impl PullMessageService {
 
                 loop {
                     tokio::select! {
-                        _ = shutdown.recv() => {
+                        _ = shutdown_rx.recv() => {
                             info!("{} received shutdown signal", "PullMessageService");
                             break;
                         }
@@ -855,11 +854,11 @@ impl PullMessageService {
         };
         let retained_bytes = command.retained_bytes();
         match queue.try_push_data(command, retained_bytes) {
-            QueuePushOutcome::DroppedStale { dropped } => {
+            QueueEnqueueStatus::DroppedStale { dropped } => {
                 self.delayed_scheduler_metrics.record_cancelled(dropped);
             }
-            QueuePushOutcome::Enqueued | QueuePushOutcome::Coalesced { .. } => {}
-            QueuePushOutcome::Rejected { .. } => self.delayed_scheduler_metrics.record_cancelled(1),
+            QueueEnqueueStatus::Enqueued | QueueEnqueueStatus::Coalesced { .. } => {}
+            QueueEnqueueStatus::Rejected { .. } => self.delayed_scheduler_metrics.record_cancelled(1),
         }
     }
 
@@ -922,14 +921,13 @@ impl PullMessageService {
     ) -> Result<BudgetedQueue<T>, ClientError> {
         let queue_count = self.queue_capacity.max(1);
         let queue_bytes = (self.resource_budget.limit().capacity.bytes / 16).max(1);
-        let queue_rate = u64::try_from(queue_count).unwrap_or(u64::MAX).max(1);
+        // Count, bytes and age bound the queue; an admission rate would refuse pull requests
+        // above some per-second count while there is still room for them.
         let budget = self
             .resource_budget
             .child(
                 name,
-                BudgetLimit::new(queue_count, queue_bytes, policy)
-                    .with_rate(RateLimit::new(queue_rate, queue_rate))
-                    .with_max_age(Duration::from_secs(300)),
+                BudgetLimit::new(queue_count, queue_bytes, policy).with_max_age(Duration::from_secs(300)),
             )
             .map_err(|error| ClientError::config_invalid_source("client.pull.requestQueue", true, error))?;
         Ok(BudgetedQueue::new(budget))
@@ -1056,7 +1054,7 @@ impl PullMessageService {
         let tx = self.tx.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         if let Some(tx) = tx {
             let retained_bytes = pop_request.retained_bytes();
-            if let QueuePushOutcome::Rejected { item, rejection } =
+            if let QueueEnqueueStatus::Rejected { item, rejection } =
                 tx.try_push_data(Box::new(pop_request), retained_bytes)
             {
                 warn!(
@@ -1334,7 +1332,7 @@ mod tests {
         let first = test_pop_request(0);
         assert!(matches!(
             queue.try_push_data(Box::new(first), std::mem::size_of::<PopRequest>()),
-            rocketmq_runtime::QueuePushOutcome::Enqueued
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
         ));
 
         let retry = DelayedSchedulePayload::Pop {
@@ -1353,6 +1351,23 @@ mod tests {
     }
 
     #[test]
+    fn drained_request_queue_admits_requests_beyond_its_capacity_per_second() {
+        let service = PullMessageService::with_capacity_and_shards(2, 1);
+        let queue = service
+            .build_request_queue::<u64>("pull-worker-burst", FullPolicy::Reject)
+            .expect("request queue");
+        // A burst of three times the count, released in between, must all be admitted: a rate limit
+        // equal to the count refused everything after the first count in a second.
+        for request in 0..6_u64 {
+            assert!(matches!(
+                queue.try_push_data(request, 8),
+                rocketmq_runtime::QueueEnqueueStatus::Enqueued
+            ));
+            assert_eq!(queue.try_pop(), Some(request));
+        }
+    }
+
+    #[test]
     fn overload_rejects_excess_pull_worker_requests() {
         let service = PullMessageService::with_capacity_and_shards(2, 1);
         let queue = service
@@ -1361,19 +1376,19 @@ mod tests {
 
         assert!(matches!(
             queue.try_push_data(1, 1),
-            rocketmq_runtime::QueuePushOutcome::Enqueued
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
         ));
         assert!(matches!(
             queue.try_push_data(2, 1),
-            rocketmq_runtime::QueuePushOutcome::Enqueued
+            rocketmq_runtime::QueueEnqueueStatus::Enqueued
         ));
         assert!(matches!(
             queue.try_push_data(3, 1),
-            rocketmq_runtime::QueuePushOutcome::Rejected { .. }
+            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. }
         ));
         assert!(matches!(
             queue.try_push_data(4, 1),
-            rocketmq_runtime::QueuePushOutcome::Rejected { .. }
+            rocketmq_runtime::QueueEnqueueStatus::Rejected { .. }
         ));
 
         let snapshot = queue.snapshot();

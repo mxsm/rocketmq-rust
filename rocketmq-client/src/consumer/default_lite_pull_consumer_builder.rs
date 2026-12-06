@@ -152,7 +152,10 @@ impl DefaultLitePullConsumerBuilder {
         }
     }
 
-    /// Sets the name server address (required).
+    /// Sets an explicit NameServer address in the client configuration.
+    ///
+    /// If omitted, the builder uses the NameServer settings from
+    /// [`Self::client_options`], or from the default client options.
     ///
     /// # Examples
     ///
@@ -656,9 +659,9 @@ mod tests {
             .as_ref()
             .expect("Java LitePull default consume timestamp should be present");
 
-        assert!(rocketmq_runtime::common::util_all::parse_date(
+        assert!(rocketmq_runtime::common::time_utils::parse_date(
             timestamp,
-            rocketmq_runtime::common::util_all::YYYYMMDDHHMMSS
+            rocketmq_runtime::common::time_utils::YYYYMMDDHHMMSS
         )
         .is_some());
         let config = LitePullConsumerConfig::default();
@@ -666,9 +669,9 @@ mod tests {
             .consume_timestamp
             .as_ref()
             .expect("Java LitePull config default consume timestamp should be present");
-        assert!(rocketmq_runtime::common::util_all::parse_date(
+        assert!(rocketmq_runtime::common::time_utils::parse_date(
             config_timestamp,
-            rocketmq_runtime::common::util_all::YYYYMMDDHHMMSS
+            rocketmq_runtime::common::time_utils::YYYYMMDDHHMMSS
         )
         .is_some());
     }

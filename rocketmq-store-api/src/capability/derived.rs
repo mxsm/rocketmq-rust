@@ -12,25 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::Future;
-
 use crate::StoreError;
 
 /// Derived-record append capability with implementation-owned values.
-pub trait DerivedRecordSink: Send {
+#[trait_variant::make(Send)]
+pub trait DerivedRecordSink {
     /// Value type used for record.
     type Record: Send;
     /// Value type used for progress.
     type Progress: Send;
 
-    /// Appends derived data independently from primary append acknowledgement.
+    /// Appends derived data independently of primary append acknowledgement.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError`] with [`crate::StoreOperation::AppendDerived`]
     /// when derived progress cannot be persisted.
-    fn append_derived(
-        &mut self,
-        record: Self::Record,
-    ) -> impl Future<Output = Result<Self::Progress, StoreError>> + Send;
+    async fn append_derived(&mut self, record: Self::Record) -> Result<Self::Progress, StoreError>;
 }

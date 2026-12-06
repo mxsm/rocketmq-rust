@@ -38,6 +38,7 @@ pub mod trace;
 
 pub use attributes::base_attributes;
 pub use attributes::Attribute;
+pub use attributes::MetricAttributes;
 pub use config::ConsoleLogConfig;
 pub use config::FileLogConfig;
 pub use config::LogFormat;
@@ -114,7 +115,7 @@ pub use logging::FileLogLayer;
 pub use logging::LoggingGuard;
 pub use logging::TelemetryRuntimeGuard;
 pub use logging::TelemetryShutdownReport;
-pub use metrics::dashboard::DashboardStorageBackend;
+pub use metrics::dashboard::DashboardStorageEngine;
 pub use metrics::dashboard::DashboardStorageFailureLabel;
 pub use metrics::dashboard::DashboardStorageMetricsRecorder;
 pub use metrics::dashboard::DashboardStorageOperation;
@@ -125,13 +126,20 @@ pub use metrics::labels::METRIC_LABEL_SENTINEL;
 #[cfg(feature = "otel-traces")]
 pub use propagation::add_current_span_event_with_status;
 #[cfg(feature = "otel-traces")]
-pub use propagation::extract_context_with_handle;
+#[doc(hidden)]
+pub use propagation::bench_extract_trace_context;
+#[cfg(feature = "otel-traces")]
+pub use propagation::inject_current_context_into_message;
 #[cfg(feature = "otel-traces")]
 pub use propagation::inject_current_context_with_handle;
 #[cfg(feature = "otel-traces")]
 pub use propagation::record_span_parent_assignment_error;
 #[cfg(feature = "otel-traces")]
 pub use propagation::set_span_parent_from_properties_with_handle;
+#[cfg(feature = "otel-traces")]
+pub use propagation::SpanParentError;
+#[cfg(feature = "otel-traces")]
+pub use propagation::MAX_TRACE_CONTEXT_PROPERTY_BYTES;
 pub use propagation::TRACEPARENT;
 pub use propagation::TRACESTATE;
 pub use resolver::normalize_and_validate;
@@ -145,7 +153,6 @@ pub use runtime_diagnostics::start_runtime_diagnostics_endpoint_from_env;
 pub use runtime_diagnostics::start_runtime_diagnostics_endpoint_from_env_with_telemetry;
 pub use runtime_diagnostics::RuntimeDiagnosticsEndpointConfig;
 pub use runtime_diagnostics::RuntimeDiagnosticsEndpointHandle;
-pub use runtime_diagnostics::RuntimeDiagnosticsSources;
 pub use runtime_diagnostics::RUNTIME_DIAGNOSTICS_ALLOW_INSECURE_HTTP_ENV;
 pub use runtime_diagnostics::RUNTIME_DIAGNOSTICS_BIND_ADDR_ENV;
 pub use runtime_diagnostics::RUNTIME_DIAGNOSTICS_ENDPOINT_SCHEMA;
@@ -154,6 +161,10 @@ pub use runtime_diagnostics::RUNTIME_DIAGNOSTICS_SAMPLE_INTERVAL_SECONDS_ENV;
 pub use runtime_diagnostics::RUNTIME_DIAGNOSTICS_SCOPE;
 pub use runtime_diagnostics::RUNTIME_DIAGNOSTICS_TOKEN_FILE_ENV;
 pub use runtime_diagnostics::RUNTIME_METADATA_TARGETS_PATH;
+pub use runtime_diagnostics::{
+    ComponentCounterState, ComponentCounters, ComponentObservation, RuntimeDiagnosticsSources, COMPONENT_COUNTERS_PATH,
+    COMPONENT_COUNTERS_SCHEMA,
+};
 pub use runtime_diagnostics::{
     RuntimeDiagnosticsDataProvider, RuntimeDiagnosticsMode, RuntimeDiagnosticsService, RuntimeDiagnosticsStarted,
     RUNTIME_DIAGNOSTICS_MODE_ENV,
@@ -237,8 +248,7 @@ pub mod bench_support {
             && parent_report.is_healthy()
             && finished_accept_tasks >= 1
             && shutdown_report.leaked == 0
-            && shutdown_report.timed_out == 0
-            && shutdown_report.detached_still_running == 0;
+            && shutdown_report.timed_out == 0;
 
         PrometheusLifecycleProbe {
             task_count_before_scrape,

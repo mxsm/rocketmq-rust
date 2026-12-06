@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import type { DashboardOverview, TopicCurrentMetric } from '../../types/dashboard';
 
 export interface DashboardAdvisory {
@@ -15,10 +16,10 @@ export function buildDashboardAdvisories(overview: DashboardOverview): Dashboard
   if (overview.systemStatus.toUpperCase() !== 'UP') {
     advisories.push({
       id: 'system-status',
-      title: `System status is ${overview.systemStatus}`,
-      detail: 'Inspect the broker inventory for the current cluster state.',
+      title: t('System status is {systemStatus}', { systemStatus: overview.systemStatus }),
+      detail: t('Inspect the broker inventory for the current cluster state.'),
       target: '/brokers',
-      actionLabel: 'Inspect cluster',
+      actionLabel: t('Inspect cluster'),
       tone: 'warning'
     });
   }
@@ -26,10 +27,10 @@ export function buildDashboardAdvisories(overview: DashboardOverview): Dashboard
   if (!overview.currentNamesrv) {
     advisories.push({
       id: 'nameserver',
-      title: 'NameServer is not configured',
-      detail: 'Configure a NameServer address before running admin queries.',
+      title: t('NameServer is not configured'),
+      detail: t('Configure a NameServer address before running admin queries.'),
       target: '/config',
-      actionLabel: 'Open OPS',
+      actionLabel: t('Open OPS'),
       tone: 'destructive'
     });
   }
@@ -37,10 +38,10 @@ export function buildDashboardAdvisories(overview: DashboardOverview): Dashboard
   if (overview.brokerCount === 0) {
     advisories.push({
       id: 'brokers',
-      title: 'No brokers are visible',
-      detail: 'The current NameServer response contains no broker entries.',
+      title: t('No brokers are visible'),
+      detail: t('The current NameServer response contains no broker entries.'),
       target: '/brokers',
-      actionLabel: 'Open cluster',
+      actionLabel: t('Open cluster'),
       tone: 'destructive'
     });
   }
@@ -48,10 +49,10 @@ export function buildDashboardAdvisories(overview: DashboardOverview): Dashboard
   if (overview.messageBacklog > 0) {
     advisories.push({
       id: 'backlog',
-      title: 'Consumer backlog requires review',
-      detail: `${new Intl.NumberFormat('en-US').format(Math.round(overview.messageBacklog))} messages are waiting across consumer groups.`,
+      title: t('Consumer backlog requires review'),
+      detail: t('{value} messages are waiting across consumer groups.', { value: new Intl.NumberFormat('en-US').format(Math.round(overview.messageBacklog)) }),
       target: '/consumers',
-      actionLabel: 'Inspect consumers',
+      actionLabel: t('Inspect consumers'),
       tone: 'warning'
     });
   }

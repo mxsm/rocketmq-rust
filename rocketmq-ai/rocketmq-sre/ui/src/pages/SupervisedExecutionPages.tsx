@@ -1,24 +1,12 @@
-import {
-  Activity,
-  ArchiveX,
-  BookOpenCheck,
-  CalendarRange,
-  FileCheck2,
-  Fingerprint,
-  Play,
-  RefreshCw,
-  Route,
-  ShieldAlert,
-} from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Activity, ChevronRight, RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { createSupervisedSreApi } from "@/api/supervisedClient";
 import type {
   ActionPlanView,
-  AuditPage,
-  ExecutionSubmissionView,
+  ActionReadinessView,
   QuarantinePage,
   ResourceQuarantine,
 } from "@/api/types";
@@ -26,16 +14,29 @@ import { useAuth } from "@/auth/AuthContext";
 import { PageHeader } from "@/components/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { resourcePath } from "@/context/workspaceScope";
+import { useOptionalWorkspaceScope } from "@/context/WorkspaceScopeContext";
 import { ApprovalPanel } from "@/features/approvals/ApprovalPanel";
 import { AuditTimeline } from "@/features/audit/AuditTimeline";
-import { ChangeWorkspaceNav } from "@/features/change-management/ChangeWorkspace";
-import { ExecutionTimeline } from "@/features/executions/ExecutionTimeline";
+import { SubmissionRecoveryPanel } from "@/features/executions/SubmissionRecoveryPanel";
+import { useExecutionSubmission } from "@/features/executions/useExecutionSubmission";
 import { PlanDetail } from "@/features/plans/PlanDetail";
+import { supportedPlanReview } from "@/features/plans/planActionReview";
+import { PlanActionReadiness } from "@/features/plans/PlanActionReadiness";
+import { firstReadinessExpiry, planApprovalChecksPass, planNavigationSearch, planReadinessSatisfied, planScopeObject } from "@/features/plans/planReadinessPresentation";
+import { useReadinessExpiry } from "@/features/incidents/useReadinessExpiry";
+import { ActionReadinessScopeError, loggerQualificationSummary } from "@/features/incidents/actionReadinessPresentation";
+import { ObjectScopeBoundary } from "@/features/scope/ObjectScopeBoundary";
+import { ChangeDetailTool } from "@/features/change-management/ChangeDetailTool";
+import { usePageSnapshot } from "@/webmcp/usePageTool";
 import {
   formatTimestamp,
   shortDigest,
 } from "@/features/plans/planPresentation";
-import { useWorkflowProgress } from "@/hooks/useWorkflowProgress";
+import { useAsyncResource } from "@/hooks/useAsyncResource";
+import { useSupervisedApi as useActionApi } from "@/hooks/useSupervisedApi";
+import { useActionReadinessMessages } from "@/i18n/actionReadinessMessages";
+import { useClusterScope } from "@/hooks/useClusterScope";
 
 function useSupervisedApi() {
   const auth = useAuth();
@@ -50,121 +51,62 @@ function useSupervisedApi() {
 }
 
 export function ChangeCenterPage() {
-  const navigate = useNavigate();
-  const { auth } = useSupervisedApi();
-  const [planId, setPlanId] = useState("");
-  const [executionId, setExecutionId] = useState("");
-  const [correlationId, setCorrelationId] = useState("");
-  const clusterId = auth.session?.clusterIds[0];
-
-  const go = (event: FormEvent, path: string) => {
-    event.preventDefault();
-    navigate(path);
-  };
-
+  const { clusterId } = useClusterScope();
   return (
     <div className="page">
       <PageHeader
-        description="从不可变计划开始，完成异构 Critic、人工审批、受围栏执行、验证回滚和审计追踪。"
-        eyebrow="SUPERVISED CHANGE CONTROL"
+        description="安排变更窗口，核对执行计划，追踪验证、回滚和审批记录。"
         title="变更中心"
       />
-      <ChangeWorkspaceNav />
-      <section className="change-guardrail">
-        <ShieldAlert size={18} />
+      <aside className="change-guardrail" aria-label="变更审批要求">
+        <ShieldCheck aria-hidden="true" size={16} />
         <div>
-          <strong>所有变更都经过 Control Plane 与独立 Executor</strong>
-          <p>这里没有 shell、raw RequestCode 或任意 JSON Patch；外部系统也不能绕过审批与围栏。</p>
+          <strong>R1 / R2 需人工审批</strong>
+          <p>控制平面审核变更，独立执行器按批准范围执行。外部系统也须经过审批。</p>
         </div>
-        <code>R1/R2 · HUMAN APPROVAL</code>
-      </section>
-      <section className="change-entry-grid">
-        <article className="change-entry-card workspace-entry">
-          <header>
-            <BookOpenCheck size={18} />
-            <div>
-              <h2>Runbook 库</h2>
-              <p>检查不可变版本、结构化步骤以及版本之间的可读差异。</p>
-            </div>
-          </header>
-          <Button onClick={() => navigate("/changes/runbooks")}>
-            打开 Runbook
-          </Button>
-        </article>
-        <article className="change-entry-card workspace-entry">
-          <header>
-            <CalendarRange size={18} />
-            <div>
-              <h2>变更日历</h2>
-              <p>维护绝对时间窗口、冻结期、黑名单和资源并发约束。</p>
-            </div>
-          </header>
-          <Button onClick={() => navigate("/changes/calendar")}>
-            打开变更日历
-          </Button>
-        </article>
-        <article className="change-entry-card workspace-entry">
-          <header>
-            <Route size={18} />
-            <div>
-              <h2>Runbook 排程</h2>
-              <p>先预演窗口与资源冲突，再创建、暂停或人工接管排程。</p>
-            </div>
-          </header>
-          <Button onClick={() => navigate("/changes/schedules")}>
-            打开排程队列
-          </Button>
-        </article>
-        <EntryCard
-          description="查看步骤、脱敏 diff、Evidence、风险、Critic 和回滚方式。"
-          icon={<FileCheck2 size={18} />}
-          label="打开 Plan"
-          onChange={setPlanId}
-          onSubmit={(event) => go(event, `/changes/plans/${encodeURIComponent(planId)}`)}
-          placeholder="Action Plan UUID"
-          value={planId}
+      </aside>
+      <section className="change-entry-grid" aria-label="变更工作流">
+        <ChangeDestination
+          title="Runbook 库"
+          description="查看操作步骤，对比不可变版本之间的差异。"
+          to="/changes/runbooks"
         />
-        <EntryCard
-          description="实时查看 precheck、intent、apply、verify、rollback 与人工接管状态。"
-          icon={<Play size={18} />}
-          label="跟踪 Execution"
-          onChange={setExecutionId}
-          onSubmit={(event) =>
-            go(event, `/changes/executions/${encodeURIComponent(executionId)}`)
-          }
-          placeholder="Execution UUID"
-          value={executionId}
+        <ChangeDestination
+          title="变更日历"
+          description="查看维护窗口、冻结期、黑名单和资源并发限制。"
+          to="/changes/calendar"
         />
-        <EntryCard
-          description="按 correlation ID 查询发起人、审批人、策略、证据和错误。"
-          icon={<Fingerprint size={18} />}
-          label="查询 Audit"
-          onChange={setCorrelationId}
-          onSubmit={(event) =>
-            go(event, `/changes/audit/${encodeURIComponent(correlationId)}`)
-          }
-          placeholder="Correlation UUID"
-          value={correlationId}
+        <ChangeDestination
+          title="Runbook 排程"
+          description="预演窗口和资源冲突，创建、暂停或接管排程。"
+          to="/changes/schedules"
         />
-        <article className="change-entry-card">
-          <header>
-            <ArchiveX size={18} />
-            <div>
-              <h2>资源隔离</h2>
-              <p>查看回滚失败后的持久 quarantine，并提交 Evidence 驱动的解除请求。</p>
-            </div>
-          </header>
-          <Button
-            disabled={!clusterId}
-            onClick={() =>
-              navigate(
-                `/changes/quarantines${clusterId ? `?cluster=${encodeURIComponent(clusterId)}` : ""}`,
-              )
-            }
-          >
-            打开隔离清单
-          </Button>
-        </article>
+        <RecordLookup
+          title="变更计划"
+          description="核对计划步骤、脱敏差异、证据、风险评估和回滚方式。"
+          inputLabel="计划 ID"
+          action="查看计划"
+          path="/changes/plans"
+        />
+        <RecordLookup
+          title="执行进度"
+          description="跟踪预检查、执行意图、应用、验证、回滚及人工接管状态。"
+          inputLabel="执行 ID"
+          action="查看进度"
+          path="/changes/executions"
+        />
+        <RecordLookup
+          title="审计记录"
+          description="按关联 ID 查找发起人、审批人、策略、证据和错误。"
+          inputLabel="关联 ID"
+          action="查询记录"
+          path="/changes/audit"
+        />
+        <ChangeDestination
+          title="隔离清单"
+          description="查看回滚失败后仍被隔离的资源，凭证据申请解除隔离。"
+          to={clusterId ? `/changes/quarantines?cluster_id=${encodeURIComponent(clusterId)}` : undefined}
+        />
       </section>
     </div>
   );
@@ -172,214 +114,276 @@ export function ChangeCenterPage() {
 
 export function PlanPage() {
   const { planId = "" } = useParams();
+  const context = useActionApi();
+  const scope = useOptionalWorkspaceScope();
+  const location = useLocation();
+  return <PlanPageSession key={`${context.identityKey}:${scope?.scopeKey ?? location.search}:${planId}`}
+    {...context} planId={planId} />;
+}
+
+function PlanPageSession({ planId, auth, api, identityKey }: ReturnType<typeof useActionApi> & { planId: string }) {
   const navigate = useNavigate();
-  const { auth, api } = useSupervisedApi();
-  const [view, setView] = useState<ActionPlanView>();
-  const [error, setError] = useState<string>();
+  const scope = useOptionalWorkspaceScope();
+  const location = useLocation();
+  const m = useActionReadinessMessages();
   const [message, setMessage] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [readiness, setReadiness] = useState<{ owner: ActionPlanView; views?: readonly ActionReadinessView[] }>();
+  const pending = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => pending.current?.abort(), []);
+  const tenantId = auth.session?.tenantId;
+  const claims = JSON.stringify([...(auth.session?.clusterIds ?? [])].sort());
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (!api || !planId) throw new Error("Plan unavailable");
+    const value = await api.getPlan(planId, signal);
+    if (value.plan.id !== planId || value.plan.tenant_id !== tenantId ||
+        !(JSON.parse(claims) as string[]).includes(value.plan.cluster_id)) throw new ActionReadinessScopeError();
+    return value;
+  }, [api, claims, planId, tenantId]);
+  const resource = useAsyncResource(load);
+  const view = resource.error ? undefined : resource.data;
+  const snapshots = readiness && readiness.owner === view ? readiness.views : undefined;
+  const expired = useReadinessExpiry(firstReadinessExpiry(snapshots));
+  const onReadiness = useCallback((owner: ActionPlanView, views?: readonly ActionReadinessView[]) => {
+    setReadiness({ owner, views });
+  }, []);
+  const roles = auth.session?.roles ?? [];
+  const reviewSupported = Boolean(view && supportedPlanReview(view.plan));
+  const dispatchAllowed = Boolean(view && reviewSupported &&
+    (roles.includes("operator") || roles.includes("rocketmq:operate")) &&
+    !expired && planReadinessSatisfied(view.plan, snapshots));
+  const openExecution = (executionId: string) => {
+    if (view) navigate(`/changes/executions/${encodeURIComponent(executionId)}${planNavigationSearch(view.plan, scope?.window)}`);
+  };
+  const submission = useExecutionSubmission({
+    api, view,
+    owner: {
+      tenantId: tenantId ?? "", subject: auth.session?.subject ?? "",
+      clusterId: view?.plan.cluster_id ?? "", principalKey: identityKey,
+      scopeKey: scope?.scopeKey ?? location.search,
+    },
+    enabled: dispatchAllowed && !busy && !resource.loading,
+    onAccepted: openExecution,
+  });
 
-  const load = useCallback(async () => {
-    if (!api || !planId) return;
-    setError(undefined);
-    try {
-      setView(await api.getPlan(planId));
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "计划加载失败");
-    }
-  }, [api, planId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const mutate = async (operation: () => Promise<void>) => {
+  const mutate = async (operation: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current || resource.loading) return;
+    const controller = new AbortController();
+    pending.current = controller;
     setBusy(true);
     setMessage(undefined);
     try {
-      await operation();
-      await load();
+      await operation(controller.signal);
+      if (controller.signal.aborted) return;
+      await resource.reload();
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : "请求失败");
+      if (controller.signal.aborted) return;
+      setMessage(reason instanceof ActionReadinessScopeError ? m.scopeMismatch : m.rejected);
     } finally {
-      setBusy(false);
+      if (pending.current === controller) {
+        pending.current = undefined;
+        if (!controller.signal.aborted) setBusy(false);
+      }
     }
   };
 
   if (!view) {
-    return <LoadState title="计划详情" error={error} onRetry={() => void load()} />;
+    return <LoadState title="计划详情" error={resource.error ? m.readFailure : undefined} onRetry={() => void resource.reload()} />;
   }
 
-  const roles = auth.session?.roles ?? [];
   const canApprove =
     roles.includes("approver") || roles.includes("rocketmq:approve");
-  const canExecute =
-    roles.includes("operator") || roles.includes("rocketmq:operate");
+  const canExecute = dispatchAllowed && submission.canSubmit;
+  const approvalReady = !expired && planApprovalChecksPass(view.plan, snapshots, auth.session?.subject ?? "");
+  const canReject = canApprove && auth.session?.subject !== view.plan.created_by;
 
   return (
+    <ObjectScopeBoundary object={planScopeObject(view.plan)}>
+    {!resource.error && !resource.loading && !busy && (
+      <ChangeDetailTool name="get_plan_status" description="Read the current plan state, risk, critic gate and recorded approval decision."
+        binding={JSON.stringify([planId, view.plan.version])} summary={{ id: planId, status: view.plan.status,
+          version: view.plan.version, risk: view.risk, critic: view.critic_state,
+          first_dispatch_ready: !expired && snapshots ? planReadinessSatisfied(view.plan, snapshots) : null,
+          logger_qualifications: !expired && snapshots ? snapshots.flatMap(row => {
+            const summary = loggerQualificationSummary(row);
+            return summary ? [{ step_id: row.binding.plan_step_id, ...summary }] : [];
+          }) : null,
+          approval: view.latest_approval?.plan_id === planId && view.latest_approval.tenant_id === tenantId &&
+            view.latest_approval.cluster_id === view.plan.cluster_id && view.latest_approval.plan_hash === view.plan.plan_hash
+            ? view.latest_approval.decision : null, expires_at: view.plan.expires_at }} />
+    )}
     <div className="page">
       <PageHeader
         actions={
-          <Button onClick={() => void load()} size="sm" variant="outline">
+          <Button disabled={busy || submission.busy || resource.loading} onClick={() => void resource.reload()} size="sm" variant="outline">
             <RefreshCw size={14} />
             刷新
           </Button>
         }
         description={`Plan ${shortDigest(view.plan.id)} · 绑定 Incident ${shortDigest(view.plan.incident_id)}`}
-        eyebrow="PLAN / APPROVAL"
         title="变更计划详情"
       />
+      {api && <PlanActionReadiness view={view} api={api} subject={auth.session?.subject ?? ""}
+        disabled={resource.loading || busy || submission.busy} onReadiness={onReadiness} />}
+      <SubmissionRecoveryPanel submission={submission} onOpen={openExecution} />
       <div className="plan-approval-layout">
         <main>
           <PlanDetail view={view} />
         </main>
         <ApprovalPanel
-          busy={busy}
+          key={view.plan.plan_hash + view.precondition_hash}
+          readOnly={!reviewSupported}
+          busy={busy || submission.busy || resource.loading}
           canApprove={canApprove}
+          approvalReady={approvalReady}
+          canReject={canReject}
+          approvalBlockedMessage={!approvalReady ? auth.session?.subject === view.plan.created_by
+            ? m.independentApprover : m.approvalBasisBlocked : undefined}
           canExecute={canExecute}
+          canCriticReview={reviewSupported && view.plan.status === "needs_critic" &&
+            (roles.includes("operator") || roles.includes("rocketmq:operate"))}
+          dispatchBlockedMessage={!canExecute ? m.planReadinessBlocked : undefined}
           message={message}
           onCriticReview={() =>
-            mutate(async () => {
+            mutate(async (signal) => {
               await api?.reviewPlanWithCritic(planId, {
                 plan_hash: view.plan.plan_hash,
-              });
+              }, signal);
+              if (signal.aborted) return;
               setMessage("Critic review 已刷新");
             })
           }
           onDecision={(decision, request) =>
-            mutate(async () => {
+            mutate(async (signal) => {
               if (decision === "approve") {
-                await api?.approvePlan(planId, request);
+                await api?.approvePlan(planId, request, signal);
               } else {
-                await api?.rejectPlan(planId, request);
+                await api?.rejectPlan(planId, request, signal);
               }
+              if (signal.aborted) return;
               setMessage(decision === "approve" ? "计划已批准" : "计划已拒绝");
             })
           }
-          onExecute={(preconditionHash) =>
-            mutate(async () => {
-              const result = await api?.submitExecution({
-                plan_id: view.plan.id,
-                plan_hash: view.plan.plan_hash,
-                precondition_hash: preconditionHash,
-                idempotency_key: crypto.randomUUID(),
-              });
-              if (result) {
-                navigate(`/changes/executions/${result.execution.id}`);
-              }
-            })
-          }
+          onExecute={async (preconditionHash) => {
+            // Pin an implicit default window in the URL before the first POST.
+            // Refresh must recover this exact owner, not a newly computed window.
+            if (scope && !scope.invalid) navigate({
+              pathname: location.pathname, search: scope.searchFor(location.search), hash: location.hash,
+            }, { replace: true });
+            await submission.submit(preconditionHash);
+          }}
           view={view}
         />
       </div>
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
-export function ExecutionPage() {
-  const { executionId = "" } = useParams();
-  const { api } = useSupervisedApi();
-  const [execution, setExecution] = useState<ExecutionSubmissionView>();
-  const [error, setError] = useState<string>();
-
-  const load = useCallback(async () => {
-    if (!api || !executionId) return;
-    try {
-      setExecution(await api.getExecution(executionId));
-      setError(undefined);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "执行加载失败");
-    }
-  }, [api, executionId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const progress = useWorkflowProgress(
-    execution?.execution.cluster_id ?? "",
-    load,
-  );
-  if (!execution) {
-    return <LoadState title="执行时间线" error={error} onRetry={() => void load()} />;
-  }
-  return (
-    <div className="page">
-      <PageHeader
-        actions={
-          <Button onClick={() => void load()} size="sm" variant="outline">
-            <RefreshCw size={14} />
-            刷新
-          </Button>
-        }
-        description="围栏状态、类型化 Agent 效果与验证 Evidence 会持续汇聚到同一条执行时间线。"
-        eyebrow="EXECUTION / VERIFICATION"
-        title="执行与回滚"
-      />
-      <ExecutionTimeline
-        events={progress.events}
-        execution={execution}
-        transport={progress.transport}
-      />
-    </div>
-  );
-}
+export { ExecutionPage } from "./ExecutionObservationPage";
 
 export function AuditPageView() {
   const { correlationId = "" } = useParams();
-  const { api } = useSupervisedApi();
-  const [audit, setAudit] = useState<AuditPage>();
-  const [error, setError] = useState<string>();
-
-  const load = useCallback(async () => {
-    if (!api || !correlationId) return;
-    try {
-      setAudit(await api.getAudit(correlationId));
-      setError(undefined);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "审计加载失败");
-    }
+  const { api, auth } = useSupervisedApi();
+  const scope = useClusterScope();
+  const [searchParams] = useSearchParams();
+  const load = useCallback(async (signal: AbortSignal) => {
+    if (!api || !correlationId) throw new Error("审计详情不可用");
+    const result = await api.getAudit(correlationId, signal);
+    if (result.correlation_id !== correlationId) throw new Error("审计范围不匹配");
+    return result;
   }, [api, correlationId]);
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const resource = useAsyncResource(load);
+  const audit = resource.error ? undefined : resource.data;
 
   if (!audit) {
-    return <LoadState title="审计详情" error={error} onRetry={() => void load()} />;
+    return <LoadState title="审计详情" error={resource.error ? "审计加载失败" : undefined} onRetry={() => void resource.reload()} />;
   }
+  const authorizedItems = audit.items.filter((item) => item.correlation_id === correlationId && item.tenant_id === auth.session?.tenantId
+    && auth.hasClusterScope(item.cluster_id)
+    && scope.clusters.some((cluster) => cluster.id === item.cluster_id && cluster.tenant_id === item.tenant_id));
+  const selectedCluster = searchParams.has("cluster_id") ? scope.clusterId : authorizedItems[0]?.cluster_id;
+  const items = authorizedItems.filter((item) => item.cluster_id === selectedCluster);
+  const auditScope = items[0] ?? authorizedItems[0] ?? audit.items[0];
+  const filtered = items.length !== audit.items.length;
   return (
+    <ObjectScopeBoundary object={auditScope}>
+    {!resource.loading && selectedCluster && auth.hasClusterScope(selectedCluster) && (
+      <ChangeDetailTool name="get_scoped_audit_summary" description="Read audit event categories and times for this correlation in the selected cluster."
+        binding={JSON.stringify([correlationId, selectedCluster])} summary={{ partial: audit.partial || filtered,
+          event_count: items.length, events: items.map(({ event_kind, occurred_at }) => ({ event_kind, occurred_at })) }} />
+    )}
     <div className="page">
       <PageHeader
         description="完整展示人、策略、计划、Evidence、执行结果与人工隔离操作，不显示凭据或目标配置全文。"
-        eyebrow="IMMUTABLE AUDIT"
         title="审计详情"
       />
-      <AuditTimeline audit={audit} />
+      {filtered && <p className="inline-alert warning" role="status">仅展示当前授权租户和集群内的审计记录；其他范围的记录已过滤。</p>}
+      <AuditTimeline audit={{ ...audit, items, partial: audit.partial || filtered }} />
     </div>
+    </ObjectScopeBoundary>
   );
 }
 
 export function QuarantinePageView() {
   const { api, auth } = useSupervisedApi();
+  const scope = useClusterScope();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialCluster =
-    searchParams.get("cluster") ?? auth.session?.clusterIds[0] ?? "";
-  const [clusterId, setClusterId] = useState(initialCluster);
-  const [page, setPage] = useState<QuarantinePage>();
-  const [selected, setSelected] = useState<ResourceQuarantine>();
+  const availableClusters = scope.clusters.filter((cluster) => auth.hasClusterScope(cluster.id)
+    && cluster.tenant_id === auth.session?.tenantId);
+  const explicitCluster = searchParams.has("cluster_id");
+  const legacyValues = searchParams.getAll("cluster");
+  const legacyCluster = legacyValues[0]?.trim();
+  const validLegacyCluster = legacyValues.length === 1 && legacyCluster !== undefined
+    && auth.hasClusterScope(legacyCluster)
+    && availableClusters.some((cluster) => cluster.id === legacyCluster);
+  const invalidLegacyCluster = !explicitCluster && legacyValues.length > 0 && !validLegacyCluster;
+  const clusterId = invalidLegacyCluster ? ""
+    : !explicitCluster && validLegacyCluster ? legacyCluster : scope.clusterId;
+  const [selection, setSelection] = useState<{ owner: typeof api; clusterId: string; value: ResourceQuarantine }>();
+  const selected = selection && selection.owner === api && selection.clusterId === clusterId ? selection.value : undefined;
   const [reason, setReason] = useState("");
   const [evidence, setEvidence] = useState("");
   const [message, setMessage] = useState<string>();
 
-  const load = useCallback(async () => {
-    if (!api || !clusterId) return;
-    setPage(await api.listQuarantines(clusterId, true));
-  }, [api, clusterId]);
   useEffect(() => {
-    void load().catch((reason) =>
-      setMessage(reason instanceof Error ? reason.message : "隔离清单加载失败"),
-    );
-  }, [load]);
+    if (!searchParams.has("cluster") || invalidLegacyCluster) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("cluster");
+    if (!explicitCluster && validLegacyCluster) {
+      next.set("cluster_id", legacyCluster);
+      next.delete("resource_kind");
+      next.delete("resource_key");
+    }
+    setSearchParams(next, { replace: true });
+  }, [explicitCluster, invalidLegacyCluster, legacyCluster, searchParams, setSearchParams, validLegacyCluster]);
+
+  const load = useCallback((signal: AbortSignal) => {
+    if (!api || !clusterId) return Promise.resolve<QuarantinePage>({
+      schema_version: "rocketmq-sre.resource-quarantine-page.v1", items: [], partial: false,
+    });
+    return api.listQuarantines(clusterId, true, signal);
+  }, [api, clusterId]);
+  const resource = useAsyncResource(load);
+  const requestedResource = scope.urlContext?.resourceKind !== "cluster" && scope.urlContext ? resourcePath(scope.urlContext) : undefined;
+  const items = resource.data?.items.filter((item) => item.cluster_id === clusterId
+    && item.tenant_id === auth.session?.tenantId
+    && (!requestedResource || item.resource_key === requestedResource)) ?? [];
+  const permitted = availableClusters.some(cluster => cluster.id === clusterId);
+  usePageSnapshot("list_visible_quarantines", "List current and cleared quarantines matching this cluster and resource.",
+    permitted ? JSON.stringify([clusterId, requestedResource]) : undefined,
+    resource.data && !resource.error && !resource.loading ? {
+      partial: resource.data.partial, quarantines: items.map(item => ({
+        id: item.id, state: item.cleared_at ? "cleared" : "active", created_at: item.created_at, cleared_at: item.cleared_at ?? null,
+      })),
+    } : undefined);
+
+  useEffect(() => {
+    setSelection(undefined);
+    setReason("");
+    setEvidence("");
+    setMessage(undefined);
+  }, [clusterId]);
 
   const clear = async () => {
     if (!api || !selected || reason.trim().length < 8) return;
@@ -392,10 +396,10 @@ export function QuarantinePageView() {
           .filter(Boolean),
       });
       setMessage("隔离解除请求已审计并完成");
-      setSelected(undefined);
+      setSelection(undefined);
       setReason("");
       setEvidence("");
-      await load();
+      resource.reload();
     } catch (failure) {
       setMessage(failure instanceof Error ? failure.message : "隔离解除失败");
     }
@@ -410,22 +414,28 @@ export function QuarantinePageView() {
             className="native-select"
             onChange={(event) => {
               const value = event.target.value;
-              setClusterId(value);
-              setSearchParams({ cluster: value });
+              const next = new URLSearchParams(searchParams);
+              next.delete("cluster");
+              next.set("cluster_id", value);
+              next.delete("resource_kind");
+              next.delete("resource_key");
+              setSearchParams(next);
             }}
             value={clusterId}
           >
-            {(auth.session?.clusterIds ?? []).map((id) => (
-              <option key={id} value={id}>
-                {shortDigest(id)}
+            <option disabled value="">选择授权集群</option>
+            {availableClusters.map((cluster) => (
+              <option key={cluster.id} value={cluster.id}>
+                {cluster.external_cluster_key}
               </option>
             ))}
           </select>
         }
         description="Quarantine 独立于临时锁持久化；解除必须提交原因和验证 Evidence。"
-        eyebrow="MANUAL TAKEOVER"
         title="资源隔离与人工接管"
       />
+      {invalidLegacyCluster && <p className="inline-alert warning" role="alert">旧链接中的集群范围无效或未授权，请选择授权集群。</p>}
+      {Boolean(resource.error) && <p className="inline-alert warning" role="alert">隔离清单加载失败，请刷新后重试。</p>}
       {message && <p className="inline-alert warning">{message}</p>}
       <div className="quarantine-layout">
         <section className="data-surface">
@@ -434,7 +444,7 @@ export function QuarantinePageView() {
               <h2>隔离资源</h2>
               <p>回滚失败后，即使临时 lock 已释放，新的 Plan/Execution 仍会被阻断。</p>
             </div>
-            <span>{page?.items.length ?? 0} items</span>
+            <span>{resource.loading && !resource.data ? "正在读取…" : resource.error ? "不可用" : `${items.length} items`}</span>
           </header>
           <div className="table-scroll">
             <table>
@@ -448,7 +458,7 @@ export function QuarantinePageView() {
                 </tr>
               </thead>
               <tbody>
-                {(page?.items ?? []).map((item) => (
+                {items.map((item) => (
                   <tr key={item.id}>
                     <td>
                       <strong>{item.resource_key}</strong>
@@ -464,7 +474,12 @@ export function QuarantinePageView() {
                     <td>
                       <Button
                         disabled={Boolean(item.cleared_at)}
-                        onClick={() => setSelected(item)}
+                        onClick={() => {
+                          setSelection({ owner: api, clusterId, value: item });
+                          setReason("");
+                          setEvidence("");
+                          setMessage(undefined);
+                        }}
                         size="sm"
                         variant="outline"
                       >
@@ -476,7 +491,7 @@ export function QuarantinePageView() {
               </tbody>
             </table>
           </div>
-          {(page?.items.length ?? 0) === 0 && (
+          {!resource.loading && !resource.error && !invalidLegacyCluster && items.length === 0 && (
             <div className="compact-empty">当前集群没有资源隔离记录。</div>
           )}
         </section>
@@ -524,45 +539,58 @@ export function QuarantinePageView() {
   );
 }
 
-function EntryCard({
-  icon,
-  label,
-  description,
-  placeholder,
-  value,
-  onChange,
-  onSubmit,
-}: {
-  icon: React.ReactNode;
-  label: string;
+function ChangeDestination({ title, description, to }: {
+  title: string;
   description: string;
-  placeholder: string;
-  value: string;
-  onChange: (value: string) => void;
-  onSubmit: (event: FormEvent) => void;
+  to?: string;
 }) {
+  const summary = <div><h2>{title}</h2><p>{description}</p></div>;
+  if (!to) {
+    return (
+      <div className="change-entry-row">
+        {summary}
+        <span className="change-entry-unavailable">请先选择集群</span>
+      </div>
+    );
+  }
   return (
-    <article className="change-entry-card">
-      <header>
-        {icon}
-        <div>
-          <h2>{label}</h2>
-          <p>{description}</p>
-        </div>
-      </header>
-      <form onSubmit={onSubmit}>
+    <Link className="change-entry-row change-entry-link" to={to} aria-label={title}>
+      {summary}
+      <ChevronRight aria-hidden="true" size={16} />
+    </Link>
+  );
+}
+
+function RecordLookup({ title, description, inputLabel, action, path }: {
+  title: string;
+  description: string;
+  inputLabel: string;
+  action: string;
+  path: string;
+}) {
+  const navigate = useNavigate();
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const id = new FormData(event.currentTarget).get("id");
+    if (typeof id === "string" && id.trim()) {
+      navigate(`${path}/${encodeURIComponent(id.trim())}`);
+    }
+  };
+  return (
+    <div className="change-entry-row">
+      <div><h2>{title}</h2><p>{description}</p></div>
+      <form aria-label={title} onSubmit={submit}>
         <input
+          aria-label={inputLabel}
           className="text-input"
-          onChange={(event) => onChange(event.target.value)}
-          placeholder={placeholder}
+          name="id"
+          placeholder={inputLabel}
           required
-          value={value}
+          pattern={".*\\S.*"}
         />
-        <Button size="sm" type="submit">
-          打开
-        </Button>
+        <Button type="submit" variant="outline">{action}</Button>
       </form>
-    </article>
+    </div>
   );
 }
 
@@ -579,7 +607,6 @@ function LoadState({
     <div className="page">
       <PageHeader
         description="正在从 Control Plane 读取受 scope 保护的数据。"
-        eyebrow="SUPERVISED CHANGE CONTROL"
         title={title}
       />
       <div className="state-panel">

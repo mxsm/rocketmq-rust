@@ -46,12 +46,13 @@ const ADMIN_TOPIC: &str = include_str!("../src/admin/default_mq_admin_ext_impl/t
 
 const PRODUCER_FACADE: &str = include_str!("../src/producer/producer_impl/default_mq_producer_impl.rs");
 const PRODUCER_CAPABILITIES: &str = include_str!("../src/producer/capability.rs");
-const PRODUCER_BACKEND: &str = include_str!("../src/producer/producer_backend.rs");
+const MESSAGE_PRODUCER: &str = include_str!("../src/producer/message_producer.rs");
 const PRODUCER_HOOKS: &str = include_str!("../src/producer/producer_impl/default_mq_producer_impl/hooks.rs");
 const PRODUCER_LIFECYCLE: &str = include_str!("../src/producer/producer_impl/default_mq_producer_impl/lifecycle.rs");
 const PRODUCER_RETRY: &str = include_str!("../src/producer/producer_impl/default_mq_producer_impl/retry.rs");
 const PRODUCER_RETRY_ACTION: &str =
     include_str!("../src/producer/producer_impl/default_mq_producer_impl/retry_action.rs");
+const PRODUCER_SEND_PLAN: &str = include_str!("../src/producer/producer_impl/default_mq_producer_impl/send_plan.rs");
 const PRODUCER_SEND: &str = include_str!("../src/producer/producer_impl/default_mq_producer_impl/send.rs");
 const PRODUCER_TRANSACTION: &str =
     include_str!("../src/producer/producer_impl/default_mq_producer_impl/transaction.rs");
@@ -136,7 +137,7 @@ fn client_god_traits_cannot_reappear() {
             ADMIN_CAPABILITIES,
             LITE_PULL_CAPABILITIES,
             PRODUCER_CAPABILITIES,
-            PRODUCER_BACKEND,
+            MESSAGE_PRODUCER,
         ] {
             let contains_identifier = source
                 .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
@@ -181,11 +182,12 @@ fn protocol_and_retry_responsibilities_remain_in_their_own_modules() {
     assert!(CLIENT_TRANSPORT.contains("pub async fn invoke("));
     assert!(CLIENT_TRANSPORT.contains("pub async fn invoke_oneway("));
     assert!(CLIENT_ROUTE.contains("RequestCode::GetRouteinfoByTopic"));
-    assert!(CLIENT_PRODUCER.contains("RequestCode::SendMessage"));
+    assert!(CLIENT_PRODUCER.contains("plan.build_request("));
+    assert!(PRODUCER_SEND_PLAN.contains("RequestCode::SendMessage"));
     assert!(CLIENT_CONSUMER.contains("RequestCode::PullMessage"));
     assert!(CLIENT_TRANSACTION.contains("RequestCode::EndTransaction"));
 
-    assert!(PRODUCER_SEND.contains("send_kernel_impl"));
+    assert!(PRODUCER_SEND.contains("send_kernel_impl_with_runtime"));
     assert!(PRODUCER_RETRY.contains("send_with_retry"));
     assert!(PRODUCER_RETRY.contains("RetryPolicy::decide"));
     assert!(PRODUCER_TRANSACTION.contains("send_message_in_transaction"));
@@ -207,7 +209,7 @@ fn capability_operations_remain_in_their_implementation_modules() {
     for (facade, implementation, declaration) in [
         (CLIENT_FACADE, CLIENT_ADMIN, "fn get_broker_cluster_info("),
         (CLIENT_FACADE, CLIENT_CONSUMER, "fn pull_message<"),
-        (CLIENT_FACADE, CLIENT_PRODUCER, "fn send_message<"),
+        (CLIENT_FACADE, CLIENT_PRODUCER, "fn send_message("),
         (CLIENT_FACADE, CLIENT_PRODUCER_RETRY, "fn handle_async_retry_input("),
         (CLIENT_FACADE, CLIENT_ROUTE, "fn get_topic_route_info_from_name_server("),
         (CLIENT_FACADE, CLIENT_TRANSACTION, "fn end_transaction_oneway("),
@@ -215,9 +217,9 @@ fn capability_operations_remain_in_their_implementation_modules() {
         (ADMIN_FACADE, ADMIN_API, "fn examine_broker_cluster_info("),
         (PRODUCER_FACADE, PRODUCER_LIFECYCLE, "fn shutdown_with_factory("),
         (PRODUCER_FACADE, PRODUCER_HOOKS, "fn register_send_message_hook("),
-        (PRODUCER_FACADE, PRODUCER_RETRY, "fn send_with_retry<"),
-        (PRODUCER_FACADE, PRODUCER_SEND, "fn send_with_timeout<"),
-        (PRODUCER_FACADE, PRODUCER_TRANSACTION, "fn send_message_in_transaction<"),
+        (PRODUCER_FACADE, PRODUCER_RETRY, "fn send_with_retry("),
+        (PRODUCER_FACADE, PRODUCER_SEND, "fn send_with_timeout("),
+        (PRODUCER_FACADE, PRODUCER_TRANSACTION, "fn send_message_in_transaction("),
     ] {
         assert!(
             implementation.contains(declaration),
@@ -265,6 +267,7 @@ fn capability_split_does_not_introduce_detached_runtime_work() {
         PRODUCER_RETRY,
         PRODUCER_RETRY_ACTION,
         PRODUCER_SEND,
+        PRODUCER_SEND_PLAN,
         PRODUCER_TRANSACTION,
     ];
 

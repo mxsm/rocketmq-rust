@@ -7,6 +7,13 @@ import { fileURLToPath } from "node:url";
 
 import { extendBoundedAutonomySettings } from "./openapi/bounded_autonomy_settings.mjs";
 import { extendModelCapabilities } from "./openapi/model_capabilities.mjs";
+import { extendInspectionTemplates } from "./openapi/inspection_templates.mjs";
+import { extendNameserverHistory } from "./openapi/nameserver_history.mjs";
+import { extendActionReadiness } from "./openapi/action_readiness.mjs";
+import { extendExecutionObservation } from "./openapi/execution_observation.mjs";
+import { extendKnowledge } from "./openapi/knowledge.mjs";
+import { extendCapabilityQuality } from "./openapi/capability_quality.mjs";
+import { extendInvestigationRunContracts, extendInvestigationRunTransport } from "./openapi/investigation_run.mjs";
 import { extendOperationsAnalytics } from "./openapi/operations_analytics.mjs";
 import { extendPhase5FleetAndDr } from "./openapi/phase5_fleet_dr.mjs";
 import { extendPhase5GovernanceAndFinOps } from "./openapi/phase5_governance_finops.mjs";
@@ -111,6 +118,13 @@ extendBoundedAutonomySettings({
   digest,
 });
 extendModelCapabilities({ document, schemas });
+extendCapabilityQuality({ document, schemas, qualitySchema: JSON.parse(readFileSync(join(root, "schemas", "capability-quality-projection.schema.json"), "utf8")) });
+extendInvestigationRunContracts({
+  schemas,
+  readSchema: (filename) =>
+    JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")),
+});
+extendInvestigationRunTransport({ document });
 
 const phase5Prefixes = [
   ["/v1/fleet/", "Fleet"],
@@ -260,5 +274,14 @@ function validateDocument() {
   }
 }
 
+extendInspectionTemplates({ document,
+  schema: JSON.parse(readFileSync(join(root, "schemas", "inspection-template.schema.json"), "utf8")) });
+extendNameserverHistory(document);
+extendActionReadiness({ document, readSchema: (filename) =>
+  JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")) });
+extendExecutionObservation({ document, readSchema: (filename) =>
+  JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")) });
+extendKnowledge({ document, readSchema: (filename) =>
+  JSON.parse(readFileSync(join(root, "schemas", filename), "utf8")) });
 validateDocument();
 writeFileSync(output, `${JSON.stringify(document, null, 2)}\n`);

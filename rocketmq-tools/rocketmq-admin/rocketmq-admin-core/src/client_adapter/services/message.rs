@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -29,15 +30,15 @@ use futures::StreamExt;
 use rocketmq_client_rust::PullStatus;
 use rocketmq_client_rust::TraceDataEncoder;
 use rocketmq_client_rust::{ConsumerAdmin as _, OffsetAdmin as _, TopicAdmin as _};
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::common::message::message_queue::MessageQueue;
 use rocketmq_model::common::message::MessageConst;
 #[allow(deprecated)]
 use rocketmq_model::common::tools::message_track::MessageTrack;
 use rocketmq_model::common::topic::TopicValidator;
-use rocketmq_protocol::common::message::message_decoder as MessageDecoder;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_protocol::common::message::message_decoder::decode_message_id;
 use rocketmq_protocol::common::message::message_decoder::validate_message_id;
+use rocketmq_protocol::message::frame::{FrameView, ReadPolicy};
 use rocketmq_protocol::protocol::body::consume_message_directly_result::ConsumeMessageDirectlyResult;
 use rocketmq_protocol::protocol::route_facade::BrokerDataExt;
 use rocketmq_runtime::common::time_utils::current_millis;
@@ -97,31 +98,26 @@ fn admin_builder_with_credentials(
     }
 }
 
-fn decode_compaction_log_messages(data: Vec<u8>) -> Vec<MessageExt> {
-    let file_size = data.len();
+fn decode_compaction_log_messages(data: Vec<u8>) -> Vec<StoredMessage> {
     let mut buf = Bytes::from(data);
-    let mut current = 0usize;
     let mut messages = Vec::new();
-
-    while current < file_size {
-        if buf.len() < 4 {
+    let policy = ReadPolicy {
+        read_body: false,
+        decompress_body: false,
+        check_crc: false,
+    };
+    // The dump command displays complete records up to the unfilled or incomplete file tail.
+    while let Some(header) = buf.first_chunk::<4>() {
+        let size = i32::from_be_bytes(*header);
+        if size <= 0 || size as usize > buf.len() {
             break;
         }
-
-        let size = i32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
-        if size <= 0 || size as usize > file_size || buf.len() < size as usize {
-            break;
-        }
-
-        let mut msg_bytes = buf.split_to(size as usize);
-        let Some(message_ext) = MessageDecoder::decode(&mut msg_bytes, false, false, false, false, false) else {
+        let record = buf.split_to(size as usize);
+        let Ok(message) = FrameView::parse(&record).and_then(|frame| frame.materialize(policy)) else {
             break;
         };
-
-        current += size as usize;
-        messages.push(message_ext);
+        messages.push(message);
     }
-
     messages
 }
 
@@ -366,9 +362,9 @@ impl QueryMessageByIdRequest {
 }
 
 #[derive(Debug, Clone)]
-pub enum QueryMessageByIdOutcome {
+pub enum MessageIdLookupStatus {
     Found {
-        message: Box<MessageExt>,
+        message: Box<StoredMessage>,
         broker_addr: String,
         query_time_ms: u64,
     },
@@ -386,7 +382,7 @@ pub enum QueryMessageByIdOutcome {
 #[derive(Debug, Clone)]
 pub struct QueryMessageByIdEntry {
     pub message_id: CheetahString,
-    pub outcome: QueryMessageByIdOutcome,
+    pub outcome: MessageIdLookupStatus,
 }
 
 #[derive(Debug, Clone)]
@@ -401,7 +397,7 @@ impl QueryMessageByIdResult {
             .filter(|entry| {
                 matches!(
                     entry.outcome,
-                    QueryMessageByIdOutcome::Found { .. } | QueryMessageByIdOutcome::NotFound { .. }
+                    MessageIdLookupStatus::Found { .. } | MessageIdLookupStatus::NotFound { .. }
                 )
             })
             .count()
@@ -441,7 +437,7 @@ impl DecodeMessageIdRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DecodeMessageIdOutcome {
+pub enum MessageIdDecodeStatus {
     Decoded {
         broker_ip: String,
         broker_port: u16,
@@ -456,7 +452,7 @@ pub enum DecodeMessageIdOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecodeMessageIdEntry {
     pub message_id: CheetahString,
-    pub outcome: DecodeMessageIdOutcome,
+    pub outcome: MessageIdDecodeStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -483,7 +479,7 @@ impl DumpCompactionLogRequest {
 
 #[derive(Debug, Clone)]
 pub struct DumpCompactionLogResult {
-    pub messages: Vec<MessageExt>,
+    pub messages: Vec<StoredMessage>,
     pub missing_file_name: bool,
 }
 
@@ -529,8 +525,9 @@ impl QueryMessageByOffsetRequest {
 
 #[derive(Debug, Clone)]
 pub struct QueryMessageByOffsetResult {
+    pub queue: MessageQueue,
     pub pull_status: PullStatus,
-    pub message: Option<MessageExt>,
+    pub message: Option<StoredMessage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,14 +597,14 @@ impl QueryMessageByUniqueKeyRequest {
 
 #[derive(Debug, Clone)]
 pub struct QueryMessageByUniqueKeyEntry {
-    pub message: MessageExt,
+    pub message: StoredMessage,
     pub tracks: Vec<MessageTrackRow>,
     pub track_error: Option<String>,
 }
 
 impl QueryMessageByUniqueKeyEntry {
     #[allow(deprecated)]
-    fn from_track_result(message: MessageExt, result: CanonicalResult<Vec<MessageTrack>>) -> Self {
+    fn from_track_result(message: StoredMessage, result: CanonicalResult<Vec<MessageTrack>>) -> Self {
         match result {
             Ok(tracks) => Self {
                 message,
@@ -774,7 +771,7 @@ pub struct MessageTrackRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MessageTrackOutcome {
+pub enum MessageTrackLookupStatus {
     Found {
         broker_addr: String,
         query_time_ms: u64,
@@ -794,7 +791,7 @@ pub enum MessageTrackOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageTrackEntry {
     pub message_id: CheetahString,
-    pub outcome: MessageTrackOutcome,
+    pub outcome: MessageTrackLookupStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1081,7 +1078,8 @@ pub enum MessagePullEvent {
         max_offset: i64,
     },
     Messages {
-        messages: Vec<MessageExt>,
+        mq: MessageQueue,
+        messages: Vec<StoredMessage>,
     },
     ConsumeOk,
     CountLimit {
@@ -1119,13 +1117,13 @@ impl MessageService {
             .map(|message_id| {
                 let outcome = validate_message_id(message_id.as_str())
                     .and_then(|_| decode_message_id(message_id.as_str()))
-                    .map(|decoded| DecodeMessageIdOutcome::Decoded {
+                    .map(|decoded| MessageIdDecodeStatus::Decoded {
                         broker_ip: decoded.address.ip().to_string(),
                         broker_port: decoded.address.port(),
                         commit_log_offset: decoded.offset,
                         offset_hex: format!("{:#018X}", decoded.offset),
                     })
-                    .unwrap_or_else(|error| DecodeMessageIdOutcome::Invalid { error });
+                    .unwrap_or_else(|error| MessageIdDecodeStatus::Invalid { error });
 
                 DecodeMessageIdEntry {
                     message_id: message_id.clone(),
@@ -1207,15 +1205,15 @@ impl MessageService {
                         request.topic,
                         request.key_type,
                         request.msg_key,
-                        message.msg_id(),
-                        message.commit_log_offset()
+                        message.offset_msg_id(),
+                        message.meta.commit_log_offset
                     ))
                 } else {
                     None
                 };
 
                 QueryMessageByKeyRow {
-                    message_id: message.msg_id().clone(),
+                    message_id: message.offset_msg_id().as_str().into(),
                     queue_id: message.queue_id(),
                     queue_offset: message.queue_offset(),
                     index_key,
@@ -1250,7 +1248,7 @@ impl MessageService {
             let outcome = match tokio::time::timeout(Duration::from_millis(request.timeout_millis), query_future).await
             {
                 Ok(outcome) => outcome,
-                Err(_) => QueryMessageByIdOutcome::TimedOut,
+                Err(_) => MessageIdLookupStatus::TimedOut,
             };
             entries.push(QueryMessageByIdEntry {
                 message_id: message_id.clone(),
@@ -1265,7 +1263,7 @@ impl MessageService {
         message_id: &CheetahString,
         topic: &CheetahString,
         cluster: Option<&CheetahString>,
-    ) -> QueryMessageByIdOutcome {
+    ) -> MessageIdLookupStatus {
         let start_time = Instant::now();
         let query_result = admin
             .query_message(
@@ -1279,18 +1277,18 @@ impl MessageService {
         let query_time_ms = start_time.elapsed().as_millis() as u64;
 
         match query_result {
-            Ok(message) => QueryMessageByIdOutcome::Found {
-                broker_addr: message.store_host().to_string(),
+            Ok(message) => MessageIdLookupStatus::Found {
+                broker_addr: std::net::SocketAddr::from(message.meta.store_host).to_string(),
                 message: Box::new(message),
                 query_time_ms,
             },
             Err(error) if error.condition() == rocketmq_error::CanonicalCondition::NotFound => {
-                QueryMessageByIdOutcome::NotFound {
+                MessageIdLookupStatus::NotFound {
                     reason: stable_error_message(&error),
                     query_time_ms,
                 }
             }
-            Err(error) => QueryMessageByIdOutcome::Failed {
+            Err(error) => MessageIdLookupStatus::Failed {
                 error: stable_error_message(&error),
                 query_time_ms,
             },
@@ -1343,7 +1341,11 @@ impl MessageService {
             None
         };
 
-        Ok(QueryMessageByOffsetResult { pull_status, message })
+        Ok(QueryMessageByOffsetResult {
+            queue: mq,
+            pull_status,
+            message,
+        })
     }
 
     pub async fn query_message_by_unique_key_by_request_with_credentials(
@@ -1501,7 +1503,7 @@ impl MessageService {
             let outcome = match tokio::time::timeout(Duration::from_millis(request.timeout_millis), track_future).await
             {
                 Ok(outcome) => outcome,
-                Err(_) => MessageTrackOutcome::TimedOut,
+                Err(_) => MessageTrackLookupStatus::TimedOut,
             };
             entries.push(MessageTrackEntry {
                 message_id: message_id.clone(),
@@ -1516,30 +1518,30 @@ impl MessageService {
         admin: &DefaultMQAdminExt,
         request: &MessageTrackRequest,
         message_id: &CheetahString,
-    ) -> MessageTrackOutcome {
+    ) -> MessageTrackLookupStatus {
         match Self::query_single_message_by_id(admin, message_id, &request.topic, request.cluster.as_ref()).await {
-            QueryMessageByIdOutcome::Found {
+            MessageIdLookupStatus::Found {
                 message,
                 broker_addr,
                 query_time_ms,
             } => match admin.message_track_detail((*message).clone()).await {
-                Ok(tracks) => MessageTrackOutcome::Found {
+                Ok(tracks) => MessageTrackLookupStatus::Found {
                     broker_addr,
                     query_time_ms,
                     tracks: message_track_rows(tracks),
                 },
-                Err(error) => MessageTrackOutcome::Failed {
+                Err(error) => MessageTrackLookupStatus::Failed {
                     error: stable_error_message(&error),
                     query_time_ms,
                 },
             },
-            QueryMessageByIdOutcome::NotFound { reason, query_time_ms } => {
-                MessageTrackOutcome::NotFound { reason, query_time_ms }
+            MessageIdLookupStatus::NotFound { reason, query_time_ms } => {
+                MessageTrackLookupStatus::NotFound { reason, query_time_ms }
             }
-            QueryMessageByIdOutcome::Failed { error, query_time_ms } => {
-                MessageTrackOutcome::Failed { error, query_time_ms }
+            MessageIdLookupStatus::Failed { error, query_time_ms } => {
+                MessageTrackLookupStatus::Failed { error, query_time_ms }
             }
-            QueryMessageByIdOutcome::TimedOut => MessageTrackOutcome::TimedOut,
+            MessageIdLookupStatus::TimedOut => MessageTrackLookupStatus::TimedOut,
         }
     }
 
@@ -1603,7 +1605,7 @@ impl MessageService {
                     let client_host = if !bean.client_host.is_empty() {
                         bean.client_host.to_string()
                     } else {
-                        message.born_host().to_string()
+                        std::net::SocketAddr::from(message.meta.born_host).to_string()
                     };
 
                     trace_views.push(MessageTraceView {
@@ -1731,6 +1733,7 @@ impl MessageService {
                             PullStatus::Found => {
                                 if let Some(messages) = result.msg_found_list() {
                                     sink(MessagePullEvent::Messages {
+                                        mq: mq.clone(),
                                         messages: messages.to_vec(),
                                     })?;
                                 }
@@ -1866,6 +1869,7 @@ impl MessageService {
                                 }
                                 if request.print_messages {
                                     sink(MessagePullEvent::Messages {
+                                        mq: mq.clone(),
                                         messages: messages.to_vec(),
                                     })?;
                                 }
@@ -1940,6 +1944,59 @@ impl MessageService {
         }
     }
 
+    async fn consume_queue_offsets(
+        admin: &DefaultMQAdminExt,
+        broker_addr: &CheetahString,
+        mq: &MessageQueue,
+        request: &ConsumeMessagesRequest,
+    ) -> CanonicalResult<Range<i64>> {
+        let mut min_offset = admin
+            .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
+            .await
+            .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
+        let mut max_offset = admin
+            .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
+            .await
+            .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
+
+        if let Some(begin_timestamp) = request.begin_timestamp.filter(|value| *value > 0) {
+            min_offset = admin
+                .search_offset(
+                    broker_addr.clone(),
+                    request.topic.clone(),
+                    mq.queue_id(),
+                    begin_timestamp as u64,
+                    PULL_TIMEOUT_MILLIS,
+                )
+                .await
+                .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
+                as i64;
+        }
+
+        if let Some(end_timestamp) = request.end_timestamp.filter(|value| *value > 0) {
+            let last_offset = admin
+                .search_offset(
+                    broker_addr.clone(),
+                    request.topic.clone(),
+                    mq.queue_id(),
+                    end_timestamp as u64,
+                    PULL_TIMEOUT_MILLIS,
+                )
+                .await
+                .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
+                as i64;
+            // consumeMessage includes the offset returned for its end timestamp.
+            max_offset = max_offset.min(last_offset.saturating_add(1));
+        }
+
+        Ok(min_offset..max_offset)
+    }
+
+    fn take_consume_offsets(offsets: &Range<i64>, count: i64) -> (Range<i64>, i64) {
+        let end = offsets.end.min(offsets.start.saturating_add(count)).max(offsets.start);
+        (offsets.start..end, count - (end - offsets.start))
+    }
+
     async fn consume_messages_default<F>(
         admin: &DefaultMQAdminExt,
         request: &ConsumeMessagesRequest,
@@ -1960,61 +2017,16 @@ impl MessageService {
                 return Ok(());
             }
 
-            let mut min_offset = admin
-                .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
-            let mut max_offset = admin
-                .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-                .await
-                .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
-
-            if let Some(begin_timestamp) = request.begin_timestamp {
-                if begin_timestamp > 0 {
-                    min_offset = admin
-                        .search_offset(
-                            broker_addr.clone(),
-                            request.topic.clone(),
-                            mq.queue_id(),
-                            begin_timestamp as u64,
-                            PULL_TIMEOUT_MILLIS,
-                        )
-                        .await
-                        .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
-                        as i64;
-                }
-            }
-
-            if let Some(end_timestamp) = request.end_timestamp {
-                if end_timestamp > 0 {
-                    max_offset = admin
-                        .search_offset(
-                            broker_addr.clone(),
-                            request.topic.clone(),
-                            mq.queue_id(),
-                            end_timestamp as u64,
-                            PULL_TIMEOUT_MILLIS,
-                        )
-                        .await
-                        .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
-                        as i64;
-                }
-            }
-
-            if max_offset - min_offset > count_left {
+            let offsets = Self::consume_queue_offsets(admin, &broker_addr, &mq, request).await?;
+            let (range, remaining) = Self::take_consume_offsets(&offsets, count_left);
+            if range.end < offsets.end {
                 sink(MessagePullEvent::CountLimit {
                     message_number: count_left,
                     queue_id: Some(mq.queue_id()),
                 })?;
-                max_offset = min_offset + count_left - 1;
-                count_left = 0;
-            } else {
-                count_left = count_left - (max_offset - min_offset) - 1;
             }
-
-            Self::pull_consume_message_by_queue(admin, broker_addr.as_str(), &mq, min_offset, max_offset, &mut sink)
-                .await
-                .map_err(crate::IntoCanonicalError::into_canonical_error)?;
+            count_left = remaining;
+            Self::pull_consume_message_by_queue(admin, broker_addr.as_str(), &mq, range, &mut sink).await?;
         }
 
         Ok(())
@@ -2036,79 +2048,37 @@ impl MessageService {
             .map_err(crate::IntoCanonicalError::into_canonical_error)?;
         let mq = MessageQueue::from_parts(request.topic.clone(), broker_name.clone(), queue_id);
 
-        let mut min_offset = admin
-            .min_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-            .await
-            .map_err(|error| errors::broker_operation_failed_by("min_offset", error))?;
-        let mut max_offset = admin
-            .max_offset(broker_addr.clone(), mq.clone(), PULL_TIMEOUT_MILLIS)
-            .await
-            .map_err(|error| errors::broker_operation_failed_by("max_offset", error))?;
-
-        if let Some(begin_timestamp) = request.begin_timestamp {
-            if begin_timestamp > 0 {
-                min_offset = admin
-                    .search_offset(
-                        broker_addr.clone(),
-                        request.topic.clone(),
-                        queue_id,
-                        begin_timestamp as u64,
-                        PULL_TIMEOUT_MILLIS,
-                    )
-                    .await
-                    .map_err(|error| errors::broker_operation_failed_by("search_begin_offset", error))?
-                    as i64;
-            }
-        }
-
-        if let Some(end_timestamp) = request.end_timestamp {
-            if end_timestamp > 0 {
-                max_offset = admin
-                    .search_offset(
-                        broker_addr.clone(),
-                        request.topic.clone(),
-                        queue_id,
-                        end_timestamp as u64,
-                        PULL_TIMEOUT_MILLIS,
-                    )
-                    .await
-                    .map_err(|error| errors::broker_operation_failed_by("search_end_offset", error))?
-                    as i64;
-            }
-        }
-
-        if offset > max_offset {
+        let mut offsets = Self::consume_queue_offsets(admin, &broker_addr, &mq, request).await?;
+        if offset >= offsets.end {
             sink(MessagePullEvent::OffsetNotMatched { mq, offset })?;
             return Ok(());
         }
 
-        min_offset = min_offset.max(offset);
-
-        if max_offset - min_offset > request.message_number {
+        offsets.start = offsets.start.max(offset);
+        let (range, _) = Self::take_consume_offsets(&offsets, request.message_number);
+        if range.end < offsets.end {
             sink(MessagePullEvent::CountLimit {
                 message_number: request.message_number,
                 queue_id: None,
             })?;
-            max_offset = min_offset + request.message_number - 1;
         }
 
-        Self::pull_consume_message_by_queue(admin, broker_addr.as_str(), &mq, min_offset, max_offset, &mut sink).await
+        Self::pull_consume_message_by_queue(admin, broker_addr.as_str(), &mq, range, &mut sink).await
     }
 
     async fn pull_consume_message_by_queue<F>(
         admin: &DefaultMQAdminExt,
         broker_addr: &str,
         mq: &MessageQueue,
-        min_offset: i64,
-        max_offset: i64,
+        offsets: Range<i64>,
         sink: &mut F,
     ) -> CanonicalResult<()>
     where
         F: FnMut(MessagePullEvent) -> CanonicalResult<()>,
     {
-        let mut offset = min_offset;
-        'read_queue: while offset <= max_offset {
-            let batch_size = (max_offset - offset + 1) as i32;
+        let mut offset = offsets.start;
+        'read_queue: while offset < offsets.end {
+            let batch_size = i32::try_from(offsets.end.saturating_sub(offset)).unwrap_or(i32::MAX);
             let pull_result = admin
                 .pull_message_from_queue(broker_addr, mq, "*", offset, batch_size, PULL_TIMEOUT_MILLIS)
                 .await;
@@ -2121,6 +2091,7 @@ impl MessageService {
                             sink(MessagePullEvent::ConsumeOk)?;
                             if let Some(messages) = result.msg_found_list() {
                                 sink(MessagePullEvent::Messages {
+                                    mq: mq.clone(),
                                     messages: messages.to_vec(),
                                 })?;
                             }
@@ -2188,6 +2159,45 @@ mod tests {
     }
 
     #[test]
+    fn consume_spreads_the_requested_count_across_half_open_queue_ranges() {
+        let mut remaining = 3;
+        for (available, expected, left) in [(10..10, 10..10, 3), (30..31, 30..31, 2), (5..8, 5..7, 0)] {
+            let (range, next_remaining) = MessageService::take_consume_offsets(&available, remaining);
+            assert_eq!((range, next_remaining), (expected, left));
+            remaining = next_remaining;
+        }
+        assert_eq!(MessageService::take_consume_offsets(&(8..10), 2), (8..10, 0));
+    }
+
+    #[test]
+    fn consume_skips_pull_at_the_exclusive_queue_end() {
+        use crate::client_adapter::{ClientRuntime, ClientRuntimeConfig, TelemetryHandle};
+        use rocketmq_runtime::{RuntimeConfig, RuntimeOwner};
+
+        let owner = RuntimeOwner::plan(RuntimeConfig::server_default("consume-empty-queue"))
+            .unwrap()
+            .build()
+            .unwrap();
+        let runtime = ClientRuntime::try_new(
+            owner.root_context().component("client"),
+            ClientRuntimeConfig::default(),
+            TelemetryHandle::noop(),
+        )
+        .unwrap();
+        let admin = DefaultMQAdminExt::new(runtime);
+        let mq = MessageQueue::from_parts("TopicA", "broker-a", 0);
+        owner
+            .block_on(MessageService::pull_consume_message_by_queue(
+                &admin,
+                "127.0.0.1:0",
+                &mq,
+                10..10,
+                &mut |event| panic!("empty queue should not produce a pull event: {event:?}"),
+            ))
+            .unwrap();
+    }
+
+    #[test]
     fn direct_consume_request_trims_required_fields() {
         let request = DirectConsumeMessageRequest::try_new(
             " TopicA ",
@@ -2238,8 +2248,8 @@ mod tests {
     #[test]
     #[allow(deprecated)]
     fn unique_key_message_entry_preserves_backend_track_rows_and_failures() {
-        let mut message = MessageExt::default();
-        message.set_msg_id("MSGID".into());
+        let message = StoredMessage::default();
+        let physical_id = message.offset_msg_id();
         let entry = QueryMessageByUniqueKeyEntry::from_track_result(
             message.clone(),
             Ok(vec![MessageTrack {
@@ -2249,7 +2259,7 @@ mod tests {
             }]),
         );
 
-        assert_eq!(entry.message.msg_id().as_str(), "MSGID");
+        assert_eq!(entry.message.offset_msg_id(), physical_id);
         assert_eq!(entry.tracks[0].consumer_group, "GroupA");
         assert_eq!(entry.tracks[0].track_type.as_deref(), Some("CONSUMED"));
         assert!(entry.track_error.is_none());
@@ -2258,7 +2268,7 @@ mod tests {
             message,
             Err(errors::broker_response_failed("MESSAGE_TRACK", -1)),
         );
-        assert_eq!(failed.message.msg_id().as_str(), "MSGID");
+        assert_eq!(failed.message.offset_msg_id(), physical_id);
         assert!(failed.tracks.is_empty());
         let track_error = failed
             .track_error
@@ -2273,7 +2283,7 @@ mod tests {
     #[test]
     fn message_track_request_validates_message_ids_and_topic() {
         let request = MessageTrackRequest::try_new(
-            vec![" 7F0000010007D8260BF075769D36C348 ".into()],
+            vec![" 7F0000010000D8260BF075769D36C348 ".into()],
             " TopicA ",
             Some(" DefaultCluster ".into()),
             3000,
@@ -2281,7 +2291,7 @@ mod tests {
         .unwrap()
         .with_optional_namesrv_addr(Some(" 127.0.0.1:9876 ".into()));
 
-        assert_eq!(request.message_ids(), ["7F0000010007D8260BF075769D36C348"]);
+        assert_eq!(request.message_ids(), ["7F0000010000D8260BF075769D36C348"]);
         assert_eq!(request.topic.as_str(), "TopicA");
         assert_eq!(request.cluster.as_ref().unwrap().as_str(), "DefaultCluster");
         assert_eq!(request.namesrv_addr.as_deref(), Some("127.0.0.1:9876"));
@@ -2337,22 +2347,26 @@ mod tests {
     #[test]
     fn decode_message_id_request_trims_and_skips_blank_ids() {
         let request =
-            DecodeMessageIdRequest::try_new(vec![" 7F0000010007D8260BF075769D36C348 ".into(), " ".into()]).unwrap();
+            DecodeMessageIdRequest::try_new(vec![" 7F0000010000D8260BF075769D36C348 ".into(), " ".into()]).unwrap();
 
-        assert_eq!(request.message_ids(), ["7F0000010007D8260BF075769D36C348"]);
+        assert_eq!(request.message_ids(), ["7F0000010000D8260BF075769D36C348"]);
     }
 
     #[test]
     fn decode_message_ids_returns_decoded_and_invalid_entries() {
-        let request =
-            DecodeMessageIdRequest::try_new(vec!["7F0000010007D8260BF075769D36C348".into(), "invalid".into()]).unwrap();
+        let request = DecodeMessageIdRequest::try_new(vec![
+            "7F0000010000D8260BF075769D36C348".into(),
+            "invalid".into(),
+            "7F0000010007D8260BF075769D36C348".into(),
+        ])
+        .unwrap();
 
         let result = MessageService::decode_message_ids(&request);
 
-        assert_eq!(result.entries.len(), 2);
+        assert_eq!(result.entries.len(), 3);
         assert!(matches!(
             &result.entries[0].outcome,
-            DecodeMessageIdOutcome::Decoded {
+            MessageIdDecodeStatus::Decoded {
                 broker_ip,
                 broker_port: 55334,
                 commit_log_offset: 860316681131967304,
@@ -2361,7 +2375,11 @@ mod tests {
         ));
         assert!(matches!(
             &result.entries[1].outcome,
-            DecodeMessageIdOutcome::Invalid { error } if error.contains("Invalid message ID length")
+            MessageIdDecodeStatus::Invalid { error } if error.contains("Invalid message ID length")
+        ));
+        assert!(matches!(
+            &result.entries[2].outcome,
+            MessageIdDecodeStatus::Invalid { error } if error.contains("port")
         ));
     }
 

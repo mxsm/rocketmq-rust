@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 
 use bytes::Bytes;
 
-use super::lifecycle::LifecycleAcquireOutcome;
+use super::lifecycle::MappedFileAdmissionResult;
 use super::lifecycle::MappedFileLease;
 use super::DefaultMappedFile;
 use super::MappedFile;
@@ -224,7 +224,7 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
         if bytes.len() != size {
             return false;
         }
-        let LifecycleAcquireOutcome::Acquired(lease) = mapped_file.try_acquire_owned_lease(MappedFileOperation::Read)
+        let MappedFileAdmissionResult::Acquired(lease) = mapped_file.try_acquire_owned_lease(MappedFileOperation::Read)
         else {
             return false;
         };
@@ -273,18 +273,26 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
     ///
     /// # Panics
     ///
-    /// Panics when an internal producer constructs a selection without either an immutable byte
-    /// snapshot or an owner-backed mapped range.
+    /// Panics if the selection has no byte source or its file-only range cannot be read.
+    /// Use [`Self::try_get_buffer`] to handle these failures.
     pub fn get_buffer(&self) -> &[u8] {
+        self.try_get_buffer()
+            .expect("selected mapped buffers must own bytes, an immutable mapped range, or a readable file range")
+    }
+
+    /// Borrows the selected bytes. A mapped range keeps its read lease and is never copied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying read error for a file-only range, or an error if the selection has no source.
+    pub fn try_get_buffer(&self) -> std::io::Result<&[u8]> {
         if let Some(bytes) = self.bytes.get() {
-            return bytes.as_ref();
+            return Ok(bytes.as_ref());
         }
         if let Some(range) = self.mapped_range.as_ref() {
-            return range.as_slice();
+            return Ok(range.as_slice());
         }
-        self.get_bytes_ref()
-            .map(Bytes::as_ref)
-            .expect("selected mapped buffers must own bytes, an immutable mapped range, or a readable file range")
+        self.read_file_bytes().map(Bytes::as_ref)
     }
 
     #[inline]
@@ -298,8 +306,23 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
     /// the returned value, so this conversion does not copy payload bytes.
     /// File-range-only fallbacks may still materialize their exact selected
     /// range when first read.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the selection has no readable byte source. [`Self::try_into_owner_bytes`]
+    /// reports the underlying failure.
     pub fn into_owner_bytes(self) -> Bytes {
         Bytes::from_owner(SelectMappedBufferOwner(self))
+    }
+
+    /// Transfers ownership of the selected bytes and their backing read lease.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file-only fallback cannot be read or the selection has no source.
+    pub fn try_into_owner_bytes(self) -> std::io::Result<Bytes> {
+        self.try_get_buffer()?;
+        Ok(self.into_owner_bytes())
     }
 
     /// Returns an immutable byte snapshot, materializing and caching an exact fallback when this
@@ -312,10 +335,15 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
         if let Some(range) = self.mapped_range.as_ref() {
             return Some(self.bytes.get_or_init(|| range.to_bytes()));
         }
-        let range = self.file_range.as_ref()?;
-        let bytes = range.to_bytes().ok()?;
-        let _ = self.bytes.set(bytes);
-        self.bytes.get()
+        self.read_file_bytes().ok()
+    }
+
+    fn read_file_bytes(&self) -> std::io::Result<&Bytes> {
+        let range = self.file_range.as_ref().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "selection has no readable byte source")
+        })?;
+        let bytes = range.to_bytes()?;
+        Ok(self.bytes.get_or_init(|| bytes))
     }
 
     /// Returns whether the authoritative payload is still an owner-backed mapped range.
@@ -336,6 +364,11 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
         self.bytes.get().is_some()
     }
 
+    /// Returns the selection as mutable bytes, materializing them first if needed.
+    ///
+    /// A range over a sealed mapping is copied and released. A committed range of a writable
+    /// mapping is wrapped without copying: the returned bytes keep the range, and so the file's
+    /// committed-read gate, held until they and their clones are dropped.
     #[inline]
     pub fn bytes_mut(&mut self) -> Option<&mut Bytes> {
         if self.mapped_source.take().is_some() {
@@ -344,7 +377,13 @@ impl<M: MappedMemory> SelectMappedBufferResult<M> {
         let range_fallback = if self.bytes.get().is_none() {
             self.mapped_range
                 .as_ref()
-                .map(MappedReadRange::to_bytes)
+                .map(|range| {
+                    if range.is_committed_prefix() {
+                        range.clone().into_owner_bytes()
+                    } else {
+                        range.to_bytes()
+                    }
+                })
                 .or_else(|| self.file_range.as_ref().and_then(|range| range.to_bytes().ok()))
         } else {
             None
@@ -559,9 +598,9 @@ mod tests {
             .expect("mapped range should be selectable");
         assert!(selected.is_range_backed());
         assert!(!selected.has_byte_snapshot());
-        let selected_pointer = selected.get_buffer().as_ptr();
+        let selected_pointer = selected.try_get_buffer().unwrap().as_ptr();
 
-        let bytes = selected.into_owner_bytes();
+        let bytes = selected.try_into_owner_bytes().unwrap();
 
         assert_eq!(bytes.as_ptr(), selected_pointer);
         assert_eq!(bytes.as_ref(), b"mapped");
@@ -570,5 +609,22 @@ mod tests {
         assert_eq!(mapped_file.lifecycle_snapshot().active_leases, 1);
         drop(bytes);
         assert_eq!(mapped_file.lifecycle_snapshot().active_leases, 0);
+    }
+
+    #[test]
+    fn admitted_file_range_reports_read_failure_after_the_file_is_shortened() {
+        use crate::transfer::segment::{SegmentLease, TransferCacheState};
+
+        let file = Arc::new(tempfile::tempfile().unwrap());
+        file.set_len(4).unwrap();
+        let segment = SegmentLease::try_from_file_range(0, 0, 0, 4, Arc::clone(&file), TransferCacheState::Unknown)
+            .unwrap()
+            .unwrap();
+        let range = segment.as_file_range().unwrap();
+        file.set_len(0).unwrap();
+        let error = range.to_bytes().unwrap_err().kind();
+        let selection = SelectMappedBufferResult::<NativeMappedMemory>::from_file_range(0, 0, range, true).unwrap();
+        assert_eq!(selection.try_get_buffer().unwrap_err().kind(), error);
+        assert_eq!(selection.try_into_owner_bytes().unwrap_err().kind(), error);
     }
 }

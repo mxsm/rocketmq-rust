@@ -33,11 +33,11 @@ use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_utils::TopicQ
 use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_store::BrokerStorePort;
 use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::HandlerOutcome;
 use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestOrigin;
 use rocketmq_transport::api::RequestProcessor;
+use rocketmq_transport::api::ResponseAction;
 use rocketmq_transport::api::RpcClient;
 use rocketmq_transport::api::RpcClientImpl;
 use rocketmq_transport::api::RpcRequest;
@@ -80,7 +80,7 @@ impl<MS> RequestProcessor for ConsumerManageProcessor<MS>
 where
     MS: BrokerStorePort + 'static,
 {
-    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    async fn process(&mut self, request: &mut RemotingRequest) -> crate::broker_error::BrokerResult<ResponseAction> {
         self.process_shared(request).await
     }
 }
@@ -89,7 +89,7 @@ impl<MS: BrokerStorePort> ConsumerManageProcessor<MS> {
     pub(crate) async fn process_shared(
         &self,
         request: &mut RemotingRequest,
-    ) -> crate::broker_error::BrokerResult<HandlerOutcome> {
+    ) -> crate::broker_error::BrokerResult<ResponseAction> {
         let original_opaque = request.original_identity().original_opaque();
         let request_source = trusted_request_source(request)?;
         let result = self.process_command(request_source, request.command_mut()).await;
@@ -366,12 +366,13 @@ where
             let min_offset = self
                 .consumer_offset
                 .min_offset_in_queue(request_header.topic.as_ref(), request_header.queue_id);
-            if let Some(value) = request_header.set_zero_if_not_found {
-                if !value {
-                    response = response
-                        .set_code(ResponseCode::QueryNotFound)
-                        .set_remark("Not found, do not set to zero, maybe this group boot first");
-                }
+            // As in Java, only an explicit `false` skips the start-from-zero check; `true` and an
+            // absent flag both start a new group at zero while the queue's first message is in
+            // memory.
+            if request_header.set_zero_if_not_found == Some(false) {
+                response = response
+                    .set_code(ResponseCode::QueryNotFound)
+                    .set_remark("Not found, do not set to zero, maybe this group boot first");
             } else if min_offset <= 0
                 && self
                     .consumer_offset
@@ -682,7 +683,7 @@ mod tests {
     use rocketmq_transport::api::AdmissionController;
     use rocketmq_transport::api::AdmissionLimits;
     use rocketmq_transport::api::AuthorizedCommandDispatcher;
-    use rocketmq_transport::api::EmbeddedDispatchOutcome;
+    use rocketmq_transport::api::EmbeddedDispatchResult;
     use rocketmq_transport::api::TransportSecurity;
     use rocketmq_transport::test_support::EmbeddedRequestHarness;
 
@@ -744,7 +745,7 @@ mod tests {
     async fn dispatch_request(
         processor: ConsumerManageProcessor<BrokerMessageStore>,
         command: RemotingCommand,
-    ) -> EmbeddedDispatchOutcome {
+    ) -> EmbeddedDispatchResult {
         let dispatcher = Arc::new(AuthorizedCommandDispatcher::new(
             processor,
             Vec::new(),
@@ -771,12 +772,15 @@ mod tests {
         let request = RemotingCommand::create_request_command(RequestCode::GetConsumerListByGroup, EmptyHeader {})
             .set_opaque(4_204);
 
-        let EmbeddedDispatchOutcome::Reply(plan) = dispatch_request(processor, request).await else {
+        let EmbeddedDispatchResult::Reply(response) = dispatch_request(processor, request).await else {
             panic!("consumer manager must return an inline remoting response");
         };
 
-        assert_eq!(ResponseCode::from(plan.response_code()), ResponseCode::InvalidParameter);
-        assert_eq!(plan.body_len(), 0);
+        assert_eq!(
+            ResponseCode::from(response.response_code()),
+            ResponseCode::InvalidParameter
+        );
+        assert_eq!(response.body_len(), 0);
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }
 
@@ -851,6 +855,64 @@ mod tests {
                 .query_offset(&group, &topic, 1),
             3
         );
+
+        let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
+    }
+
+    async fn query_offset(
+        processor: &ConsumerManageProcessor<BrokerMessageStore>,
+        group: &CheetahString,
+        topic: &CheetahString,
+        queue_id: i32,
+        set_zero_if_not_found: Option<bool>,
+    ) -> (ResponseCode, Option<i64>) {
+        let mut header = QueryConsumerOffsetRequestHeader::new(group.clone(), topic.clone(), queue_id);
+        header.set_zero_if_not_found = set_zero_if_not_found;
+        let mut request = RemotingCommand::create_request_command(RequestCode::QueryConsumerOffset, header);
+        request.make_custom_header_to_net();
+        let response = processor
+            .query_consumer_offset(&mut request)
+            .await
+            .expect("handler")
+            .expect("response");
+        let offset = response
+            .read_custom_header_ref::<QueryConsumerOffsetResponseHeader>()
+            .and_then(|header| header.offset);
+        (ResponseCode::from(response.code()), offset)
+    }
+
+    #[tokio::test]
+    async fn set_zero_if_not_found_true_answers_like_an_absent_flag() {
+        let mut runtime = new_test_runtime("query-offset-set-zero").await;
+        let topic = CheetahString::from_static_str("SetZeroTopic");
+        let group = CheetahString::from_static_str("SetZeroGroup");
+        {
+            let state = runtime.runtime_state_mut();
+            state
+                .topic_config_manager()
+                .update_topic_config(TopicConfig::with_queues(topic.clone(), 2, 2), 0);
+            state
+                .consumer_offset_manager()
+                .commit_offset("test".into(), &group, &topic, 1, 40);
+        }
+        let processor = consumer_processor_for_test(&mut runtime);
+
+        // Queue 0 has no stored offset and no message, so no flag value can start it at zero.
+        for flag in [None, Some(true), Some(false)] {
+            assert_eq!(
+                query_offset(&processor, &group, &topic, 0, flag).await,
+                (ResponseCode::QueryNotFound, None),
+                "set_zero_if_not_found={flag:?}"
+            );
+        }
+        // A stored offset is returned whatever the flag says.
+        for flag in [None, Some(true), Some(false)] {
+            assert_eq!(
+                query_offset(&processor, &group, &topic, 1, flag).await,
+                (ResponseCode::Success, Some(40)),
+                "set_zero_if_not_found={flag:?}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(runtime.message_store_config().store_path_root_dir.as_str());
     }

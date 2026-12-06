@@ -43,6 +43,8 @@ use rocketmq_client_rust::AsyncTraceDispatcher;
 use rocketmq_client_rust::AuthAdmin;
 #[cfg(feature = "admin-full")]
 use rocketmq_client_rust::BrokerAdmin;
+use rocketmq_client_rust::BrokerEndpointResolver;
+use rocketmq_client_rust::BrokerReachabilityProbe;
 use rocketmq_client_rust::ClientError;
 use rocketmq_client_rust::ClientInstanceHandle;
 use rocketmq_client_rust::ClientRpcHook;
@@ -92,12 +94,14 @@ use rocketmq_client_rust::PullResult;
 use rocketmq_client_rust::PullStatus;
 use rocketmq_client_rust::ReadOffsetType;
 use rocketmq_client_rust::RequestReply;
+use rocketmq_client_rust::Resolver;
 #[cfg(feature = "admin-full")]
 use rocketmq_client_rust::RouteAdmin;
 use rocketmq_client_rust::RouteClient;
 use rocketmq_client_rust::SelectMessageQueueByHash;
 use rocketmq_client_rust::SelectMessageQueueByMachineRoom;
 use rocketmq_client_rust::SelectMessageQueueByRandom;
+use rocketmq_client_rust::ServiceDetector;
 use rocketmq_client_rust::SessionCredentials;
 use rocketmq_client_rust::SubscriptionControl;
 #[cfg(feature = "admin-full")]
@@ -195,8 +199,24 @@ impl ConsumeMessageHook for RootConsumeHook {
     }
 }
 
-fn assert_unsupported_error(error: ClientError, _api: &str, _replacement: &str) {
-    assert!(error.is(&rocketmq_error::CORE_ARGUMENT_INVALID));
+struct RootServiceDetector;
+
+impl ServiceDetector for RootServiceDetector {
+    async fn detect(&self, endpoint: &str, timeout_millis: u64) -> bool {
+        endpoint == "broker-a:10911" && timeout_millis > 0
+    }
+}
+
+struct RootResolver;
+
+impl Resolver for RootResolver {
+    async fn resolve(&self, name: &CheetahString) -> Option<CheetahString> {
+        if name.as_str() == "broker-a" {
+            Some(CheetahString::from_static_str("broker-a:10911"))
+        } else {
+            None
+        }
+    }
 }
 
 #[track_caller]
@@ -219,6 +239,29 @@ fn crate_root_exports_client_capability_views() {
     ];
 
     assert!(capability_sizes.iter().all(|size| *size > 0));
+}
+
+#[tokio::test]
+async fn crate_root_service_detector_alias_implements_broker_reachability_probe() {
+    async fn probe<P: BrokerReachabilityProbe>(probe: &P, endpoint: &str) -> bool {
+        probe.detect(endpoint, 3_000).await
+    }
+
+    assert!(probe(&RootServiceDetector, "broker-a:10911").await);
+    assert!(!probe(&RootServiceDetector, "broker-b:10911").await);
+}
+
+#[tokio::test]
+async fn crate_root_resolver_alias_implements_broker_endpoint_resolver() {
+    async fn resolve<R: BrokerEndpointResolver>(resolver: &R, name: &str) -> Option<CheetahString> {
+        resolver.resolve(&CheetahString::from(name)).await
+    }
+
+    assert_eq!(
+        resolve(&RootResolver, "broker-a").await,
+        Some(CheetahString::from_static_str("broker-a:10911"))
+    );
+    assert_eq!(resolve(&RootResolver, "broker-b").await, None);
 }
 
 #[test]
@@ -317,16 +360,6 @@ async fn crate_root_classic_pull_exports_are_functional_or_fail_closed() {
         &implementation_error,
         "DefaultMQPullConsumer has no ClientRuntime; create it with DefaultMQPullConsumer::builder",
     );
-    let detached_implementation = rocketmq_client_rust::DefaultMQPullConsumerImpl::new()
-        .expect("compatibility constructor should remain available");
-    let rebalance_error = match detached_implementation.rebalance_impl() {
-        Ok(_) => panic!("detached implementation must not expose a live rebalance handle"),
-        Err(error) => error,
-    };
-    assert_not_initialized(
-        &rebalance_error,
-        "DefaultMQPullConsumerImpl is detached; create a consumer with DefaultMQPullConsumer::builder",
-    );
 
     let schedule_service = rocketmq_client_rust::MQPullConsumerScheduleService::new("legacy-group");
     assert_eq!(schedule_service.consumer_group().as_str(), "legacy-group");
@@ -337,44 +370,6 @@ async fn crate_root_classic_pull_exports_are_functional_or_fail_closed() {
     assert_not_initialized(
         &schedule_error,
         "MQPullConsumerScheduleService has no ClientRuntime; use with_client_runtime",
-    );
-
-    let helper_error =
-        rocketmq_client_rust::MQHelper::reset_offset_by_timestamp("CLUSTERING", "legacy-group", "TopicA", 0)
-            .expect_err("detached MQHelper must require an application-owned runtime");
-    assert_not_initialized(
-        &helper_error,
-        "MQHelper requires an application-owned ClientRuntime; use reset_offset_by_timestamp_with_client_runtime",
-    );
-
-    let send_hook = rocketmq_client_rust::SendMessageOpenTracingHookImpl::new(());
-    assert_eq!(send_hook.hook_name(), "SendMessageOpenTracingHook");
-    assert_unsupported_error(
-        send_hook
-            .unsupported()
-            .expect_err("OpenTracing send hook should be unavailable"),
-        "SendMessageOpenTracingHookImpl",
-        "RocketMQ trace hooks",
-    );
-
-    let consume_hook = rocketmq_client_rust::ConsumeMessageOpenTracingHookImpl::new(());
-    assert_eq!(consume_hook.hook_name(), "ConsumeMessageOpenTracingHook");
-    assert_unsupported_error(
-        consume_hook
-            .unsupported()
-            .expect_err("OpenTracing consume hook should be unavailable"),
-        "ConsumeMessageOpenTracingHookImpl",
-        "RocketMQ trace hooks",
-    );
-
-    let transaction_hook = rocketmq_client_rust::EndTransactionOpenTracingHookImpl::new(());
-    assert_eq!(transaction_hook.hook_name(), "EndTransactionOpenTracingHook");
-    assert_unsupported_error(
-        transaction_hook
-            .unsupported()
-            .expect_err("OpenTracing transaction hook should be unavailable"),
-        "EndTransactionOpenTracingHookImpl",
-        "RocketMQ trace hooks",
     );
 }
 

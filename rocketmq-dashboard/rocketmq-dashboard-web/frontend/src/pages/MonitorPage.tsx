@@ -1,3 +1,4 @@
+import { t, useFeedback, useLocale } from '../i18n';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { configApi } from '../api/config_api';
@@ -25,8 +26,8 @@ export default function MonitorPage() {
   const [rows, setRows] = useState<ConsumerMonitorView[]>([]);
   const [environmentId, setEnvironmentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [listError, setListError] = useState<string | null>(null);
-  const [mutationError, setMutationError] = useState<MutationError | null>(null);
+  const [listError, setListError] = useFeedback<string | null>(null);
+  const [mutationError, setMutationError] = useFeedback<MutationError | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedRule, setSelectedRule] = useState<ConsumerMonitorView | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ConsumerMonitorView | null>(null);
@@ -55,7 +56,7 @@ export default function MonitorPage() {
       }
     } catch (error) {
       if (mounted.current && request === listRequest.current) {
-        setListError(userErrorMessage(error, 'Unable to load monitor rules.'));
+        setListError(() => userErrorMessage(error, t('Unable to load monitor rules.')));
       }
     } finally {
       if (mounted.current && request === listRequest.current) setLoading(false);
@@ -68,7 +69,7 @@ export default function MonitorPage() {
     const request = ++listRequest.current;
     const config = await configApi.getConfig();
     if (config.environmentId !== ruleEnvironmentId) {
-      throw new ApiClientError('MONITOR_ENVIRONMENT_CHANGED', 'The monitor environment changed. Refresh before retrying.');
+      throw ApiClientError.localized('MONITOR_ENVIRONMENT_CHANGED', 'The monitor environment changed. Refresh before retrying.');
     }
     const authoritativeRows = await monitorApi.listConsumerMonitors(ruleEnvironmentId);
     if (mounted.current && request === listRequest.current) {
@@ -79,8 +80,8 @@ export default function MonitorPage() {
   }, []);
 
   const saveRule = async (request: ConsumerMonitorUpsertRequest) => {
-    if (!environmentId) throw new ApiClientError('MONITOR_ENVIRONMENT_UNAVAILABLE', 'No environment is available for monitor rules.');
-    if (request.environmentId !== environmentId) throw new ApiClientError('MONITOR_ENVIRONMENT_CHANGED', 'The monitor rule environment changed. Refresh before retrying the save.');
+    if (!environmentId) throw ApiClientError.localized('MONITOR_ENVIRONMENT_UNAVAILABLE', 'No environment is available for monitor rules.');
+    if (request.environmentId !== environmentId) throw ApiClientError.localized('MONITOR_ENVIRONMENT_CHANGED', 'The monitor rule environment changed. Refresh before retrying the save.');
     await monitorApi.saveConsumerMonitor(request);
     void load();
   };
@@ -97,27 +98,27 @@ export default function MonitorPage() {
       if (mounted.current) {
         setDeleteTarget(null);
         let retryRule: ConsumerMonitorView | null = rule;
-        let message = mutationErrorMessage(error, 'Unable to delete the monitor rule.');
+        let message = () => mutationErrorMessage(error, t('Unable to delete the monitor rule.'));
         if (error instanceof ApiClientError && error.code === 'STORAGE_CONFLICT') {
           retryRule = null;
           try {
             retryRule = await refreshRule(rule.environmentId, rule.consumerGroup);
-            message = retryRule
-              ? `${error.message} The current rule revision is loaded; review it and retry delete.`
-              : `${error.message} The rule was already removed. Refresh before taking another action.`;
+            message = () => retryRule
+              ? t('{message} The current rule revision is loaded; review it and retry delete.', { message: error.displayMessage })
+              : t('{message} The rule was already removed. Refresh before taking another action.', { message: error.displayMessage });
           } catch {
-            message = `${error.message} Refresh before retrying.`;
+            message = () => t('{message} Refresh before retrying.', { message: error.displayMessage });
           }
         }
-        setMutationError({
-          message,
+        setMutationError(() => ({
+          message: message(),
           retry: () => {
             setMutationError(null);
             if (retryRule) setDeleteTarget(retryRule);
             else void load();
           },
-          retryLabel: retryRule ? 'Review delete' : 'Refresh rules'
-        });
+          retryLabel: retryRule ? t('Review delete') : t('Refresh rules')
+        }));
       }
     } finally {
       if (mounted.current) setDeleting(false);
@@ -125,57 +126,57 @@ export default function MonitorPage() {
   };
 
   const metrics = useMemo(() => getConsumerMonitorMetrics(rows), [rows]);
+  const locale = useLocale();
   const columns = useMemo<DataTableColumn<ConsumerMonitorView>[]>(() => [
-    { header: 'Group', render: (row) => <code>{row.consumerGroup}</code> },
-    { header: 'Min Count', render: (row) => row.minCount },
-    { header: 'Max Diff Total', render: (row) => row.maxDiffTotal },
+    { id: 'consumerGroup', header: t('Group'), render: (row) => <code>{row.consumerGroup}</code> },
+    { id: 'minCount', header: t('Min Count'), render: (row) => row.minCount },
+    { id: 'maxDiffTotal', header: t('Max Diff Total'), render: (row) => row.maxDiffTotal },
     {
-      header: 'Actions',
+      id: 'actions', header: t('Actions'),
       render: (row) => (
         <div className="action-row">
-          <Button type="button" variant="ghost" size="icon" aria-label={`Edit rule for ${row.consumerGroup}`} onClick={() => {
+          <Button type="button" variant="ghost" size="icon" aria-label={t('Edit rule for {consumerGroup}', { consumerGroup: row.consumerGroup })} onClick={() => {
             setSelectedRule(row);
             setDialogOpen(true);
           }}>
             <Pencil size={15} aria-hidden="true" />
           </Button>
-          <Button type="button" variant="ghost" size="icon" aria-label={`Delete rule for ${row.consumerGroup}`} onClick={() => setDeleteTarget(row)}>
+          <Button type="button" variant="ghost" size="icon" aria-label={t('Delete rule for {consumerGroup}', { consumerGroup: row.consumerGroup })} onClick={() => setDeleteTarget(row)}>
             <Trash2 size={15} aria-hidden="true" />
           </Button>
         </div>
       )
     }
-  ], []);
+  ], [locale]);
 
   return (
     <>
       <PageHeader
-        title="Monitor"
-        description="Persisted consumer-group threshold rules."
+        title={t('Monitor')}
+        description={t('Persisted consumer-group threshold rules.')}
         actions={(
           <div className="action-row">
             <Button type="button" onClick={() => {
               setSelectedRule(null);
               setDialogOpen(true);
             }}>
-              <Plus size={15} aria-hidden="true" /> Create rule
-            </Button>
+              <Plus size={15} aria-hidden="true" /> {t('Create rule')}</Button>
             <RefreshButton onRefresh={() => void load()} />
           </div>
         )}
       />
 
       <div className="metric-grid entity-metrics">
-        <MetricCard label="Rules" value={metrics.ruleCount} detail="Persisted configurations" />
-        <MetricCard label="Min Count range" value={metrics.minCountRange} detail="Across persisted rules" />
-        <MetricCard label="Max Diff Total range" value={metrics.maxDiffTotalRange} detail="Across persisted rules" />
+        <MetricCard label={t('Rules')} value={metrics.ruleCount} detail={t('Persisted configurations')} />
+        <MetricCard label={t('Min Count range')} value={metrics.minCountRange} detail={t('Across persisted rules')} accent="cyan" />
+        <MetricCard label={t('Max Diff Total range')} value={metrics.maxDiffTotalRange} detail={t('Across persisted rules')} accent="amber" />
       </div>
 
       {mutationError ? <ErrorState message={mutationError.message} onRetry={mutationError.retry} retryLabel={mutationError.retryLabel} /> : null}
-      {loading ? <LoadingState label="Loading monitor rules" /> : null}
-      {!loading && listError ? <ErrorState message={listError} onRetry={() => void load()} retryLabel="Retry monitor rules" /> : null}
+      {loading ? <LoadingState label={t('Loading monitor rules')} /> : null}
+      {!loading && listError ? <ErrorState message={listError} onRetry={() => void load()} retryLabel={t('Retry monitor rules')} /> : null}
       {!loading && !listError ? (
-        <DataTable rows={rows} columns={columns} getRowId={(row) => row.consumerGroup} searchPlaceholder="Filter monitor rules" emptyTitle="No monitor rules" />
+        <DataTable rows={rows} columns={columns} getRowId={(row) => row.consumerGroup} searchPlaceholder={t('Filter monitor rules')} emptyTitle={t('No monitor rules')} />
       ) : null}
 
       <MonitorDialog
@@ -195,17 +196,15 @@ export default function MonitorPage() {
         if (!open && !deleting) setDeleteTarget(null);
       }}>
         <AlertDialogContent>
-          <AlertDialogTitle>Delete rule?</AlertDialogTitle>
-          <AlertDialogDescription>
-            Delete the persisted threshold rule for {deleteTarget?.consumerGroup ?? 'this group'}? This does not delete consumer data.
-          </AlertDialogDescription>
+          <AlertDialogTitle>{t('Delete rule?')}</AlertDialogTitle>
+          <AlertDialogDescription>{t('Delete the persisted threshold rule for {group}? This does not delete consumer data.', { group: deleteTarget?.consumerGroup ?? t('this group') })}</AlertDialogDescription>
           <div className="ui-alert-dialog-actions">
-            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleting}>{t('Cancel')}</AlertDialogCancel>
             <AlertDialogAction disabled={deleting} onClick={(event) => {
               event.preventDefault();
               if (deleteTarget) void deleteRule(deleteTarget);
             }}>
-              {deleting ? 'Deleting' : 'Delete rule'}
+              {deleting ? t('Deleting') : t('Delete rule')}
             </AlertDialogAction>
           </div>
         </AlertDialogContent>
@@ -216,7 +215,7 @@ export default function MonitorPage() {
 
 function mutationErrorMessage(error: unknown, fallback: string) {
   if (error instanceof ApiClientError && error.code === 'STORAGE_CONFLICT') {
-    return `${error.message} The saved state changed elsewhere; refresh before retrying.`;
+    return t('{message} The saved state changed elsewhere; refresh before retrying.', { message: error.displayMessage });
   }
   return userErrorMessage(error, fallback);
 }

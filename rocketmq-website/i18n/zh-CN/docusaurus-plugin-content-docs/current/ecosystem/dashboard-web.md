@@ -6,6 +6,8 @@ Web Dashboard 由独立的 Axum 后端和 React/TypeScript 前端组成。它查
 
 ## 请求与持久化路径
 
+HTTPS、RocketMQ 客户端信任和数据库 CA/URL Secret 参阅 [Dashboard TLS 指南](../deployment/tls.md#dashboards)。
+
 ```mermaid
 flowchart TD
   U[浏览器界面] --> H[Axum API 与会话策略]
@@ -54,6 +56,12 @@ Invoke-RestMethod 'http://127.0.0.1:8082/api/health/ready'
 ```
 
 `/api/health/live` 报告进程存活；`/api/health/ready` 包含存储就绪状态，`/api/health` 是就绪别名。它们都不能证明每个 RocketMQ 端点可达。在界面中确认所选 NameServer，刷新集群/Broker 数据，再定位教程主题和消费者组。将空表解释为空集群前，先检查明确的查询错误。
+
+## 切换界面语言
+
+在登录页右上角的语言下拉框中选择 **English** 或 **简体中文**。进入工作区后，顶栏的“刷新配置”按钮左侧也有同一个语言下拉框。
+
+选择后界面立即切换。浏览器允许保存站点数据时，刷新页面后仍会使用所选语言。默认语言为英语。
 
 ## 只选择一个存储后端
 

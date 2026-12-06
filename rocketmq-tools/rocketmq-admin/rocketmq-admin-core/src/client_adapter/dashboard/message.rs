@@ -14,8 +14,7 @@
 
 use super::*;
 
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::message::StoredMessage;
 
 pub(super) fn query<'a>(
     session: &'a AdminSession,
@@ -39,7 +38,7 @@ pub(super) fn query_dlq<'a>(
             .inner
             .examine_topic_route_info(topic.as_str().into())
             .await
-            .map_err(|error| backend_error("examine_topic_route_info", error))?
+            .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))?
             .is_none()
         {
             return Ok(dashboard::DashboardMessageList::default());
@@ -74,7 +73,7 @@ pub(super) fn trace<'a>(
             .inner
             .message_track_detail(message)
             .await
-            .map_err(|error| backend_error("message_track_detail", error))?;
+            .map_err(|source| promote_to_admin_error("message_track_detail", source))?;
         let mut nodes = tracks
             .into_iter()
             .map(|track| dashboard::DashboardMessageTraceNode {
@@ -111,7 +110,7 @@ pub(super) fn consume_directly<'a>(
                 request.message_id.as_str().into(),
             )
             .await
-            .map_err(|error| backend_error("consume_message_directly", error))?;
+            .map_err(|source| promote_to_admin_error("consume_message_directly", source))?;
         let consume_result = result
             .consume_result()
             .map(ToString::to_string)
@@ -132,11 +131,11 @@ pub(super) fn consume_directly<'a>(
     })
 }
 
-fn message_unique_key(message: &MessageExt) -> Option<&str> {
-    message.properties().get("UNIQ_KEY").map(CheetahString::as_str)
+fn message_unique_key(message: &StoredMessage) -> Option<&str> {
+    message.properties().get("UNIQ_KEY")
 }
 
-fn map_message(message: &MessageExt) -> dashboard::DashboardMessage {
+fn map_message(message: &StoredMessage) -> dashboard::DashboardMessage {
     let properties = message
         .properties()
         .iter()
@@ -144,21 +143,21 @@ fn map_message(message: &MessageExt) -> dashboard::DashboardMessage {
         .collect::<BTreeMap<_, _>>();
     dashboard::DashboardMessage {
         topic: message.topic().to_string(),
-        message_id: message.msg_id().to_string(),
+        message_id: message.offset_msg_id().to_string(),
         keys: properties.get("KEYS").cloned(),
         tags: message.tags().map(|value| value.to_string()),
         born_timestamp: message.born_timestamp(),
         store_timestamp: message.store_timestamp(),
-        born_host: message.born_host().to_string(),
-        store_host: message.store_host().to_string(),
+        born_host: std::net::SocketAddr::from(message.meta.born_host).to_string(),
+        store_host: std::net::SocketAddr::from(message.meta.store_host).to_string(),
         queue_id: message.queue_id(),
         queue_offset: message.queue_offset(),
         store_size: message.store_size(),
         reconsume_times: message.reconsume_times(),
-        body_crc: message.body_crc(),
-        sys_flag: message.sys_flag(),
+        body_crc: message.meta.body_crc,
+        sys_flag: message.meta.sys_flag.bits(),
         flag: message.flag(),
-        prepared_transaction_offset: message.prepared_transaction_offset(),
+        prepared_transaction_offset: message.meta.prepared_transaction_offset,
         body: message.body().map(|body| body.to_vec()).unwrap_or_default(),
         properties,
     }
@@ -189,7 +188,7 @@ pub(super) async fn query_messages(
                 None,
             )
             .await
-            .map_err(|error| backend_error("query_message_by_key", error))?;
+            .map_err(|source| promote_to_admin_error("query_message_by_key", source))?;
         let items = result.message_list().iter().map(map_message).collect::<Vec<_>>();
         return Ok(dashboard::DashboardMessageList {
             total: items.len(),
@@ -208,7 +207,7 @@ pub(super) async fn query_messages(
                 request.end.unwrap_or(i64::MAX),
             )
             .await
-            .map_err(|error| backend_error("query_message_by_unique_key", error))?;
+            .map_err(|source| promote_to_admin_error("query_message_by_unique_key", source))?;
         let items = result
             .message_list()
             .iter()
@@ -233,7 +232,7 @@ pub(super) async fn scan_messages(
         .inner
         .examine_topic_route_info(topic.into())
         .await
-        .map_err(|error| backend_error("examine_topic_route_info", error))?;
+        .map_err(|source| promote_to_admin_error("examine_topic_route_info", source))?;
     let route = route.ok_or_else(|| AdminError::topic_not_found(topic))?;
     let targets = topic_queue_targets(topic, &route);
     let page_size = request
@@ -258,13 +257,13 @@ pub(super) async fn scan_messages(
                     PULL_TIMEOUT_MILLIS,
                 )
                 .await
-                .map_err(|error| backend_error("search_offset", error))? as i64
+                .map_err(|source| promote_to_admin_error("search_offset", source))? as i64
         } else {
             session
                 .inner
                 .min_offset(broker_addr.as_str().into(), queue.clone(), PULL_TIMEOUT_MILLIS)
                 .await
-                .map_err(|error| backend_error("min_offset", error))?
+                .map_err(|source| promote_to_admin_error("min_offset", source))?
         };
         let max_offset = if let Some(end) = request.end.filter(|value| *value > 0) {
             session
@@ -277,13 +276,13 @@ pub(super) async fn scan_messages(
                     PULL_TIMEOUT_MILLIS,
                 )
                 .await
-                .map_err(|error| backend_error("search_offset", error))? as i64
+                .map_err(|source| promote_to_admin_error("search_offset", source))? as i64
         } else {
             session
                 .inner
                 .max_offset(broker_addr.as_str().into(), queue.clone(), PULL_TIMEOUT_MILLIS)
                 .await
-                .map_err(|error| backend_error("max_offset", error))?
+                .map_err(|source| promote_to_admin_error("max_offset", source))?
         };
         while has_remaining_offset(min_offset, max_offset, inclusive_end_offset) && items.len() < page_size {
             let batch_size = scan_batch_size(min_offset, max_offset, inclusive_end_offset);
@@ -291,7 +290,7 @@ pub(super) async fn scan_messages(
                 .inner
                 .pull_message_from_queue(&broker_addr, &queue, "*", min_offset, batch_size, PULL_TIMEOUT_MILLIS)
                 .await
-                .map_err(|error| backend_error("pull_message_from_queue", error))?;
+                .map_err(|source| promote_to_admin_error("pull_message_from_queue", source))?;
             let next_offset = result.next_begin_offset() as i64;
             min_offset = if next_offset > min_offset {
                 next_offset

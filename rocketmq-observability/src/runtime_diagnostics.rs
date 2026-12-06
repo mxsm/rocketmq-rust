@@ -22,7 +22,11 @@
 mod service;
 mod sources;
 
-pub use sources::RuntimeDiagnosticsSources;
+pub use sources::{ComponentCounterState, ComponentCounters, ComponentObservation, RuntimeDiagnosticsSources};
+/// Fixed read-only route for process-local counters on the protected listener.
+pub const COMPONENT_COUNTERS_PATH: &str = "/internal/v2/runtime/component-counters";
+/// Current process-counter response envelope, independent of the general diagnostics view.
+pub const COMPONENT_COUNTERS_SCHEMA: &str = "rocketmq.component-counters.v1";
 
 pub use service::{
     RuntimeDiagnosticsDataProvider, RuntimeDiagnosticsMode, RuntimeDiagnosticsService, RuntimeDiagnosticsStarted,
@@ -309,11 +313,13 @@ async fn route_request(request: &[u8], context: &EndpointContext) -> Vec<u8> {
         Legacy,
         Scoped,
         MetadataTargets,
+        ComponentCounters,
     }
     let view = match request.path {
         RUNTIME_DIAGNOSTICS_PATH => View::Legacy,
         RUNTIME_DIAGNOSTICS_V2_PATH => View::Scoped,
         RUNTIME_METADATA_TARGETS_PATH => View::MetadataTargets,
+        COMPONENT_COUNTERS_PATH => View::ComponentCounters,
         _ => return error_response(HttpStatus::NotFound),
     };
     let Some(candidate) = request.bearer_token else {
@@ -330,6 +336,21 @@ async fn route_request(request: &[u8], context: &EndpointContext) -> Vec<u8> {
         return error_response(HttpStatus::Unauthorized);
     }
 
+    if matches!(view, View::ComponentCounters) {
+        let (coverage, observation) = match context.provider.component_counters() {
+            ComponentCounterState::Observed(o) => ("available", Some(o)),
+            ComponentCounterState::Unavailable => ("unavailable", None),
+            ComponentCounterState::Unsupported => ("unsupported", None),
+        };
+        let envelope = serde_json::json!({
+            "schema_version":COMPONENT_COUNTERS_SCHEMA, "source":"rocketmq_process", "component":context.component,
+            "observed_at":chrono::Utc::now().to_rfc3339(),"observation":observation,"coverage":coverage,
+        });
+        return match serde_json::to_vec(&envelope) {
+            Ok(body) => response(HttpStatus::Ok, &body),
+            Err(_) => error_response(HttpStatus::InternalServerError),
+        };
+    }
     if matches!(view, View::MetadataTargets) {
         let envelope = serde_json::json!({
             "schema_version": "rocketmq.runtime-metadata-targets.v1",
@@ -657,6 +678,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use rocketmq_runtime::RuntimeContext;
+    use rocketmq_runtime::ScheduledExecutionPolicy;
 
     use super::*;
 
@@ -750,8 +772,8 @@ mod tests {
     #[tokio::test]
     async fn caller_owned_sources_reach_http_and_outlive_the_listener_without_write_authority() {
         use rocketmq_runtime::{
-            MetadataDeadline, MetadataIoAdmissionOutcome, MetadataIoConfig, MetadataWriteRequest, ScheduledTaskConfig,
-            ShutdownDeadline, ShutdownReport,
+            MetadataDeadline, MetadataIoConfig, MetadataWriteRequest, MetadataWriteSubmissionStatus,
+            ScheduledTaskConfig, ShutdownDeadline, ShutdownReport,
         };
 
         let token_file = test_token_path();
@@ -764,10 +786,13 @@ mod tests {
         sources.set_schedules(schedules.observer(&["selected-job", "selected-job"]));
         let mut config = ScheduledTaskConfig::fixed_delay("selected-job", Duration::from_secs(3600));
         config.initial_delay = Duration::from_secs(3600);
-        schedules.schedule_fixed_delay(config, || async {}).unwrap();
         schedules
-            .schedule_fixed_delay(
+            .schedule(config, ScheduledExecutionPolicy::default(), || async {})
+            .unwrap();
+        schedules
+            .schedule(
                 ScheduledTaskConfig::fixed_delay("unselected-job", Duration::from_secs(3600)),
+                ScheduledExecutionPolicy::default(),
                 || async {},
             )
             .unwrap();
@@ -781,8 +806,8 @@ mod tests {
             )
             .unwrap()
         {
-            MetadataIoAdmissionOutcome::Accepted(receipt) => receipt,
-            MetadataIoAdmissionOutcome::TargetConflict(_) => panic!("unexpected target conflict"),
+            MetadataWriteSubmissionStatus::Accepted(receipt) => receipt,
+            MetadataWriteSubmissionStatus::TargetConflict(_) => panic!("unexpected target conflict"),
         };
         receipt.wait_until(deadline).await.unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"payload");
@@ -946,6 +971,25 @@ mod tests {
             .await
             .expect("endpoint");
 
+        let addr = endpoint.local_addr();
+        assert!(request_path(addr, COMPONENT_COUNTERS_PATH, "first-token", None)
+            .await
+            .starts_with("HTTP/1.1 403"));
+        assert!(
+            request_path(addr, COMPONENT_COUNTERS_PATH, "wrong", Some(RUNTIME_DIAGNOSTICS_SCOPE))
+                .await
+                .starts_with("HTTP/1.1 401")
+        );
+        let response = request_path(
+            addr,
+            COMPONENT_COUNTERS_PATH,
+            "first-token",
+            Some(RUNTIME_DIAGNOSTICS_SCOPE),
+        )
+        .await;
+        let body: serde_json::Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["coverage"], "unsupported");
+        assert!(body["observation"].is_null());
         let missing_scope = request(endpoint.local_addr(), "first-token", None).await;
         assert!(missing_scope.starts_with("HTTP/1.1 403 Forbidden"));
 

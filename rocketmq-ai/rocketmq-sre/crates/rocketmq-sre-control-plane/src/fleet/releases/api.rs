@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::model::{FleetReportOptions, FleetReportResponse};
 use axum::Json;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -23,7 +24,6 @@ use axum::routing::get;
 use axum::routing::post;
 use rocketmq_sre_contracts::ClusterId;
 use rocketmq_sre_contracts::FleetReleaseId;
-use rocketmq_sre_contracts::FleetReleaseReport;
 
 use super::model::CreateFleetReleaseRequest;
 use super::model::FleetReleasePage;
@@ -196,11 +196,12 @@ async fn report(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<FleetReleaseReport>, ControlPlaneRequestFailure> {
+    Query(options): Query<FleetReportOptions>,
+) -> Result<Json<FleetReportResponse>, ControlPlaneRequestFailure> {
     let auth = state.auth.authorize(&headers, None).await?;
     state
         .fleet
-        .fleet_release_report(&auth, parse_release_id(&id)?)
+        .fleet_report_response(&auth, parse_release_id(&id)?, options)
         .await
         .map(Json)
 }

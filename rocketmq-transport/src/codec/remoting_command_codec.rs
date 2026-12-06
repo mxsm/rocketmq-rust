@@ -210,11 +210,6 @@ impl FrameLimits {
         }
     }
 
-    /// Compatibility alias for endpoints that have not adopted the semantic profile name yet.
-    pub const fn legacy_compatibility() -> Self {
-        Self::java_compatibility()
-    }
-
     pub(crate) fn encode_command(self, command: RemotingCommand) -> Result<EncodedFrame, rocketmq_error::SharedError> {
         self.validate()?;
         self.validate_command_lower_bounds(&command)?;
@@ -396,32 +391,18 @@ impl Decoder for RemotingCommandCodec {
     type Error = TransportError;
     type Item = RemotingCommand;
 
-    /// Decodes a `RemotingCommand` from a `BytesMut` buffer.
+    /// Decodes one remoting command from the front of `src`.
     ///
-    /// This method takes a mutable reference to a `BytesMut` buffer as a parameter.
-    /// It first checks if there are at least 4 bytes in the buffer, if not, it returns `Ok(None)`.
-    /// Then it reads the total size of the incoming data as a big-endian i32 from the first 4
-    /// bytes. If the available data is less than the total size, it returns `Ok(None)`.
-    /// It then splits the `BytesMut` buffer to get the command data including the total size and
-    /// discards the first i32 (total size). It reads the header length as a big-endian i32 and
-    /// checks if the header length is greater than the total size minus 4. If it is, it returns
-    /// an error. It then splits the buffer again to get the header data and deserializes it
-    /// into a `RemotingCommand`. If the total size minus 4 is greater than the header length,
-    /// it sets the body of the `RemotingCommand`.
-    ///
-    /// # Arguments
-    ///
-    /// * `src` - A mutable reference to a `BytesMut` buffer from which the `RemotingCommand` will
-    ///   be decoded.
-    ///
-    /// # Returns
-    ///
-    /// * `Result<Option<Self::Item>, Self::Error>` - Returns `Ok(Some(cmd))` if the decoding is
-    ///   successful, otherwise returns an `Err` with a `RemotingError`.
+    /// Returns `Ok(None)` without consuming bytes while a valid frame is
+    /// incomplete. On success, returns `Ok(Some(command))` and consumes only
+    /// that frame, leaving subsequent bytes in `src`.
     ///
     /// # Errors
     ///
-    /// This function will return an error if the decoding process fails.
+    /// Returns a `TransportError` if the limits are invalid, a frame exceeds
+    /// a configured limit, or the command is malformed. The frame size limit
+    /// includes the four-byte length prefix. An oversized frame can therefore
+    /// be rejected as soon as the prefix arrives.
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, TransportError> {
         self.decode_with_metadata(src)
             .map(|decoded| decoded.map(|decoded| decoded.command))

@@ -55,7 +55,7 @@ impl BrokerAdmin for AdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| AdminError::backend_source("examine_broker_cluster_info", error))?;
+                .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -100,7 +100,7 @@ impl BrokerAdmin for AdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| AdminError::backend_source("examine_broker_cluster_info", error))?;
+                .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -171,7 +171,7 @@ impl BrokerAdmin for AdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| AdminError::backend_source("examine_broker_cluster_info", error))?;
+                .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -229,7 +229,7 @@ impl BrokerAdmin for AdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| AdminError::backend_source("examine_broker_cluster_info", error))?;
+                .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -269,7 +269,7 @@ impl BrokerAdmin for AdminSession {
                 .inner
                 .examine_broker_cluster_info()
                 .await
-                .map_err(|error| AdminError::backend_source("examine_broker_cluster_info", error))?;
+                .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
             let broker_names = cluster_info
                 .cluster_addr_table
                 .as_ref()
@@ -379,13 +379,14 @@ impl BrokerAdmin for AdminSession {
                 CheetahString::from(request.broker_addr.as_str()),
             )
             .await
-            .map_err(|error| AdminError::backend_source("get_broker_config_allowlisted", error))?;
+            .map_err(|error| AdminError::operation_failed_with_source("get_broker_config_allowlisted", error))?;
             Ok(BrokerAllowlistedConfig {
                 generation: config.generation,
                 send_message_thread_pool_nums: config.send_message_thread_pool_nums,
                 pull_message_thread_pool_nums: config.pull_message_thread_pool_nums,
                 flush_delay_offset_interval_ms: config.flush_delay_offset_interval_ms,
                 max_client_event_count: config.max_client_event_count,
+                max_client_event_count_runtime_version: config.max_client_event_count_runtime_version,
             })
         })
     }
@@ -421,6 +422,7 @@ impl BrokerAdmin for AdminSession {
                                 pull_message_thread_pool_nums: config.pull_message_thread_pool_nums,
                                 flush_delay_offset_interval_ms: config.flush_delay_offset_interval_ms,
                                 max_client_event_count: config.max_client_event_count,
+                                max_client_event_count_runtime_version: config.max_client_event_count_runtime_version,
                             },
                         });
                     }
@@ -444,7 +446,7 @@ impl BrokerAdmin for AdminSession {
                 .inner
                 .fetch_broker_runtime_stats(CheetahString::from(request.broker_addr.as_str()))
                 .await
-                .map_err(|error| AdminError::backend_source("fetch_broker_runtime_stats", error))?;
+                .map_err(|error| AdminError::operation_failed_with_source("fetch_broker_runtime_stats", error))?;
             Ok(project_broker_log_filter_state(request.logger.clone(), &runtime))
         })
     }
@@ -497,7 +499,7 @@ async fn exact_broker_targets(
     let cluster_info = admin
         .examine_broker_cluster_info()
         .await
-        .map_err(|error| AdminError::backend_source("examine_broker_cluster_info", error))?;
+        .map_err(|error| AdminError::operation_failed_with_source("examine_broker_cluster_info", error))?;
     crate::exact_broker::resolve_exact_broker_targets(cluster_info, cluster, broker_name, source)
 }
 

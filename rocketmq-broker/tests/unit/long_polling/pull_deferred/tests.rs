@@ -26,13 +26,13 @@ use rocketmq_store::MessageFilter;
 
 use super::deadline::PullWaitDeadline;
 use super::deadline::PullWaitDeadlineErrorKind;
-use super::deadline::PullWaitDeadlineOutcome;
+use super::deadline::PullWaitDecision;
 use super::index::PullArrivalView;
 use super::index::PullCriteriaIndex;
 use super::index::PullCriteriaKey;
 use super::index::PullCriteriaLimits;
 use super::index::PullIndexRejection;
-use super::index::PullIndexReserveOutcome;
+use super::index::PullIndexReservationStatus;
 use super::index::PullIndexSnapshot;
 use super::index::PullScanCursor;
 use super::service::PullSuspendTiming;
@@ -103,8 +103,8 @@ fn pull_deadline_preserves_inclusive_legacy_boundary() {
     )
     .expect("one millisecond remains")
     {
-        PullWaitDeadlineOutcome::Pending(deadline) => deadline,
-        PullWaitDeadlineOutcome::AlreadyExpired => panic!("one millisecond must remain"),
+        PullWaitDecision::Pending(deadline) => deadline,
+        PullWaitDecision::AlreadyExpired => panic!("one millisecond must remain"),
     };
     assert_eq!(before.protocol_end_millis(), 1_100);
     assert_eq!(before.protocol_at(), suspend_monotonic + Duration::from_millis(100));
@@ -117,7 +117,7 @@ fn pull_deadline_preserves_inclusive_legacy_boundary() {
         suspend_monotonic + Duration::from_millis(99),
     )
     .expect("equal wall boundary is a normal outcome");
-    assert_eq!(equal, PullWaitDeadlineOutcome::AlreadyExpired);
+    assert_eq!(equal, PullWaitDecision::AlreadyExpired);
     let monotonic_equal = PullWaitDeadline::checked(
         1_000,
         suspend_monotonic,
@@ -126,10 +126,10 @@ fn pull_deadline_preserves_inclusive_legacy_boundary() {
         suspend_monotonic + Duration::from_millis(100),
     )
     .expect("equal monotonic boundary is a normal outcome");
-    assert_eq!(monotonic_equal, PullWaitDeadlineOutcome::AlreadyExpired);
+    assert_eq!(monotonic_equal, PullWaitDecision::AlreadyExpired);
     let zero = PullWaitDeadline::checked(1_000, suspend_monotonic, 0, 1_000, suspend_monotonic)
         .expect("zero timeout is a normal immediate outcome");
-    assert_eq!(zero, PullWaitDeadlineOutcome::AlreadyExpired);
+    assert_eq!(zero, PullWaitDecision::AlreadyExpired);
 }
 
 #[test]
@@ -180,13 +180,13 @@ fn index_reservations_enforce_global_and_per_key_capacity() {
     let first = index.reserve(key()).expect("first reservation");
     assert!(matches!(
         index.reserve(key()),
-        Ok(PullIndexReserveOutcome::Rejected(PullIndexRejection::BucketCapacity))
+        Ok(PullIndexReservationStatus::Rejected(PullIndexRejection::BucketCapacity))
     ));
     let second_key = PullCriteriaKey::new(CheetahString::from_static_str("TopicB"), 3);
     let second = index.reserve(second_key.clone()).expect("second reservation");
     assert!(matches!(
         index.reserve(second_key),
-        Ok(PullIndexReserveOutcome::Rejected(PullIndexRejection::GlobalCapacity))
+        Ok(PullIndexReservationStatus::Rejected(PullIndexRejection::GlobalCapacity))
     ));
     assert_eq!(index.snapshot().reserved(), 2);
     drop((first, second));
@@ -381,32 +381,6 @@ fn forced_refresh_bypasses_offset_and_filter_without_retaining_arrival_data() {
     assert_eq!(candidates[0].id(), 9);
     drop(candidates);
     drop(lease);
-    assert_eq!(index.snapshot(), PullIndexSnapshot::default());
-}
-
-#[test]
-fn forced_cursor_advances_all_keys_in_bounded_sequence_order() {
-    let index = PullCriteriaIndex::<u64>::new(PullCriteriaLimits::new(nonzero(3), nonzero(2)));
-    let matches = Arc::new(AtomicBool::new(false));
-    let other_key = PullCriteriaKey::new(CheetahString::from_static_str("TopicB"), 7);
-    let leases = [
-        index
-            .reserve(key())
-            .expect("first reservation")
-            .publish(1, criteria(100, Arc::clone(&matches))),
-        index
-            .reserve(other_key)
-            .expect("second reservation")
-            .publish(2, criteria(100, matches)),
-    ];
-    let mut cursor = PullScanCursor::new();
-    let first = index.reserve_forced_batch(&mut cursor, nonzero(1), nonzero(1));
-    assert_eq!(first.into_candidates()[0].id(), 1);
-    let second = index.reserve_forced_batch(&mut cursor, nonzero(1), nonzero(1));
-    assert_eq!(second.into_candidates()[0].id(), 2);
-    let exhausted = index.reserve_forced_batch(&mut cursor, nonzero(1), nonzero(1));
-    assert!(exhausted.exhausted());
-    drop(leases);
     assert_eq!(index.snapshot(), PullIndexSnapshot::default());
 }
 

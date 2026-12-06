@@ -24,11 +24,11 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
-use rocketmq_model::common::message::MessageTrait;
+use rocketmq_model::common::message::message_single::Message;
 use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::RuntimeConfig;
 use rocketmq_runtime::RuntimeOwner;
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerReplicationStore;
 use rocketmq_store::BrokerStorePort;
@@ -38,6 +38,9 @@ use rocketmq_store::LocalFileMessageStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageStatus;
 use rocketmq_store::StoreRuntimeConfig;
+use rocketmq_store_api::MasterEpoch;
+use rocketmq_store_api::WriteAuthority;
+use rocketmq_store_api::WriteLeaseToken;
 use tempfile::TempDir;
 
 fn test_service_context() -> ChildServiceContext {
@@ -98,12 +101,11 @@ fn ha_test_config(temp_dir: &TempDir) -> MessageStoreConfig {
     }
 }
 
-fn build_message(topic: &CheetahString, body: &'static [u8]) -> MessageExtBrokerInner {
-    let mut msg = MessageExtBrokerInner::default();
-    msg.set_topic(topic.clone());
-    msg.message_ext_inner.set_queue_id(0);
-    msg.set_body(Bytes::from_static(body));
-    msg
+fn build_message(topic: &CheetahString, body: &'static [u8]) -> AppendMessage {
+    let mut logical = Message::default();
+    logical.set_topic(topic.clone());
+    logical.set_body(Some(Bytes::from_static(body)));
+    AppendMessage::from_request(logical, Default::default()).unwrap()
 }
 
 #[tokio::test]
@@ -117,7 +119,7 @@ async fn sync_master_without_slave_ack_returns_flush_slave_timeout() {
     store.start().await.expect("start store");
     tokio::time::sleep(Duration::from_millis(20)).await;
 
-    let result = store.put_message(build_message(&topic, b"phase6-ha-body")).await;
+    let result = store.append_message(build_message(&topic, b"phase6-ha-body")).await;
 
     assert_eq!(result.put_message_status(), PutMessageStatus::FlushSlaveTimeout);
     let receipt = rocketmq_store::store_append_receipt(result, store.get_max_phy_offset(), store.get_flushed_where());
@@ -126,7 +128,7 @@ async fn sync_master_without_slave_ack_returns_flush_slave_timeout() {
         panic!("replica timeout must retain the finalized local append");
     };
     assert_eq!(range.end, *local_watermark);
-    assert!(store.look_message_by_offset(range.start).is_some());
+    assert!(store.look_stored_message_by_offset(range.start).is_some());
     assert_eq!(
         receipt.canonical().unwrap().status(),
         rocketmq_store_api::AppendStatus::FlushReplicaTimeout
@@ -152,9 +154,9 @@ async fn wait_store_msg_ok_false_skips_ha_wait_and_returns_put_ok() {
     tokio::time::sleep(Duration::from_millis(20)).await;
 
     let mut msg = build_message(&topic, b"phase6-ha-skip-body");
-    msg.set_wait_store_msg_ok(false);
+    msg.message_mut().set_wait_store_msg_ok(false).unwrap();
 
-    let result = store.put_message(msg).await;
+    let result = store.append_message(msg).await;
 
     assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
 
@@ -187,12 +189,19 @@ async fn controller_role_failover_smoke_keeps_confirm_offset_at_master_tail() {
     store.sync_controller_sync_state_set(1, &HashSet::from([1_i64]));
 
     for round in 0..3 {
+        // Each master term needs a fresh Controller write lease before it can append.
+        let master_epoch = MasterEpoch::try_from(round + 1).expect("valid master epoch");
+        let authority = WriteAuthority::try_new(1, master_epoch).expect("valid write authority");
+        let generation = u64::try_from(round + 1).expect("positive lease generation");
+        let token = WriteLeaseToken::try_new(authority, generation).expect("valid write lease");
+        assert!(store.install_controller_write_lease(token, Duration::from_secs(60)));
+
         let body = match round {
             0 => b"phase6-ha-failover-round-0".as_slice(),
             1 => b"phase6-ha-failover-round-1".as_slice(),
             _ => b"phase6-ha-failover-round-2".as_slice(),
         };
-        let result = store.put_message(build_message(&topic, body)).await;
+        let result = store.append_message(build_message(&topic, body)).await;
         assert_eq!(result.put_message_status(), PutMessageStatus::PutOk);
 
         let max_phy_offset = store.get_max_phy_offset();

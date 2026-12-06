@@ -21,8 +21,7 @@ use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 
 use super::request_control::LazyExtensions;
 use super::AuthenticationState;
-use super::DeferredResponderOutcome;
-use super::HandlerOutcome;
+use super::DeferredResponderTakeResult;
 use super::InlineResponseSlot;
 use super::OriginalRequestIdentity;
 use super::ProtocolNoResponse;
@@ -30,6 +29,7 @@ use super::ProtocolNoResponseReason;
 use super::RequestControlView;
 use super::RequestMeta;
 use super::RequestOrigin;
+use super::ResponseAction;
 use crate::contract::TransportContractViolation;
 use crate::session_view::SessionView;
 
@@ -155,15 +155,15 @@ impl RemotingRequest {
     ///
     /// ```
     /// use rocketmq_transport::api::{
-    ///     HandlerOutcome, ProtocolNoResponseReason, RemotingRequest,
+    ///     ResponseAction, ProtocolNoResponseReason, RemotingRequest,
     ///     TransportContractViolation,
     /// };
     ///
     /// fn callback_outcome(
     ///     request: &RemotingRequest,
-    /// ) -> Result<HandlerOutcome, TransportContractViolation> {
+    /// ) -> Result<ResponseAction, TransportContractViolation> {
     ///     let marker = request.protocol_no_response(ProtocolNoResponseReason::CallbackHandled)?;
-    ///     Ok(HandlerOutcome::NoReply(marker))
+    ///     Ok(ResponseAction::NoReply(marker))
     /// }
     /// ```
     pub fn protocol_no_response(
@@ -182,7 +182,7 @@ impl RemotingRequest {
     ///
     /// Returns a source-free outcome for one-way, unsupported transport,
     /// duplicate-take, or completed-outcome state.
-    pub fn take_deferred_responder(&mut self) -> DeferredResponderOutcome {
+    pub fn take_deferred_responder(&mut self) -> DeferredResponderTakeResult {
         self.inline_response.take_deferred_responder(self.original)
     }
 
@@ -240,10 +240,10 @@ impl RemotingRequest {
         self.inline_response.mark_deferred_taken(self.original)
     }
 
-    pub(crate) fn resolve_handler_outcome(
+    pub(crate) fn resolve_response_action(
         &mut self,
-        outcome: HandlerOutcome,
-    ) -> Result<HandlerOutcome, TransportContractViolation> {
+        outcome: ResponseAction,
+    ) -> Result<ResponseAction, TransportContractViolation> {
         self.inline_response.resolve(self.original, outcome)
     }
 
@@ -296,8 +296,9 @@ impl RemotingRequest {
 ///
 /// The trusted builder creates this view before transferring command ownership
 /// to [`RemotingRequest`]. It borrows the command's ingress extension fields
-/// directly and never contains a request body, so ordering can inspect headers
-/// without copying or retaining the payload.
+/// directly and never exposes a request body, so ordering can inspect headers
+/// without copying or retaining the payload. Creating the view does not build
+/// the extension field map; [`Self::for_each_ext_field`] reads fields without it.
 ///
 /// ```compile_fail
 /// use rocketmq_transport::api::IngressRequestView;
@@ -308,7 +309,7 @@ impl RemotingRequest {
 /// ```
 pub struct IngressRequestView<'a> {
     original: OriginalRequestIdentity,
-    ext_fields: Option<&'a HashMap<CheetahString, CheetahString>>,
+    command: &'a RemotingCommand,
 }
 
 impl<'a> IngressRequestView<'a> {
@@ -321,11 +322,20 @@ impl<'a> IngressRequestView<'a> {
     /// Returns the captured ingress extension fields, when the inbound command
     /// carried any.
     ///
-    /// The builder consumes itself after ordering finishes, so later processor
-    /// command mutation cannot be observed through this view.
+    /// The first call on a decoded command builds the field map. The builder
+    /// consumes itself after ordering finishes, so later processor command
+    /// mutation cannot be observed through this view.
     #[must_use]
-    pub const fn ext_fields(&self) -> Option<&'a HashMap<CheetahString, CheetahString>> {
-        self.ext_fields
+    pub fn ext_fields(&self) -> Option<&'a HashMap<CheetahString, CheetahString>> {
+        self.command.ext_fields()
+    }
+
+    /// Visits every ingress extension field without building the field map.
+    ///
+    /// A key that the header repeats is visited once per occurrence; [`Self::ext_fields`] keeps
+    /// only the last one. Each call walks every field, so read all needed fields in one visit.
+    pub fn for_each_ext_field(&self, visitor: impl FnMut(&'a str, &'a str)) {
+        self.command.for_each_ext_field(visitor);
     }
 }
 

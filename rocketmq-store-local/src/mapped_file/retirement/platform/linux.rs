@@ -20,18 +20,18 @@ use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::MetadataExt;
 
-use super::engine::BackendFailure;
 use super::engine::EntryObservation;
 use super::engine::NamespaceIo;
+use super::engine::NamespaceIoFailure;
 use super::engine::NamespaceSnapshot;
 use super::physical_key;
 use super::types::NamespaceEntry;
 use super::types::NamespaceFailureClass;
 use super::types::NamespaceOperation;
+use super::types::NamespaceOperationResult;
 use super::types::NamespacePolicyViolation;
 use super::types::NamespaceRetirementRequest;
 use super::types::NamespaceTransition;
-use super::types::NamespaceTransitionOutcome;
 use crate::mapped_file::retirement::identity::PhysicalFileKey;
 use crate::mapped_file::retirement::identity::StoreRelativePath;
 use crate::mapped_file::retirement::writer::AllocatedIncarnationReceipt;
@@ -58,12 +58,12 @@ pub(super) struct NamespaceRoot {
 }
 
 impl NamespaceRoot {
-    pub(super) fn open(file: File) -> Result<Self, NamespaceTransitionOutcome> {
-        let metadata = file
-            .metadata()
-            .map_err(|error| classify_io(NamespaceOperation::VerifyRoot, error).into_verification_error())?;
+    pub(super) fn open(file: File) -> Result<Self, NamespaceOperationResult> {
+        let metadata = file.metadata().map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::VerifyRoot, error).into_verification_error()
+        })?;
         if !metadata.is_dir() {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::RootIsNotDirectory,
             ));
         }
@@ -81,34 +81,34 @@ impl NamespaceRoot {
         &self,
         request: &NamespaceRetirementRequest,
         _transition: NamespaceTransition,
-    ) -> Result<NamespaceReservation, NamespaceTransitionOutcome> {
+    ) -> Result<NamespaceReservation, NamespaceOperationResult> {
         if !matches!(request.physical_key(), PhysicalFileKey::Unix(_)) {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::PhysicalKeyPlatformMismatch,
             ));
         }
         let (parent_path, canonical_name) = split_parent(request.canonical_path().as_str());
         let (tombstone_parent, tombstone_name) = split_parent(request.tombstone_path().as_str());
         if parent_path != tombstone_parent {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::ParentEscapedRoot,
             ));
         }
         let parent = open_parent_strict(&self.file, parent_path)?;
-        let metadata = parent
-            .metadata()
-            .map_err(|error| classify_io(NamespaceOperation::OpenParent, error).into_verification_error())?;
+        let metadata = parent.metadata().map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+        })?;
         if !metadata.is_dir() || metadata.dev() != self.device {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::ParentEscapedRoot,
             ));
         }
         Ok(NamespaceReservation {
             parent,
             canonical_name: CString::new(canonical_name)
-                .map_err(|_| NamespaceTransitionOutcome::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?,
+                .map_err(|_| NamespaceOperationResult::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?,
             tombstone_name: CString::new(tombstone_name)
-                .map_err(|_| NamespaceTransitionOutcome::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?,
+                .map_err(|_| NamespaceOperationResult::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?,
             canonical: None,
             tombstone: None,
         })
@@ -123,38 +123,40 @@ impl NamespaceRoot {
         path: &StoreRelativePath,
         expected_key: PhysicalFileKey,
         expected_length: u64,
-    ) -> Result<File, NamespaceTransitionOutcome> {
+    ) -> Result<File, NamespaceOperationResult> {
         if !matches!(expected_key, PhysicalFileKey::Unix(_)) {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::PhysicalKeyPlatformMismatch,
             ));
         }
         let (parent_path, file_name) = split_parent(path.as_str());
         let parent = open_parent_strict(&self.file, parent_path)?;
-        let parent_metadata = parent
-            .metadata()
-            .map_err(|error| classify_io(NamespaceOperation::OpenParent, error).into_verification_error())?;
+        let parent_metadata = parent.metadata().map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+        })?;
         if !parent_metadata.is_dir() || parent_metadata.dev() != self.device {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::ParentEscapedRoot,
             ));
         }
         let file_name = CString::new(file_name)
-            .map_err(|_| NamespaceTransitionOutcome::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?;
-        let file = openat2(&parent, &file_name, libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW)
-            .map_err(|error| classify_io(NamespaceOperation::VerifyCanonical, error).into_verification_error())?;
-        let metadata = file
-            .metadata()
-            .map_err(|error| classify_io(NamespaceOperation::VerifyCanonical, error).into_verification_error())?;
+            .map_err(|_| NamespaceOperationResult::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?;
+        let file =
+            openat2(&parent, &file_name, libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW).map_err(|error| {
+                classify_namespace_io_error(NamespaceOperation::VerifyCanonical, error).into_verification_error()
+            })?;
+        let metadata = file.metadata().map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::VerifyCanonical, error).into_verification_error()
+        })?;
         if !metadata.is_file() || metadata.dev() != self.device {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::UnexpectedEntryType {
                     entry: NamespaceEntry::Canonical,
                 },
             ));
         }
         if metadata.len() != expected_length {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::ExpectedLengthMismatch {
                     entry: NamespaceEntry::Canonical,
                     expected: expected_length,
@@ -162,10 +164,11 @@ impl NamespaceRoot {
                 },
             ));
         }
-        let actual_key = physical_key::capture(&file)
-            .map_err(|error| classify_io(NamespaceOperation::VerifyCanonical, error).into_verification_error())?;
+        let actual_key = physical_key::capture(&file).map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::VerifyCanonical, error).into_verification_error()
+        })?;
         if actual_key != expected_key {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::NamespaceChangedDuringVerification,
             ));
         }
@@ -180,7 +183,7 @@ impl NamespaceRoot {
         let (create_parent, create_name) = split_parent(allocated.create_file_path().as_str());
         if parent_path != create_parent {
             return Err(IncarnationCreationFailure::policy(
-                IncarnationCreationStage::VerifyNames,
+                IncarnationCreationStage::VerifyIncarnationBinding,
                 "canonical and create-file paths have different parents",
             ));
         }
@@ -196,13 +199,27 @@ impl NamespaceRoot {
             ));
         }
         let canonical_name = CString::new(canonical_name).map_err(|_| {
-            IncarnationCreationFailure::policy(IncarnationCreationStage::VerifyNames, "canonical name contains NUL")
+            IncarnationCreationFailure::policy(
+                IncarnationCreationStage::VerifyIncarnationBinding,
+                "canonical name contains NUL",
+            )
         })?;
         let create_name = CString::new(create_name).map_err(|_| {
-            IncarnationCreationFailure::policy(IncarnationCreationStage::VerifyNames, "create name contains NUL")
+            IncarnationCreationFailure::policy(
+                IncarnationCreationStage::VerifyIncarnationBinding,
+                "create name contains NUL",
+            )
         })?;
-        require_missing(&parent, &canonical_name, IncarnationCreationStage::VerifyNames)?;
-        require_missing(&parent, &create_name, IncarnationCreationStage::VerifyNames)?;
+        require_missing(
+            &parent,
+            &canonical_name,
+            IncarnationCreationStage::VerifyIncarnationBinding,
+        )?;
+        require_missing(
+            &parent,
+            &create_name,
+            IncarnationCreationStage::VerifyIncarnationBinding,
+        )?;
 
         let file = openat2_with_mode(
             &parent,
@@ -240,7 +257,7 @@ impl NamespaceRoot {
     ) -> Result<(File, PhysicalFileKey), IncarnationCreationFailure> {
         if bound.physical_key() != created.physical_key || bound.expected_length() != created.expected_length {
             return Err(IncarnationCreationFailure::policy(
-                IncarnationCreationStage::VerifyNames,
+                IncarnationCreationStage::VerifyIncarnationBinding,
                 "BindIncarnation differs from the created file",
             ));
         }
@@ -251,7 +268,7 @@ impl NamespaceRoot {
             || created.create_name.as_bytes() != bound_create_name.as_bytes()
         {
             return Err(IncarnationCreationFailure::policy(
-                IncarnationCreationStage::VerifyNames,
+                IncarnationCreationStage::VerifyIncarnationBinding,
                 "BindIncarnation paths differ from the created file",
             ));
         }
@@ -334,7 +351,7 @@ impl NamespaceIo for NamespaceReservation {
         &mut self,
         expected_key: PhysicalFileKey,
         expected_length: u64,
-    ) -> Result<NamespaceSnapshot, BackendFailure> {
+    ) -> Result<NamespaceSnapshot, NamespaceIoFailure> {
         self.release_for_reverification();
         let canonical = observe_entry(
             &self.parent,
@@ -358,9 +375,9 @@ impl NamespaceIo for NamespaceReservation {
         })
     }
 
-    fn rename_to_tombstone(&mut self) -> Result<(), BackendFailure> {
+    fn rename_to_tombstone(&mut self) -> Result<(), NamespaceIoFailure> {
         if self.canonical.is_none() {
-            return Err(BackendFailure::failed(
+            return Err(NamespaceIoFailure::non_retryable(
                 NamespaceOperation::Rename,
                 NamespaceFailureClass::OtherIo,
                 None,
@@ -381,17 +398,20 @@ impl NamespaceIo for NamespaceReservation {
         if result == 0 {
             Ok(())
         } else {
-            Err(classify_io(NamespaceOperation::Rename, io::Error::last_os_error()))
+            Err(classify_namespace_io_error(
+                NamespaceOperation::Rename,
+                io::Error::last_os_error(),
+            ))
         }
     }
 
-    fn unlink(&mut self, entry: NamespaceEntry) -> Result<(), BackendFailure> {
+    fn unlink(&mut self, entry: NamespaceEntry) -> Result<(), NamespaceIoFailure> {
         let (name, handle_present) = match entry {
             NamespaceEntry::Canonical => (&self.canonical_name, self.canonical.is_some()),
             NamespaceEntry::Tombstone => (&self.tombstone_name, self.tombstone.is_some()),
         };
         if !handle_present {
-            return Err(BackendFailure::failed(
+            return Err(NamespaceIoFailure::non_retryable(
                 NamespaceOperation::Unlink,
                 NamespaceFailureClass::OtherIo,
                 None,
@@ -403,14 +423,17 @@ impl NamespaceIo for NamespaceReservation {
         if result == 0 {
             Ok(())
         } else {
-            Err(classify_io(NamespaceOperation::Unlink, io::Error::last_os_error()))
+            Err(classify_namespace_io_error(
+                NamespaceOperation::Unlink,
+                io::Error::last_os_error(),
+            ))
         }
     }
 
-    fn sync_after_namespace(&mut self, _transition: NamespaceTransition) -> Result<(), BackendFailure> {
+    fn sync_after_namespace(&mut self, _transition: NamespaceTransition) -> Result<(), NamespaceIoFailure> {
         self.parent
             .sync_all()
-            .map_err(|error| classify_io(NamespaceOperation::SyncParentOrHandle, error))
+            .map_err(|error| classify_namespace_io_error(NamespaceOperation::SyncParentOrHandle, error))
     }
 
     fn release_for_reverification(&mut self) {
@@ -430,7 +453,7 @@ fn observe_entry(
     expected_key: PhysicalFileKey,
     expected_length: u64,
     operation: NamespaceOperation,
-) -> Result<ObservedEntry, BackendFailure> {
+) -> Result<ObservedEntry, NamespaceIoFailure> {
     let file = match openat2(parent, name, libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) {
         Ok(file) => file,
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
@@ -445,16 +468,18 @@ fn observe_entry(
                 handle: None,
             });
         }
-        Err(error) => return Err(classify_io(operation, error)),
+        Err(error) => return Err(classify_namespace_io_error(operation, error)),
     };
-    let metadata = file.metadata().map_err(|error| classify_io(operation, error))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| classify_namespace_io_error(operation, error))?;
     if !metadata.is_file() {
         return Ok(ObservedEntry {
             observation: EntryObservation::Directory,
             handle: Some(file),
         });
     }
-    let key = physical_key::capture(&file).map_err(|error| classify_io(operation, error))?;
+    let key = physical_key::capture(&file).map_err(|error| classify_namespace_io_error(operation, error))?;
     let observation = if key == expected_key {
         if metadata.len() == expected_length {
             EntryObservation::ExpectedFile
@@ -470,48 +495,48 @@ fn observe_entry(
     })
 }
 
-fn open_parent_strict(root: &File, parent_path: &str) -> Result<File, NamespaceTransitionOutcome> {
+fn open_parent_strict(root: &File, parent_path: &str) -> Result<File, NamespaceOperationResult> {
     let path = CString::new(if parent_path.is_empty() { "." } else { parent_path })
-        .map_err(|_| NamespaceTransitionOutcome::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?;
+        .map_err(|_| NamespaceOperationResult::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?;
     match openat2(
         root,
         &path,
         libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
     ) {
         Ok(parent) => Ok(parent),
-        Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => Err(NamespaceTransitionOutcome::Unsupported {
+        Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => Err(NamespaceOperationResult::Unsupported {
             platform: "linux",
             reason: OPENAT2_UNAVAILABLE,
         }),
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) || error.raw_os_error() == Some(libc::ELOOP) => Err(
-            NamespaceTransitionOutcome::Rejected(NamespacePolicyViolation::ParentEscapedRoot),
+            NamespaceOperationResult::Rejected(NamespacePolicyViolation::ParentEscapedRoot),
         ),
-        Err(error) => Err(classify_io(NamespaceOperation::OpenParent, error).into_verification_error()),
+        Err(error) => Err(classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()),
     }
 }
 
-fn open_or_create_parent_strict(root: &File, parent_path: &str) -> Result<File, NamespaceTransitionOutcome> {
+fn open_or_create_parent_strict(root: &File, parent_path: &str) -> Result<File, NamespaceOperationResult> {
     let root_device = root
         .metadata()
-        .map_err(|error| classify_io(NamespaceOperation::VerifyRoot, error).into_verification_error())?
+        .map_err(|error| classify_namespace_io_error(NamespaceOperation::VerifyRoot, error).into_verification_error())?
         .dev();
     if parent_path.is_empty() {
-        return root
-            .try_clone()
-            .map_err(|error| classify_io(NamespaceOperation::OpenParent, error).into_verification_error());
+        return root.try_clone().map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+        });
     }
 
-    let mut parent = root
-        .try_clone()
-        .map_err(|error| classify_io(NamespaceOperation::OpenParent, error).into_verification_error())?;
+    let mut parent = root.try_clone().map_err(|error| {
+        classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+    })?;
     for component in parent_path.split('/') {
         if component.is_empty() || component == "." || component == ".." {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::ParentEscapedRoot,
             ));
         }
         let component = CString::new(component)
-            .map_err(|_| NamespaceTransitionOutcome::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?;
+            .map_err(|_| NamespaceOperationResult::Rejected(NamespacePolicyViolation::ParentEscapedRoot))?;
         let next = match openat2(
             &parent,
             &component,
@@ -525,39 +550,44 @@ fn open_or_create_parent_strict(root: &File, parent_path: &str) -> Result<File, 
                 if result != 0 {
                     let error = io::Error::last_os_error();
                     if error.raw_os_error() != Some(libc::EEXIST) {
-                        return Err(classify_io(NamespaceOperation::OpenParent, error).into_verification_error());
+                        return Err(classify_namespace_io_error(NamespaceOperation::OpenParent, error)
+                            .into_verification_error());
                     }
                 }
                 parent.sync_all().map_err(|error| {
-                    classify_io(NamespaceOperation::SyncParentOrHandle, error).into_verification_error()
+                    classify_namespace_io_error(NamespaceOperation::SyncParentOrHandle, error).into_verification_error()
                 })?;
                 openat2(
                     &parent,
                     &component,
                     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
                 )
-                .map_err(|error| classify_io(NamespaceOperation::OpenParent, error).into_verification_error())?
+                .map_err(|error| {
+                    classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+                })?
             }
             Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => {
-                return Err(NamespaceTransitionOutcome::Unsupported {
+                return Err(NamespaceOperationResult::Unsupported {
                     platform: "linux",
                     reason: OPENAT2_UNAVAILABLE,
                 });
             }
             Err(error) if error.raw_os_error() == Some(libc::EXDEV) || error.raw_os_error() == Some(libc::ELOOP) => {
-                return Err(NamespaceTransitionOutcome::Rejected(
+                return Err(NamespaceOperationResult::Rejected(
                     NamespacePolicyViolation::ParentEscapedRoot,
                 ));
             }
             Err(error) => {
-                return Err(classify_io(NamespaceOperation::OpenParent, error).into_verification_error());
+                return Err(
+                    classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+                );
             }
         };
-        let metadata = next
-            .metadata()
-            .map_err(|error| classify_io(NamespaceOperation::OpenParent, error).into_verification_error())?;
+        let metadata = next.metadata().map_err(|error| {
+            classify_namespace_io_error(NamespaceOperation::OpenParent, error).into_verification_error()
+        })?;
         if !metadata.is_dir() || metadata.dev() != root_device {
-            return Err(NamespaceTransitionOutcome::Rejected(
+            return Err(NamespaceOperationResult::Rejected(
                 NamespacePolicyViolation::ParentEscapedRoot,
             ));
         }
@@ -612,8 +642,8 @@ fn require_missing(
     }
 }
 
-fn classify_io(operation: NamespaceOperation, error: io::Error) -> BackendFailure {
-    let raw_code = error.raw_os_error();
+fn classify_namespace_io_error(operation: NamespaceOperation, io_error: io::Error) -> NamespaceIoFailure {
+    let raw_code = io_error.raw_os_error();
     let class = match raw_code {
         Some(code) if code == libc::EACCES || code == libc::EPERM => NamespaceFailureClass::PermissionDenied,
         Some(libc::EBUSY) => NamespaceFailureClass::SharingViolation,
@@ -628,9 +658,9 @@ fn classify_io(operation: NamespaceOperation, error: io::Error) -> BackendFailur
             | NamespaceFailureClass::NotFoundNeedsReconciliation
             | NamespaceFailureClass::Interrupted
     ) {
-        BackendFailure::retryable(operation, class, raw_code)
+        NamespaceIoFailure::retryable(operation, class, raw_code)
     } else {
-        BackendFailure::failed(operation, class, raw_code)
+        NamespaceIoFailure::non_retryable(operation, class, raw_code)
     }
 }
 

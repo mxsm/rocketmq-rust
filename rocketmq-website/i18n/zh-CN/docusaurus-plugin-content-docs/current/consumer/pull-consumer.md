@@ -33,7 +33,7 @@ consumer.start().await?;
 ```rust
 let messages = consumer.poll_with_timeout(1_000).await;
 for message in &messages {
-    println!("RECEIVED id={}", message.msg_id());
+    println!("RECEIVED id={}", message.client_msg_id());
 }
 if !messages.is_empty() {
     consumer.commit_all().await?;
@@ -44,7 +44,7 @@ if !messages.is_empty() {
 
 示例将打印消息 ID 视为工作完成。实际应用中应替换为成功的业务处理，失败时不能继续执行无条件批次提交。并发处理时，按队列跟踪完成情况，只推进连续完成的前缀；后面的消息成功，不能成为跳过前面失败消息的理由。
 
-`poll_with_timeout_zero_copy` 返回应用持有的 `Arc<MessageExt>`。保留这些值会延长消息数据的存活时间。无论选择哪种轮询变体，都需要限制应用批次和下游并发。
+`poll_with_timeout_zero_copy` 返回应用持有的 `Arc<StoredMessage>`。保留这些值会延长消息数据的存活时间。无论选择哪种轮询变体，都需要限制应用批次和下游并发。
 
 ## 提交的实际含义
 

@@ -422,6 +422,7 @@ impl PostmortemService {
             .list(
                 auth,
                 &EvidenceListQuery {
+                    target: Default::default(),
                     cluster_id: incident.incident.cluster_id,
                     incident_id: Some(incident.incident.id),
                     source: None,

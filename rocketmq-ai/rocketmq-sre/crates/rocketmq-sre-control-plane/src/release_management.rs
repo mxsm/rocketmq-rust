@@ -15,7 +15,9 @@
 mod adapters;
 mod api;
 mod descriptors;
+mod github_actions;
 mod model;
+mod notifications;
 mod repository;
 mod secret_provider;
 mod service;
@@ -25,4 +27,7 @@ mod repository_tests;
 
 pub(crate) use adapters::IntegrationOutboxWorker;
 pub(crate) use api::routes;
+pub(crate) use github_actions::{
+    GithubSources, provider_routes as github_provider_routes, read_routes as github_read_routes,
+};
 pub(crate) use service::ReleaseManagementService;

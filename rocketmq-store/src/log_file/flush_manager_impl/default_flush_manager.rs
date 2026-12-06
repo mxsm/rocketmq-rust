@@ -17,7 +17,7 @@ use std::ops::DerefMut;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use crate::append::AppendMessage;
 use rocketmq_runtime::BudgetClass;
 use rocketmq_runtime::ShutdownDeadline;
 use rocketmq_runtime::TaskGroup;
@@ -43,11 +43,11 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 use tracing::warn;
 
-use crate::base::backend_ops::StoreHealthRecorder;
 use crate::base::flush_manager::FlushManager;
 use crate::base::flush_manager::SyncFlushRuntimeInfo;
 use crate::base::message_result::AppendMessageResult;
 use crate::base::message_status_enum::PutMessageStatus;
+use crate::base::message_store_engine::StoreHealthRecorder;
 use crate::base::store_checkpoint::StoreCheckpoint;
 use crate::config::flush_disk_type::FlushDiskType;
 use crate::config::message_store_config::MessageStoreConfig;
@@ -67,25 +67,23 @@ pub struct DefaultFlushManager {
 pub(crate) struct CommitLogFlushWakeup {
     flush_disk_type: FlushDiskType,
     transient_store_pool_enable: bool,
-    group_commit_notified: Option<Arc<Notify>>,
     flush_real_time_notified: Option<Arc<Notify>>,
     commit_real_time_notified: Option<Arc<Notify>>,
 }
 
 impl CommitLogFlushWakeup {
     /// Wakes the owning flush service once after a sequencer batch commits one or more requests.
+    ///
+    /// Synchronous flush is driven by the appended messages themselves: each one that waits for
+    /// the flush queues a group-commit request, and the others wake the group-commit service in
+    /// `handle_disk_flush`. A wake-up here as well made the service flush without completing the
+    /// requests that were waiting, so they waited for another flush.
     pub(crate) fn wakeup_after_append_batch(&self, committed_requests: usize) {
         if committed_requests == 0 {
             return;
         }
         match self.flush_disk_type {
-            FlushDiskType::SyncFlush => {
-                if let Some(notified) = &self.group_commit_notified {
-                    notified.notify_one();
-                } else {
-                    warn!("sync flush wake-up is unavailable after CommitLog append");
-                }
-            }
+            FlushDiskType::SyncFlush => {}
             FlushDiskType::AsyncFlush if self.transient_store_pool_enable => {
                 if let Some(notified) = &self.commit_real_time_notified {
                     notified.notify_one();
@@ -226,10 +224,6 @@ impl DefaultFlushManager {
         CommitLogFlushWakeup {
             flush_disk_type: self.message_store_config.flush_disk_type,
             transient_store_pool_enable: self.message_store_config.transient_store_pool_enable,
-            group_commit_notified: self
-                .group_commit_service
-                .as_ref()
-                .map(|service| Arc::clone(&service.notified)),
             flush_real_time_notified: self
                 .flush_real_time_service
                 .as_ref()
@@ -245,69 +239,6 @@ impl DefaultFlushManager {
 impl DefaultFlushManager {
     pub fn sync_flush_runtime_info(&self) -> SyncFlushRuntimeInfo {
         self.sync_flush_stats.snapshot()
-    }
-
-    pub(crate) async fn handle_disk_flush_shared(
-        &self,
-        result: &AppendMessageResult,
-        message_ext: &MessageExtBrokerInner,
-    ) -> PutMessageStatus {
-        match self.message_store_config.flush_disk_type {
-            FlushDiskType::SyncFlush => {
-                if message_ext.is_wait_store_msg_ok() {
-                    let (commit_request, flush_ok_receiver) = GroupCommitRequest::new(
-                        result.wrote_offset + result.wrote_bytes as i64,
-                        self.message_store_config.sync_flush_timeout,
-                    );
-
-                    time::timeout(
-                        time::Duration::from_millis(self.message_store_config.sync_flush_timeout),
-                        async {
-                            let Some(group_commit_service) = self.group_commit_service.as_ref() else {
-                                return PutMessageStatus::FlushDiskTimeout;
-                            };
-                            if !group_commit_service.put_request(commit_request).await {
-                                return PutMessageStatus::FlushDiskTimeout;
-                            }
-                            match flush_ok_receiver.await {
-                                Ok(Ok(GroupCommitStatus::Flushed)) => PutMessageStatus::PutOk,
-                                Ok(Ok(GroupCommitStatus::TimedOut)) => PutMessageStatus::FlushDiskTimeout,
-                                Ok(Err(error)) => {
-                                    warn!(error = %error, "sync flush failed");
-                                    PutMessageStatus::FlushDiskTimeout
-                                }
-                                Err(_) => PutMessageStatus::FlushDiskTimeout,
-                            }
-                        },
-                    )
-                    .await
-                    .unwrap_or(PutMessageStatus::FlushDiskTimeout)
-                } else {
-                    let Some(group_commit_service) = self.group_commit_service.as_ref() else {
-                        warn!("Sync flush requested but GroupCommitService is not initialized");
-                        return PutMessageStatus::FlushDiskTimeout;
-                    };
-                    group_commit_service.wakeup();
-                    PutMessageStatus::PutOk
-                }
-            }
-            FlushDiskType::AsyncFlush => {
-                if self.message_store_config.transient_store_pool_enable {
-                    let Some(commit_real_time_service) = self.commit_real_time_service.as_ref() else {
-                        warn!("Async flush requested but CommitRealTimeService is not initialized");
-                        return PutMessageStatus::FlushDiskTimeout;
-                    };
-                    commit_real_time_service.wakeup();
-                } else {
-                    let Some(flush_real_time_service) = self.flush_real_time_service.as_ref() else {
-                        warn!("Async flush requested but FlushRealTimeService is not initialized");
-                        return PutMessageStatus::FlushDiskTimeout;
-                    };
-                    flush_real_time_service.wakeup();
-                }
-                PutMessageStatus::PutOk
-            }
-        }
     }
 
     pub(crate) async fn shutdown_gracefully(&mut self) -> Result<FlushProgress, StoreError> {
@@ -396,12 +327,63 @@ impl FlushManager for DefaultFlushManager {
         }
     }
 
-    async fn handle_disk_flush(
-        &mut self,
-        result: &AppendMessageResult,
-        message_ext: &MessageExtBrokerInner,
-    ) -> PutMessageStatus {
-        self.handle_disk_flush_shared(result, message_ext).await
+    async fn handle_disk_flush(&self, result: &AppendMessageResult, message_ext: &AppendMessage) -> PutMessageStatus {
+        match self.message_store_config.flush_disk_type {
+            FlushDiskType::SyncFlush => {
+                if message_ext.waits_for_store() {
+                    let (commit_request, flush_ok_receiver) = GroupCommitRequest::new(
+                        result.wrote_offset + result.wrote_bytes as i64,
+                        self.message_store_config.sync_flush_timeout,
+                    );
+
+                    time::timeout(
+                        time::Duration::from_millis(self.message_store_config.sync_flush_timeout),
+                        async {
+                            let Some(group_commit_service) = self.group_commit_service.as_ref() else {
+                                return PutMessageStatus::FlushDiskTimeout;
+                            };
+                            if !group_commit_service.put_request(commit_request).await {
+                                return PutMessageStatus::FlushDiskTimeout;
+                            }
+                            match flush_ok_receiver.await {
+                                Ok(Ok(GroupCommitStatus::Flushed)) => PutMessageStatus::PutOk,
+                                Ok(Ok(GroupCommitStatus::TimedOut)) => PutMessageStatus::FlushDiskTimeout,
+                                Ok(Err(error)) => {
+                                    warn!(error = %error, "sync flush failed");
+                                    PutMessageStatus::FlushDiskTimeout
+                                }
+                                Err(_) => PutMessageStatus::FlushDiskTimeout,
+                            }
+                        },
+                    )
+                    .await
+                    .unwrap_or(PutMessageStatus::FlushDiskTimeout)
+                } else {
+                    let Some(group_commit_service) = self.group_commit_service.as_ref() else {
+                        warn!("Sync flush requested but GroupCommitService is not initialized");
+                        return PutMessageStatus::FlushDiskTimeout;
+                    };
+                    group_commit_service.wakeup();
+                    PutMessageStatus::PutOk
+                }
+            }
+            FlushDiskType::AsyncFlush => {
+                if self.message_store_config.transient_store_pool_enable {
+                    let Some(commit_real_time_service) = self.commit_real_time_service.as_ref() else {
+                        warn!("Async flush requested but CommitRealTimeService is not initialized");
+                        return PutMessageStatus::FlushDiskTimeout;
+                    };
+                    commit_real_time_service.wakeup();
+                } else {
+                    let Some(flush_real_time_service) = self.flush_real_time_service.as_ref() else {
+                        warn!("Async flush requested but FlushRealTimeService is not initialized");
+                        return PutMessageStatus::FlushDiskTimeout;
+                    };
+                    flush_real_time_service.wakeup();
+                }
+                PutMessageStatus::PutOk
+            }
+        }
     }
 }
 
@@ -438,7 +420,7 @@ impl GroupCommitService {
             .record_enqueue(enqueue_time_millis, retained_bytes);
         tokio::select! {
             result = request_queue.push_until(request, retained_bytes, BudgetClass::Data, deadline) => {
-                let sent = !matches!(result, rocketmq_runtime::QueuePushOutcome::Rejected { .. });
+                let sent = !matches!(result, rocketmq_runtime::QueueEnqueueStatus::Rejected { .. });
                 if !sent {
                     self.sync_flush_stats.rollback_enqueue(enqueue_time_millis, retained_bytes);
                     self.sync_flush_stats.record_rejected();
@@ -937,6 +919,53 @@ mod tests {
         );
     }
 
+    fn flush_manager_with(
+        flush_disk_type: FlushDiskType,
+        name: &'static str,
+    ) -> (DefaultFlushManager, tempfile::TempDir) {
+        let temp_dir = tempdir().unwrap();
+        let store_checkpoint = Arc::new(StoreCheckpoint::new(temp_dir.path().join("checkpoint")).unwrap());
+        let manager = DefaultFlushManager::new(
+            crate::runtime::test_scope(name),
+            Arc::new(MessageStoreConfig {
+                flush_disk_type,
+                ..MessageStoreConfig::default()
+            }),
+            MappedFileQueue::default().flush_handle(),
+            store_checkpoint,
+        );
+        (manager, temp_dir)
+    }
+
+    #[test]
+    fn an_append_batch_leaves_sync_flush_to_its_flush_requests() {
+        let (manager, _temp_dir) = flush_manager_with(FlushDiskType::SyncFlush, "sync-flush-append-wakeup-test");
+
+        manager.commit_log_flush_wakeup().wakeup_after_append_batch(3);
+
+        let group_commit = manager
+            .group_commit_service
+            .as_ref()
+            .expect("sync flush has a group-commit service");
+        assert!(
+            group_commit.notified.notified().now_or_never().is_none(),
+            "an append batch must not make the group-commit service flush without its waiting requests"
+        );
+    }
+
+    #[test]
+    fn an_append_batch_wakes_the_async_flush_service() {
+        let (manager, _temp_dir) = flush_manager_with(FlushDiskType::AsyncFlush, "async-flush-append-wakeup-test");
+
+        manager.commit_log_flush_wakeup().wakeup_after_append_batch(3);
+
+        let flush_real_time = manager
+            .flush_real_time_service
+            .as_ref()
+            .expect("async flush has a flush service");
+        assert!(flush_real_time.notified.notified().now_or_never().is_some());
+    }
+
     #[test]
     fn start_without_mapped_file_queue_returns_without_panicking() {
         let temp_dir = tempdir().unwrap();
@@ -955,6 +984,18 @@ mod tests {
 
     #[tokio::test]
     async fn handle_disk_flush_returns_timeout_when_sync_service_missing() {
+        async fn flush_from_shared_manager<T: FlushManager>(manager: &T) -> PutMessageStatus {
+            fn assert_send<T: Send>(value: T) -> T {
+                value
+            }
+
+            let result = AppendMessageResult::default();
+            let message_ext = crate::append::test_message();
+            let manager = assert_send(manager);
+            let flush = manager.handle_disk_flush(&result, &message_ext);
+            assert_send(flush).await
+        }
+
         let temp_dir = tempdir().unwrap();
         let store_checkpoint = Arc::new(StoreCheckpoint::new(temp_dir.path().join("checkpoint")).unwrap());
         let mapped_file_queue = MappedFileQueue::default().flush_handle();
@@ -969,17 +1010,14 @@ mod tests {
         );
         manager.start();
 
-        let shared_manager: &DefaultFlushManager = &manager;
-        let status = shared_manager
-            .handle_disk_flush_shared(&AppendMessageResult::default(), &MessageExtBrokerInner::default())
-            .await;
+        let status = flush_from_shared_manager(&manager).await;
         assert_eq!(status, PutMessageStatus::PutOk);
 
         manager.shutdown_gracefully().await.unwrap();
         manager.group_commit_service = None;
 
         let status = manager
-            .handle_disk_flush(&AppendMessageResult::default(), &MessageExtBrokerInner::default())
+            .handle_disk_flush(&AppendMessageResult::default(), &crate::append::test_message())
             .await;
 
         assert_eq!(status, PutMessageStatus::FlushDiskTimeout);
@@ -1002,7 +1040,7 @@ mod tests {
         manager.flush_real_time_service = None;
 
         let status = manager
-            .handle_disk_flush(&AppendMessageResult::default(), &MessageExtBrokerInner::default())
+            .handle_disk_flush(&AppendMessageResult::default(), &crate::append::test_message())
             .await;
 
         assert_eq!(status, PutMessageStatus::FlushDiskTimeout);

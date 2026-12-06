@@ -688,6 +688,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Bounded lexical retrieval. partial retains its legacy included-ineligible meaning; bounds separately state candidate exhaustion and result truncation. Target version is supplied knowledge context. */
         get: operations["searchKnowledge"];
         put?: never;
         post?: never;
@@ -883,6 +884,23 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getOpenApiDocument"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/capabilities/evidence-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rank evidence gaps by distinct linked incidents over seven days. Bind both IDs for one saved revision. */
+        get: operations["getEvidenceTasks"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1237,6 +1255,22 @@ export interface paths {
         get: operations["getAutonomyOperationalReport"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/incidents/{id}/shift-handoffs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getIncidentHandoffs"];
+        put?: never;
+        post: operations["applyIncidentHandoff"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2827,10 +2861,449 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/investigations/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Discover bounded saved runs and current caller creation options
+         * @description Current tenant, cluster and saved parent authorization is rechecked. Optional start/end and resource_kind/resource_key must be supplied as pairs; they filter the exact effective scope before pagination. An opaque cursor is bound to this tenant, cluster, investigation and filter. Omitting filters lists this investigation's actual historical runs, with their original scopes. Creation options are advisory current-caller data and are never stored in Run.
+         */
+        get: operations["listInvestigationRuns"];
+        put?: never;
+        /**
+         * Persist a bounded read-only investigation run
+         * @description Requires current diagnose/operator authority and a matching saved investigation. Exact authorized replay returns its original creation snapshot. The managed dispatcher uses a bounded receipt-backed read-job delegation, exact selected compiled packs and shared budgets. This request performs no target mutation and exposes no arbitrary query operation.
+         */
+        post: operations["createInvestigationRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/investigation-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the current authorized run snapshot */
+        get: operations["getInvestigationRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/investigation-runs/{id}/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply typed pause, resume, cancel or narrowing refinement
+         * @description Requires current diagnose/operator authority. Expected revisions and actor-bound idempotency are checked atomically. A replay reads the original receipt without reapplying its status or overwriting a newer snapshot. No tool, shell, model prompt or target mutation can be submitted.
+         */
+        post: operations["commandInvestigationRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/investigation-runs/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read bounded durable events or resynchronize a cursor
+         * @description Sequences are per-run lossless decimal strings, independent of revisions. Expired, ahead or gapped cursors return snapshot_required with the latest authorized snapshot; resume after next_sequence. Pages contain at most 100 events and no source bodies or worker lease tokens.
+         */
+        get: operations["listInvestigationRunEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/investigation-runs/{id}/revisions/{revision_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one immutable run-owned diagnostic revision
+         * @description Current authentication, tenant/cluster and saved-parent scope are checked for this run and revision together. This record has no fabricated conversation, turn or answer IDs and grants no execution authority.
+         */
+        get: operations["getInvestigationRunRevision"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/investigation-runs/{id}/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a snapshot with fresh caller command availability and budget accounting
+         * @description Current authentication and saved-parent scope are rechecked. Commands and settled/reserved usage are derived for the returned Run revision. receipt_replay_allowed separately describes current control authority to retry an unchanged original request even when a new command of that kind is unavailable. Availability grants no authority: submissions independently authenticate and enforce actor/body/idempotency binding, provenance and new-command CAS. Receipts and events require a refresh and cannot overwrite a newer snapshot. No worker or target mutation operation is exposed.
+         */
+        get: operations["getInvestigationRunControls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/incidents/{incident_id}/action-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read exact action candidate readiness without an Agent call
+         * @description Fresh identity and Incident scope are checked. In-scope blocked and unknown facts return a safe projection. Preparation and draft affordances grant no dispatch authority. Missing action/target qualification remains Unknown; existing first execution admission checks the current facts independently.
+         */
+        post: operations["readActionReadiness"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/{execution_id}/observation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read exact accepted execution, recorded effects and verification provenance
+         * @description Recorded execution or policy-window success does not prove current business recovery. Missing retained or legacy proof remains explicit. This read does not reconcile or dispatch target work.
+         */
+        get: operations["getExecutionObservation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/executions/lookup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read the original authenticated actor's exact accepted intent selector
+         * @description A not_observed result is not proof that no request was accepted or no target effect occurred. This operation never submits, retries, changes a key, acquires a lease or calls an Executor.
+         */
+        post: operations["lookupExecution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/plans/{plan_id}/executions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read bounded accepted receipt references for one authorized immutable Plan/hash */
+        get: operations["getPlanExecutions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/knowledge/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read bounded review, nonauthoritative feedback and stored publication lineage */
+        get: operations["getKnowledgeHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read ordinary notification attempts and scoped channel choices */
+        get: operations["listNotificationAttemptsV1"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/integrations/targets/{id}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read configuration checks and observed transport health */
+        get: operations["getIntegrationHealthV1"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/integrations/targets/{id}/config-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check the scoped integration configuration */
+        post: operations["testIntegrationConfigV1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/deliveries/{id}/receipts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Record a receiver-signed notification receipt */
+        post: operations["recordNotificationReceiptV1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/notifications/deliveries/{id}/acknowledgements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge the incident as its first operator from this delivery */
+        post: operations["acknowledgeNotificationDeliveryV1"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{id}/answers/{answer_id}/investigation-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve the selected saved answer, its authorized investigation and verifiable evidence windows */
+        get: operations["getAnswerInvestigationPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/finops/measurements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read measured outcomes for a scoped investigation cohort */
+        get: operations["getInvestigationMeasurementReport"];
+        put?: never;
+        /** Record a sourced investigation measurement */
+        post: operations["recordInvestigationMeasurement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/finops/measurements/{cluster_id}/{investigation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the cited observations for an authorized investigation */
+        get: operations["getInvestigationMeasurementHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/integrations/github-actions/{source_id}/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ingest a provider-signed workflow_run observation */
+        post: operations["ingestGithubWorkflow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/integrations/github-actions/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read exact-resource workflow context for one authorized existing incident or investigation */
+        get: operations["getGithubWorkflowContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/incidents/{id}/nameserver-route-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Replay retained NameServer observations for one authorized incident, cluster, topic and time window */
+        get: operations["getNameserverRouteHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        EvidenceTaskWindow: {
+            /** Format: date-time */
+            start: string;
+            /** Format: date-time */
+            end: string;
+        };
+        EvidenceTaskStoredRead: {
+            source: string;
+            resource: string;
+            window: components["schemas"]["EvidenceTaskWindow"];
+            limit: number;
+        };
+        EvidenceCollectionTask: {
+            pack: string;
+            field: string;
+            owner: string;
+            object: string | null;
+            source_generation: string | null;
+            /** @enum {string} */
+            status: "missing" | "partial" | "stale" | "expired" | "unsupported" | "unauthorized" | "rejected" | "unavailable" | "unknown";
+            observation_window: components["schemas"]["EvidenceTaskWindow"] | null;
+            next_read: components["schemas"]["EvidenceTaskStoredRead"] | null;
+            known_incidents: number;
+            unlinked_investigations: number;
+        };
+        EvidenceTaskPage: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            investigation_id: string | null;
+            revision_id: string | null;
+            counting_window: components["schemas"]["EvidenceTaskWindow"];
+            partial: boolean;
+            tasks: components["schemas"]["EvidenceCollectionTask"][];
+        };
         JsonObject: {
             [key: string]: unknown;
         };
@@ -2921,8 +3394,7 @@ export interface components {
         CreateInspectionRequest: {
             /** Format: uuid */
             cluster_id: string;
-            /** @enum {string} */
-            template: "cluster_health" | "consumer" | "broker" | "telemetry" | "full_cluster" | "producer_consumer" | "store_ha" | "routing_proxy" | "security" | "upgrade" | "disaster_recovery";
+            template: components["schemas"]["InspectionTemplate"];
             schedule?: string;
         };
         RecommendationDispositionRequest: {
@@ -2932,46 +3404,6 @@ export interface components {
             reason: string;
             /** @enum {string} */
             promote_to?: "investigation" | "incident";
-        };
-        ImportKnowledgeRequest: {
-            /** Format: uuid */
-            cluster_id?: string;
-            title: string;
-            component: string;
-            rocketmq_version_range: string;
-            source_uri: string;
-            source_version: string;
-            /** Format: date-time */
-            valid_from?: string;
-            /** Format: date-time */
-            valid_until?: string;
-            owner: string;
-            /** Format: date-time */
-            review_due_at: string;
-            /** @enum {string} */
-            sensitivity: "public" | "internal" | "confidential" | "restricted";
-            /**
-             * @default draft
-             * @enum {string}
-             */
-            review_status: "draft" | "in_review" | "validated" | "deprecated" | "expired";
-            /** @default false */
-            human_validated: boolean;
-            /** @default false */
-            ai_generated: boolean;
-            markdown: string;
-        };
-        KnowledgeReviewRequest: {
-            /** @enum {string} */
-            status: "draft" | "in_review" | "validated" | "deprecated" | "expired";
-            /** @default false */
-            human_confirmed: boolean;
-            reason: string;
-        };
-        KnowledgeFeedbackRequest: {
-            /** @enum {string} */
-            kind: "useful" | "incorrect" | "outdated";
-            comment?: string;
         };
         Recommendation: {
             /** Format: uuid */
@@ -3005,8 +3437,7 @@ export interface components {
             tenant_id: string;
             /** Format: uuid */
             cluster_id: string;
-            /** @enum {string} */
-            template: "cluster_health" | "consumer" | "broker" | "telemetry" | "full_cluster" | "producer_consumer" | "store_ha" | "routing_proxy" | "security" | "upgrade" | "disaster_recovery";
+            template: components["schemas"]["InspectionTemplate"];
             /** @enum {string} */
             status: "scheduled" | "running" | "needs_evidence" | "completed" | "failed" | "cancelled";
             schedule?: string | null;
@@ -3540,6 +3971,7 @@ export interface components {
             /** Format: date-time */
             exhaustion_at?: string | null;
             id: components["schemas"]["CapacityForecast__ForecastId"];
+            inputs?: components["schemas"]["CapacityForecast__ForecastInput"][];
             metric: string;
             /** Format: date-time */
             observed_at: string;
@@ -3559,6 +3991,7 @@ export interface components {
             trend: components["schemas"]["CapacityForecast__ForecastTrend"];
             /** Format: double */
             volatility?: number | null;
+            warning_gate?: components["schemas"]["CapacityForecast__ForecastWarningGate"] | null;
             window: components["schemas"]["CapacityForecast__ForecastWindow"];
         };
         /**
@@ -3715,6 +4148,7 @@ export interface components {
             evidence_ids: components["schemas"]["ClusterForecastReport__EvidenceId"][];
             execution_eligible: boolean;
             id: components["schemas"]["ClusterForecastReport__ForecastId"];
+            inputs?: components["schemas"]["ClusterForecastReport__ForecastInput"][];
             /** Format: date-time */
             observed_at: string;
             quality: components["schemas"]["ClusterForecastReport__ForecastQuality"];
@@ -3728,6 +4162,7 @@ export interface components {
             status: components["schemas"]["ClusterForecastReport__ForecastStatus"];
             tenant_id: components["schemas"]["ClusterForecastReport__TenantId"];
             trend: components["schemas"]["ClusterForecastReport__ForecastTrend"];
+            warning_gate?: components["schemas"]["ClusterForecastReport__ForecastWarningGate"] | null;
             window: components["schemas"]["ClusterForecastReport__ForecastWindow"];
         };
         /**
@@ -3748,6 +4183,7 @@ export interface components {
             /** Format: date-time */
             exhaustion_at?: string | null;
             id: components["schemas"]["ClusterForecastReport__ForecastId"];
+            inputs?: components["schemas"]["ClusterForecastReport__ForecastInput"][];
             metric: string;
             /** Format: date-time */
             observed_at: string;
@@ -3767,6 +4203,7 @@ export interface components {
             trend: components["schemas"]["ClusterForecastReport__ForecastTrend"];
             /** Format: double */
             volatility?: number | null;
+            warning_gate?: components["schemas"]["ClusterForecastReport__ForecastWarningGate"] | null;
             window: components["schemas"]["ClusterForecastReport__ForecastWindow"];
         };
         /** @description Non-causal change point emitted as an investigation hint. */
@@ -3904,6 +4341,7 @@ export interface components {
             evidence_ids: components["schemas"]["BacklogEta__EvidenceId"][];
             execution_eligible: boolean;
             id: components["schemas"]["BacklogEta__ForecastId"];
+            inputs?: components["schemas"]["BacklogEta__ForecastInput"][];
             /** Format: date-time */
             observed_at: string;
             quality: components["schemas"]["BacklogEta__ForecastQuality"];
@@ -3917,6 +4355,7 @@ export interface components {
             status: components["schemas"]["BacklogEta__ForecastStatus"];
             tenant_id: components["schemas"]["BacklogEta__TenantId"];
             trend: components["schemas"]["BacklogEta__ForecastTrend"];
+            warning_gate?: components["schemas"]["BacklogEta__ForecastWarningGate"] | null;
             window: components["schemas"]["BacklogEta__ForecastWindow"];
         };
         /**
@@ -4426,6 +4865,230 @@ export interface components {
          * @enum {string}
          */
         Phase2ContractManifest__ReadOnlyOperation: "read_alerts" | "read_topology" | "read_slo_health" | "read_forecasts" | "run_simulation" | "read_readiness" | "manage_postmortem_metadata" | "manage_action_item_metadata";
+        /** IncidentHandoffCommand */
+        IncidentHandoffCommand: {
+            /** @constant */
+            action: "create";
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            expected_revision_id?: string | null;
+            notes: components["schemas"]["IncidentHandoffCommand__HandoffNotes"];
+            notification_target_id?: components["schemas"]["IncidentHandoffCommand__NotificationTargetId"] | null;
+        } | {
+            /** @constant */
+            action: "accept";
+            /** Format: uuid */
+            event_id: string;
+            /** Format: int32 */
+            expected_version: number;
+            /** Format: uuid */
+            handoff_id: string;
+        } | {
+            /** @constant */
+            action: "correct";
+            /** Format: uuid */
+            event_id: string;
+            /** Format: int32 */
+            expected_version: number;
+            /** Format: uuid */
+            handoff_id: string;
+            notes: components["schemas"]["IncidentHandoffCommand__HandoffNotes"];
+            reason: string;
+        };
+        /** @description Bounded internal notes supplied by the human preparing or correcting a handoff. */
+        IncidentHandoffCommand__HandoffNotes: {
+            /** Format: date-time */
+            next_check_at: string;
+            open_questions: string;
+            owner: string;
+            ruled_out: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a notification target.
+         */
+        IncidentHandoffCommand__NotificationTargetId: string;
+        /** IncidentHandoffPage */
+        IncidentHandoffPage: {
+            cluster_id: components["schemas"]["IncidentHandoffPage__ClusterId"];
+            current_basis?: components["schemas"]["IncidentHandoffPage__HandoffRevision"] | null;
+            incident_id: components["schemas"]["IncidentHandoffPage__IncidentId"];
+            /**
+             * Format: uuid
+             * @description Older versions can be read using the event ID as an exclusive cursor.
+             */
+            next_before?: string | null;
+            notification_targets: components["schemas"]["IncidentHandoffPage__HandoffNotificationTarget"][];
+            targets_truncated: boolean;
+            tenant_id: components["schemas"]["IncidentHandoffPage__TenantId"];
+            versions: components["schemas"]["IncidentHandoffPage__IncidentHandoffVersion"][];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        IncidentHandoffPage__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        IncidentHandoffPage__EvidenceId: string;
+        /** @enum {string} */
+        IncidentHandoffPage__HandoffEventKind: "created" | "accepted" | "corrected";
+        /** @description Bounded internal notes supplied by the human preparing or correcting a handoff. */
+        IncidentHandoffPage__HandoffNotes: {
+            /** Format: date-time */
+            next_check_at: string;
+            open_questions: string;
+            owner: string;
+            ruled_out: string;
+        };
+        IncidentHandoffPage__HandoffNotificationTarget: {
+            id: components["schemas"]["IncidentHandoffPage__NotificationTargetId"];
+            name: string;
+        };
+        IncidentHandoffPage__HandoffRevision: {
+            /** @description Scoped identifiers only. Evidence contents require a fresh authorized read. */
+            evidence_ids: components["schemas"]["IncidentHandoffPage__EvidenceId"][];
+            evidence_partial: boolean;
+            investigation_id?: components["schemas"]["IncidentHandoffPage__InvestigationId"] | null;
+            kind: components["schemas"]["IncidentHandoffPage__HandoffRevisionKind"];
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: uuid */
+            revision_id: string;
+            run_id?: components["schemas"]["IncidentHandoffPage__InvestigationRunId"] | null;
+        };
+        /**
+         * @description Origin of the latest saved diagnosis available for this incident.
+         * @enum {string}
+         */
+        IncidentHandoffPage__HandoffRevisionKind: "incident" | "conversation" | "run";
+        /** @description Immutable version in an incident's handoff history. */
+        IncidentHandoffPage__IncidentHandoffVersion: {
+            /** Format: date-time */
+            accepted_at?: string | null;
+            accepted_by?: string | null;
+            actor: string;
+            /** @description A missing revision records that the incident had no saved diagnosis at handoff. */
+            basis?: components["schemas"]["IncidentHandoffPage__HandoffRevision"] | null;
+            correction_reason?: string | null;
+            /** @description A queued notification reference. Transport and receiver receipts are read independently. */
+            delivery_id?: components["schemas"]["IncidentHandoffPage__NotificationDeliveryId"] | null;
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            handoff_id: string;
+            kind: components["schemas"]["IncidentHandoffPage__HandoffEventKind"];
+            notes: components["schemas"]["IncidentHandoffPage__HandoffNotes"];
+            /** Format: date-time */
+            occurred_at: string;
+            /** Format: int32 */
+            version: number;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        IncidentHandoffPage__IncidentId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        IncidentHandoffPage__InvestigationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        IncidentHandoffPage__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one notification delivery.
+         */
+        IncidentHandoffPage__NotificationDeliveryId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a notification target.
+         */
+        IncidentHandoffPage__NotificationTargetId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        IncidentHandoffPage__TenantId: string;
+        /**
+         * IncidentHandoffVersion
+         * @description Immutable version in an incident's handoff history.
+         */
+        IncidentHandoffVersion: {
+            /** Format: date-time */
+            accepted_at?: string | null;
+            accepted_by?: string | null;
+            actor: string;
+            /** @description A missing revision records that the incident had no saved diagnosis at handoff. */
+            basis?: components["schemas"]["IncidentHandoffVersion__HandoffRevision"] | null;
+            correction_reason?: string | null;
+            /** @description A queued notification reference. Transport and receiver receipts are read independently. */
+            delivery_id?: components["schemas"]["IncidentHandoffVersion__NotificationDeliveryId"] | null;
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            handoff_id: string;
+            kind: components["schemas"]["IncidentHandoffVersion__HandoffEventKind"];
+            notes: components["schemas"]["IncidentHandoffVersion__HandoffNotes"];
+            /** Format: date-time */
+            occurred_at: string;
+            /** Format: int32 */
+            version: number;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        IncidentHandoffVersion__EvidenceId: string;
+        /** @enum {string} */
+        IncidentHandoffVersion__HandoffEventKind: "created" | "accepted" | "corrected";
+        /** @description Bounded internal notes supplied by the human preparing or correcting a handoff. */
+        IncidentHandoffVersion__HandoffNotes: {
+            /** Format: date-time */
+            next_check_at: string;
+            open_questions: string;
+            owner: string;
+            ruled_out: string;
+        };
+        IncidentHandoffVersion__HandoffRevision: {
+            /** @description Scoped identifiers only. Evidence contents require a fresh authorized read. */
+            evidence_ids: components["schemas"]["IncidentHandoffVersion__EvidenceId"][];
+            evidence_partial: boolean;
+            investigation_id?: components["schemas"]["IncidentHandoffVersion__InvestigationId"] | null;
+            kind: components["schemas"]["IncidentHandoffVersion__HandoffRevisionKind"];
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: uuid */
+            revision_id: string;
+            run_id?: components["schemas"]["IncidentHandoffVersion__InvestigationRunId"] | null;
+        };
+        /**
+         * @description Origin of the latest saved diagnosis available for this incident.
+         * @enum {string}
+         */
+        IncidentHandoffVersion__HandoffRevisionKind: "incident" | "conversation" | "run";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        IncidentHandoffVersion__InvestigationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        IncidentHandoffVersion__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one notification delivery.
+         */
+        IncidentHandoffVersion__NotificationDeliveryId: string;
         /**
          * IncidentOperationRequest
          * @description Bounded operator action applied to incident metadata.
@@ -4610,10 +5273,15 @@ export interface components {
          * @description Shift-change read model assembled from current operational state.
          */
         ShiftHandoffSummary: {
+            /** @description Incidents with an open handoff addressed to this subject, across shift windows. */
+            assigned_transfers?: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][] | null;
+            assigned_transfers_truncated?: boolean | null;
             capacity_risks: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             expiring_certificates: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             /** Format: date-time */
             generated_at: string;
+            /** @description Absence identifies an older producer that did not evaluate these groups. */
+            incident_activity?: components["schemas"]["ShiftHandoffSummary__ShiftIncidentActivity"] | null;
             new_incidents: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             overdue_action_items: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
             partial: boolean;
@@ -4651,6 +5319,19 @@ export interface components {
             suggested_owner: string;
             title: string;
         };
+        /** @description Additional groups and per-group limits available on newer handoff responses. */
+        ShiftHandoffSummary__ShiftIncidentActivity: {
+            /** @description Visible unresolved incidents for which no human acknowledgement is recorded. */
+            awaiting_acknowledgement: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
+            /** @description Incidents with a recorded resolved or escalated transition in the window. */
+            ended_incidents: components["schemas"]["ShiftHandoffSummary__OperationsFinding"][];
+            truncated_groups: components["schemas"]["ShiftHandoffSummary__ShiftIncidentGroup"][];
+        };
+        /**
+         * @description Independently bounded collections on the incident handoff.
+         * @enum {string}
+         */
+        ShiftHandoffSummary__ShiftIncidentGroup: "new" | "ended" | "unresolved" | "awaiting_acknowledgement";
         /**
          * Format: uuid
          * @description Stable tenant boundary identifier.
@@ -5010,32 +5691,6 @@ export interface components {
             affected_component: string;
             /** Format: date-time */
             matched_at: string;
-        };
-        KnowledgeItem: {
-            /** Format: uuid */
-            id: string;
-            /** Format: uuid */
-            tenant_id: string;
-            cluster_id?: string | null;
-            title: string;
-            component: string;
-            rocketmq_version_range: string;
-            source_uri: string;
-            source_version: string;
-            valid_from?: string | null;
-            valid_until?: string | null;
-            owner: string;
-            /** @enum {string} */
-            review_status: "draft" | "in_review" | "validated" | "deprecated" | "expired";
-            /** Format: date-time */
-            review_due_at: string;
-            sensitivity: string;
-            content_hash: string;
-            conflict: boolean;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            updated_at: string;
         };
         PostmortemView: {
             postmortem: components["schemas"]["PostmortemDraft"];
@@ -6047,7 +6702,8 @@ export interface components {
             descriptor_version: string;
             name: string;
             adapter_kind: components["schemas"]["IntegrationAdapterKind"];
-            endpoint: string;
+            /** @description Omit or leave empty with a selected notification target to use its server-held endpoint and secret reference. */
+            endpoint?: string;
             secret_reference?: string | null;
             notification_target_id?: string | null;
             /** @default true */
@@ -6521,6 +7177,14 @@ export interface components {
             skipped_clusters: string[];
             /** Format: date-time */
             generated_at: string;
+            pause_event?: {
+                /** Format: uuid */
+                event_id: string;
+                reason_code: string;
+                operator_reason: string | null;
+                /** Format: date-time */
+                occurred_at: string;
+            };
         };
         FleetReleaseTargetSpec: {
             /** Format: uuid */
@@ -7310,8 +7974,7 @@ export interface components {
              * @enum {string}
              */
             source_kind: "scheduled_inspection";
-            /** @enum {string} */
-            template: "cluster_health" | "consumer" | "broker" | "telemetry" | "full_cluster" | "producer_consumer" | "store_ha" | "routing_proxy" | "security" | "upgrade" | "disaster_recovery";
+            template: components["schemas"]["InspectionTemplate"];
             schedule?: string | null;
         };
         ChangeEventEntryRequest: {
@@ -7521,12 +8184,13 @@ export interface components {
             diagnosis_revision_id: string;
             evidence: components["schemas"]["EvidenceSnapshot"];
             precondition_hash: string;
+            readiness?: components["schemas"]["ActionReadinessView"];
         };
         ConversationQueryIntent: {
             /** @constant */
             schema_version: "rocketmq-sre.conversation-query-intent.v1";
             /** @enum {string} */
-            kind: "cluster_overview" | "topic_list" | "topic_describe" | "consumer_lag" | "broker_runtime" | "metric_instant" | "metric_range";
+            kind: "cluster_overview" | "topic_list" | "topic_describe" | "consumer_lag" | "broker_runtime" | "component_counters" | "metric_instant" | "metric_range";
             /** @enum {string} */
             source: "rocketmq-mcp" | "prometheus";
             resource: string;
@@ -7900,6 +8564,4632 @@ export interface components {
             providers: components["schemas"]["ModelProviderDescriptor"][];
             /** Format: date-time */
             observed_at: string;
+        };
+        /**
+         * CapabilityQualityProjection
+         * @description Cluster-scoped capability facts evaluated against bounded, already saved evidence.
+         *
+         *     `observed_at` is the evaluation instant. Evidence freshness is compared with
+         *     each requirement's compiled age bound. This response never authorizes an action;
+         *     `execution_eligible` is always false. Verification remains unknown without an
+         *     explicit deployment verification record.
+         */
+        CapabilityQualityProjection: {
+            cluster_id?: components["schemas"]["CapabilityQualityProjection__ClusterId"] | null;
+            execution_eligible: boolean;
+            investigation_id?: components["schemas"]["CapabilityQualityProjection__InvestigationId"] | null;
+            /** Format: date-time */
+            observed_at: string;
+            packs: components["schemas"]["CapabilityQualityProjection__DiagnosticPackQuality"][];
+            partial: boolean;
+            /** @description Explicit canonical Evidence target; absent means the cluster overview. */
+            resource?: string | null;
+            revision_id?: components["schemas"]["CapabilityQualityProjection__DiagnosisRevisionId"] | null;
+            scenarios: components["schemas"]["CapabilityQualityProjection__DiagnosticScenarioCoverage"][];
+            schema_version: string;
+            tenant_id: components["schemas"]["CapabilityQualityProjection__TenantId"];
+        };
+        /**
+         * @description Primitive shape required by a compiled diagnostic predicate.
+         * @enum {string}
+         */
+        CapabilityQualityProjection__EvidenceFieldKind: "boolean" | "number" | "text";
+        /**
+         * @description Whether a particular capability fact has actually been established.
+         * @enum {string}
+         */
+        CapabilityQualityProjection__CapabilityFactStatus: "present" | "absent" | "unknown" | "not_applicable";
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        CapabilityQualityProjection__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /** @description A field contract describes evidence sufficiency; it grants no execution authority. */
+        CapabilityQualityProjection__EvidenceFieldContract: {
+            kind: components["schemas"]["CapabilityQualityProjection__EvidenceFieldKind"];
+            path: string;
+        };
+        /** @description One independently sourced fact, rather than an aggregate authorization decision. */
+        CapabilityQualityProjection__CapabilityFact: {
+            /** Format: date-time */
+            observed_at?: string | null;
+            reason_code: string;
+            source_ref: string;
+            status: components["schemas"]["CapabilityQualityProjection__CapabilityFactStatus"];
+            /** @description Exact controlled report behind a verification fact, including its scope. */
+            verification?: components["schemas"]["CapabilityQualityProjection__CapabilityVerificationRecord"] | null;
+        };
+        /** @description Registration, implementation, deployment, observation and verification stay independent. */
+        CapabilityQualityProjection__CapabilityLayers: {
+            configured: components["schemas"]["CapabilityQualityProjection__CapabilityFact"];
+            handler: components["schemas"]["CapabilityQualityProjection__CapabilityFact"];
+            production_verified: components["schemas"]["CapabilityQualityProjection__CapabilityFact"];
+            registered: components["schemas"]["CapabilityQualityProjection__CapabilityFact"];
+            target_observed: components["schemas"]["CapabilityQualityProjection__CapabilityFact"];
+            test_verified: components["schemas"]["CapabilityQualityProjection__CapabilityFact"];
+        };
+        /**
+         * @description IDs identify the exact stored sample that produced this assessment.
+         *
+         *     An unbound cluster projection does not establish revision membership.
+         *     Consumers showing revision quality must require the requested investigation
+         *     and revision binding, intersect these IDs with saved references, and verify
+         *     resource and time scope.
+         */
+        CapabilityQualityProjection__DiagnosticRequirementQuality: {
+            evidence_ids: components["schemas"]["CapabilityQualityProjection__EvidenceId"][];
+            fields: components["schemas"]["CapabilityQualityProjection__EvidenceFieldContract"][];
+            id: string;
+            /** Format: uint64 */
+            max_age_seconds: number;
+            missing_fields: string[];
+            /** Format: date-time */
+            observed_at?: string | null;
+            quality: components["schemas"]["CapabilityQualityProjection__DiagnosticEvidenceQuality"];
+            reason_code: string;
+            required: boolean;
+            resource_prefix: string;
+            source: string;
+        };
+        /** @description Read-only evidence sufficiency for a compiled diagnostic pack. */
+        CapabilityQualityProjection__DiagnosticPackQuality: {
+            layers: components["schemas"]["CapabilityQualityProjection__CapabilityLayers"];
+            pack_id: string;
+            /**
+             * @description Exact compiled implementation version; absent legacy values remain unknown.
+             * @default
+             */
+            pack_version: string;
+            requirements: components["schemas"]["CapabilityQualityProjection__DiagnosticRequirementQuality"][];
+        };
+        /** @description A documented comparison of packs, never a claimed causal relationship between samples. */
+        CapabilityQualityProjection__DiagnosticScenarioCoverage: {
+            id: string;
+            pack_ids: string[];
+            required_signal_ids: string[];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        CapabilityQualityProjection__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        CapabilityQualityProjection__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        CapabilityQualityProjection__EvidenceId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        CapabilityQualityProjection__InvestigationId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        CapabilityQualityProjection__TenantId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable capability verification record.
+         */
+        CapabilityQualityProjection__CapabilityVerificationId: string;
+        /**
+         * @description Independent validation environments, without any execution permission.
+         * @enum {string}
+         */
+        CapabilityQualityProjection__CapabilityVerificationLevel: "test" | "production";
+        /**
+         * @description How the verifier obtained the report; fixtures never establish production validation.
+         * @enum {string}
+         */
+        CapabilityQualityProjection__CapabilityVerificationMethod: "deterministic_fixture" | "live_read_only";
+        /**
+         * @description The latest source observation supersedes an earlier assessment in the same
+         *     scope. A non-passing outcome wins a tie; delivery order cannot restore a pass.
+         * @enum {string}
+         */
+        CapabilityQualityProjection__CapabilityVerificationOutcome: "passed" | "failed" | "inconclusive" | "revoked";
+        /** @description Immutable provenance. The authenticated issuer and recording time are server-owned. */
+        CapabilityQualityProjection__CapabilityVerificationRecord: {
+            assessment: components["schemas"]["CapabilityQualityProjection__CapabilityVerificationRequest"];
+            record_id: components["schemas"]["CapabilityQualityProjection__CapabilityVerificationId"];
+            /** Format: date-time */
+            recorded_at: string;
+            verified_by: string;
+        };
+        /**
+         * @description Bounded attestation accepted only from a dedicated verifier workload identity.
+         *
+         *     `resource` is an exact canonical Evidence resource, not an operator navigation
+         *     resource. Resource-scoped records cannot certify a cluster overview. The
+         *     investigation and revision identifiers must either both be present or absent.
+         *     `source_ref` identifies a report; the server never fetches the reference.
+         */
+        CapabilityQualityProjection__CapabilityVerificationRequest: {
+            cluster_id: components["schemas"]["CapabilityQualityProjection__ClusterId"];
+            /** @default [] */
+            evidence_ids: components["schemas"]["CapabilityQualityProjection__EvidenceId"][];
+            investigation_id?: components["schemas"]["CapabilityQualityProjection__InvestigationId"] | null;
+            level: components["schemas"]["CapabilityQualityProjection__CapabilityVerificationLevel"];
+            method: components["schemas"]["CapabilityQualityProjection__CapabilityVerificationMethod"];
+            /** Format: date-time */
+            observed_at: string;
+            outcome: components["schemas"]["CapabilityQualityProjection__CapabilityVerificationOutcome"];
+            pack_id: string;
+            pack_version: string;
+            report_digest: string;
+            resource?: string | null;
+            revision_id?: components["schemas"]["CapabilityQualityProjection__DiagnosisRevisionId"] | null;
+            schema_version: string;
+            source_ref: string;
+            tenant_id: components["schemas"]["CapabilityQualityProjection__TenantId"];
+            time_range: components["schemas"]["CapabilityQualityProjection__TimeRange"];
+            /** Format: date-time */
+            valid_until: string;
+        };
+        /** @description Inclusive time range requested from an evidence source. */
+        CapabilityQualityProjection__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InspectionTemplate
+         * @description Supported read-only inspection templates.
+         *
+         *     The original Phase 1 variants remain wire-compatible. Phase 2 adds
+         *     domain-complete templates used by preventive operations.
+         *     `StorePressureLegacyV1` explicitly pins the original Boolean Store pack;
+         *     ordinary Store inspections select the active numeric observation version.
+         *     `SendLatencyLegacyV1` likewise preserves saved Boolean latency fixtures;
+         *     ordinary latency inspections use the active window-distribution version.
+         *     `NamesrvRouteLegacyV1` preserves the historical Boolean route contract;
+         *     ordinary route inspections use the active current-context comparison version.
+         * @enum {string}
+         */
+        InspectionTemplate: "cluster_health" | "consumer" | "broker" | "telemetry" | "full_cluster" | "producer_consumer" | "store_ha" | "routing_proxy" | "security" | "upgrade" | "disaster_recovery" | "store_pressure_legacy_v1" | "send_latency_legacy_v1" | "namesrv_route_legacy_v1";
+        /** InvestigationRunListPage */
+        InvestigationRunListPage: {
+            cluster_id: components["schemas"]["InvestigationRunListPage__ClusterId"];
+            creation: components["schemas"]["InvestigationRunListPage__InvestigationRunCreationOptions"];
+            investigation_id: components["schemas"]["InvestigationRunListPage__InvestigationId"];
+            items: components["schemas"]["InvestigationRunListPage__InvestigationRunSummary"][];
+            next_cursor?: string | null;
+            /** Format: date-time */
+            observed_at: string;
+            schema_version: string;
+            tenant_id: components["schemas"]["InvestigationRunListPage__TenantId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationRunListPage__ClusterId: string;
+        /** @description Hard limits: retries are admissions and cannot create a fresh budget. */
+        InvestigationRunListPage__InvestigationBudget: {
+            limit: components["schemas"]["InvestigationRunListPage__InvestigationBudgetCost"];
+            /** Format: uint8 */
+            max_attempts_per_step: number;
+            /** Format: uint8 */
+            max_in_flight: number;
+            /** Format: uint8 */
+            max_query_retries: number;
+            /** Format: uint32 */
+            max_steps: number;
+        };
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        InvestigationRunListPage__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationRunListPage__InvestigationControlEpoch: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationRunListPage__InvestigationId: string;
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationRunListPage__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationRunListPage__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationRunListPage__ResourceKind"];
+        };
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationRunListPage__InvestigationRevision: string;
+        /**
+         * @description A sanitized reason for a current caller's read-only affordance projection.
+         * @enum {string}
+         */
+        InvestigationRunListPage__InvestigationRunControlBlockReason: "control_permission_required" | "terminal" | "state_not_eligible" | "deadline_exceeded" | "budget_exhausted" | "counter_exhausted" | "pack_unavailable" | "scope_unavailable" | "unsupported_resource";
+        /**
+         * @description Current caller policy, never persisted into an investigation or run snapshot.
+         *     Availability is advisory; mutations authenticate and validate their body again.
+         */
+        InvestigationRunListPage__InvestigationRunCreationOptions: {
+            allowed: boolean;
+            blocked_reason?: components["schemas"]["InvestigationRunListPage__InvestigationRunControlBlockReason"] | null;
+            compiled_packs: components["schemas"]["InvestigationRunListPage__InvestigationPackRef"][];
+            default_budget: components["schemas"]["InvestigationRunListPage__InvestigationBudget"];
+            /** Format: uint32 */
+            default_duration_seconds: number;
+            /** Format: uint32 */
+            max_duration_seconds: number;
+            /** Format: uint32 */
+            max_window_seconds: number;
+            maximum_budget: components["schemas"]["InvestigationRunListPage__InvestigationBudget"];
+            parent_resource?: components["schemas"]["InvestigationRunListPage__InvestigationResource"] | null;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationRunListPage__InvestigationRunId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationRunListPage__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationRunListPage__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationRunListPage__InvestigationId"];
+            resource?: components["schemas"]["InvestigationRunListPage__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationRunListPage__TenantId"];
+            time_range: components["schemas"]["InvestigationRunListPage__TimeRange"];
+        };
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        InvestigationRunListPage__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /** @description Bounded discovery metadata; list pages do not repeat step or Evidence payloads. */
+        InvestigationRunListPage__InvestigationRunSummary: {
+            control_epoch: components["schemas"]["InvestigationRunListPage__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            deadline: string;
+            effective_packs: components["schemas"]["InvestigationRunListPage__InvestigationPackRef"][];
+            effective_scope: components["schemas"]["InvestigationRunListPage__InvestigationRunScope"];
+            id: components["schemas"]["InvestigationRunListPage__InvestigationRunId"];
+            initial_scope: components["schemas"]["InvestigationRunListPage__InvestigationRunScope"];
+            revision: components["schemas"]["InvestigationRunListPage__InvestigationRevision"];
+            status: components["schemas"]["InvestigationRunListPage__InvestigationRunStatus"];
+            stop_reason?: components["schemas"]["InvestigationRunListPage__InvestigationStopReason"] | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * @description Explicit stop reasons do not imply a root cause was established.
+         * @enum {string}
+         */
+        InvestigationRunListPage__InvestigationStopReason: "evidence_insufficient" | "budget_exhausted" | "deadline_exceeded" | "no_progress" | "model_unavailable" | "source_unavailable";
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationRunListPage__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationRunListPage__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationRunListPage__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InvestigationRunControls
+         * @description The complete snapshot and affordances refer to the same revision and epoch.
+         *     An event or command receipt must trigger a refresh, not overwrite this snapshot.
+         */
+        InvestigationRunControls: {
+            budget_usage: components["schemas"]["InvestigationRunControls__InvestigationRunBudgetUsage"];
+            commands: components["schemas"]["InvestigationRunControls__InvestigationRunCommandAvailability"][];
+            /** Format: date-time */
+            observed_at: string;
+            /**
+             * @description Current control authority to retry a retained original request, even when
+             *     its new-command kind is no longer available. Exact body/actor binding and
+             *     new-versus-replay admission are still checked by the command endpoint.
+             *     Older responses without this field fail closed.
+             * @default false
+             */
+            receipt_replay_allowed: boolean;
+            run: components["schemas"]["InvestigationRunControls__InvestigationRun"];
+            schema_version: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        InvestigationRunControls__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        InvestigationRunControls__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        InvestigationRunControls__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        InvestigationRunControls__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["InvestigationRunControls__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["InvestigationRunControls__ConversationId"];
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            turn_id: components["schemas"]["InvestigationRunControls__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationRunControls__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        InvestigationRunControls__DiagnosisRevisionId: string;
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        InvestigationRunControls__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationRunControls__EvidenceId: string;
+        /**
+         * @description Evidence-bound advisory assessment on an existing immutable diagnosis revision.
+         *
+         *     No execution-eligibility field exists: this object cannot grant execution.
+         */
+        InvestigationRunControls__HypothesisAssessment: {
+            conclusion: components["schemas"]["InvestigationRunControls__HypothesisAssessmentConclusion"];
+            control_epoch: components["schemas"]["InvestigationRunControls__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            diagnosis_revision_id?: components["schemas"]["InvestigationRunControls__DiagnosisRevisionId"] | null;
+            id: components["schemas"]["InvestigationRunControls__HypothesisAssessmentId"];
+            run_id: components["schemas"]["InvestigationRunControls__InvestigationRunId"];
+            run_revision_id?: components["schemas"]["InvestigationRunControls__InvestigationRunRevisionId"] | null;
+            schema_version: string;
+            scope: components["schemas"]["InvestigationRunControls__InvestigationRunScope"];
+            summary: string;
+        };
+        /** @description Advisory conclusions reference saved Evidence, never an inferred timestamp relation. */
+        InvestigationRunControls__HypothesisAssessmentConclusion: {
+            counter_evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** @constant */
+            kind: "root_cause";
+            statement: string;
+            supporting_evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+        } | {
+            /** @constant */
+            kind: "healthy";
+            supporting_evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+        } | {
+            considered_evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** @constant */
+            kind: "inconclusive";
+            missing_requirements: components["schemas"]["InvestigationRunControls__InvestigationRequirementRef"][];
+            reason: components["schemas"]["InvestigationRunControls__InvestigationStopReason"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one evidence-bound hypothesis assessment.
+         */
+        InvestigationRunControls__HypothesisAssessmentId: string;
+        /** @description Hard limits: retries are admissions and cannot create a fresh budget. */
+        InvestigationRunControls__InvestigationBudget: {
+            limit: components["schemas"]["InvestigationRunControls__InvestigationBudgetCost"];
+            /** Format: uint8 */
+            max_attempts_per_step: number;
+            /** Format: uint8 */
+            max_in_flight: number;
+            /** Format: uint8 */
+            max_query_retries: number;
+            /** Format: uint32 */
+            max_steps: number;
+        };
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        InvestigationRunControls__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationRunControls__InvestigationControlEpoch: string;
+        /**
+         * @description Outcome of a deterministic diagnostic pack evaluated for an investigation.
+         * @enum {string}
+         */
+        InvestigationRunControls__InvestigationDiagnosisStatus: "healthy" | "fault" | "inconclusive" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationRunControls__InvestigationId: string;
+        /** @enum {string} */
+        InvestigationRunControls__InvestigationInterruptionReason: "worker_lease_expired" | "source_outcome_unknown" | "model_outcome_unknown" | "owner_shutdown";
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationRunControls__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description Compact immutable projection derived from an actual saved run revision. */
+        InvestigationRunControls__InvestigationPackResult: {
+            attempt_id: components["schemas"]["InvestigationRunControls__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationRunControls__InvestigationControlEpoch"];
+            counter_evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** Format: date-time */
+            created_at: string;
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** Format: uint16 */
+            fault_finding_count: number;
+            input_fingerprint: string;
+            pack: components["schemas"]["InvestigationRunControls__InvestigationPackRef"];
+            partial: boolean;
+            required_evidence_quality: components["schemas"]["InvestigationRunControls__DiagnosticEvidenceQuality"];
+            revision_digest: string;
+            run_revision_id: components["schemas"]["InvestigationRunControls__InvestigationRunRevisionId"];
+            scope: components["schemas"]["InvestigationRunControls__InvestigationRunScope"];
+            status: components["schemas"]["InvestigationRunControls__InvestigationDiagnosisStatus"];
+            step_id: components["schemas"]["InvestigationRunControls__InvestigationStepId"];
+        };
+        /** @description Fixed collector requirement resolved by the server from a compiled pack. */
+        InvestigationRunControls__InvestigationRequirementRef: {
+            pack: components["schemas"]["InvestigationRunControls__InvestigationPackRef"];
+            requirement_id: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationRunControls__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationRunControls__ResourceKind"];
+        };
+        /** @enum {string} */
+        InvestigationRunControls__InvestigationResultDisposition: "applied" | "superseded";
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationRunControls__InvestigationRevision: string;
+        /** @description Durable read model for bounded read-only work. No deployed run route exists in D13. */
+        InvestigationRunControls__InvestigationRun: {
+            answer_source?: components["schemas"]["InvestigationRunControls__InvestigationAnswerSource"] | null;
+            assessments: components["schemas"]["InvestigationRunControls__HypothesisAssessment"][];
+            budget: components["schemas"]["InvestigationRunControls__InvestigationBudget"];
+            control_epoch: components["schemas"]["InvestigationRunControls__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            created_by_subject: string;
+            /** Format: date-time */
+            deadline: string;
+            effective_packs: components["schemas"]["InvestigationRunControls__InvestigationPackRef"][];
+            effective_scope: components["schemas"]["InvestigationRunControls__InvestigationRunScope"];
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            id: components["schemas"]["InvestigationRunControls__InvestigationRunId"];
+            initial_packs: components["schemas"]["InvestigationRunControls__InvestigationPackRef"][];
+            initial_scope: components["schemas"]["InvestigationRunControls__InvestigationRunScope"];
+            /** @description Immutable saved per-pack results, including superseded control epochs. */
+            pack_results?: components["schemas"]["InvestigationRunControls__InvestigationPackResult"][];
+            revision: components["schemas"]["InvestigationRunControls__InvestigationRevision"];
+            schema_version: string;
+            status: components["schemas"]["InvestigationRunControls__InvestigationRunStatus"];
+            steps: components["schemas"]["InvestigationRunControls__InvestigationStep"][];
+            /** @description A bounded worker stop need not invent a diagnosis revision or assessment. */
+            stop_reason?: components["schemas"]["InvestigationRunControls__InvestigationStopReason"] | null;
+            /** @description Imported, already saved references consume the same distinct-Evidence budget. */
+            supplied_evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Calls remain charged by admission even when their actual result reports zero. */
+        InvestigationRunControls__InvestigationRunBudgetUsage: {
+            reserved: components["schemas"]["InvestigationRunControls__InvestigationBudgetCost"];
+            settled: components["schemas"]["InvestigationRunControls__InvestigationBudgetCost"];
+        };
+        InvestigationRunControls__InvestigationRunCommandAvailability: {
+            allowed: boolean;
+            blocked_reason?: components["schemas"]["InvestigationRunControls__InvestigationRunControlBlockReason"] | null;
+            kind: components["schemas"]["InvestigationRunControls__InvestigationRunCommandKind"];
+        };
+        /** @enum {string} */
+        InvestigationRunControls__InvestigationRunCommandKind: "pause" | "resume" | "cancel" | "steer";
+        /**
+         * @description A sanitized reason for a current caller's read-only affordance projection.
+         * @enum {string}
+         */
+        InvestigationRunControls__InvestigationRunControlBlockReason: "control_permission_required" | "terminal" | "state_not_eligible" | "deadline_exceeded" | "budget_exhausted" | "counter_exhausted" | "pack_unavailable" | "scope_unavailable" | "unsupported_resource";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationRunControls__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        InvestigationRunControls__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationRunControls__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationRunControls__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationRunControls__InvestigationId"];
+            resource?: components["schemas"]["InvestigationRunControls__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationRunControls__TenantId"];
+            time_range: components["schemas"]["InvestigationRunControls__TimeRange"];
+        };
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        InvestigationRunControls__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /** @description Logical work identity remains stable across bounded retries and restarts. */
+        InvestigationRunControls__InvestigationStep: {
+            attempts: components["schemas"]["InvestigationRunControls__InvestigationStepAttempt"][];
+            id: components["schemas"]["InvestigationRunControls__InvestigationStepId"];
+            spec: components["schemas"]["InvestigationRunControls__InvestigationStepSpec"];
+        };
+        InvestigationRunControls__InvestigationStepAttempt: {
+            /** Format: date-time */
+            admitted_at: string;
+            admitted_revision: components["schemas"]["InvestigationRunControls__InvestigationRevision"];
+            control_epoch: components["schemas"]["InvestigationRunControls__InvestigationControlEpoch"];
+            disposition?: components["schemas"]["InvestigationRunControls__InvestigationResultDisposition"] | null;
+            id: components["schemas"]["InvestigationRunControls__StepAttemptId"];
+            /** @description Unknown work retains its reservation without inventing a measured result. */
+            interruption?: components["schemas"]["InvestigationRunControls__InvestigationStepInterruption"] | null;
+            reservation: components["schemas"]["InvestigationRunControls__InvestigationBudgetCost"];
+            result?: components["schemas"]["InvestigationRunControls__InvestigationStepResult"] | null;
+        };
+        InvestigationRunControls__InvestigationStepFailure: ("source_unavailable" | "evidence_insufficient" | "model_unavailable" | "deadline_exceeded") | "source_rejected";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationRunControls__InvestigationStepId: string;
+        InvestigationRunControls__InvestigationStepInterruption: {
+            reason: components["schemas"]["InvestigationRunControls__InvestigationInterruptionReason"];
+            /** Format: date-time */
+            recovered_at: string;
+        };
+        /** @description Closed read-only work: collectors are resolved from a trusted requirement catalog. */
+        InvestigationRunControls__InvestigationStepKind: {
+            /** @constant */
+            kind: "collect_evidence";
+            requirement_id: string;
+        } | {
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** @constant */
+            kind: "evaluate_rules";
+        } | {
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            /** @constant */
+            kind: "explain_evidence";
+        };
+        InvestigationRunControls__InvestigationStepOutcome: ("succeeded" | "failed") | "cancelled_acknowledged";
+        /**
+         * @description Final observation and actual usage for exactly one admitted attempt.
+         *
+         *     The worker must join/cancel its owned read and know final consumption before
+         *     acknowledging cancellation. No raw result, credentials or message body is carried.
+         */
+        InvestigationRunControls__InvestigationStepResult: {
+            actual_cost: components["schemas"]["InvestigationRunControls__InvestigationBudgetCost"];
+            attempt_id: components["schemas"]["InvestigationRunControls__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationRunControls__InvestigationControlEpoch"];
+            evidence_ids: components["schemas"]["InvestigationRunControls__EvidenceId"][];
+            failure?: components["schemas"]["InvestigationRunControls__InvestigationStepFailure"] | null;
+            /** Format: date-time */
+            finished_at: string;
+            outcome: components["schemas"]["InvestigationRunControls__InvestigationStepOutcome"];
+            run_id: components["schemas"]["InvestigationRunControls__InvestigationRunId"];
+            schema_version: string;
+            step_id: components["schemas"]["InvestigationRunControls__InvestigationStepId"];
+        };
+        InvestigationRunControls__InvestigationStepSpec: {
+            pack: components["schemas"]["InvestigationRunControls__InvestigationPackRef"];
+            scope: components["schemas"]["InvestigationRunControls__InvestigationRunScope"];
+            work: components["schemas"]["InvestigationRunControls__InvestigationStepKind"];
+        };
+        /**
+         * @description Explicit stop reasons do not imply a root cause was established.
+         * @enum {string}
+         */
+        InvestigationRunControls__InvestigationStopReason: "evidence_insufficient" | "budget_exhausted" | "deadline_exceeded" | "no_progress" | "model_unavailable" | "source_unavailable";
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationRunControls__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationRunControls__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationRunControls__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationRunControls__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * SavedInvestigationRunRevision
+         * @description Run-owned immutable diagnosis, without synthetic conversation/turn/answer IDs.
+         *     It must be inserted in the fenced evaluation-settlement transaction.
+         */
+        SavedInvestigationRunRevision: {
+            attempt_id: components["schemas"]["SavedInvestigationRunRevision__StepAttemptId"];
+            control_epoch: components["schemas"]["SavedInvestigationRunRevision__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            evidence_ids: components["schemas"]["SavedInvestigationRunRevision__EvidenceId"][];
+            findings: components["schemas"]["SavedInvestigationRunRevision__InvestigationRunFinding"][];
+            id: components["schemas"]["SavedInvestigationRunRevision__InvestigationRunRevisionId"];
+            input_fingerprint: string;
+            pack: components["schemas"]["SavedInvestigationRunRevision__InvestigationPackRef"];
+            partial: boolean;
+            requirements: components["schemas"]["SavedInvestigationRunRevision__DiagnosticRequirementQuality"][];
+            run_id: components["schemas"]["SavedInvestigationRunRevision__InvestigationRunId"];
+            schema_version: string;
+            scope: components["schemas"]["SavedInvestigationRunRevision__InvestigationRunScope"];
+            status: components["schemas"]["SavedInvestigationRunRevision__InvestigationDiagnosisStatus"];
+            step_id: components["schemas"]["SavedInvestigationRunRevision__InvestigationStepId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        SavedInvestigationRunRevision__ClusterId: string;
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        SavedInvestigationRunRevision__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /**
+         * @description IDs identify the exact stored sample that produced this assessment.
+         *
+         *     An unbound cluster projection does not establish revision membership.
+         *     Consumers showing revision quality must require the requested investigation
+         *     and revision binding, intersect these IDs with saved references, and verify
+         *     resource and time scope.
+         */
+        SavedInvestigationRunRevision__DiagnosticRequirementQuality: {
+            evidence_ids: components["schemas"]["SavedInvestigationRunRevision__EvidenceId"][];
+            fields: components["schemas"]["SavedInvestigationRunRevision__EvidenceFieldContract"][];
+            id: string;
+            /** Format: uint64 */
+            max_age_seconds: number;
+            missing_fields: string[];
+            /** Format: date-time */
+            observed_at?: string | null;
+            quality: components["schemas"]["SavedInvestigationRunRevision__DiagnosticEvidenceQuality"];
+            reason_code: string;
+            required: boolean;
+            resource_prefix: string;
+            source: string;
+        };
+        /** @description A field contract describes evidence sufficiency; it grants no execution authority. */
+        SavedInvestigationRunRevision__EvidenceFieldContract: {
+            kind: components["schemas"]["SavedInvestigationRunRevision__EvidenceFieldKind"];
+            path: string;
+        };
+        /**
+         * @description Primitive shape required by a compiled diagnostic predicate.
+         * @enum {string}
+         */
+        SavedInvestigationRunRevision__EvidenceFieldKind: "boolean" | "number" | "text";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        SavedInvestigationRunRevision__EvidenceId: string;
+        /** @description Control generation, serialized as a lossless decimal string. */
+        SavedInvestigationRunRevision__InvestigationControlEpoch: string;
+        /**
+         * @description Outcome of a deterministic diagnostic pack evaluated for an investigation.
+         * @enum {string}
+         */
+        SavedInvestigationRunRevision__InvestigationDiagnosisStatus: "healthy" | "fault" | "inconclusive" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        SavedInvestigationRunRevision__InvestigationId: string;
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        SavedInvestigationRunRevision__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        SavedInvestigationRunRevision__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["SavedInvestigationRunRevision__ResourceKind"];
+        };
+        /**
+         * @description Deterministic rule output. Model prose cannot replace these findings or
+         *     promote missing/counter evidence into a root-cause statement.
+         */
+        SavedInvestigationRunRevision__InvestigationRunFinding: {
+            counter_evidence_ids: components["schemas"]["SavedInvestigationRunRevision__EvidenceId"][];
+            outcome: components["schemas"]["SavedInvestigationRunRevision__InvestigationDiagnosisStatus"];
+            reason_code: string;
+            root_cause: string;
+            supporting_evidence_ids: components["schemas"]["SavedInvestigationRunRevision__EvidenceId"][];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        SavedInvestigationRunRevision__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        SavedInvestigationRunRevision__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        SavedInvestigationRunRevision__InvestigationRunScope: {
+            cluster_id: components["schemas"]["SavedInvestigationRunRevision__ClusterId"];
+            investigation_id: components["schemas"]["SavedInvestigationRunRevision__InvestigationId"];
+            resource?: components["schemas"]["SavedInvestigationRunRevision__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["SavedInvestigationRunRevision__TenantId"];
+            time_range: components["schemas"]["SavedInvestigationRunRevision__TimeRange"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        SavedInvestigationRunRevision__InvestigationStepId: string;
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        SavedInvestigationRunRevision__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        SavedInvestigationRunRevision__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        SavedInvestigationRunRevision__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        SavedInvestigationRunRevision__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InvestigationPackResult
+         * @description Compact immutable projection derived from an actual saved run revision.
+         */
+        InvestigationPackResult: {
+            attempt_id: components["schemas"]["InvestigationPackResult__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationPackResult__InvestigationControlEpoch"];
+            counter_evidence_ids: components["schemas"]["InvestigationPackResult__EvidenceId"][];
+            /** Format: date-time */
+            created_at: string;
+            evidence_ids: components["schemas"]["InvestigationPackResult__EvidenceId"][];
+            /** Format: uint16 */
+            fault_finding_count: number;
+            input_fingerprint: string;
+            pack: components["schemas"]["InvestigationPackResult__InvestigationPackRef"];
+            partial: boolean;
+            required_evidence_quality: components["schemas"]["InvestigationPackResult__DiagnosticEvidenceQuality"];
+            revision_digest: string;
+            run_revision_id: components["schemas"]["InvestigationPackResult__InvestigationRunRevisionId"];
+            scope: components["schemas"]["InvestigationPackResult__InvestigationRunScope"];
+            status: components["schemas"]["InvestigationPackResult__InvestigationDiagnosisStatus"];
+            step_id: components["schemas"]["InvestigationPackResult__InvestigationStepId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationPackResult__ClusterId: string;
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        InvestigationPackResult__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationPackResult__EvidenceId: string;
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationPackResult__InvestigationControlEpoch: string;
+        /**
+         * @description Outcome of a deterministic diagnostic pack evaluated for an investigation.
+         * @enum {string}
+         */
+        InvestigationPackResult__InvestigationDiagnosisStatus: "healthy" | "fault" | "inconclusive" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationPackResult__InvestigationId: string;
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationPackResult__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationPackResult__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationPackResult__ResourceKind"];
+        };
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        InvestigationPackResult__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationPackResult__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationPackResult__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationPackResult__InvestigationId"];
+            resource?: components["schemas"]["InvestigationPackResult__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationPackResult__TenantId"];
+            time_range: components["schemas"]["InvestigationPackResult__TimeRange"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationPackResult__InvestigationStepId: string;
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationPackResult__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationPackResult__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationPackResult__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationPackResult__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InvestigationRun
+         * @description Durable read model for bounded read-only work. No deployed run route exists in D13.
+         */
+        InvestigationRun: {
+            answer_source?: components["schemas"]["InvestigationRun__InvestigationAnswerSource"] | null;
+            assessments: components["schemas"]["InvestigationRun__HypothesisAssessment"][];
+            budget: components["schemas"]["InvestigationRun__InvestigationBudget"];
+            control_epoch: components["schemas"]["InvestigationRun__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            created_by_subject: string;
+            /** Format: date-time */
+            deadline: string;
+            effective_packs: components["schemas"]["InvestigationRun__InvestigationPackRef"][];
+            effective_scope: components["schemas"]["InvestigationRun__InvestigationRunScope"];
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            id: components["schemas"]["InvestigationRun__InvestigationRunId"];
+            initial_packs: components["schemas"]["InvestigationRun__InvestigationPackRef"][];
+            initial_scope: components["schemas"]["InvestigationRun__InvestigationRunScope"];
+            /** @description Immutable saved per-pack results, including superseded control epochs. */
+            pack_results?: components["schemas"]["InvestigationRun__InvestigationPackResult"][];
+            revision: components["schemas"]["InvestigationRun__InvestigationRevision"];
+            schema_version: string;
+            status: components["schemas"]["InvestigationRun__InvestigationRunStatus"];
+            steps: components["schemas"]["InvestigationRun__InvestigationStep"][];
+            /** @description A bounded worker stop need not invent a diagnosis revision or assessment. */
+            stop_reason?: components["schemas"]["InvestigationRun__InvestigationStopReason"] | null;
+            /** @description Imported, already saved references consume the same distinct-Evidence budget. */
+            supplied_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        InvestigationRun__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        InvestigationRun__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        InvestigationRun__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        InvestigationRun__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["InvestigationRun__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["InvestigationRun__ConversationId"];
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            turn_id: components["schemas"]["InvestigationRun__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationRun__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        InvestigationRun__DiagnosisRevisionId: string;
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        InvestigationRun__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationRun__EvidenceId: string;
+        /**
+         * @description Evidence-bound advisory assessment on an existing immutable diagnosis revision.
+         *
+         *     No execution-eligibility field exists: this object cannot grant execution.
+         */
+        InvestigationRun__HypothesisAssessment: {
+            conclusion: components["schemas"]["InvestigationRun__HypothesisAssessmentConclusion"];
+            control_epoch: components["schemas"]["InvestigationRun__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            diagnosis_revision_id?: components["schemas"]["InvestigationRun__DiagnosisRevisionId"] | null;
+            id: components["schemas"]["InvestigationRun__HypothesisAssessmentId"];
+            run_id: components["schemas"]["InvestigationRun__InvestigationRunId"];
+            run_revision_id?: components["schemas"]["InvestigationRun__InvestigationRunRevisionId"] | null;
+            schema_version: string;
+            scope: components["schemas"]["InvestigationRun__InvestigationRunScope"];
+            summary: string;
+        };
+        /** @description Advisory conclusions reference saved Evidence, never an inferred timestamp relation. */
+        InvestigationRun__HypothesisAssessmentConclusion: {
+            counter_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** @constant */
+            kind: "root_cause";
+            statement: string;
+            supporting_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+        } | {
+            /** @constant */
+            kind: "healthy";
+            supporting_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+        } | {
+            considered_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** @constant */
+            kind: "inconclusive";
+            missing_requirements: components["schemas"]["InvestigationRun__InvestigationRequirementRef"][];
+            reason: components["schemas"]["InvestigationRun__InvestigationStopReason"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one evidence-bound hypothesis assessment.
+         */
+        InvestigationRun__HypothesisAssessmentId: string;
+        /** @description Hard limits: retries are admissions and cannot create a fresh budget. */
+        InvestigationRun__InvestigationBudget: {
+            limit: components["schemas"]["InvestigationRun__InvestigationBudgetCost"];
+            /** Format: uint8 */
+            max_attempts_per_step: number;
+            /** Format: uint8 */
+            max_in_flight: number;
+            /** Format: uint8 */
+            max_query_retries: number;
+            /** Format: uint32 */
+            max_steps: number;
+        };
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        InvestigationRun__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationRun__InvestigationControlEpoch: string;
+        /**
+         * @description Outcome of a deterministic diagnostic pack evaluated for an investigation.
+         * @enum {string}
+         */
+        InvestigationRun__InvestigationDiagnosisStatus: "healthy" | "fault" | "inconclusive" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationRun__InvestigationId: string;
+        /** @enum {string} */
+        InvestigationRun__InvestigationInterruptionReason: "worker_lease_expired" | "source_outcome_unknown" | "model_outcome_unknown" | "owner_shutdown";
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationRun__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description Compact immutable projection derived from an actual saved run revision. */
+        InvestigationRun__InvestigationPackResult: {
+            attempt_id: components["schemas"]["InvestigationRun__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationRun__InvestigationControlEpoch"];
+            counter_evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** Format: date-time */
+            created_at: string;
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** Format: uint16 */
+            fault_finding_count: number;
+            input_fingerprint: string;
+            pack: components["schemas"]["InvestigationRun__InvestigationPackRef"];
+            partial: boolean;
+            required_evidence_quality: components["schemas"]["InvestigationRun__DiagnosticEvidenceQuality"];
+            revision_digest: string;
+            run_revision_id: components["schemas"]["InvestigationRun__InvestigationRunRevisionId"];
+            scope: components["schemas"]["InvestigationRun__InvestigationRunScope"];
+            status: components["schemas"]["InvestigationRun__InvestigationDiagnosisStatus"];
+            step_id: components["schemas"]["InvestigationRun__InvestigationStepId"];
+        };
+        /** @description Fixed collector requirement resolved by the server from a compiled pack. */
+        InvestigationRun__InvestigationRequirementRef: {
+            pack: components["schemas"]["InvestigationRun__InvestigationPackRef"];
+            requirement_id: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationRun__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationRun__ResourceKind"];
+        };
+        /** @enum {string} */
+        InvestigationRun__InvestigationResultDisposition: "applied" | "superseded";
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationRun__InvestigationRevision: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationRun__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        InvestigationRun__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationRun__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationRun__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationRun__InvestigationId"];
+            resource?: components["schemas"]["InvestigationRun__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationRun__TenantId"];
+            time_range: components["schemas"]["InvestigationRun__TimeRange"];
+        };
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        InvestigationRun__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /** @description Logical work identity remains stable across bounded retries and restarts. */
+        InvestigationRun__InvestigationStep: {
+            attempts: components["schemas"]["InvestigationRun__InvestigationStepAttempt"][];
+            id: components["schemas"]["InvestigationRun__InvestigationStepId"];
+            spec: components["schemas"]["InvestigationRun__InvestigationStepSpec"];
+        };
+        InvestigationRun__InvestigationStepAttempt: {
+            /** Format: date-time */
+            admitted_at: string;
+            admitted_revision: components["schemas"]["InvestigationRun__InvestigationRevision"];
+            control_epoch: components["schemas"]["InvestigationRun__InvestigationControlEpoch"];
+            disposition?: components["schemas"]["InvestigationRun__InvestigationResultDisposition"] | null;
+            id: components["schemas"]["InvestigationRun__StepAttemptId"];
+            /** @description Unknown work retains its reservation without inventing a measured result. */
+            interruption?: components["schemas"]["InvestigationRun__InvestigationStepInterruption"] | null;
+            reservation: components["schemas"]["InvestigationRun__InvestigationBudgetCost"];
+            result?: components["schemas"]["InvestigationRun__InvestigationStepResult"] | null;
+        };
+        InvestigationRun__InvestigationStepFailure: ("source_unavailable" | "evidence_insufficient" | "model_unavailable" | "deadline_exceeded") | "source_rejected";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationRun__InvestigationStepId: string;
+        InvestigationRun__InvestigationStepInterruption: {
+            reason: components["schemas"]["InvestigationRun__InvestigationInterruptionReason"];
+            /** Format: date-time */
+            recovered_at: string;
+        };
+        /** @description Closed read-only work: collectors are resolved from a trusted requirement catalog. */
+        InvestigationRun__InvestigationStepKind: {
+            /** @constant */
+            kind: "collect_evidence";
+            requirement_id: string;
+        } | {
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** @constant */
+            kind: "evaluate_rules";
+        } | {
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            /** @constant */
+            kind: "explain_evidence";
+        };
+        InvestigationRun__InvestigationStepOutcome: ("succeeded" | "failed") | "cancelled_acknowledged";
+        /**
+         * @description Final observation and actual usage for exactly one admitted attempt.
+         *
+         *     The worker must join/cancel its owned read and know final consumption before
+         *     acknowledging cancellation. No raw result, credentials or message body is carried.
+         */
+        InvestigationRun__InvestigationStepResult: {
+            actual_cost: components["schemas"]["InvestigationRun__InvestigationBudgetCost"];
+            attempt_id: components["schemas"]["InvestigationRun__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationRun__InvestigationControlEpoch"];
+            evidence_ids: components["schemas"]["InvestigationRun__EvidenceId"][];
+            failure?: components["schemas"]["InvestigationRun__InvestigationStepFailure"] | null;
+            /** Format: date-time */
+            finished_at: string;
+            outcome: components["schemas"]["InvestigationRun__InvestigationStepOutcome"];
+            run_id: components["schemas"]["InvestigationRun__InvestigationRunId"];
+            schema_version: string;
+            step_id: components["schemas"]["InvestigationRun__InvestigationStepId"];
+        };
+        InvestigationRun__InvestigationStepSpec: {
+            pack: components["schemas"]["InvestigationRun__InvestigationPackRef"];
+            scope: components["schemas"]["InvestigationRun__InvestigationRunScope"];
+            work: components["schemas"]["InvestigationRun__InvestigationStepKind"];
+        };
+        /**
+         * @description Explicit stop reasons do not imply a root cause was established.
+         * @enum {string}
+         */
+        InvestigationRun__InvestigationStopReason: "evidence_insufficient" | "budget_exhausted" | "deadline_exceeded" | "no_progress" | "model_unavailable" | "source_unavailable";
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationRun__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationRun__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationRun__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationRun__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * CreateInvestigationRunRequest
+         * @description Bounded creation command, optionally continuing a persisted conversation answer.
+         */
+        CreateInvestigationRunRequest: {
+            answer_source?: components["schemas"]["CreateInvestigationRunRequest__InvestigationAnswerSource"] | null;
+            budget: components["schemas"]["CreateInvestigationRunRequest__InvestigationBudget"];
+            /** Format: date-time */
+            deadline: string;
+            idempotency_key: string;
+            packs: components["schemas"]["CreateInvestigationRunRequest__InvestigationPackRef"][];
+            run_id: components["schemas"]["CreateInvestigationRunRequest__InvestigationRunId"];
+            schema_version: string;
+            scope: components["schemas"]["CreateInvestigationRunRequest__InvestigationRunScope"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        CreateInvestigationRunRequest__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        CreateInvestigationRunRequest__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        CreateInvestigationRunRequest__ConversationTurnId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        CreateInvestigationRunRequest__EvidenceId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        CreateInvestigationRunRequest__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["CreateInvestigationRunRequest__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["CreateInvestigationRunRequest__ConversationId"];
+            evidence_ids: components["schemas"]["CreateInvestigationRunRequest__EvidenceId"][];
+            turn_id: components["schemas"]["CreateInvestigationRunRequest__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        CreateInvestigationRunRequest__ClusterId: string;
+        /** @description Hard limits: retries are admissions and cannot create a fresh budget. */
+        CreateInvestigationRunRequest__InvestigationBudget: {
+            limit: components["schemas"]["CreateInvestigationRunRequest__InvestigationBudgetCost"];
+            /** Format: uint8 */
+            max_attempts_per_step: number;
+            /** Format: uint8 */
+            max_in_flight: number;
+            /** Format: uint8 */
+            max_query_retries: number;
+            /** Format: uint32 */
+            max_steps: number;
+        };
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        CreateInvestigationRunRequest__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        CreateInvestigationRunRequest__InvestigationId: string;
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        CreateInvestigationRunRequest__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        CreateInvestigationRunRequest__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["CreateInvestigationRunRequest__ResourceKind"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        CreateInvestigationRunRequest__InvestigationRunId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        CreateInvestigationRunRequest__InvestigationRunScope: {
+            cluster_id: components["schemas"]["CreateInvestigationRunRequest__ClusterId"];
+            investigation_id: components["schemas"]["CreateInvestigationRunRequest__InvestigationId"];
+            resource?: components["schemas"]["CreateInvestigationRunRequest__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["CreateInvestigationRunRequest__TenantId"];
+            time_range: components["schemas"]["CreateInvestigationRunRequest__TimeRange"];
+        };
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        CreateInvestigationRunRequest__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        CreateInvestigationRunRequest__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        CreateInvestigationRunRequest__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * CreateInvestigationRunResponse
+         * @description Original creation response and its actor-bound receipt, retained for exact replay.
+         */
+        CreateInvestigationRunResponse: {
+            actor_subject: string;
+            idempotency_key: string;
+            replayed: boolean;
+            request_digest: string;
+            run: components["schemas"]["CreateInvestigationRunResponse__InvestigationRun"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        CreateInvestigationRunResponse__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        CreateInvestigationRunResponse__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        CreateInvestigationRunResponse__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        CreateInvestigationRunResponse__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["CreateInvestigationRunResponse__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["CreateInvestigationRunResponse__ConversationId"];
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            turn_id: components["schemas"]["CreateInvestigationRunResponse__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        CreateInvestigationRunResponse__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        CreateInvestigationRunResponse__DiagnosisRevisionId: string;
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        CreateInvestigationRunResponse__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        CreateInvestigationRunResponse__EvidenceId: string;
+        /**
+         * @description Evidence-bound advisory assessment on an existing immutable diagnosis revision.
+         *
+         *     No execution-eligibility field exists: this object cannot grant execution.
+         */
+        CreateInvestigationRunResponse__HypothesisAssessment: {
+            conclusion: components["schemas"]["CreateInvestigationRunResponse__HypothesisAssessmentConclusion"];
+            control_epoch: components["schemas"]["CreateInvestigationRunResponse__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            diagnosis_revision_id?: components["schemas"]["CreateInvestigationRunResponse__DiagnosisRevisionId"] | null;
+            id: components["schemas"]["CreateInvestigationRunResponse__HypothesisAssessmentId"];
+            run_id: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunId"];
+            run_revision_id?: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunRevisionId"] | null;
+            schema_version: string;
+            scope: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunScope"];
+            summary: string;
+        };
+        /** @description Advisory conclusions reference saved Evidence, never an inferred timestamp relation. */
+        CreateInvestigationRunResponse__HypothesisAssessmentConclusion: {
+            counter_evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** @constant */
+            kind: "root_cause";
+            statement: string;
+            supporting_evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+        } | {
+            /** @constant */
+            kind: "healthy";
+            supporting_evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+        } | {
+            considered_evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** @constant */
+            kind: "inconclusive";
+            missing_requirements: components["schemas"]["CreateInvestigationRunResponse__InvestigationRequirementRef"][];
+            reason: components["schemas"]["CreateInvestigationRunResponse__InvestigationStopReason"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one evidence-bound hypothesis assessment.
+         */
+        CreateInvestigationRunResponse__HypothesisAssessmentId: string;
+        /** @description Hard limits: retries are admissions and cannot create a fresh budget. */
+        CreateInvestigationRunResponse__InvestigationBudget: {
+            limit: components["schemas"]["CreateInvestigationRunResponse__InvestigationBudgetCost"];
+            /** Format: uint8 */
+            max_attempts_per_step: number;
+            /** Format: uint8 */
+            max_in_flight: number;
+            /** Format: uint8 */
+            max_query_retries: number;
+            /** Format: uint32 */
+            max_steps: number;
+        };
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        CreateInvestigationRunResponse__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /** @description Control generation, serialized as a lossless decimal string. */
+        CreateInvestigationRunResponse__InvestigationControlEpoch: string;
+        /**
+         * @description Outcome of a deterministic diagnostic pack evaluated for an investigation.
+         * @enum {string}
+         */
+        CreateInvestigationRunResponse__InvestigationDiagnosisStatus: "healthy" | "fault" | "inconclusive" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        CreateInvestigationRunResponse__InvestigationId: string;
+        /** @enum {string} */
+        CreateInvestigationRunResponse__InvestigationInterruptionReason: "worker_lease_expired" | "source_outcome_unknown" | "model_outcome_unknown" | "owner_shutdown";
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        CreateInvestigationRunResponse__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description Compact immutable projection derived from an actual saved run revision. */
+        CreateInvestigationRunResponse__InvestigationPackResult: {
+            attempt_id: components["schemas"]["CreateInvestigationRunResponse__StepAttemptId"];
+            control_epoch: components["schemas"]["CreateInvestigationRunResponse__InvestigationControlEpoch"];
+            counter_evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** Format: date-time */
+            created_at: string;
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** Format: uint16 */
+            fault_finding_count: number;
+            input_fingerprint: string;
+            pack: components["schemas"]["CreateInvestigationRunResponse__InvestigationPackRef"];
+            partial: boolean;
+            required_evidence_quality: components["schemas"]["CreateInvestigationRunResponse__DiagnosticEvidenceQuality"];
+            revision_digest: string;
+            run_revision_id: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunRevisionId"];
+            scope: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunScope"];
+            status: components["schemas"]["CreateInvestigationRunResponse__InvestigationDiagnosisStatus"];
+            step_id: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepId"];
+        };
+        /** @description Fixed collector requirement resolved by the server from a compiled pack. */
+        CreateInvestigationRunResponse__InvestigationRequirementRef: {
+            pack: components["schemas"]["CreateInvestigationRunResponse__InvestigationPackRef"];
+            requirement_id: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        CreateInvestigationRunResponse__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["CreateInvestigationRunResponse__ResourceKind"];
+        };
+        /** @enum {string} */
+        CreateInvestigationRunResponse__InvestigationResultDisposition: "applied" | "superseded";
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        CreateInvestigationRunResponse__InvestigationRevision: string;
+        /** @description Durable read model for bounded read-only work. No deployed run route exists in D13. */
+        CreateInvestigationRunResponse__InvestigationRun: {
+            answer_source?: components["schemas"]["CreateInvestigationRunResponse__InvestigationAnswerSource"] | null;
+            assessments: components["schemas"]["CreateInvestigationRunResponse__HypothesisAssessment"][];
+            budget: components["schemas"]["CreateInvestigationRunResponse__InvestigationBudget"];
+            control_epoch: components["schemas"]["CreateInvestigationRunResponse__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            created_by_subject: string;
+            /** Format: date-time */
+            deadline: string;
+            effective_packs: components["schemas"]["CreateInvestigationRunResponse__InvestigationPackRef"][];
+            effective_scope: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunScope"];
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            id: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunId"];
+            initial_packs: components["schemas"]["CreateInvestigationRunResponse__InvestigationPackRef"][];
+            initial_scope: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunScope"];
+            /** @description Immutable saved per-pack results, including superseded control epochs. */
+            pack_results?: components["schemas"]["CreateInvestigationRunResponse__InvestigationPackResult"][];
+            revision: components["schemas"]["CreateInvestigationRunResponse__InvestigationRevision"];
+            schema_version: string;
+            status: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunStatus"];
+            steps: components["schemas"]["CreateInvestigationRunResponse__InvestigationStep"][];
+            /** @description A bounded worker stop need not invent a diagnosis revision or assessment. */
+            stop_reason?: components["schemas"]["CreateInvestigationRunResponse__InvestigationStopReason"] | null;
+            /** @description Imported, already saved references consume the same distinct-Evidence budget. */
+            supplied_evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        CreateInvestigationRunResponse__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        CreateInvestigationRunResponse__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        CreateInvestigationRunResponse__InvestigationRunScope: {
+            cluster_id: components["schemas"]["CreateInvestigationRunResponse__ClusterId"];
+            investigation_id: components["schemas"]["CreateInvestigationRunResponse__InvestigationId"];
+            resource?: components["schemas"]["CreateInvestigationRunResponse__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["CreateInvestigationRunResponse__TenantId"];
+            time_range: components["schemas"]["CreateInvestigationRunResponse__TimeRange"];
+        };
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        CreateInvestigationRunResponse__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /** @description Logical work identity remains stable across bounded retries and restarts. */
+        CreateInvestigationRunResponse__InvestigationStep: {
+            attempts: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepAttempt"][];
+            id: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepId"];
+            spec: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepSpec"];
+        };
+        CreateInvestigationRunResponse__InvestigationStepAttempt: {
+            /** Format: date-time */
+            admitted_at: string;
+            admitted_revision: components["schemas"]["CreateInvestigationRunResponse__InvestigationRevision"];
+            control_epoch: components["schemas"]["CreateInvestigationRunResponse__InvestigationControlEpoch"];
+            disposition?: components["schemas"]["CreateInvestigationRunResponse__InvestigationResultDisposition"] | null;
+            id: components["schemas"]["CreateInvestigationRunResponse__StepAttemptId"];
+            /** @description Unknown work retains its reservation without inventing a measured result. */
+            interruption?: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepInterruption"] | null;
+            reservation: components["schemas"]["CreateInvestigationRunResponse__InvestigationBudgetCost"];
+            result?: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepResult"] | null;
+        };
+        CreateInvestigationRunResponse__InvestigationStepFailure: ("source_unavailable" | "evidence_insufficient" | "model_unavailable" | "deadline_exceeded") | "source_rejected";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        CreateInvestigationRunResponse__InvestigationStepId: string;
+        CreateInvestigationRunResponse__InvestigationStepInterruption: {
+            reason: components["schemas"]["CreateInvestigationRunResponse__InvestigationInterruptionReason"];
+            /** Format: date-time */
+            recovered_at: string;
+        };
+        /** @description Closed read-only work: collectors are resolved from a trusted requirement catalog. */
+        CreateInvestigationRunResponse__InvestigationStepKind: {
+            /** @constant */
+            kind: "collect_evidence";
+            requirement_id: string;
+        } | {
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** @constant */
+            kind: "evaluate_rules";
+        } | {
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            /** @constant */
+            kind: "explain_evidence";
+        };
+        CreateInvestigationRunResponse__InvestigationStepOutcome: ("succeeded" | "failed") | "cancelled_acknowledged";
+        /**
+         * @description Final observation and actual usage for exactly one admitted attempt.
+         *
+         *     The worker must join/cancel its owned read and know final consumption before
+         *     acknowledging cancellation. No raw result, credentials or message body is carried.
+         */
+        CreateInvestigationRunResponse__InvestigationStepResult: {
+            actual_cost: components["schemas"]["CreateInvestigationRunResponse__InvestigationBudgetCost"];
+            attempt_id: components["schemas"]["CreateInvestigationRunResponse__StepAttemptId"];
+            control_epoch: components["schemas"]["CreateInvestigationRunResponse__InvestigationControlEpoch"];
+            evidence_ids: components["schemas"]["CreateInvestigationRunResponse__EvidenceId"][];
+            failure?: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepFailure"] | null;
+            /** Format: date-time */
+            finished_at: string;
+            outcome: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepOutcome"];
+            run_id: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunId"];
+            schema_version: string;
+            step_id: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepId"];
+        };
+        CreateInvestigationRunResponse__InvestigationStepSpec: {
+            pack: components["schemas"]["CreateInvestigationRunResponse__InvestigationPackRef"];
+            scope: components["schemas"]["CreateInvestigationRunResponse__InvestigationRunScope"];
+            work: components["schemas"]["CreateInvestigationRunResponse__InvestigationStepKind"];
+        };
+        /**
+         * @description Explicit stop reasons do not imply a root cause was established.
+         * @enum {string}
+         */
+        CreateInvestigationRunResponse__InvestigationStopReason: "evidence_insufficient" | "budget_exhausted" | "deadline_exceeded" | "no_progress" | "model_unavailable" | "source_unavailable";
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        CreateInvestigationRunResponse__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        CreateInvestigationRunResponse__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        CreateInvestigationRunResponse__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        CreateInvestigationRunResponse__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /** InvestigationCommandRequest */
+        InvestigationCommandRequest: {
+            command: components["schemas"]["InvestigationCommandRequest__InvestigationCommand"];
+            command_id: components["schemas"]["InvestigationCommandRequest__InvestigationCommandId"];
+            expected_revision: components["schemas"]["InvestigationCommandRequest__InvestigationRevision"];
+            idempotency_key: string;
+            reason: string;
+            run_id: components["schemas"]["InvestigationCommandRequest__InvestigationRunId"];
+            schema_version: string;
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationCommandRequest__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationCommandRequest__EvidenceId: string;
+        /** @description No arbitrary tool, URL, shell, prompt, or JSON patch is accepted here. */
+        InvestigationCommandRequest__InvestigationCommand: {
+            /** @constant */
+            kind: "pause";
+        } | {
+            /** @constant */
+            kind: "resume";
+        } | {
+            /** @constant */
+            kind: "cancel";
+        } | {
+            /** @constant */
+            kind: "steer";
+            refinement: components["schemas"]["InvestigationCommandRequest__InvestigationRefinement"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one investigation control command.
+         */
+        InvestigationCommandRequest__InvestigationCommandId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationCommandRequest__InvestigationId: string;
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationCommandRequest__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description Typed operator refinement. It never resets the deadline or remaining budget. */
+        InvestigationCommandRequest__InvestigationRefinement: {
+            evidence_ids: components["schemas"]["InvestigationCommandRequest__EvidenceId"][];
+            /** @description Order is meaningful: it expresses priority among the remaining packs. */
+            packs: components["schemas"]["InvestigationCommandRequest__InvestigationPackRef"][];
+            scope: components["schemas"]["InvestigationCommandRequest__InvestigationRunScope"];
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationCommandRequest__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationCommandRequest__ResourceKind"];
+        };
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationCommandRequest__InvestigationRevision: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationCommandRequest__InvestigationRunId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationCommandRequest__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationCommandRequest__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationCommandRequest__InvestigationId"];
+            resource?: components["schemas"]["InvestigationCommandRequest__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationCommandRequest__TenantId"];
+            time_range: components["schemas"]["InvestigationCommandRequest__TimeRange"];
+        };
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationCommandRequest__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationCommandRequest__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationCommandRequest__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InvestigationCommandReceipt
+         * @description Immutable result of an accepted command. Replay does not reapply its old status.
+         */
+        InvestigationCommandReceipt: {
+            actor_subject: string;
+            applied_revision: components["schemas"]["InvestigationCommandReceipt__InvestigationRevision"];
+            command_id: components["schemas"]["InvestigationCommandReceipt__InvestigationCommandId"];
+            control_epoch: components["schemas"]["InvestigationCommandReceipt__InvestigationControlEpoch"];
+            idempotency_key: string;
+            /** Format: date-time */
+            recorded_at: string;
+            request_digest: string;
+            run_id: components["schemas"]["InvestigationCommandReceipt__InvestigationRunId"];
+            schema_version: string;
+            status: components["schemas"]["InvestigationCommandReceipt__InvestigationRunStatus"];
+            tenant_id: components["schemas"]["InvestigationCommandReceipt__TenantId"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one investigation control command.
+         */
+        InvestigationCommandReceipt__InvestigationCommandId: string;
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationCommandReceipt__InvestigationControlEpoch: string;
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationCommandReceipt__InvestigationRevision: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationCommandReceipt__InvestigationRunId: string;
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        InvestigationCommandReceipt__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationCommandReceipt__TenantId: string;
+        /**
+         * InvestigationStep
+         * @description Logical work identity remains stable across bounded retries and restarts.
+         */
+        InvestigationStep: {
+            attempts: components["schemas"]["InvestigationStep__InvestigationStepAttempt"][];
+            id: components["schemas"]["InvestigationStep__InvestigationStepId"];
+            spec: components["schemas"]["InvestigationStep__InvestigationStepSpec"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationStep__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationStep__EvidenceId: string;
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        InvestigationStep__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationStep__InvestigationControlEpoch: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationStep__InvestigationId: string;
+        /** @enum {string} */
+        InvestigationStep__InvestigationInterruptionReason: "worker_lease_expired" | "source_outcome_unknown" | "model_outcome_unknown" | "owner_shutdown";
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationStep__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationStep__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationStep__ResourceKind"];
+        };
+        /** @enum {string} */
+        InvestigationStep__InvestigationResultDisposition: "applied" | "superseded";
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationStep__InvestigationRevision: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationStep__InvestigationRunId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationStep__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationStep__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationStep__InvestigationId"];
+            resource?: components["schemas"]["InvestigationStep__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationStep__TenantId"];
+            time_range: components["schemas"]["InvestigationStep__TimeRange"];
+        };
+        InvestigationStep__InvestigationStepAttempt: {
+            /** Format: date-time */
+            admitted_at: string;
+            admitted_revision: components["schemas"]["InvestigationStep__InvestigationRevision"];
+            control_epoch: components["schemas"]["InvestigationStep__InvestigationControlEpoch"];
+            disposition?: components["schemas"]["InvestigationStep__InvestigationResultDisposition"] | null;
+            id: components["schemas"]["InvestigationStep__StepAttemptId"];
+            /** @description Unknown work retains its reservation without inventing a measured result. */
+            interruption?: components["schemas"]["InvestigationStep__InvestigationStepInterruption"] | null;
+            reservation: components["schemas"]["InvestigationStep__InvestigationBudgetCost"];
+            result?: components["schemas"]["InvestigationStep__InvestigationStepResult"] | null;
+        };
+        InvestigationStep__InvestigationStepFailure: ("source_unavailable" | "evidence_insufficient" | "model_unavailable" | "deadline_exceeded") | "source_rejected";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationStep__InvestigationStepId: string;
+        InvestigationStep__InvestigationStepInterruption: {
+            reason: components["schemas"]["InvestigationStep__InvestigationInterruptionReason"];
+            /** Format: date-time */
+            recovered_at: string;
+        };
+        /** @description Closed read-only work: collectors are resolved from a trusted requirement catalog. */
+        InvestigationStep__InvestigationStepKind: {
+            /** @constant */
+            kind: "collect_evidence";
+            requirement_id: string;
+        } | {
+            evidence_ids: components["schemas"]["InvestigationStep__EvidenceId"][];
+            /** @constant */
+            kind: "evaluate_rules";
+        } | {
+            evidence_ids: components["schemas"]["InvestigationStep__EvidenceId"][];
+            /** @constant */
+            kind: "explain_evidence";
+        };
+        InvestigationStep__InvestigationStepOutcome: ("succeeded" | "failed") | "cancelled_acknowledged";
+        /**
+         * @description Final observation and actual usage for exactly one admitted attempt.
+         *
+         *     The worker must join/cancel its owned read and know final consumption before
+         *     acknowledging cancellation. No raw result, credentials or message body is carried.
+         */
+        InvestigationStep__InvestigationStepResult: {
+            actual_cost: components["schemas"]["InvestigationStep__InvestigationBudgetCost"];
+            attempt_id: components["schemas"]["InvestigationStep__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationStep__InvestigationControlEpoch"];
+            evidence_ids: components["schemas"]["InvestigationStep__EvidenceId"][];
+            failure?: components["schemas"]["InvestigationStep__InvestigationStepFailure"] | null;
+            /** Format: date-time */
+            finished_at: string;
+            outcome: components["schemas"]["InvestigationStep__InvestigationStepOutcome"];
+            run_id: components["schemas"]["InvestigationStep__InvestigationRunId"];
+            schema_version: string;
+            step_id: components["schemas"]["InvestigationStep__InvestigationStepId"];
+        };
+        InvestigationStep__InvestigationStepSpec: {
+            pack: components["schemas"]["InvestigationStep__InvestigationPackRef"];
+            scope: components["schemas"]["InvestigationStep__InvestigationRunScope"];
+            work: components["schemas"]["InvestigationStep__InvestigationStepKind"];
+        };
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationStep__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationStep__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationStep__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationStep__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InvestigationStepResult
+         * @description Final observation and actual usage for exactly one admitted attempt.
+         *
+         *     The worker must join/cancel its owned read and know final consumption before
+         *     acknowledging cancellation. No raw result, credentials or message body is carried.
+         */
+        InvestigationStepResult: {
+            actual_cost: components["schemas"]["InvestigationStepResult__InvestigationBudgetCost"];
+            attempt_id: components["schemas"]["InvestigationStepResult__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationStepResult__InvestigationControlEpoch"];
+            evidence_ids: components["schemas"]["InvestigationStepResult__EvidenceId"][];
+            failure?: components["schemas"]["InvestigationStepResult__InvestigationStepFailure"] | null;
+            /** Format: date-time */
+            finished_at: string;
+            outcome: components["schemas"]["InvestigationStepResult__InvestigationStepOutcome"];
+            run_id: components["schemas"]["InvestigationStepResult__InvestigationRunId"];
+            schema_version: string;
+            step_id: components["schemas"]["InvestigationStepResult__InvestigationStepId"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationStepResult__EvidenceId: string;
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        InvestigationStepResult__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationStepResult__InvestigationControlEpoch: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationStepResult__InvestigationRunId: string;
+        InvestigationStepResult__InvestigationStepFailure: ("source_unavailable" | "evidence_insufficient" | "model_unavailable" | "deadline_exceeded") | "source_rejected";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationStepResult__InvestigationStepId: string;
+        InvestigationStepResult__InvestigationStepOutcome: ("succeeded" | "failed") | "cancelled_acknowledged";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationStepResult__StepAttemptId: string;
+        /**
+         * HypothesisAssessment
+         * @description Evidence-bound advisory assessment on an existing immutable diagnosis revision.
+         *
+         *     No execution-eligibility field exists: this object cannot grant execution.
+         */
+        HypothesisAssessment: {
+            conclusion: components["schemas"]["HypothesisAssessment__HypothesisAssessmentConclusion"];
+            control_epoch: components["schemas"]["HypothesisAssessment__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            diagnosis_revision_id?: components["schemas"]["HypothesisAssessment__DiagnosisRevisionId"] | null;
+            id: components["schemas"]["HypothesisAssessment__HypothesisAssessmentId"];
+            run_id: components["schemas"]["HypothesisAssessment__InvestigationRunId"];
+            run_revision_id?: components["schemas"]["HypothesisAssessment__InvestigationRunRevisionId"] | null;
+            schema_version: string;
+            scope: components["schemas"]["HypothesisAssessment__InvestigationRunScope"];
+            summary: string;
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        HypothesisAssessment__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        HypothesisAssessment__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        HypothesisAssessment__EvidenceId: string;
+        /** @description Advisory conclusions reference saved Evidence, never an inferred timestamp relation. */
+        HypothesisAssessment__HypothesisAssessmentConclusion: {
+            counter_evidence_ids: components["schemas"]["HypothesisAssessment__EvidenceId"][];
+            /** @constant */
+            kind: "root_cause";
+            statement: string;
+            supporting_evidence_ids: components["schemas"]["HypothesisAssessment__EvidenceId"][];
+        } | {
+            /** @constant */
+            kind: "healthy";
+            supporting_evidence_ids: components["schemas"]["HypothesisAssessment__EvidenceId"][];
+        } | {
+            considered_evidence_ids: components["schemas"]["HypothesisAssessment__EvidenceId"][];
+            /** @constant */
+            kind: "inconclusive";
+            missing_requirements: components["schemas"]["HypothesisAssessment__InvestigationRequirementRef"][];
+            reason: components["schemas"]["HypothesisAssessment__InvestigationStopReason"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one evidence-bound hypothesis assessment.
+         */
+        HypothesisAssessment__HypothesisAssessmentId: string;
+        /** @description Control generation, serialized as a lossless decimal string. */
+        HypothesisAssessment__InvestigationControlEpoch: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        HypothesisAssessment__InvestigationId: string;
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        HypothesisAssessment__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description Fixed collector requirement resolved by the server from a compiled pack. */
+        HypothesisAssessment__InvestigationRequirementRef: {
+            pack: components["schemas"]["HypothesisAssessment__InvestigationPackRef"];
+            requirement_id: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        HypothesisAssessment__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["HypothesisAssessment__ResourceKind"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        HypothesisAssessment__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        HypothesisAssessment__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        HypothesisAssessment__InvestigationRunScope: {
+            cluster_id: components["schemas"]["HypothesisAssessment__ClusterId"];
+            investigation_id: components["schemas"]["HypothesisAssessment__InvestigationId"];
+            resource?: components["schemas"]["HypothesisAssessment__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["HypothesisAssessment__TenantId"];
+            time_range: components["schemas"]["HypothesisAssessment__TimeRange"];
+        };
+        /**
+         * @description Explicit stop reasons do not imply a root cause was established.
+         * @enum {string}
+         */
+        HypothesisAssessment__InvestigationStopReason: "evidence_insufficient" | "budget_exhausted" | "deadline_exceeded" | "no_progress" | "model_unavailable" | "source_unavailable";
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        HypothesisAssessment__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        HypothesisAssessment__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        HypothesisAssessment__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * InvestigationRunFailure
+         * @description Sanitized failures for the independent investigation-run contract.
+         *
+         *     These codes do not change the established Incident or execution error enum.
+         */
+        InvestigationRunFailure: {
+            /** @constant */
+            code: "invalid_input";
+        } | {
+            /** @constant */
+            code: "unauthorized";
+        } | {
+            /** @constant */
+            code: "scope_mismatch";
+        } | {
+            /** @constant */
+            code: "pack_not_allowed";
+        } | {
+            /** @constant */
+            code: "invalid_state_transition";
+        } | {
+            actual: components["schemas"]["InvestigationRunFailure__InvestigationRevision"];
+            /** @constant */
+            code: "revision_conflict";
+            expected: components["schemas"]["InvestigationRunFailure__InvestigationRevision"];
+        } | {
+            /** @constant */
+            code: "idempotency_conflict";
+        } | {
+            /** @constant */
+            code: "budget_exceeded";
+        } | {
+            /** @constant */
+            code: "deadline_exceeded";
+        } | {
+            /** @constant */
+            code: "step_identity_conflict";
+        } | {
+            /** @constant */
+            code: "step_already_completed";
+        } | {
+            /** @constant */
+            code: "step_in_flight";
+        } | {
+            /** @constant */
+            code: "step_not_found";
+        } | {
+            /** @constant */
+            code: "attempt_mismatch";
+        } | {
+            /** @constant */
+            code: "result_conflict";
+        } | {
+            /** @constant */
+            code: "invalid_assessment";
+        } | {
+            /** @constant */
+            code: "counter_exhausted";
+        };
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationRunFailure__InvestigationRevision: string;
+        /**
+         * InvestigationRunEvent
+         * @description Durable per-run sequence is independent of the run's control revision.
+         */
+        InvestigationRunEvent: {
+            actor_subject: string;
+            cluster_id: components["schemas"]["InvestigationRunEvent__ClusterId"];
+            control_epoch: components["schemas"]["InvestigationRunEvent__InvestigationControlEpoch"];
+            event: components["schemas"]["InvestigationRunEvent__InvestigationRunEventKind"];
+            investigation_id: components["schemas"]["InvestigationRunEvent__InvestigationId"];
+            /** Format: date-time */
+            occurred_at: string;
+            revision: components["schemas"]["InvestigationRunEvent__InvestigationRevision"];
+            run_id: components["schemas"]["InvestigationRunEvent__InvestigationRunId"];
+            schema_version: string;
+            sequence: components["schemas"]["InvestigationRunEvent__InvestigationEventSequence"];
+            status: components["schemas"]["InvestigationRunEvent__InvestigationRunStatus"];
+            tenant_id: components["schemas"]["InvestigationRunEvent__TenantId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationRunEvent__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one evidence-bound hypothesis assessment.
+         */
+        InvestigationRunEvent__HypothesisAssessmentId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one investigation control command.
+         */
+        InvestigationRunEvent__InvestigationCommandId: string;
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationRunEvent__InvestigationControlEpoch: string;
+        /** @description Independent durable event sequence, serialized as a lossless decimal string. */
+        InvestigationRunEvent__InvestigationEventSequence: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationRunEvent__InvestigationId: string;
+        /** @enum {string} */
+        InvestigationRunEvent__InvestigationInterruptionReason: "worker_lease_expired" | "source_outcome_unknown" | "model_outcome_unknown" | "owner_shutdown";
+        /** @enum {string} */
+        InvestigationRunEvent__InvestigationResultDisposition: "applied" | "superseded";
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationRunEvent__InvestigationRevision: string;
+        /** @description Event payloads carry bounded identities, never source bodies or worker lease tokens. */
+        InvestigationRunEvent__InvestigationRunEventKind: {
+            /** @constant */
+            kind: "created";
+        } | {
+            command_id: components["schemas"]["InvestigationRunEvent__InvestigationCommandId"];
+            /** @constant */
+            kind: "command_accepted";
+        } | {
+            /** @constant */
+            kind: "worker_claimed";
+        } | {
+            /** @constant */
+            kind: "worker_released";
+        } | {
+            /** @constant */
+            kind: "started";
+        } | {
+            attempt_id: components["schemas"]["InvestigationRunEvent__StepAttemptId"];
+            /** @constant */
+            kind: "step_admitted";
+            step_id: components["schemas"]["InvestigationRunEvent__InvestigationStepId"];
+        } | {
+            attempt_id: components["schemas"]["InvestigationRunEvent__StepAttemptId"];
+            disposition: components["schemas"]["InvestigationRunEvent__InvestigationResultDisposition"];
+            /** @constant */
+            kind: "step_settled";
+            step_id: components["schemas"]["InvestigationRunEvent__InvestigationStepId"];
+        } | {
+            attempt_id: components["schemas"]["InvestigationRunEvent__StepAttemptId"];
+            /** @constant */
+            kind: "attempt_interrupted";
+            reason: components["schemas"]["InvestigationRunEvent__InvestigationInterruptionReason"];
+            step_id: components["schemas"]["InvestigationRunEvent__InvestigationStepId"];
+        } | {
+            assessment_id: components["schemas"]["InvestigationRunEvent__HypothesisAssessmentId"];
+            /** @constant */
+            kind: "assessment_recorded";
+        } | {
+            /** @constant */
+            kind: "stopped";
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationRunEvent__InvestigationRunId: string;
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        InvestigationRunEvent__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationRunEvent__InvestigationStepId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationRunEvent__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationRunEvent__TenantId: string;
+        /**
+         * InvestigationRunEventPage
+         * @description A reset includes the authorized latest snapshot and resumes after its head.
+         */
+        InvestigationRunEventPage: {
+            cluster_id: components["schemas"]["InvestigationRunEventPage__ClusterId"];
+            current_snapshot?: components["schemas"]["InvestigationRunEventPage__InvestigationRun"] | null;
+            earliest_sequence: components["schemas"]["InvestigationRunEventPage__InvestigationEventSequence"];
+            events: components["schemas"]["InvestigationRunEventPage__InvestigationRunEvent"][];
+            has_more: boolean;
+            investigation_id: components["schemas"]["InvestigationRunEventPage__InvestigationId"];
+            latest_sequence: components["schemas"]["InvestigationRunEventPage__InvestigationEventSequence"];
+            next_sequence: components["schemas"]["InvestigationRunEventPage__InvestigationEventSequence"];
+            recovery_reason?: components["schemas"]["InvestigationRunEventPage__InvestigationCursorRecovery"] | null;
+            run_id: components["schemas"]["InvestigationRunEventPage__InvestigationRunId"];
+            schema_version: string;
+            snapshot_required: boolean;
+            tenant_id: components["schemas"]["InvestigationRunEventPage__TenantId"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable conversation answer revision.
+         */
+        InvestigationRunEventPage__ConversationAnswerRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation.
+         */
+        InvestigationRunEventPage__ConversationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an operator conversation turn.
+         */
+        InvestigationRunEventPage__ConversationTurnId: string;
+        /** @description Persisted final answer and the ordered set of evidence accepted from its preview. */
+        InvestigationRunEventPage__InvestigationAnswerSource: {
+            answer_revision_id: components["schemas"]["InvestigationRunEventPage__ConversationAnswerRevisionId"];
+            conversation_id: components["schemas"]["InvestigationRunEventPage__ConversationId"];
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            turn_id: components["schemas"]["InvestigationRunEventPage__ConversationTurnId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        InvestigationRunEventPage__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        InvestigationRunEventPage__DiagnosisRevisionId: string;
+        /**
+         * @description Quality of the bounded stored sample selected for one diagnostic requirement.
+         * @enum {string}
+         */
+        InvestigationRunEventPage__DiagnosticEvidenceQuality: "available" | "partial" | "missing" | "stale" | "unknown" | "unsupported";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        InvestigationRunEventPage__EvidenceId: string;
+        /**
+         * @description Evidence-bound advisory assessment on an existing immutable diagnosis revision.
+         *
+         *     No execution-eligibility field exists: this object cannot grant execution.
+         */
+        InvestigationRunEventPage__HypothesisAssessment: {
+            conclusion: components["schemas"]["InvestigationRunEventPage__HypothesisAssessmentConclusion"];
+            control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            diagnosis_revision_id?: components["schemas"]["InvestigationRunEventPage__DiagnosisRevisionId"] | null;
+            id: components["schemas"]["InvestigationRunEventPage__HypothesisAssessmentId"];
+            run_id: components["schemas"]["InvestigationRunEventPage__InvestigationRunId"];
+            run_revision_id?: components["schemas"]["InvestigationRunEventPage__InvestigationRunRevisionId"] | null;
+            schema_version: string;
+            scope: components["schemas"]["InvestigationRunEventPage__InvestigationRunScope"];
+            summary: string;
+        };
+        /** @description Advisory conclusions reference saved Evidence, never an inferred timestamp relation. */
+        InvestigationRunEventPage__HypothesisAssessmentConclusion: {
+            counter_evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** @constant */
+            kind: "root_cause";
+            statement: string;
+            supporting_evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+        } | {
+            /** @constant */
+            kind: "healthy";
+            supporting_evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+        } | {
+            considered_evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** @constant */
+            kind: "inconclusive";
+            missing_requirements: components["schemas"]["InvestigationRunEventPage__InvestigationRequirementRef"][];
+            reason: components["schemas"]["InvestigationRunEventPage__InvestigationStopReason"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one evidence-bound hypothesis assessment.
+         */
+        InvestigationRunEventPage__HypothesisAssessmentId: string;
+        /** @description Hard limits: retries are admissions and cannot create a fresh budget. */
+        InvestigationRunEventPage__InvestigationBudget: {
+            limit: components["schemas"]["InvestigationRunEventPage__InvestigationBudgetCost"];
+            /** Format: uint8 */
+            max_attempts_per_step: number;
+            /** Format: uint8 */
+            max_in_flight: number;
+            /** Format: uint8 */
+            max_query_retries: number;
+            /** Format: uint32 */
+            max_steps: number;
+        };
+        /** @description Conservatively reserved or actually consumed resources, shared across all steps. */
+        InvestigationRunEventPage__InvestigationBudgetCost: {
+            /** Format: uint64 */
+            evidence_items: number;
+            /** Format: uint64 */
+            model_calls: number;
+            /** Format: uint64 */
+            output_bytes: number;
+            /** Format: uint64 */
+            read_queries: number;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one investigation control command.
+         */
+        InvestigationRunEventPage__InvestigationCommandId: string;
+        /** @description Control generation, serialized as a lossless decimal string. */
+        InvestigationRunEventPage__InvestigationControlEpoch: string;
+        /** @enum {string} */
+        InvestigationRunEventPage__InvestigationCursorRecovery: "cursor_expired" | "cursor_ahead" | "retained_event_gap";
+        /**
+         * @description Outcome of a deterministic diagnostic pack evaluated for an investigation.
+         * @enum {string}
+         */
+        InvestigationRunEventPage__InvestigationDiagnosisStatus: "healthy" | "fault" | "inconclusive" | "unsupported";
+        /** @description Independent durable event sequence, serialized as a lossless decimal string. */
+        InvestigationRunEventPage__InvestigationEventSequence: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        InvestigationRunEventPage__InvestigationId: string;
+        /** @enum {string} */
+        InvestigationRunEventPage__InvestigationInterruptionReason: "worker_lease_expired" | "source_outcome_unknown" | "model_outcome_unknown" | "owner_shutdown";
+        /** @description Exact compiled pack version; neither a catalog entry nor a directory grants authority. */
+        InvestigationRunEventPage__InvestigationPackRef: {
+            pack_id: string;
+            pack_version: string;
+        };
+        /** @description Compact immutable projection derived from an actual saved run revision. */
+        InvestigationRunEventPage__InvestigationPackResult: {
+            attempt_id: components["schemas"]["InvestigationRunEventPage__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
+            counter_evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** Format: date-time */
+            created_at: string;
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** Format: uint16 */
+            fault_finding_count: number;
+            input_fingerprint: string;
+            pack: components["schemas"]["InvestigationRunEventPage__InvestigationPackRef"];
+            partial: boolean;
+            required_evidence_quality: components["schemas"]["InvestigationRunEventPage__DiagnosticEvidenceQuality"];
+            revision_digest: string;
+            run_revision_id: components["schemas"]["InvestigationRunEventPage__InvestigationRunRevisionId"];
+            scope: components["schemas"]["InvestigationRunEventPage__InvestigationRunScope"];
+            status: components["schemas"]["InvestigationRunEventPage__InvestigationDiagnosisStatus"];
+            step_id: components["schemas"]["InvestigationRunEventPage__InvestigationStepId"];
+        };
+        /** @description Fixed collector requirement resolved by the server from a compiled pack. */
+        InvestigationRunEventPage__InvestigationRequirementRef: {
+            pack: components["schemas"]["InvestigationRunEventPage__InvestigationPackRef"];
+            requirement_id: string;
+        };
+        /** @description An investigation subject, not a canonical Evidence source resource or URL. */
+        InvestigationRunEventPage__InvestigationResource: {
+            key: string;
+            kind: components["schemas"]["InvestigationRunEventPage__ResourceKind"];
+        };
+        /** @enum {string} */
+        InvestigationRunEventPage__InvestigationResultDisposition: "applied" | "superseded";
+        /** @description Monotonic run revision, serialized as a lossless decimal string. */
+        InvestigationRunEventPage__InvestigationRevision: string;
+        /** @description Durable read model for bounded read-only work. No deployed run route exists in D13. */
+        InvestigationRunEventPage__InvestigationRun: {
+            answer_source?: components["schemas"]["InvestigationRunEventPage__InvestigationAnswerSource"] | null;
+            assessments: components["schemas"]["InvestigationRunEventPage__HypothesisAssessment"][];
+            budget: components["schemas"]["InvestigationRunEventPage__InvestigationBudget"];
+            control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
+            /** Format: date-time */
+            created_at: string;
+            created_by_subject: string;
+            /** Format: date-time */
+            deadline: string;
+            effective_packs: components["schemas"]["InvestigationRunEventPage__InvestigationPackRef"][];
+            effective_scope: components["schemas"]["InvestigationRunEventPage__InvestigationRunScope"];
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            id: components["schemas"]["InvestigationRunEventPage__InvestigationRunId"];
+            initial_packs: components["schemas"]["InvestigationRunEventPage__InvestigationPackRef"][];
+            initial_scope: components["schemas"]["InvestigationRunEventPage__InvestigationRunScope"];
+            /** @description Immutable saved per-pack results, including superseded control epochs. */
+            pack_results?: components["schemas"]["InvestigationRunEventPage__InvestigationPackResult"][];
+            revision: components["schemas"]["InvestigationRunEventPage__InvestigationRevision"];
+            schema_version: string;
+            status: components["schemas"]["InvestigationRunEventPage__InvestigationRunStatus"];
+            steps: components["schemas"]["InvestigationRunEventPage__InvestigationStep"][];
+            /** @description A bounded worker stop need not invent a diagnosis revision or assessment. */
+            stop_reason?: components["schemas"]["InvestigationRunEventPage__InvestigationStopReason"] | null;
+            /** @description Imported, already saved references consume the same distinct-Evidence budget. */
+            supplied_evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description Durable per-run sequence is independent of the run's control revision. */
+        InvestigationRunEventPage__InvestigationRunEvent: {
+            actor_subject: string;
+            cluster_id: components["schemas"]["InvestigationRunEventPage__ClusterId"];
+            control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
+            event: components["schemas"]["InvestigationRunEventPage__InvestigationRunEventKind"];
+            investigation_id: components["schemas"]["InvestigationRunEventPage__InvestigationId"];
+            /** Format: date-time */
+            occurred_at: string;
+            revision: components["schemas"]["InvestigationRunEventPage__InvestigationRevision"];
+            run_id: components["schemas"]["InvestigationRunEventPage__InvestigationRunId"];
+            schema_version: string;
+            sequence: components["schemas"]["InvestigationRunEventPage__InvestigationEventSequence"];
+            status: components["schemas"]["InvestigationRunEventPage__InvestigationRunStatus"];
+            tenant_id: components["schemas"]["InvestigationRunEventPage__TenantId"];
+        };
+        /** @description Event payloads carry bounded identities, never source bodies or worker lease tokens. */
+        InvestigationRunEventPage__InvestigationRunEventKind: {
+            /** @constant */
+            kind: "created";
+        } | {
+            command_id: components["schemas"]["InvestigationRunEventPage__InvestigationCommandId"];
+            /** @constant */
+            kind: "command_accepted";
+        } | {
+            /** @constant */
+            kind: "worker_claimed";
+        } | {
+            /** @constant */
+            kind: "worker_released";
+        } | {
+            /** @constant */
+            kind: "started";
+        } | {
+            attempt_id: components["schemas"]["InvestigationRunEventPage__StepAttemptId"];
+            /** @constant */
+            kind: "step_admitted";
+            step_id: components["schemas"]["InvestigationRunEventPage__InvestigationStepId"];
+        } | {
+            attempt_id: components["schemas"]["InvestigationRunEventPage__StepAttemptId"];
+            disposition: components["schemas"]["InvestigationRunEventPage__InvestigationResultDisposition"];
+            /** @constant */
+            kind: "step_settled";
+            step_id: components["schemas"]["InvestigationRunEventPage__InvestigationStepId"];
+        } | {
+            attempt_id: components["schemas"]["InvestigationRunEventPage__StepAttemptId"];
+            /** @constant */
+            kind: "attempt_interrupted";
+            reason: components["schemas"]["InvestigationRunEventPage__InvestigationInterruptionReason"];
+            step_id: components["schemas"]["InvestigationRunEventPage__InvestigationStepId"];
+        } | {
+            assessment_id: components["schemas"]["InvestigationRunEventPage__HypothesisAssessmentId"];
+            /** @constant */
+            kind: "assessment_recorded";
+        } | {
+            /** @constant */
+            kind: "stopped";
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for one bounded investigation run.
+         */
+        InvestigationRunEventPage__InvestigationRunId: string;
+        /**
+         * Format: uuid
+         * @description Identifier of a saved run-owned diagnostic revision, independent of chat revisions.
+         */
+        InvestigationRunEventPage__InvestigationRunRevisionId: string;
+        /** @description Immutable authority boundary and requested absolute observation window. */
+        InvestigationRunEventPage__InvestigationRunScope: {
+            cluster_id: components["schemas"]["InvestigationRunEventPage__ClusterId"];
+            investigation_id: components["schemas"]["InvestigationRunEventPage__InvestigationId"];
+            resource?: components["schemas"]["InvestigationRunEventPage__InvestigationResource"] | null;
+            tenant_id: components["schemas"]["InvestigationRunEventPage__TenantId"];
+            time_range: components["schemas"]["InvestigationRunEventPage__TimeRange"];
+        };
+        /**
+         * @description Run control is separate from the saved Investigation and Incident lifecycles.
+         * @enum {string}
+         */
+        InvestigationRunEventPage__InvestigationRunStatus: "queued" | "running" | "pausing" | "paused" | "needs_evidence" | "completed" | "inconclusive" | "cancelling" | "cancelled" | "failed";
+        /** @description Logical work identity remains stable across bounded retries and restarts. */
+        InvestigationRunEventPage__InvestigationStep: {
+            attempts: components["schemas"]["InvestigationRunEventPage__InvestigationStepAttempt"][];
+            id: components["schemas"]["InvestigationRunEventPage__InvestigationStepId"];
+            spec: components["schemas"]["InvestigationRunEventPage__InvestigationStepSpec"];
+        };
+        InvestigationRunEventPage__InvestigationStepAttempt: {
+            /** Format: date-time */
+            admitted_at: string;
+            admitted_revision: components["schemas"]["InvestigationRunEventPage__InvestigationRevision"];
+            control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
+            disposition?: components["schemas"]["InvestigationRunEventPage__InvestigationResultDisposition"] | null;
+            id: components["schemas"]["InvestigationRunEventPage__StepAttemptId"];
+            /** @description Unknown work retains its reservation without inventing a measured result. */
+            interruption?: components["schemas"]["InvestigationRunEventPage__InvestigationStepInterruption"] | null;
+            reservation: components["schemas"]["InvestigationRunEventPage__InvestigationBudgetCost"];
+            result?: components["schemas"]["InvestigationRunEventPage__InvestigationStepResult"] | null;
+        };
+        InvestigationRunEventPage__InvestigationStepFailure: ("source_unavailable" | "evidence_insufficient" | "model_unavailable" | "deadline_exceeded") | "source_rejected";
+        /**
+         * Format: uuid
+         * @description Stable identity for one read-only investigation step.
+         */
+        InvestigationRunEventPage__InvestigationStepId: string;
+        InvestigationRunEventPage__InvestigationStepInterruption: {
+            reason: components["schemas"]["InvestigationRunEventPage__InvestigationInterruptionReason"];
+            /** Format: date-time */
+            recovered_at: string;
+        };
+        /** @description Closed read-only work: collectors are resolved from a trusted requirement catalog. */
+        InvestigationRunEventPage__InvestigationStepKind: {
+            /** @constant */
+            kind: "collect_evidence";
+            requirement_id: string;
+        } | {
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** @constant */
+            kind: "evaluate_rules";
+        } | {
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            /** @constant */
+            kind: "explain_evidence";
+        };
+        InvestigationRunEventPage__InvestigationStepOutcome: ("succeeded" | "failed") | "cancelled_acknowledged";
+        /**
+         * @description Final observation and actual usage for exactly one admitted attempt.
+         *
+         *     The worker must join/cancel its owned read and know final consumption before
+         *     acknowledging cancellation. No raw result, credentials or message body is carried.
+         */
+        InvestigationRunEventPage__InvestigationStepResult: {
+            actual_cost: components["schemas"]["InvestigationRunEventPage__InvestigationBudgetCost"];
+            attempt_id: components["schemas"]["InvestigationRunEventPage__StepAttemptId"];
+            control_epoch: components["schemas"]["InvestigationRunEventPage__InvestigationControlEpoch"];
+            evidence_ids: components["schemas"]["InvestigationRunEventPage__EvidenceId"][];
+            failure?: components["schemas"]["InvestigationRunEventPage__InvestigationStepFailure"] | null;
+            /** Format: date-time */
+            finished_at: string;
+            outcome: components["schemas"]["InvestigationRunEventPage__InvestigationStepOutcome"];
+            run_id: components["schemas"]["InvestigationRunEventPage__InvestigationRunId"];
+            schema_version: string;
+            step_id: components["schemas"]["InvestigationRunEventPage__InvestigationStepId"];
+        };
+        InvestigationRunEventPage__InvestigationStepSpec: {
+            pack: components["schemas"]["InvestigationRunEventPage__InvestigationPackRef"];
+            scope: components["schemas"]["InvestigationRunEventPage__InvestigationRunScope"];
+            work: components["schemas"]["InvestigationRunEventPage__InvestigationStepKind"];
+        };
+        /**
+         * @description Explicit stop reasons do not imply a root cause was established.
+         * @enum {string}
+         */
+        InvestigationRunEventPage__InvestigationStopReason: "evidence_insufficient" | "budget_exhausted" | "deadline_exceeded" | "no_progress" | "model_unavailable" | "source_unavailable";
+        /**
+         * @description Resource classes accepted by the Phase 2 correlation engine.
+         * @enum {string}
+         */
+        InvestigationRunEventPage__ResourceKind: "cluster" | "name_server" | "controller" | "broker" | "proxy" | "store" | "topic" | "queue" | "consumer_group" | "producer_group" | "pod" | "node" | "persistent_volume_claim" | "certificate" | "runtime" | "telemetry";
+        /**
+         * Format: uuid
+         * @description Stable identifier for one admitted investigation step attempt.
+         */
+        InvestigationRunEventPage__StepAttemptId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        InvestigationRunEventPage__TenantId: string;
+        /** @description Inclusive time range requested from an evidence source. */
+        InvestigationRunEventPage__TimeRange: {
+            /** Format: date-time */
+            end: string;
+            /** Format: date-time */
+            start: string;
+        };
+        /**
+         * ActionReadinessRequest
+         * @description A local, read-only assessment of one closed action candidate.
+         *
+         *     Missing candidate inputs may produce blocked facts while diagnosis-only
+         *     operations remain observable. Selecting a Plan requires both Plan selectors.
+         */
+        ActionReadinessRequest: {
+            action_id: string;
+            cluster_id: components["schemas"]["ActionReadinessRequest__ClusterId"];
+            descriptor_version: string;
+            diagnosis_revision_id: components["schemas"]["ActionReadinessRequest__DiagnosisRevisionId"];
+            parameters: unknown;
+            plan_id?: components["schemas"]["ActionReadinessRequest__ActionPlanId"] | null;
+            plan_step_id?: components["schemas"]["ActionReadinessRequest__PlanStepId"] | null;
+            precondition_evidence_id?: components["schemas"]["ActionReadinessRequest__EvidenceId"] | null;
+            resource: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan.
+         */
+        ActionReadinessRequest__ActionPlanId: string;
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        ActionReadinessRequest__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        ActionReadinessRequest__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        ActionReadinessRequest__EvidenceId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan step.
+         */
+        ActionReadinessRequest__PlanStepId: string;
+        /**
+         * ActionReadinessView
+         * @description Ephemeral, non-authorizing projection for one exact action candidate.
+         */
+        ActionReadinessView: {
+            binding: components["schemas"]["ActionReadinessView__ActionReadinessBinding"];
+            diagnosis: components["schemas"]["ActionReadinessView__ActionReadinessDiagnosis"];
+            execution_readiness: components["schemas"]["ActionReadinessView__ActionExecutionReadiness"];
+            /** Format: date-time */
+            observed_at: string;
+            operations: components["schemas"]["ActionReadinessView__ActionReadinessOperations"];
+            schema_version: string;
+            stages: components["schemas"]["ActionReadinessView__ActionReadinessStages"];
+            /**
+             * Format: date-time
+             * @description Null cannot enable an operation; refreshing does not renew immutable proof.
+             */
+            valid_until?: string | null;
+        };
+        /**
+         * @description Summary of execution gates. Satisfied still requires actual dispatch authorization.
+         * @enum {string}
+         */
+        ActionReadinessView__ActionExecutionReadiness: "blocked" | "unknown" | "awaiting_approval" | "satisfied";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan.
+         */
+        ActionReadinessView__ActionPlanId: string;
+        /** @description Exact candidate and caller observed by the server; its digest grants no authority. */
+        ActionReadinessView__ActionReadinessBinding: {
+            action_id: string;
+            actor_subject: string;
+            binding_digest: string;
+            cluster_id: components["schemas"]["ActionReadinessView__ClusterId"];
+            descriptor_version: string;
+            diagnosis_revision_id: components["schemas"]["ActionReadinessView__DiagnosisRevisionId"];
+            diagnostic_evidence: components["schemas"]["ActionReadinessView__ActionReadinessEvidenceBinding"][];
+            incident_id: components["schemas"]["ActionReadinessView__IncidentId"];
+            latest_diagnosis_revision_id?: components["schemas"]["ActionReadinessView__DiagnosisRevisionId"] | null;
+            /** @description Present only after exact schema and forbidden-argument validation. */
+            parameters?: unknown;
+            parameters_digest?: string | null;
+            plan_hash?: string | null;
+            plan_id?: components["schemas"]["ActionReadinessView__ActionPlanId"] | null;
+            plan_step_id?: components["schemas"]["ActionReadinessView__PlanStepId"] | null;
+            policy_version: string;
+            precondition_evidence?: components["schemas"]["ActionReadinessView__ActionReadinessEvidenceBinding"] | null;
+            precondition_hash?: string | null;
+            /** @description Exact execution-target literal, without rewriting existing Plan aliases. */
+            resource: string;
+            target_scope_digest?: string | null;
+            tenant_id: components["schemas"]["ActionReadinessView__TenantId"];
+        };
+        /** @description A diagnosis-basis fact, separate from action approval. */
+        ActionReadinessView__ActionReadinessDiagnosis: {
+            is_complete: boolean;
+            is_confirmed: boolean;
+            is_current: boolean;
+            primary_model_lineage_valid: boolean;
+            reason_codes: components["schemas"]["ActionReadinessView__ActionReadinessReason"][];
+        };
+        /** @description Immutable evidence identity; a newer same-resource record cannot replace it. */
+        ActionReadinessView__ActionReadinessEvidenceBinding: {
+            content_hash: string;
+            evidence_id: components["schemas"]["ActionReadinessView__EvidenceId"];
+        };
+        /** @description A bounded fact derived from actual catalog, runtime or immutable record data. */
+        ActionReadinessView__ActionReadinessFact: {
+            evidence_ids: components["schemas"]["ActionReadinessView__EvidenceId"][];
+            /** Format: date-time */
+            observed_at?: string | null;
+            reason_codes: components["schemas"]["ActionReadinessView__ActionReadinessReason"][];
+            source: components["schemas"]["ActionReadinessView__ActionReadinessSource"];
+            state: components["schemas"]["ActionReadinessView__ActionReadinessState"];
+            /** Format: date-time */
+            valid_until?: string | null;
+        };
+        /** @description Fresh server availability of one preparation operation; never a bearer grant. */
+        ActionReadinessView__ActionReadinessOperation: {
+            allowed: boolean;
+            reason_codes: components["schemas"]["ActionReadinessView__ActionReadinessReason"][];
+        };
+        /** @description Draft creation and readonly preparation do not require dispatch qualification. */
+        ActionReadinessView__ActionReadinessOperations: {
+            confirm_diagnosis: components["schemas"]["ActionReadinessView__ActionReadinessOperation"];
+            create_plan: components["schemas"]["ActionReadinessView__ActionReadinessOperation"];
+            prepare_precondition: components["schemas"]["ActionReadinessView__ActionReadinessOperation"];
+        };
+        /**
+         * @description Closed explanation codes. Internal source text must not be placed in this view.
+         * @enum {string}
+         */
+        ActionReadinessView__ActionReadinessReason: "action_unknown" | "descriptor_version_mismatch" | "manual_only" | "plan_only" | "parameters_invalid" | "resource_required" | "resource_invalid" | "operator_required" | "diagnosis_not_confirmed" | "diagnosis_already_confirmed" | "diagnosis_not_current" | "incident_inactive" | "diagnosis_incomplete" | "primary_model_lineage_invalid" | "executor_not_configured" | "handler_not_observed" | "handler_read_observed" | "runtime_enablement_not_observed" | "target_support_not_observed" | "target_scope_unverified" | "target_scope_changed" | "target_precondition_not_ready" | "target_unsupported" | "evidence_missing" | "evidence_stale" | "evidence_invalid" | "evidence_scope_mismatch" | "preparation_binding_missing" | "preparation_binding_mismatch" | "preparation_origin_invalid" | "preparation_expired" | "policy_denied" | "maintenance_window_closed" | "resource_quarantined" | "resource_busy" | "compensation_unavailable" | "compensation_not_observed" | "plan_not_created" | "approval_required" | "approval_expired" | "approval_binding_mismatch" | "self_approval_forbidden" | "action_target_qualification_unavailable" | "observation_available" | "plan_expired" | "plan_binding_mismatch" | "plan_completed" | "plan_immutable" | "readiness_expired" | "source_unavailable";
+        /**
+         * @description The actual kind of source used for a stage; registration is not qualification.
+         * @enum {string}
+         */
+        ActionReadinessView__ActionReadinessSource: "descriptor_catalog" | "executor_configuration" | "target_scope_configuration" | "stored_preparation" | "current_diagnosis" | "policy_evaluation" | "stored_approval" | "qualification_unavailable" | "independent_logger_drill" | "not_observed";
+        /** @description Fixed stage names prevent omitted or duplicated readiness gates. */
+        ActionReadinessView__ActionReadinessStages: {
+            approval: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            compensation: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            descriptor: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            enabled: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            evidence: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            handler: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            policy: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            qualification: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+            target: components["schemas"]["ActionReadinessView__ActionReadinessFact"];
+        };
+        /**
+         * @description Whether a particular proof is present, missing, or inapplicable.
+         * @enum {string}
+         */
+        ActionReadinessView__ActionReadinessState: "satisfied" | "blocked" | "unknown" | "not_applicable";
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        ActionReadinessView__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        ActionReadinessView__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        ActionReadinessView__EvidenceId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        ActionReadinessView__IncidentId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan step.
+         */
+        ActionReadinessView__PlanStepId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        ActionReadinessView__TenantId: string;
+        /**
+         * ActionPreparationEvidence
+         * @description Versioned CP-owned evidence content; the Agent's wire DTO remains unchanged.
+         */
+        ActionPreparationEvidence: {
+            agent_result: components["schemas"]["ActionPreparationEvidence__AgentReadResult"];
+            candidate_binding: components["schemas"]["ActionPreparationEvidence__ActionPreparationBinding"];
+            evidence_id: components["schemas"]["ActionPreparationEvidence__EvidenceId"];
+            /** @description CP origin attestation under a dedicated purpose, never dispatch authority. */
+            origin_signature: string;
+            schema_version: string;
+        };
+        /**
+         * @description CP record of the exact readonly request which produced a prepared observation.
+         *
+         *     This is not an Agent signature or action consent. The immutable Evidence hash
+         *     binds it together with the unchanged Agent response.
+         */
+        ActionPreparationEvidence__ActionPreparationBinding: {
+            action_id: string;
+            actor_subject: string;
+            cluster_id: components["schemas"]["ActionPreparationEvidence__ClusterId"];
+            descriptor_version: string;
+            diagnosis_revision_id: components["schemas"]["ActionPreparationEvidence__DiagnosisRevisionId"];
+            diagnostic_evidence: components["schemas"]["ActionPreparationEvidence__ActionReadinessEvidenceBinding"][];
+            incident_id: components["schemas"]["ActionPreparationEvidence__IncidentId"];
+            parameters_digest: string;
+            policy_version: string;
+            /** Format: date-time */
+            prepared_at: string;
+            resource: string;
+            target_scope_digest: string;
+            tenant_id: components["schemas"]["ActionPreparationEvidence__TenantId"];
+            /** Format: date-time */
+            valid_until: string;
+        };
+        /** @description Immutable evidence identity; a newer same-resource record cannot replace it. */
+        ActionPreparationEvidence__ActionReadinessEvidenceBinding: {
+            content_hash: string;
+            evidence_id: components["schemas"]["ActionPreparationEvidence__EvidenceId"];
+        };
+        /** @description Sanitized live-state result. It never contains target configuration dumps. */
+        ActionPreparationEvidence__AgentReadResult: {
+            action: components["schemas"]["ActionPreparationEvidence__ExecutionAction"];
+            logger_target?: components["schemas"]["ActionPreparationEvidence__LoggerTargetIdentity"] | null;
+            /** Format: date-time */
+            observed_at: string;
+            precondition_hash: string;
+            ready: boolean;
+            reason_codes: string[];
+            /** @default {} */
+            resource_conditions: {
+                [key: string]: boolean;
+            };
+            schema_version: string;
+            target: string;
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        ActionPreparationEvidence__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        ActionPreparationEvidence__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        ActionPreparationEvidence__EvidenceId: string;
+        /**
+         * @description Closed set of Phase 3 actions that may enter supervised planning.
+         *
+         *     Execution remains gated by the exact descriptor's `plan_only` and
+         *     `execution_supported` flags. Permanently destructive R3 and unknown actions
+         *     are intentionally not representable.
+         * @enum {string}
+         */
+        ActionPreparationEvidence__ExecutionAction: "observability.logger_level_ttl.v1" | "proxy.scale_out_one.v1" | "proxy.restart_one.v1" | "broker.config.patch_allowlisted.v1" | "topic.config.patch_allowlisted.v1" | "subscription_group.patch_allowlisted.v1" | "consumer.request_mode.patch_allowlisted.v1" | "consumer.offset.reset_bounded.v1" | "topic.queue.expand_only.v1" | "namesrv.config.patch_allowlisted.v1" | "controller.config.patch_allowlisted.v1" | "proxy.rollout_image_canary.v1" | "broker.restart_one.v1" | "static_topic.patch_non_remap.v1" | "tiered.cold_data_flow.patch_allowlisted.v1" | "store.readahead.patch_allowlisted.v1" | "security.credential_rotate_overlap.v1" | "telemetry.collector.restart_one.v1" | "consumer.offset.clone_or_reset_broad.v1" | "message.direct_consume.v1" | "message.dlq.resend.v1" | "timer.switch.v1" | "controller.elect.v1" | "static_topic.remap.v1" | "broker.container.add_remove.v1";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        ActionPreparationEvidence__IncidentId: string;
+        /** @description Identity sampled from the running logger controller alongside its state. */
+        ActionPreparationEvidence__LoggerTargetIdentity: {
+            generation: string;
+            instance_id: string;
+            software_version: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        ActionPreparationEvidence__TenantId: string;
+        /**
+         * ExecutionObservationView
+         * @description Safe current read projection; recorded history is distinct from recovery.
+         */
+        ExecutionObservationView: {
+            binding: components["schemas"]["ExecutionObservationView__ExecutionReceiptReference"];
+            /** @description Typed server fact. Execution/verification success alone cannot set it. */
+            business_recovery: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            history: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            manual_takeover: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            /** Format: date-time */
+            observed_at: string;
+            reconciliation: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            schema_version: string;
+            steps: components["schemas"]["ExecutionObservationView__ExecutionStepObservation"][];
+            timeline: components["schemas"]["ExecutionObservationView__ExecutionObservationEvent"][];
+            timeline_partial: boolean;
+            /** Format: date-time */
+            valid_until: string;
+            workload_evidence?: components["schemas"]["ExecutionObservationView__ExecutionWorkloadEvidence"][];
+            workload_evidence_partial?: boolean;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan.
+         */
+        ExecutionObservationView__ActionPlanId: string;
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        ExecutionObservationView__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Identifier propagated across one logical SRE operation.
+         */
+        ExecutionObservationView__CorrelationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        ExecutionObservationView__DiagnosisRevisionId: string;
+        /**
+         * @description Durable Agent effect state.
+         * @enum {string}
+         */
+        ExecutionObservationView__EffectState: "prepared" | "dispatched" | "confirmed" | "unknown";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an evidence snapshot.
+         */
+        ExecutionObservationView__EvidenceId: string;
+        /**
+         * @description Closed set of Phase 3 actions that may enter supervised planning.
+         *
+         *     Execution remains gated by the exact descriptor's `plan_only` and
+         *     `execution_supported` flags. Permanently destructive R3 and unknown actions
+         *     are intentionally not representable.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionAction: "observability.logger_level_ttl.v1" | "proxy.scale_out_one.v1" | "proxy.restart_one.v1" | "broker.config.patch_allowlisted.v1" | "topic.config.patch_allowlisted.v1" | "subscription_group.patch_allowlisted.v1" | "consumer.request_mode.patch_allowlisted.v1" | "consumer.offset.reset_bounded.v1" | "topic.queue.expand_only.v1" | "namesrv.config.patch_allowlisted.v1" | "controller.config.patch_allowlisted.v1" | "proxy.rollout_image_canary.v1" | "broker.restart_one.v1" | "static_topic.patch_non_remap.v1" | "tiered.cold_data_flow.patch_allowlisted.v1" | "store.readahead.patch_allowlisted.v1" | "security.credential_rotate_overlap.v1" | "telemetry.collector.restart_one.v1" | "consumer.offset.clone_or_reset_broad.v1" | "message.direct_consume.v1" | "message.dlq.resend.v1" | "timer.switch.v1" | "controller.elect.v1" | "static_topic.remap.v1" | "broker.container.add_remove.v1";
+        /** @description Actual append-only attempt identity and bounded recorded effect result. */
+        ExecutionObservationView__ExecutionAttemptObservation: {
+            /** Format: uint16 */
+            attempt: number;
+            compensation: boolean;
+            effect_state?: components["schemas"]["ExecutionObservationView__EffectState"] | null;
+            fact: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            /** Format: date-time */
+            intended_at: string;
+            /** @description Decimal strings retain u64 precision in browser clients. */
+            lease_epoch: string;
+            lease_id: string;
+            /** Format: date-time */
+            result_at?: string | null;
+            step_id: components["schemas"]["ExecutionObservationView__ExecutionStepId"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a supervised execution.
+         */
+        ExecutionObservationView__ExecutionId: string;
+        /** @description Safe per-execution event in durable sequence order. */
+        ExecutionObservationView__ExecutionObservationEvent: {
+            kind: components["schemas"]["ExecutionObservationView__ExecutionObservationEventKind"];
+            /** Format: date-time */
+            occurred_at: string;
+            reason: components["schemas"]["ExecutionObservationView__ExecutionObservationReason"];
+            sequence: string;
+            state?: components["schemas"]["ExecutionObservationView__ExecutionState"] | null;
+            step_id?: components["schemas"]["ExecutionObservationView__ExecutionStepId"] | null;
+        };
+        /**
+         * @description A recorded event type. It is never expanded into guessed earlier phases.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionObservationEventKind: "accepted" | "state_changed" | "intent_persisted" | "result_recorded" | "verification_captured" | "verification_completed" | "manual_takeover_required" | "quarantine_created" | "quarantine_cleared" | "other";
+        /** @description One typed backend fact. Browser time alone cannot satisfy it. */
+        ExecutionObservationView__ExecutionObservationFact: {
+            reason_codes: components["schemas"]["ExecutionObservationView__ExecutionObservationReason"][];
+            source: components["schemas"]["ExecutionObservationView__ExecutionObservationSource"];
+            state: components["schemas"]["ExecutionObservationView__ExecutionObservationState"];
+        };
+        /**
+         * @description Safe explanation codes; arbitrary stored/remote text is not a public reason.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionObservationReason: "accepted_receipt" | "receipt_not_observed" | "intent_recorded" | "result_recorded" | "effect_unknown" | "no_effect_result" | "reconciled_applied" | "reconciled_not_applied" | "reconciled_failed" | "reconciliation_required" | "verification_not_observed" | "legacy_window_proof_missing" | "window_proof_invalid" | "retained_proof_unavailable" | "policy_not_configured" | "target_version_not_observed" | "exact_sli_source_missing" | "source_missing" | "source_partial" | "source_stale" | "source_future" | "source_before_window" | "source_out_of_order" | "source_repeated" | "observation_gap" | "evidence_hash_invalid" | "evidence_scope_mismatch" | "read_deadline_exceeded" | "observation_budget_exhausted" | "observation_clock_invalid" | "observation_cancelled" | "known_condition_failed" | "stable_window_incomplete" | "policy_window_satisfied" | "compensation_not_observed" | "compensation_result_recorded" | "compensation_unknown" | "compensation_failed" | "manual_takeover_required" | "manual_takeover_not_recorded" | "independent_business_observation_missing" | "workload_objective_met_after_degradation" | "workload_objective_missed" | "workload_healthy_at_baseline" | "workload_traffic_missing" | "workload_baseline_missing" | "workload_window_incomparable" | "workload_observation_before_effect" | "workload_not_applicable" | "workload_measurement_conflict" | "partial_history" | "recorded_state_change" | "recorded_verification" | "unrecognized_recorded_event";
+        /**
+         * @description Source of a fact, independent of the fact's observed truth value.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionObservationSource: "accepted_request" | "step_journal" | "verification_journal" | "reconciliation_journal" | "quarantine_journal" | "independent_business_observation" | "not_observed";
+        /**
+         * @description Closed observation status; none of these values grants execution authority.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionObservationState: "not_observed" | "unknown" | "observed" | "satisfied" | "not_satisfied";
+        /**
+         * @description Safe immutable accepted identity, with a separately observed journal state.
+         *
+         *     This omits the signed request, Grants, nonce, parameters and Agent details.
+         */
+        ExecutionObservationView__ExecutionReceiptReference: {
+            /** Format: date-time */
+            accepted_at: string;
+            cluster_id: components["schemas"]["ExecutionObservationView__ClusterId"];
+            correlation_id: components["schemas"]["ExecutionObservationView__CorrelationId"];
+            diagnosis_revision_id: components["schemas"]["ExecutionObservationView__DiagnosisRevisionId"];
+            execution_id: components["schemas"]["ExecutionObservationView__ExecutionId"];
+            incident_id: components["schemas"]["ExecutionObservationView__IncidentId"];
+            plan_hash: string;
+            plan_id: components["schemas"]["ExecutionObservationView__ActionPlanId"];
+            precondition_hash: string;
+            requested_by: string;
+            state: components["schemas"]["ExecutionObservationView__ExecutionState"];
+            tenant_id: components["schemas"]["ExecutionObservationView__TenantId"];
+        };
+        /**
+         * @description Recoverable supervised execution state.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionState: "pending" | "prechecking" | "intent_persisted" | "applying" | "unknown" | "reconciling" | "verifying" | "compensating" | "succeeded" | "rolled_back" | "escalated";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an execution step.
+         */
+        ExecutionObservationView__ExecutionStepId: string;
+        /** @description Exact immutable Plan step with observed attempts, not inferred completion. */
+        ExecutionObservationView__ExecutionStepObservation: {
+            action: components["schemas"]["ExecutionObservationView__ExecutionAction"];
+            attempts: components["schemas"]["ExecutionObservationView__ExecutionAttemptObservation"][];
+            compensation: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            /** @description Present only for a recognized exact compiled declaration. */
+            declared_verification?: components["schemas"]["ExecutionObservationView__VerificationSpec"] | null;
+            descriptor_version: string;
+            effect: components["schemas"]["ExecutionObservationView__ExecutionObservationFact"];
+            partial: boolean;
+            plan_step_id: components["schemas"]["ExecutionObservationView__PlanStepId"];
+            /** Format: uint16 */
+            sequence: number;
+            target: string;
+            verifications: components["schemas"]["ExecutionObservationView__ExecutionVerificationObservation"][];
+        };
+        /** @description Per-attempt verification metadata without raw source payloads. */
+        ExecutionObservationView__ExecutionVerificationObservation: {
+            /** Format: uint16 */
+            attempt: number;
+            /** Format: date-time */
+            collected_at?: string | null;
+            compensation: boolean;
+            /** Format: date-time */
+            completed_at: string;
+            /** @description A declaration is not a verified physical target version. */
+            declared_target_version?: string | null;
+            evidence_ids: components["schemas"]["ExecutionObservationView__EvidenceId"][];
+            failed_conditions: string[];
+            /** Format: uint64 */
+            max_sample_gap_seconds?: number | null;
+            /** Format: uint64 */
+            max_source_age_seconds?: number | null;
+            /** Format: uint64 */
+            max_wait_seconds?: number | null;
+            missing_conditions: string[];
+            /** Format: uint64 */
+            observed_stable_seconds?: number | null;
+            policy_digest?: string | null;
+            proof_state: components["schemas"]["ExecutionObservationView__ExecutionWindowProofState"];
+            provenance: components["schemas"]["ExecutionObservationView__VerificationProofOrigin"];
+            reason_codes: components["schemas"]["ExecutionObservationView__ExecutionObservationReason"][];
+            recorded_outcome: components["schemas"]["ExecutionObservationView__VerificationOutcome"];
+            /** Format: uint64 */
+            required_stable_window_seconds: number;
+            /** Format: date-time */
+            resource_observed_at?: string | null;
+            /** Format: uint32 */
+            sample_count?: number | null;
+            /** @description Codes are intersected with the recognized exact compiled declaration. */
+            satisfied_conditions: string[];
+            /** Format: date-time */
+            source_first_at?: string | null;
+            /** Format: date-time */
+            source_last_at?: string | null;
+            /** Format: date-time */
+            started_at: string;
+            step_id: components["schemas"]["ExecutionObservationView__ExecutionStepId"];
+            target_version_verified: boolean;
+            /** Format: date-time */
+            technical_sli_observed_at?: string | null;
+        };
+        /**
+         * @description Quality of a saved verification proof, separate from its recorded outcome.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionWindowProofState: "not_observed" | "legacy_missing" | "invalid" | "unavailable" | "inconclusive" | "valid_historical";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        ExecutionObservationView__IncidentId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan step.
+         */
+        ExecutionObservationView__PlanStepId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        ExecutionObservationView__TenantId: string;
+        /**
+         * @description Deterministic verification outcome.
+         * @enum {string}
+         */
+        ExecutionObservationView__VerificationOutcome: "succeeded" | "failed" | "inconclusive";
+        /**
+         * @description Engineering fixtures must not be presented as physical production proof.
+         * @enum {string}
+         */
+        ExecutionObservationView__VerificationProofOrigin: "recorded_only" | "synthetic_fixture" | "production_read";
+        /** @description Verification policy frozen by an action descriptor. */
+        ExecutionObservationView__VerificationSpec: {
+            /** Format: uint64 */
+            max_wait_seconds: number;
+            /** @default [] */
+            resource_conditions: string[];
+            /** Format: uint64 */
+            stable_window_seconds: number;
+            /** @default [] */
+            technical_slis: string[];
+        };
+        /**
+         * ExecutionLookupRequest
+         * @description Original accepted intent selector. Reading it never retries execution.
+         */
+        ExecutionLookupRequest: {
+            idempotency_key: string;
+            plan_hash: string;
+            plan_id: components["schemas"]["ExecutionLookupRequest__ActionPlanId"];
+            precondition_hash: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan.
+         */
+        ExecutionLookupRequest__ActionPlanId: string;
+        /**
+         * ExecutionLookupView
+         * @description Readonly receipt lookup bound to the current authenticated requester.
+         */
+        ExecutionLookupView: {
+            actor_subject: string;
+            /** Format: date-time */
+            observed_at: string;
+            receipt?: components["schemas"]["ExecutionLookupView__ExecutionReceiptReference"] | null;
+            request: components["schemas"]["ExecutionLookupView__ExecutionLookupRequest"];
+            schema_version: string;
+            status: components["schemas"]["ExecutionLookupView__ExecutionLookupStatus"];
+            tenant_id: components["schemas"]["ExecutionLookupView__TenantId"];
+            /**
+             * Format: date-time
+             * @description Snapshot expiry never changes the immutable accepted identity.
+             */
+            valid_until: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan.
+         */
+        ExecutionLookupView__ActionPlanId: string;
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        ExecutionLookupView__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Identifier propagated across one logical SRE operation.
+         */
+        ExecutionLookupView__CorrelationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        ExecutionLookupView__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a supervised execution.
+         */
+        ExecutionLookupView__ExecutionId: string;
+        /** @description Original accepted intent selector. Reading it never retries execution. */
+        ExecutionLookupView__ExecutionLookupRequest: {
+            idempotency_key: string;
+            plan_hash: string;
+            plan_id: components["schemas"]["ExecutionLookupView__ActionPlanId"];
+            precondition_hash: string;
+        };
+        /**
+         * @description A missing receipt at this read snapshot does not prove no acceptance/effect.
+         * @enum {string}
+         */
+        ExecutionLookupView__ExecutionLookupStatus: "accepted" | "not_observed";
+        /**
+         * @description Safe immutable accepted identity, with a separately observed journal state.
+         *
+         *     This omits the signed request, Grants, nonce, parameters and Agent details.
+         */
+        ExecutionLookupView__ExecutionReceiptReference: {
+            /** Format: date-time */
+            accepted_at: string;
+            cluster_id: components["schemas"]["ExecutionLookupView__ClusterId"];
+            correlation_id: components["schemas"]["ExecutionLookupView__CorrelationId"];
+            diagnosis_revision_id: components["schemas"]["ExecutionLookupView__DiagnosisRevisionId"];
+            execution_id: components["schemas"]["ExecutionLookupView__ExecutionId"];
+            incident_id: components["schemas"]["ExecutionLookupView__IncidentId"];
+            plan_hash: string;
+            plan_id: components["schemas"]["ExecutionLookupView__ActionPlanId"];
+            precondition_hash: string;
+            requested_by: string;
+            state: components["schemas"]["ExecutionLookupView__ExecutionState"];
+            tenant_id: components["schemas"]["ExecutionLookupView__TenantId"];
+        };
+        /**
+         * @description Recoverable supervised execution state.
+         * @enum {string}
+         */
+        ExecutionLookupView__ExecutionState: "pending" | "prechecking" | "intent_persisted" | "applying" | "unknown" | "reconciling" | "verifying" | "compensating" | "succeeded" | "rolled_back" | "escalated";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        ExecutionLookupView__IncidentId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        ExecutionLookupView__TenantId: string;
+        /**
+         * PlanExecutionPage
+         * @description Bounded receipt discovery for one authorized immutable Plan/hash.
+         */
+        PlanExecutionPage: {
+            cluster_id: components["schemas"]["PlanExecutionPage__ClusterId"];
+            items: components["schemas"]["PlanExecutionPage__ExecutionReceiptReference"][];
+            /** Format: date-time */
+            observed_at: string;
+            partial: boolean;
+            plan_hash: string;
+            plan_id: components["schemas"]["PlanExecutionPage__ActionPlanId"];
+            schema_version: string;
+            tenant_id: components["schemas"]["PlanExecutionPage__TenantId"];
+            /** Format: date-time */
+            valid_until: string;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable action plan.
+         */
+        PlanExecutionPage__ActionPlanId: string;
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        PlanExecutionPage__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Identifier propagated across one logical SRE operation.
+         */
+        PlanExecutionPage__CorrelationId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an immutable diagnosis revision.
+         */
+        PlanExecutionPage__DiagnosisRevisionId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a supervised execution.
+         */
+        PlanExecutionPage__ExecutionId: string;
+        /**
+         * @description Safe immutable accepted identity, with a separately observed journal state.
+         *
+         *     This omits the signed request, Grants, nonce, parameters and Agent details.
+         */
+        PlanExecutionPage__ExecutionReceiptReference: {
+            /** Format: date-time */
+            accepted_at: string;
+            cluster_id: components["schemas"]["PlanExecutionPage__ClusterId"];
+            correlation_id: components["schemas"]["PlanExecutionPage__CorrelationId"];
+            diagnosis_revision_id: components["schemas"]["PlanExecutionPage__DiagnosisRevisionId"];
+            execution_id: components["schemas"]["PlanExecutionPage__ExecutionId"];
+            incident_id: components["schemas"]["PlanExecutionPage__IncidentId"];
+            plan_hash: string;
+            plan_id: components["schemas"]["PlanExecutionPage__ActionPlanId"];
+            precondition_hash: string;
+            requested_by: string;
+            state: components["schemas"]["PlanExecutionPage__ExecutionState"];
+            tenant_id: components["schemas"]["PlanExecutionPage__TenantId"];
+        };
+        /**
+         * @description Recoverable supervised execution state.
+         * @enum {string}
+         */
+        PlanExecutionPage__ExecutionState: "pending" | "prechecking" | "intent_persisted" | "applying" | "unknown" | "reconciling" | "verifying" | "compensating" | "succeeded" | "rolled_back" | "escalated";
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        PlanExecutionPage__IncidentId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        PlanExecutionPage__TenantId: string;
+        /**
+         * KnowledgeItem
+         * @description Searchable, source-backed knowledge item.
+         */
+        KnowledgeItem: {
+            cluster_id?: components["schemas"]["KnowledgeItem__ClusterId"] | null;
+            component: string;
+            conflict: boolean;
+            content_hash: string;
+            /** Format: date-time */
+            created_at: string;
+            id: components["schemas"]["KnowledgeItem__KnowledgeItemId"];
+            owner: string;
+            /** Format: date-time */
+            review_due_at: string;
+            review_status: components["schemas"]["KnowledgeItem__KnowledgeReviewStatus"];
+            rocketmq_version_range: string;
+            sensitivity: string;
+            source_uri: string;
+            source_version: string;
+            tenant_id: components["schemas"]["KnowledgeItem__TenantId"];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            valid_from?: string | null;
+            /** Format: date-time */
+            valid_until?: string | null;
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        KnowledgeItem__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a knowledge item.
+         */
+        KnowledgeItem__KnowledgeItemId: string;
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeItem__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        KnowledgeItem__TenantId: string;
+        /**
+         * KnowledgeReviewStatus
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /** KnowledgePage */
+        KnowledgePage: {
+            items: components["schemas"]["KnowledgePage__KnowledgeItem"][];
+            next_cursor?: string | null;
+            /** Format: date-time */
+            observed_at: string;
+            partial: boolean;
+            warnings: string[];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        KnowledgePage__ClusterId: string;
+        /** @description Searchable, source-backed knowledge item. */
+        KnowledgePage__KnowledgeItem: {
+            cluster_id?: components["schemas"]["KnowledgePage__ClusterId"] | null;
+            component: string;
+            conflict: boolean;
+            content_hash: string;
+            /** Format: date-time */
+            created_at: string;
+            id: components["schemas"]["KnowledgePage__KnowledgeItemId"];
+            owner: string;
+            /** Format: date-time */
+            review_due_at: string;
+            review_status: components["schemas"]["KnowledgePage__KnowledgeReviewStatus"];
+            rocketmq_version_range: string;
+            sensitivity: string;
+            source_uri: string;
+            source_version: string;
+            tenant_id: components["schemas"]["KnowledgePage__TenantId"];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            valid_from?: string | null;
+            /** Format: date-time */
+            valid_until?: string | null;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a knowledge item.
+         */
+        KnowledgePage__KnowledgeItemId: string;
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgePage__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        KnowledgePage__TenantId: string;
+        /** KnowledgeChunkView */
+        KnowledgeChunkView: {
+            chunk_hash: string;
+            component: string;
+            conflict: boolean;
+            content: string;
+            content_truncated: boolean;
+            eligible_for_diagnosis: boolean;
+            exclusion_reasons: string[];
+            /** @description Legacy aggregate also includes a future validity start; consult validity for detail. */
+            expired: boolean;
+            heading?: string | null;
+            id: components["schemas"]["KnowledgeChunkView__KnowledgeChunkId"];
+            item_hash: string;
+            knowledge_item_id: components["schemas"]["KnowledgeChunkView__KnowledgeItemId"];
+            metadata_truncated: boolean;
+            /** Format: date-time */
+            review_due_at: string;
+            review_status: components["schemas"]["KnowledgeChunkView__KnowledgeReviewStatus"];
+            rocketmq_version_range: string;
+            sensitivity: components["schemas"]["KnowledgeChunkView__Sensitivity"];
+            /** @description Original declared URI, retained for compatibility. Use source_uri_display in UI. */
+            source_uri: string;
+            source_uri_display?: string | null;
+            source_version: string;
+            title: string;
+            /** Format: date-time */
+            valid_from?: string | null;
+            /** Format: date-time */
+            valid_until?: string | null;
+            validity: components["schemas"]["KnowledgeChunkView__KnowledgeValidity"][];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a retrievable knowledge chunk.
+         */
+        KnowledgeChunkView__KnowledgeChunkId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a knowledge item.
+         */
+        KnowledgeChunkView__KnowledgeItemId: string;
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeChunkView__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /** @enum {string} */
+        KnowledgeChunkView__KnowledgeValidity: "current" | "not_yet_valid" | "review_overdue" | "validity_ended" | "status_expired";
+        /**
+         * @description Data handling classification applied before evidence leaves its source.
+         * @enum {string}
+         */
+        KnowledgeChunkView__Sensitivity: "public" | "internal" | "confidential" | "restricted";
+        /** KnowledgeSearchPage */
+        KnowledgeSearchPage: {
+            binding: components["schemas"]["KnowledgeSearchPage__KnowledgeSearchBinding"];
+            bounds: components["schemas"]["KnowledgeSearchPage__KnowledgeSearchBounds"];
+            items: components["schemas"]["KnowledgeSearchPage__KnowledgeChunkView"][];
+            /** Format: date-time */
+            observed_at: string;
+            /** @description Compatibility: one or more returned rows are ineligible, not a completeness claim. */
+            partial: boolean;
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        KnowledgeSearchPage__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for a retrievable knowledge chunk.
+         */
+        KnowledgeSearchPage__KnowledgeChunkId: string;
+        KnowledgeSearchPage__KnowledgeChunkView: {
+            chunk_hash: string;
+            component: string;
+            conflict: boolean;
+            content: string;
+            content_truncated: boolean;
+            eligible_for_diagnosis: boolean;
+            exclusion_reasons: string[];
+            /** @description Legacy aggregate also includes a future validity start; consult validity for detail. */
+            expired: boolean;
+            heading?: string | null;
+            id: components["schemas"]["KnowledgeSearchPage__KnowledgeChunkId"];
+            item_hash: string;
+            knowledge_item_id: components["schemas"]["KnowledgeSearchPage__KnowledgeItemId"];
+            metadata_truncated: boolean;
+            /** Format: date-time */
+            review_due_at: string;
+            review_status: components["schemas"]["KnowledgeSearchPage__KnowledgeReviewStatus"];
+            rocketmq_version_range: string;
+            sensitivity: components["schemas"]["KnowledgeSearchPage__Sensitivity"];
+            /** @description Original declared URI, retained for compatibility. Use source_uri_display in UI. */
+            source_uri: string;
+            source_uri_display?: string | null;
+            source_version: string;
+            title: string;
+            /** Format: date-time */
+            valid_from?: string | null;
+            /** Format: date-time */
+            valid_until?: string | null;
+            validity: components["schemas"]["KnowledgeSearchPage__KnowledgeValidity"][];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a knowledge item.
+         */
+        KnowledgeSearchPage__KnowledgeItemId: string;
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeSearchPage__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        KnowledgeSearchPage__KnowledgeSearchBinding: {
+            cluster_id: components["schemas"]["KnowledgeSearchPage__ClusterId"];
+            component?: string | null;
+            include_unvalidated: boolean;
+            /** Format: uint32 */
+            limit: number;
+            q: string;
+            /** @description Explicit knowledge applicability context; not an observed physical version. */
+            rocketmq_version: string;
+            tenant_id: components["schemas"]["KnowledgeSearchPage__TenantId"];
+        };
+        KnowledgeSearchPage__KnowledgeSearchBounds: {
+            /** Format: uint32 */
+            candidate_limit: number;
+            candidate_limit_reached: boolean;
+            /** @description Additional matching rows existed inside the materialized candidate set. */
+            results_truncated: boolean;
+            /**
+             * Format: uint32
+             * @description Materialized candidates evaluated; does not bound PostgreSQL's underlying scan.
+             */
+            scanned_candidates: number;
+        };
+        /** @enum {string} */
+        KnowledgeSearchPage__KnowledgeValidity: "current" | "not_yet_valid" | "review_overdue" | "validity_ended" | "status_expired";
+        /**
+         * @description Data handling classification applied before evidence leaves its source.
+         * @enum {string}
+         */
+        KnowledgeSearchPage__Sensitivity: "public" | "internal" | "confidential" | "restricted";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        KnowledgeSearchPage__TenantId: string;
+        /** KnowledgeHistoryPage */
+        KnowledgeHistoryPage: {
+            cluster_id?: components["schemas"]["KnowledgeHistoryPage__ClusterId"] | null;
+            feedback: components["schemas"]["KnowledgeHistoryPage__KnowledgeFeedbackRecord"][];
+            feedback_truncated: boolean;
+            item_content_hash: string;
+            knowledge_item_id: components["schemas"]["KnowledgeHistoryPage__KnowledgeItemId"];
+            /** Format: date-time */
+            observed_at: string;
+            postmortem?: components["schemas"]["KnowledgeHistoryPage__KnowledgePostmortemLineage"] | null;
+            reviews: components["schemas"]["KnowledgeHistoryPage__KnowledgeReviewRecord"][];
+            reviews_truncated: boolean;
+            source_uri_display?: string | null;
+            tenant_id: components["schemas"]["KnowledgeHistoryPage__TenantId"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        KnowledgeHistoryPage__ClusterId: string;
+        /**
+         * Format: uuid
+         * @description Stable identifier for an SRE incident.
+         */
+        KnowledgeHistoryPage__IncidentId: string;
+        /**
+         * @description Feedback classifications that create a knowledge review task.
+         * @enum {string}
+         */
+        KnowledgeHistoryPage__KnowledgeFeedbackKind: "useful" | "incorrect" | "outdated";
+        KnowledgeHistoryPage__KnowledgeFeedbackRecord: {
+            actor_subject?: string | null;
+            cluster_id?: components["schemas"]["KnowledgeHistoryPage__ClusterId"] | null;
+            comment?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            details_truncated: boolean;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["KnowledgeHistoryPage__KnowledgeFeedbackKind"];
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a knowledge item.
+         */
+        KnowledgeHistoryPage__KnowledgeItemId: string;
+        /** @description Stored publication relation and immutable confirmed revision, not URI inference. */
+        KnowledgeHistoryPage__KnowledgePostmortemLineage: {
+            /** Format: date-time */
+            confirmed_at?: string | null;
+            confirmed_by?: string | null;
+            incident_id: components["schemas"]["KnowledgeHistoryPage__IncidentId"];
+            postmortem_id: components["schemas"]["KnowledgeHistoryPage__PostmortemId"];
+            /** Format: uint32 */
+            revision: number;
+        };
+        /** @enum {string} */
+        KnowledgeHistoryPage__KnowledgeReviewEventKind: "import" | "review" | "feedback";
+        /** @description Null typed provenance is explicitly unknown on legacy rows. */
+        KnowledgeHistoryPage__KnowledgeReviewRecord: {
+            actor_subject?: string | null;
+            ai_generated?: boolean | null;
+            /** Format: date-time */
+            completed_at?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            details_truncated: boolean;
+            event_kind?: components["schemas"]["KnowledgeHistoryPage__KnowledgeReviewEventKind"] | null;
+            from_status?: components["schemas"]["KnowledgeHistoryPage__KnowledgeReviewStatus"] | null;
+            human_confirmed?: boolean | null;
+            /** Format: uuid */
+            id: string;
+            item_content_hash?: string | null;
+            reason: string;
+            task_status: string;
+            to_status?: components["schemas"]["KnowledgeHistoryPage__KnowledgeReviewStatus"] | null;
+        };
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeHistoryPage__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a postmortem.
+         */
+        KnowledgeHistoryPage__PostmortemId: string;
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        KnowledgeHistoryPage__TenantId: string;
+        /**
+         * ImportKnowledgeRequest
+         * @description Direct import declaration; human/AI flags are caller declarations, not identity proof.
+         */
+        ImportKnowledgeRequest: {
+            /** @default false */
+            ai_generated: boolean;
+            cluster_id?: components["schemas"]["ImportKnowledgeRequest__ClusterId"] | null;
+            component: string;
+            /** @default false */
+            human_validated: boolean;
+            markdown: string;
+            owner: string;
+            /** Format: date-time */
+            review_due_at: string;
+            /** @default draft */
+            review_status: components["schemas"]["ImportKnowledgeRequest__KnowledgeReviewStatus"];
+            rocketmq_version_range: string;
+            sensitivity: components["schemas"]["ImportKnowledgeRequest__Sensitivity"];
+            source_uri: string;
+            source_version: string;
+            title: string;
+            /** Format: date-time */
+            valid_from?: string | null;
+            /** Format: date-time */
+            valid_until?: string | null;
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        ImportKnowledgeRequest__ClusterId: string;
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        ImportKnowledgeRequest__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /**
+         * @description Data handling classification applied before evidence leaves its source.
+         * @enum {string}
+         */
+        ImportKnowledgeRequest__Sensitivity: "public" | "internal" | "confidential" | "restricted";
+        /** KnowledgeImportResult */
+        KnowledgeImportResult: {
+            /** Format: uint */
+            chunk_count: number;
+            deduplicated: boolean;
+            item: components["schemas"]["KnowledgeImportResult__KnowledgeItem"];
+        };
+        /**
+         * Format: uuid
+         * @description Internal identifier for an onboarded cluster.
+         */
+        KnowledgeImportResult__ClusterId: string;
+        /** @description Searchable, source-backed knowledge item. */
+        KnowledgeImportResult__KnowledgeItem: {
+            cluster_id?: components["schemas"]["KnowledgeImportResult__ClusterId"] | null;
+            component: string;
+            conflict: boolean;
+            content_hash: string;
+            /** Format: date-time */
+            created_at: string;
+            id: components["schemas"]["KnowledgeImportResult__KnowledgeItemId"];
+            owner: string;
+            /** Format: date-time */
+            review_due_at: string;
+            review_status: components["schemas"]["KnowledgeImportResult__KnowledgeReviewStatus"];
+            rocketmq_version_range: string;
+            sensitivity: string;
+            source_uri: string;
+            source_version: string;
+            tenant_id: components["schemas"]["KnowledgeImportResult__TenantId"];
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            valid_from?: string | null;
+            /** Format: date-time */
+            valid_until?: string | null;
+        };
+        /**
+         * Format: uuid
+         * @description Stable identifier for a knowledge item.
+         */
+        KnowledgeImportResult__KnowledgeItemId: string;
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeImportResult__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /**
+         * Format: uuid
+         * @description Stable tenant boundary identifier.
+         */
+        KnowledgeImportResult__TenantId: string;
+        /** KnowledgeReviewRequest */
+        KnowledgeReviewRequest: {
+            /** @default false */
+            human_confirmed: boolean;
+            reason: string;
+            status: components["schemas"]["KnowledgeReviewRequest__KnowledgeReviewStatus"];
+        };
+        /**
+         * @description Knowledge review lifecycle.
+         * @enum {string}
+         */
+        KnowledgeReviewRequest__KnowledgeReviewStatus: "draft" | "in_review" | "validated" | "deprecated" | "expired";
+        /** KnowledgeFeedbackRequest */
+        KnowledgeFeedbackRequest: {
+            comment?: string | null;
+            kind: components["schemas"]["KnowledgeFeedbackRequest__KnowledgeFeedbackKind"];
+        };
+        /**
+         * @description Feedback classifications that create a knowledge review task.
+         * @enum {string}
+         */
+        KnowledgeFeedbackRequest__KnowledgeFeedbackKind: "useful" | "incorrect" | "outdated";
+        /** @enum {string} */
+        NotificationTransportStatus: "queued" | "delivering" | "retry_scheduled" | "failed" | "receiver_accepted" | "unverified";
+        NotificationAttemptObservation: {
+            /** Format: uuid */
+            delivery_id: string;
+            event_id: string | null;
+            /** Format: uuid */
+            target_id: string;
+            /** Format: uuid */
+            incident_id: string;
+            transport_status: components["schemas"]["NotificationTransportStatus"];
+            channel: ("signed_webhook" | "email" | "pager") | null;
+            http_status: number | null;
+            attempt_count: number | null;
+            /** Format: date-time */
+            observed_at: string;
+            signed_received_at?: string | null;
+            human_acknowledged_at?: string | null;
+            can_acknowledge?: boolean;
+        };
+        NotificationTargetChoice: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @enum {string} */
+            channel: "signed_webhook" | "email" | "pager";
+            enabled: boolean;
+            selectable: boolean;
+            last_transport: components["schemas"]["NotificationTransportStatus"] | null;
+        };
+        NotificationConfigCheck: {
+            /** Format: uuid */
+            target_id: string;
+            valid: boolean;
+            /** Format: date-time */
+            observed_at: string;
+        };
+        NotificationAttemptPage: {
+            /** @constant */
+            schema_version: "rocketmq-sre.notification-attempt-page.v1";
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            incident_id: string | null;
+            items: components["schemas"]["NotificationAttemptObservation"][];
+            targets: components["schemas"]["NotificationTargetChoice"][];
+            config_checks: components["schemas"]["NotificationConfigCheck"][];
+            partial: boolean;
+        };
+        IntegrationHealthView: {
+            /** @constant */
+            schema_version: "rocketmq-sre.integration-health.v1";
+            health: {
+                /** Format: uuid */
+                target_id: string;
+                /** @enum {string} */
+                status: "unknown" | "healthy" | "degraded" | "unavailable" | "disabled";
+                config_valid: boolean;
+                secret_available: boolean;
+                endpoint_valid: boolean;
+                last_delivery_at: string | null;
+                last_error_code: string | null;
+                /** Format: date-time */
+                observed_at: string;
+            };
+            notification_transport?: components["schemas"]["NotificationAttemptObservation"];
+        };
+        NotificationAcknowledgement: {
+            /** Format: uuid */
+            delivery_id: string;
+            /** Format: uuid */
+            incident_id: string;
+            /** Format: date-time */
+            acknowledged_at: string;
+            duplicate: boolean;
+        };
+        SignedNotificationReceipt: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            target_id: string;
+            /** Format: uuid */
+            delivery_id: string;
+            /** Format: uuid */
+            incident_id: string;
+            /** Format: uuid */
+            receipt_id: string;
+            /** Format: date-time */
+            received_at: string;
+            /** Format: date-time */
+            signed_at: string;
+        };
+        NotificationReceiptView: {
+            /** Format: uuid */
+            delivery_id: string;
+            /** Format: uuid */
+            receipt_id: string;
+            duplicate: boolean;
+        };
+        AnswerInvestigationPreview: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            conversation_id: string;
+            /** Format: uuid */
+            turn_id: string;
+            /** Format: uuid */
+            answer_revision_id: string;
+            revision: number;
+            /** @enum {string} */
+            mode: "rules_only" | "model_assisted";
+            investigation_id: string | null;
+            resource: components["schemas"]["InvestigationRun__InvestigationResource"] | null;
+            /** @enum {string} */
+            window_state: "known" | "mixed" | "missing";
+            window: components["schemas"]["EvidenceSnapshot__TimeRange"] | null;
+            evidence: {
+                evidence_id: string | null;
+                /** @enum {string} */
+                state: "available" | "expired" | "unavailable";
+                window: components["schemas"]["EvidenceSnapshot__TimeRange"] | null;
+            }[];
+            evidence_truncated: boolean;
+            partial: boolean;
+            /** Format: date-time */
+            observed_at: string;
+            continuation_run_id?: string | null;
+        };
+        InvestigationMeasurementFact: {
+            /** @constant */
+            kind: "useful_evidence";
+            /** Format: uuid */
+            evidence_id: string;
+        } | {
+            /** @constant */
+            kind: "workload_sli";
+            objective_ref: string;
+            /** Format: date-time */
+            window_start: string;
+            /** Format: date-time */
+            window_end: string;
+            good: number;
+            total: number;
+            target_basis_points: number;
+            execution?: {
+                binding: {
+                    /** Format: uuid */
+                    execution_id: string;
+                    /** Format: uuid */
+                    plan_step_id: string;
+                    population_ref: string;
+                };
+                /** @enum {unknown} */
+                phase: "baseline" | "outcome";
+            } | null;
+        } | {
+            /** @constant */
+            kind: "workload_inapplicable";
+            binding: {
+                /** Format: uuid */
+                execution_id: string;
+                /** Format: uuid */
+                plan_step_id: string;
+                population_ref: string;
+            };
+            objective_ref: string;
+            /** @constant */
+            reason: "isolated_diagnostic_target";
+        } | {
+            /** @constant */
+            kind: "operator_time";
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+        } | {
+            /** @constant */
+            kind: "provider_invoice";
+            /** Format: date-time */
+            as_of: string;
+            usd_micros: number;
+        } | {
+            /** @constant */
+            kind: "actionability";
+            actionable: boolean;
+        };
+        RecordInvestigationMeasurement: {
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            investigation_id: string;
+            source_ref: string;
+            fact: components["schemas"]["InvestigationMeasurementFact"];
+        };
+        InvestigationMeasurementReceipt: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            investigation_id: string;
+            source_ref: string;
+            fact: components["schemas"]["InvestigationMeasurementFact"];
+            recorded_by: string;
+            /** Format: date-time */
+            effective_at: string;
+            /** Format: date-time */
+            recorded_at: string;
+        };
+        InvestigationMeasurementHistory: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            investigation_id: string;
+            items: components["schemas"]["InvestigationMeasurementReceipt"][];
+            truncated: boolean;
+        };
+        InvestigationCaseMeasures: {
+            /** Format: uuid */
+            investigation_id: string;
+            /** Format: date-time */
+            opened_at: string;
+            useful_after_seconds: number | null;
+            recovered_after_seconds: number | null;
+            operator_seconds: number | null;
+            billed_usd_micros: number | null;
+            actionable: boolean | null;
+        };
+        InvestigationMeasurementSummary: {
+            investigations: number;
+            useful_evidence_cases: number;
+            useful_p50_seconds: number | null;
+            useful_p90_seconds: number | null;
+            recovered_cases: number;
+            recovery_p50_seconds: number | null;
+            measured_effort_cases: number;
+            measured_operator_seconds: number | null;
+            adjudicated_cases: number;
+            actionable_cases: number;
+            actionable_cases_with_invoice: number;
+            billed_cases: number;
+            observed_billed_usd_micros: string | null;
+            usd_micros_per_actionable_case: string | null;
+        };
+        InvestigationMeasurementReport: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: date-time */
+            from: string;
+            /** Format: date-time */
+            to: string;
+            /** Format: date-time */
+            observed_at: string;
+            summary: components["schemas"]["InvestigationMeasurementSummary"];
+            cases: components["schemas"]["InvestigationCaseMeasures"][];
+            cases_truncated: boolean;
+        };
+        GithubWorkflowObservation: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            source_id: string;
+            mapping_revision: number;
+            repository: string;
+            workflow_path: string;
+            environment: string;
+            run_id: string;
+            run_attempt: number;
+            head_sha: string;
+            head_branch: string;
+            trigger_kind: string;
+            /** @enum {string} */
+            lifecycle: "requested" | "in_progress" | "completed" | "conflict";
+            conclusion: string | null;
+            /** Format: date-time */
+            source_at: string;
+            /** Format: date-time */
+            received_at: string;
+            source_url: string;
+        };
+        GithubWorkflowPage: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            object_id: string;
+            /** @enum {string} */
+            object_kind: "incident" | "investigation";
+            resource: string | null;
+            /** Format: date-time */
+            window_start: string;
+            /** Format: date-time */
+            window_end: string;
+            items: components["schemas"]["GithubWorkflowObservation"][];
+            deployments: components["schemas"]["DeploymentEvidence"][];
+            deployments_partial: boolean;
+            partial: boolean;
+        };
+        GithubWorkflowDelivery: {
+            /** Format: uuid */
+            observation_id: string;
+            duplicate: boolean;
+        };
+        GithubWorkflowPayload: {
+            /** @enum {string} */
+            action: "requested" | "in_progress" | "completed";
+            repository: {
+                id: number;
+                full_name: string;
+            } & {
+                [key: string]: unknown;
+            };
+            workflow: {
+                id: number;
+                path: string;
+            } & {
+                [key: string]: unknown;
+            };
+            workflow_run: {
+                id: number;
+                workflow_id: number;
+                run_attempt: number;
+                status: string;
+                conclusion: string | null;
+                head_branch: string;
+                head_sha: string;
+                event: string;
+                repository: {
+                    id: number;
+                    full_name: string;
+                } & {
+                    [key: string]: unknown;
+                };
+                head_repository: {
+                    id: number;
+                    full_name: string;
+                } & {
+                    [key: string]: unknown;
+                };
+                /** Format: date-time */
+                updated_at: string;
+            } & {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        DeploymentEvidence: {
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            target_id: string;
+            event_kind: string;
+            /** Format: date-time */
+            occurred_at: string;
+            artifact: string;
+            repository: string | null;
+            run_id: string | null;
+            run_attempt: number | null;
+            head_sha: string | null;
+            observation_id: string | null;
+            resource: string | null;
+            observed_at: string | null;
+            previous_at: string | null;
+            previous_digest: string | null;
+            /** @enum {string} */
+            assessment: "deployment_unverified" | "other_resource" | "after_case_opened" | "different_image_observed" | "no_baseline" | "already_running" | "baseline_outside_window" | "target_change_observed";
+            peer_id: string | null;
+            peer_resource: string | null;
+            peer_at: string | null;
+            same_rollout: boolean;
+        };
+        /** @description Coverage of one contiguous series and source generation used in this forecast. */
+        BacklogEta__ForecastInput: {
+            /** Format: double */
+            coverage_ratio: number;
+            evidence_id?: components["schemas"]["BacklogEta__EvidenceId"] | null;
+            generation?: string | null;
+            metric?: string | null;
+            origin: components["schemas"]["BacklogEta__ForecastInputOrigin"];
+            role: string;
+            /** Format: uint32 */
+            sample_count: number;
+            /** Format: date-time */
+            sample_end?: string | null;
+            /** Format: date-time */
+            sample_start?: string | null;
+            unit: string;
+            /** Format: double */
+            value?: number | null;
+            workload?: string | null;
+        };
+        /**
+         * @description Origin of a value displayed alongside a saved forecast.
+         * @enum {string}
+         */
+        BacklogEta__ForecastInputOrigin: "measured" | "derived" | "unknown";
+        /** @description Coverage of one contiguous series and source generation used in this forecast. */
+        CapacityForecast__ForecastInput: {
+            /** Format: double */
+            coverage_ratio: number;
+            evidence_id?: components["schemas"]["CapacityForecast__EvidenceId"] | null;
+            generation?: string | null;
+            metric?: string | null;
+            origin: components["schemas"]["CapacityForecast__ForecastInputOrigin"];
+            role: string;
+            /** Format: uint32 */
+            sample_count: number;
+            /** Format: date-time */
+            sample_end?: string | null;
+            /** Format: date-time */
+            sample_start?: string | null;
+            unit: string;
+            /** Format: double */
+            value?: number | null;
+            workload?: string | null;
+        };
+        /**
+         * @description Origin of a value displayed alongside a saved forecast.
+         * @enum {string}
+         */
+        CapacityForecast__ForecastInputOrigin: "measured" | "derived" | "unknown";
+        /** @description Coverage of one contiguous series and source generation used in this forecast. */
+        ClusterForecastReport__ForecastInput: {
+            /** Format: double */
+            coverage_ratio: number;
+            evidence_id?: components["schemas"]["ClusterForecastReport__EvidenceId"] | null;
+            generation?: string | null;
+            metric?: string | null;
+            origin: components["schemas"]["ClusterForecastReport__ForecastInputOrigin"];
+            role: string;
+            /** Format: uint32 */
+            sample_count: number;
+            /** Format: date-time */
+            sample_end?: string | null;
+            /** Format: date-time */
+            sample_start?: string | null;
+            unit: string;
+            /** Format: double */
+            value?: number | null;
+            workload?: string | null;
+        };
+        /**
+         * @description Origin of a value displayed alongside a saved forecast.
+         * @enum {string}
+         */
+        ClusterForecastReport__ForecastInputOrigin: "measured" | "derived" | "unknown";
+        /**
+         * @description A historical operating regime declared by the metric source.
+         * @enum {string}
+         */
+        BacklogEta__ForecastRegime: "off_peak" | "peak" | "post_scale" | "unknown";
+        /** @description Rolling out-of-sample results. All comparable strategies use identical forecast origins. */
+        BacklogEta__ForecastRegimeScore: {
+            /** Format: uint32 */
+            abstained: number;
+            /** Format: double */
+            abstention_rate?: number | null;
+            /** Format: uint32 */
+            actionable_events: number;
+            /** Format: double */
+            actionable_share?: number | null;
+            /** Format: uint32 */
+            attempted: number;
+            /** Format: double */
+            current_rate_mae?: number | null;
+            /** Format: uint32 */
+            evaluated: number;
+            /** Format: double */
+            false_alarm_ratio?: number | null;
+            /** Format: uint32 */
+            false_alarms: number;
+            /** Format: double */
+            interval_coverage?: number | null;
+            /** Format: double */
+            mean_lead_seconds?: number | null;
+            /** Format: double */
+            model_mae?: number | null;
+            /** Format: double */
+            previous_week_mae?: number | null;
+            /** Format: uint32 */
+            realized_events: number;
+            regime: components["schemas"]["BacklogEta__ForecastRegime"];
+            /** Format: uint32 */
+            warnings: number;
+        };
+        BacklogEta__ForecastWarningGate: {
+            eligible: boolean;
+            /** Format: uint64 */
+            horizon_seconds: number;
+            /** Format: uint64 */
+            minimum_lead_seconds: number;
+            reasons: string[];
+            truncated: boolean;
+            warning: boolean;
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+            workloads: components["schemas"]["BacklogEta__WorkloadForecastGate"][];
+        };
+        BacklogEta__WorkloadForecastGate: {
+            current_regime: components["schemas"]["BacklogEta__ForecastRegime"];
+            eligible: boolean;
+            generation?: string | null;
+            reasons: string[];
+            regimes: components["schemas"]["BacklogEta__ForecastRegimeScore"][];
+            warning: boolean;
+            workload: string;
+        };
+        /**
+         * @description A historical operating regime declared by the metric source.
+         * @enum {string}
+         */
+        CapacityForecast__ForecastRegime: "off_peak" | "peak" | "post_scale" | "unknown";
+        /** @description Rolling out-of-sample results. All comparable strategies use identical forecast origins. */
+        CapacityForecast__ForecastRegimeScore: {
+            /** Format: uint32 */
+            abstained: number;
+            /** Format: double */
+            abstention_rate?: number | null;
+            /** Format: uint32 */
+            actionable_events: number;
+            /** Format: double */
+            actionable_share?: number | null;
+            /** Format: uint32 */
+            attempted: number;
+            /** Format: double */
+            current_rate_mae?: number | null;
+            /** Format: uint32 */
+            evaluated: number;
+            /** Format: double */
+            false_alarm_ratio?: number | null;
+            /** Format: uint32 */
+            false_alarms: number;
+            /** Format: double */
+            interval_coverage?: number | null;
+            /** Format: double */
+            mean_lead_seconds?: number | null;
+            /** Format: double */
+            model_mae?: number | null;
+            /** Format: double */
+            previous_week_mae?: number | null;
+            /** Format: uint32 */
+            realized_events: number;
+            regime: components["schemas"]["CapacityForecast__ForecastRegime"];
+            /** Format: uint32 */
+            warnings: number;
+        };
+        CapacityForecast__ForecastWarningGate: {
+            eligible: boolean;
+            /** Format: uint64 */
+            horizon_seconds: number;
+            /** Format: uint64 */
+            minimum_lead_seconds: number;
+            reasons: string[];
+            truncated: boolean;
+            warning: boolean;
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+            workloads: components["schemas"]["CapacityForecast__WorkloadForecastGate"][];
+        };
+        CapacityForecast__WorkloadForecastGate: {
+            current_regime: components["schemas"]["CapacityForecast__ForecastRegime"];
+            eligible: boolean;
+            generation?: string | null;
+            reasons: string[];
+            regimes: components["schemas"]["CapacityForecast__ForecastRegimeScore"][];
+            warning: boolean;
+            workload: string;
+        };
+        /**
+         * @description A historical operating regime declared by the metric source.
+         * @enum {string}
+         */
+        ClusterForecastReport__ForecastRegime: "off_peak" | "peak" | "post_scale" | "unknown";
+        /** @description Rolling out-of-sample results. All comparable strategies use identical forecast origins. */
+        ClusterForecastReport__ForecastRegimeScore: {
+            /** Format: uint32 */
+            abstained: number;
+            /** Format: double */
+            abstention_rate?: number | null;
+            /** Format: uint32 */
+            actionable_events: number;
+            /** Format: double */
+            actionable_share?: number | null;
+            /** Format: uint32 */
+            attempted: number;
+            /** Format: double */
+            current_rate_mae?: number | null;
+            /** Format: uint32 */
+            evaluated: number;
+            /** Format: double */
+            false_alarm_ratio?: number | null;
+            /** Format: uint32 */
+            false_alarms: number;
+            /** Format: double */
+            interval_coverage?: number | null;
+            /** Format: double */
+            mean_lead_seconds?: number | null;
+            /** Format: double */
+            model_mae?: number | null;
+            /** Format: double */
+            previous_week_mae?: number | null;
+            /** Format: uint32 */
+            realized_events: number;
+            regime: components["schemas"]["ClusterForecastReport__ForecastRegime"];
+            /** Format: uint32 */
+            warnings: number;
+        };
+        ClusterForecastReport__ForecastWarningGate: {
+            eligible: boolean;
+            /** Format: uint64 */
+            horizon_seconds: number;
+            /** Format: uint64 */
+            minimum_lead_seconds: number;
+            reasons: string[];
+            truncated: boolean;
+            warning: boolean;
+            /** Format: date-time */
+            window_end: string;
+            /** Format: date-time */
+            window_start: string;
+            workloads: components["schemas"]["ClusterForecastReport__WorkloadForecastGate"][];
+        };
+        ClusterForecastReport__WorkloadForecastGate: {
+            current_regime: components["schemas"]["ClusterForecastReport__ForecastRegime"];
+            eligible: boolean;
+            generation?: string | null;
+            reasons: string[];
+            regimes: components["schemas"]["ClusterForecastReport__ForecastRegimeScore"][];
+            warning: boolean;
+            workload: string;
+        };
+        /** @description Independent case evidence. An exemption has no SLI counts or measured window. */
+        ExecutionObservationView__ExecutionWorkloadEvidence: {
+            /** Format: date-time */
+            effective_at: string;
+            /** Format: uint32 */
+            good?: number | null;
+            investigation_id: components["schemas"]["ExecutionObservationView__InvestigationId"];
+            /** Format: uuid */
+            measurement_id: string;
+            objective_ref: string;
+            phase: components["schemas"]["ExecutionObservationView__ExecutionWorkloadPhase"];
+            plan_step_id: components["schemas"]["ExecutionObservationView__PlanStepId"];
+            population_ref: string;
+            source_ref: string;
+            /** Format: uint16 */
+            target_basis_points?: number | null;
+            /** Format: uint32 */
+            total?: number | null;
+            /** Format: date-time */
+            window_start?: string | null;
+        };
+        /**
+         * @description The measured interval relative to the selected execution effect.
+         * @enum {string}
+         */
+        ExecutionObservationView__ExecutionWorkloadPhase: "baseline" | "outcome" | "not_applicable";
+        /**
+         * Format: uuid
+         * @description Stable identifier for a multi-step investigation.
+         */
+        ExecutionObservationView__InvestigationId: string;
+        NameserverRouteHistoryPeer: {
+            peer_id: string;
+            /** @enum {string} */
+            state: "observed" | "changed" | "unknown";
+            generation: string | null;
+            published_at: string | null;
+            sampled_at: string | null;
+            oldest_broker_refresh_at: string | null;
+            newest_broker_refresh_at: string | null;
+            broker_endpoints: number | null;
+        };
+        NameserverRouteHistoryPoint: {
+            /** Format: uuid */
+            evidence_id: string;
+            /** Format: date-time */
+            observed_at: string;
+            /** @enum {string} */
+            comparison: "compared_equal" | "stable_observed_difference" | "transient_change_observed" | "incomparable";
+            peers: components["schemas"]["NameserverRouteHistoryPeer"][];
+        };
+        NameserverRouteHistory: {
+            /** Format: uuid */
+            tenant_id: string;
+            /** Format: uuid */
+            cluster_id: string;
+            /** Format: uuid */
+            incident_id: string;
+            topic: string;
+            window: {
+                /** Format: date-time */
+                start: string;
+                /** Format: date-time */
+                end: string;
+            };
+            /** Format: date-time */
+            retained_from: string;
+            /** Format: date-time */
+            retained_until: string;
+            /** @enum {integer} */
+            retention_days: 30;
+            /** @enum {string} */
+            state: "equal" | "stable_difference" | "transient_change" | "incomplete" | "current_only" | "history_expired" | "no_observations";
+            truncated: boolean;
+            points: components["schemas"]["NameserverRouteHistoryPoint"][];
+            current: components["schemas"]["NameserverRouteHistoryPoint"] | null;
         };
     };
     responses: {
@@ -8508,14 +13798,35 @@ export interface operations {
     };
     getCoverage: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Authorized cluster. Omitting it selects the first authorized cluster; facts never combine clusters. */
+                cluster_id?: string;
+                /** @description Supply both identifiers to evaluate only evidence saved in this authorized investigation revision. */
+                investigation_id?: string;
+                /** @description Supply both identifiers to evaluate only evidence saved in this authorized investigation revision. */
+                revision_id?: string;
+                /** @description Exact canonical Evidence resource. Navigation resources are not interchangeable. A resource paired with a revision must be a visible saved reference; resource verification never certifies the cluster overview. */
+                resource?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Legacy coverage plus independently sourced read-only capability facts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        quality?: components["schemas"]["CapabilityQualityProjection"];
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
         };
     };
     listAssets: {
@@ -8911,6 +14222,11 @@ export interface operations {
     listEvidence: {
         parameters: {
             query: {
+                source?: string;
+                resource?: string;
+                observed_from?: string;
+                observed_to?: string;
+                limit?: number;
                 cluster_id: components["parameters"]["ClusterId"];
             };
             header?: never;
@@ -9008,7 +14324,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgePage"];
+                };
+            };
         };
     };
     importKnowledge: {
@@ -9024,7 +14348,15 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeImportResult"];
+                };
+            };
         };
     };
     searchKnowledge: {
@@ -9043,7 +14375,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSearchPage"];
+                };
+            };
         };
     };
     getKnowledgeItem: {
@@ -9057,7 +14397,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeItem"];
+                };
+            };
         };
     };
     reviewKnowledgeItem: {
@@ -9075,7 +14423,15 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeItem"];
+                };
+            };
         };
     };
     recordKnowledgeFeedback: {
@@ -9093,7 +14449,15 @@ export interface operations {
             };
         };
         responses: {
-            200: components["responses"]["JsonObject"];
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeItem"];
+                };
+            };
         };
     };
     getModelCapabilities: {
@@ -9265,6 +14629,48 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    getEvidenceTasks: {
+        parameters: {
+            query: {
+                /** @description Inclusive cluster counting window. Windows over seven days are clipped and marked partial. */
+                window_start?: string;
+                /** @description Inclusive completed window end. A revision uses its saved creation time instead. */
+                window_end?: string;
+                cluster_id: string;
+                investigation_id?: string;
+                revision_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded collection tasks for the authorized cluster */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceTaskPage"];
+                };
+            };
+            /** @description Cluster access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Scoped revision not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9839,6 +15245,64 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["JsonObject"];
                 };
+            };
+        };
+    };
+    getIncidentHandoffs: {
+        parameters: {
+            query?: {
+                /** @description Exclusive event cursor from the preceding page. */
+                before?: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped shift handoff history and latest available diagnosis revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncidentHandoffPage"];
+                };
+            };
+        };
+    };
+    applyIncidentHandoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IncidentHandoffCommand"];
+            };
+        };
+        responses: {
+            /** @description Immutable handoff version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncidentHandoffVersion"];
+                };
+            };
+            /** @description Stale version, changed diagnosis or conflicting command ID. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -15625,7 +21089,9 @@ export interface operations {
     };
     getFleetReleaseReportV1: {
         parameters: {
-            query?: never;
+            query?: {
+                include_pause?: boolean;
+            };
             header?: never;
             path: {
                 id: string;
@@ -18704,6 +24170,1742 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
+            };
+        };
+    };
+    listInvestigationRuns: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+                start?: string;
+                end?: string;
+                resource_kind?: components["schemas"]["InvestigationRunListPage__ResourceKind"];
+                resource_key?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped summaries, filter-bound cursor and current creation policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationRunListPage"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    createInvestigationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateInvestigationRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Exact authorized creation replay; original snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateInvestigationRunResponse"];
+                };
+            };
+            /** @description New queued run and original creation receipt */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateInvestigationRunResponse"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current persisted snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationRun"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    commandInvestigationRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InvestigationCommandRequest"];
+            };
+        };
+        responses: {
+            /** @description Immediate command or exact authorized receipt replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationCommandReceipt"];
+                };
+            };
+            /** @description Newly accepted pause/cancel with admitted attempts still draining */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationCommandReceipt"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listInvestigationRunEvents: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Contiguous events or an explicit snapshot reset */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationRunEventPage"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationRunRevision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                revision_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The actual persisted deterministic revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedInvestigationRunRevision"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationRunControls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Same-revision snapshot and ephemeral caller affordances */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationRunControls"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal; no source content is returned */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    readActionReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                incident_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionReadinessRequest"];
+            };
+        };
+        responses: {
+            /** @description Current non-authorizing candidate facts and safe blockers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionReadinessView"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized request refusal */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getExecutionObservation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded authorized read snapshot; no target operation is performed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionObservationView"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    lookupExecution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecutionLookupRequest"];
+            };
+        };
+        responses: {
+            /** @description Bounded authorized read snapshot; no target operation is performed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutionLookupView"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getPlanExecutions: {
+        parameters: {
+            query: {
+                plan_hash: string;
+            };
+            header?: never;
+            path: {
+                plan_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded authorized read snapshot; no target operation is performed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanExecutionPage"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized read refusal or unavailable retained state */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getKnowledgeHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeHistoryPage"];
+                };
+            };
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Scoped server facts; no target operation or physical-version qualification */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    listNotificationAttemptsV1: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                incident_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAttemptPage"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getIntegrationHealthV1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationHealthView"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    testIntegrationConfigV1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationHealthView"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recordNotificationReceiptV1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignedNotificationReceipt"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationReceiptView"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Immutable identity already belongs to a different record. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    acknowledgeNotificationDeliveryV1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationAcknowledgement"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Immutable identity already belongs to a different record. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAnswerInvestigationPreview: {
+        parameters: {
+            query?: {
+                /** @description Explicit parent selection when the conversation has no linked investigation. */
+                investigation_id?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+                answer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnswerInvestigationPreview"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationMeasurementReport: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                from: string;
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationMeasurementReport"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    recordInvestigationMeasurement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordInvestigationMeasurement"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationMeasurementReceipt"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getInvestigationMeasurementHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cluster_id: string;
+                investigation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvestigationMeasurementHistory"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Sanitized stable error envelope */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    ingestGithubWorkflow: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-GitHub-Event": "workflow_run";
+                "X-GitHub-Delivery": string;
+            };
+            path: {
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubWorkflowPayload"];
+            };
+        };
+        responses: {
+            /** @description Durably stored or replayed delivery */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubWorkflowDelivery"];
+                };
+            };
+            /** @description Invalid signature */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unmapped provider identity */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown source */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflicting delivery or semantic replay */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Body exceeds 256 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsupported workflow delivery */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getGithubWorkflowContext: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                incident_id?: string;
+                investigation_id?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Bounded observations in the case source-time window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubWorkflowPage"];
+                };
+            };
+            /** @description Cluster outside scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Case outside scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Select exactly one incident or investigation */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getNameserverRouteHistory: {
+        parameters: {
+            query: {
+                cluster_id: string;
+                topic: string;
+                start: string;
+                end: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discrete observations and separately labeled current context */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NameserverRouteHistory"];
+                };
+            };
+            /** @description Invalid or unbounded interval */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Cluster outside scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Incident or topic outside scope */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

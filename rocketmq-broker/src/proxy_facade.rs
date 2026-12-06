@@ -13,6 +13,7 @@
 //  limitations under the License.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use rocketmq_model::common::attribute::topic_message_type::TopicMessageType;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::mix_all;
 use rocketmq_observability::TelemetryHandle;
+use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
@@ -34,7 +36,7 @@ use rocketmq_runtime::ChildServiceContext;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_security_api::Principal;
 use rocketmq_store::MessageStoreConfig;
-use rocketmq_transport::api::EmbeddedDispatchOutcome;
+use rocketmq_transport::api::EmbeddedDispatchResult;
 use rocketmq_transport::api::RequestDeadline;
 
 use crate::broker_runtime::BrokerRuntime;
@@ -43,19 +45,18 @@ use crate::lifecycle::BrokerStartupError;
 
 /// In-process embedding entry point for the Broker.
 ///
-/// A `ProxyBrokerFacade` owns a `BrokerRuntime` together with the task group
+/// An `EmbeddedBroker` owns a `BrokerRuntime` together with the task group
 /// used for local request dispatch, and is the supported way to run the Broker
-/// inside another process (for example the Proxy). It is re-exported from the
-/// crate root. Owning a facade means owning the embedded Broker's lifecycle:
+/// inside another process (for example the Proxy). The host owns its lifecycle:
 /// call [`initialize`](Self::initialize) then [`start`](Self::start) before
 /// serving traffic, and [`shutdown`](Self::shutdown) to stop it.
-pub struct ProxyBrokerFacade {
+pub struct EmbeddedBroker {
     runtime: BrokerRuntime,
     local_request_tasks: TaskGroup,
     started: bool,
 }
 
-impl ProxyBrokerFacade {
+impl EmbeddedBroker {
     /// Creates an embedded Broker using the store root carried by `broker_config`.
     ///
     /// This is the narrow constructor for local Proxy composition. Callers that
@@ -73,7 +74,7 @@ impl ProxyBrokerFacade {
         )
     }
 
-    /// Creates a proxy facade from broker configuration using explicit remoting defaults.
+    /// Creates an embedded Broker from broker configuration using explicit remoting defaults.
     ///
     /// # Errors
     ///
@@ -126,7 +127,7 @@ impl ProxyBrokerFacade {
         )
     }
 
-    /// Creates a proxy facade from broker and message-store configurations using explicit remoting defaults.
+    /// Creates an embedded Broker from broker and message-store configurations using explicit remoting defaults.
     ///
     /// # Errors
     ///
@@ -149,7 +150,7 @@ impl ProxyBrokerFacade {
         ))
     }
 
-    /// Creates a proxy facade from an already-[`ValidatedBrokerConfig`], using
+    /// Creates an embedded Broker from an already-[`ValidatedBrokerConfig`], using
     /// the application's default remoting command factory.
     ///
     /// This constructor is infallible: validation happened when the
@@ -169,7 +170,7 @@ impl ProxyBrokerFacade {
         )
     }
 
-    /// Creates a proxy facade from validated configuration using explicit remoting defaults.
+    /// Creates an embedded Broker from validated configuration using explicit remoting defaults.
     pub fn from_validated_config_with_factory(
         validated_config: ValidatedBrokerConfig,
         service_context: ChildServiceContext,
@@ -282,7 +283,10 @@ impl ProxyBrokerFacade {
     ///
     /// The transport boundary fixes the origin to `EmbeddedCaller::BrokerProxy`;
     /// the principal below is a composition-owned service identity and is never
-    /// read from command headers.
+    /// read from command headers. The command carries no client address, so
+    /// message writes that persist a born host (send, reply, recall) are
+    /// rejected; use [`Self::process_client_request`] for commands issued on
+    /// behalf of a Proxy client.
     ///
     /// # Errors
     ///
@@ -294,25 +298,61 @@ impl ProxyBrokerFacade {
         &self,
         request: rocketmq_protocol::protocol::remoting_command::RemotingCommand,
         timeout: Duration,
-    ) -> crate::broker_error::BrokerResult<EmbeddedDispatchOutcome> {
-        self.process_request_with_deadline(request, RequestDeadline::after(timeout))
+    ) -> crate::broker_error::BrokerResult<EmbeddedDispatchResult> {
+        self.process_client_request(request, None, timeout).await
+    }
+
+    /// Dispatches one local Proxy command issued on behalf of a Proxy client.
+    ///
+    /// `client_addr` is the client address that the Proxy observed at its own
+    /// network ingress (gRPC or Remoting). The Broker trusts it as it trusts a
+    /// network peer: message writes persist it as the born host, as Java local
+    /// mode does. It never authenticates or authorizes the command, and command
+    /// headers cannot replace it. `None` behaves like [`Self::process_request`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::process_request`].
+    pub async fn process_client_request(
+        &self,
+        request: rocketmq_protocol::protocol::remoting_command::RemotingCommand,
+        client_addr: Option<SocketAddr>,
+        timeout: Duration,
+    ) -> crate::broker_error::BrokerResult<EmbeddedDispatchResult> {
+        let deadline = RequestDeadline::after(timeout);
+        if RequestCode::from(request.code()) == RequestCode::PopMessage {
+            // The embedded dispatch may outlive its caller. Tie only this POP to a
+            // cancellable child scope so a disconnected client cannot claim a later arrival.
+            let owner = self
+                .local_request_tasks
+                .try_child("embedded-pop")
+                .map_err(|error| crate::broker_error::internal("embedded_pop_scope", error))?;
+            let _cancel_on_drop = owner.cancellation_token().drop_guard();
+            return self
+                .process_request_with_deadline(&owner, request, client_addr, deadline)
+                .await;
+        }
+        self.process_request_with_deadline(&self.local_request_tasks, request, client_addr, deadline)
             .await
     }
 
     async fn process_request_with_deadline(
         &self,
+        owner: &TaskGroup,
         mut request: rocketmq_protocol::protocol::remoting_command::RemotingCommand,
+        client_addr: Option<SocketAddr>,
         deadline: RequestDeadline,
-    ) -> crate::broker_error::BrokerResult<EmbeddedDispatchOutcome> {
+    ) -> crate::broker_error::BrokerResult<EmbeddedDispatchResult> {
         request.make_custom_header_to_net();
         let dispatcher = self
             .runtime
             .canonical_dispatcher()
             .ok_or_else(embedded_broker_request_processor_not_ready)?;
         let result = dispatcher
-            .dispatch_embedded_wait_response(
-                &self.local_request_tasks,
+            .dispatch_embedded_wait_response_for_client(
+                owner,
                 Principal::new("broker-proxy"),
+                client_addr,
                 Some(deadline),
                 request,
             )
@@ -329,24 +369,24 @@ fn embedded_broker_request_processor_not_ready() -> rocketmq_error::SharedError 
 }
 
 fn embedded_dispatch_request_outcome(
-    outcome: EmbeddedDispatchOutcome,
+    outcome: EmbeddedDispatchResult,
     timeout: Duration,
-) -> crate::broker_error::BrokerResult<EmbeddedDispatchOutcome> {
+) -> crate::broker_error::BrokerResult<EmbeddedDispatchResult> {
     match outcome {
-        outcome @ (EmbeddedDispatchOutcome::Reply(_)
-        | EmbeddedDispatchOutcome::OneWay { .. }
-        | EmbeddedDispatchOutcome::Deferred { .. }
-        | EmbeddedDispatchOutcome::NoReply { .. }) => Ok(outcome),
-        EmbeddedDispatchOutcome::DeadlineExceeded => Err(crate::broker_error::timeout(
+        outcome @ (EmbeddedDispatchResult::Reply(_)
+        | EmbeddedDispatchResult::OneWay { .. }
+        | EmbeddedDispatchResult::Deferred { .. }
+        | EmbeddedDispatchResult::NoReply { .. }) => Ok(outcome),
+        EmbeddedDispatchResult::DeadlineExceeded => Err(crate::broker_error::timeout(
             "embedded_broker_response",
             timeout.as_millis().min(u128::from(u64::MAX)) as u64,
         )),
-        EmbeddedDispatchOutcome::AdmissionRejected
-        | EmbeddedDispatchOutcome::Cancelled
-        | EmbeddedDispatchOutcome::SessionClosed
-        | EmbeddedDispatchOutcome::CompletionClosed
-        | EmbeddedDispatchOutcome::IdentityExhausted => Err(embedded_dispatch_source_free_failure()),
-        // `EmbeddedDispatchOutcome` is non-exhaustive; retain the fixed legacy
+        EmbeddedDispatchResult::AdmissionRejected
+        | EmbeddedDispatchResult::Cancelled
+        | EmbeddedDispatchResult::SessionClosed
+        | EmbeddedDispatchResult::CompletionClosed
+        | EmbeddedDispatchResult::IdentityExhausted => Err(embedded_dispatch_source_free_failure()),
+        // `EmbeddedDispatchResult` is non-exhaustive; retain the fixed legacy
         // failure boundary if a future source-free control is introduced.
         _ => Err(embedded_dispatch_source_free_failure()),
     }
@@ -394,7 +434,7 @@ mod tests {
     #[test]
     fn embedded_dispatch_deadline_preserves_legacy_timeout_mapping() {
         let error =
-            embedded_dispatch_request_outcome(EmbeddedDispatchOutcome::DeadlineExceeded, Duration::from_millis(41))
+            embedded_dispatch_request_outcome(EmbeddedDispatchResult::DeadlineExceeded, Duration::from_millis(41))
                 .expect_err("deadline control must remain a Broker timeout");
 
         assert_eq!(error.descriptor(), &rocketmq_error::CORE_OPERATION_TIMED_OUT);
@@ -403,11 +443,11 @@ mod tests {
     #[test]
     fn embedded_dispatch_source_free_controls_keep_fixed_failure_mapping() {
         for outcome in [
-            EmbeddedDispatchOutcome::AdmissionRejected,
-            EmbeddedDispatchOutcome::Cancelled,
-            EmbeddedDispatchOutcome::SessionClosed,
-            EmbeddedDispatchOutcome::CompletionClosed,
-            EmbeddedDispatchOutcome::IdentityExhausted,
+            EmbeddedDispatchResult::AdmissionRejected,
+            EmbeddedDispatchResult::Cancelled,
+            EmbeddedDispatchResult::SessionClosed,
+            EmbeddedDispatchResult::CompletionClosed,
+            EmbeddedDispatchResult::IdentityExhausted,
         ] {
             let error = embedded_dispatch_request_outcome(outcome, Duration::ZERO)
                 .expect_err("source-free control must not become an operational error");

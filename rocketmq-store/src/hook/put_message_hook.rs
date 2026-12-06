@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use rocketmq_model::common::message::MessageTrait;
+use std::sync::Arc;
+
+use crate::append::AppendMessage;
 
 use crate::base::message_result::PutMessageResult;
 
@@ -31,8 +33,11 @@ pub trait PutMessageHook {
     /// # Returns
     ///
     /// The result of putting the message
-    fn execute_before_put_message(&self, msg: &mut dyn MessageTrait) -> Option<PutMessageResult>;
+    fn execute_before_put_message(&self, msg: &mut AppendMessage) -> Option<PutMessageResult>;
 }
 
-/// Alias for `Arc<dyn PutMessageHook>`.
+/// Alias for a boxed hook, used by the public `BrokerStorePort` adapter.
 pub type BoxedPutMessageHook = Box<dyn PutMessageHook + Send + Sync + 'static>;
+
+/// Alias for a shared hook handle, used by the internal engine registration and snapshots.
+pub(crate) type ArcPutMessageHook = Arc<dyn PutMessageHook + Send + Sync + 'static>;

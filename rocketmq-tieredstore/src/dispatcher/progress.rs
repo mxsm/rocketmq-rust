@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use parking_lot::RwLock;
+use rocketmq_runtime::TaskGroup;
 use rocketmq_store_api::CursorAdvanceDisposition;
 use rocketmq_store_api::DerivedCheckpoint;
 use rocketmq_store_api::DerivedCursor;
@@ -57,6 +58,7 @@ pub struct TieredDispatchHealth {
     retry_count: usize,
     retry_source_bytes: u64,
     oldest_retry_age: Duration,
+    oldest_failed_at_millis: Option<u64>,
     minimum_pinned_offset: Option<u64>,
     minimum_pinned_wal_segment: Option<u64>,
 }
@@ -69,6 +71,7 @@ impl TieredDispatchHealth {
             retry_count: 0,
             retry_source_bytes: 0,
             oldest_retry_age: Duration::ZERO,
+            oldest_failed_at_millis: None,
             minimum_pinned_offset: None,
             minimum_pinned_wal_segment: None,
         }
@@ -102,6 +105,16 @@ impl TieredDispatchHealth {
     /// Returns the age of the oldest retry record.
     pub const fn oldest_retry_age(&self) -> Duration {
         self.oldest_retry_age
+    }
+
+    /// Computes ledger age at the reader's timestamp without refreshing retry state.
+    /// A clock before the first failure cannot establish an age.
+    pub fn oldest_retry_age_at(&self, now_millis: u64) -> Option<Duration> {
+        match self.oldest_failed_at_millis {
+            Some(first) => now_millis.checked_sub(first).map(Duration::from_millis),
+            None if self.retry_count == 0 => Some(Duration::ZERO),
+            None => None,
+        }
     }
 
     /// Returns the minimum physical offset that must remain available for retry.
@@ -212,7 +225,7 @@ pub(crate) enum RecordDisposition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FailureRecordOutcome {
+pub(crate) enum RetryLedgerRecordResult {
     Recorded,
     AlreadyCommitted,
 }
@@ -239,7 +252,11 @@ pub(crate) struct TieredProgressTracker {
 }
 
 impl TieredProgressTracker {
-    pub(crate) fn new(config: &TieredStoreConfig, health: Arc<RwLock<TieredDispatchHealth>>) -> Self {
+    pub(crate) fn new(
+        config: &TieredStoreConfig,
+        health: Arc<RwLock<TieredDispatchHealth>>,
+        task_group: TaskGroup,
+    ) -> Self {
         Self {
             source_epoch: config.source_epoch,
             retry_max_entries: config.retry_ledger_max_entries.max(1),
@@ -248,7 +265,7 @@ impl TieredProgressTracker {
             retry_backoff_initial: config.retry_backoff_initial.max(Duration::from_millis(1)),
             retry_backoff_max: config.retry_backoff_max.max(config.retry_backoff_initial),
             source_wal_segment_size: config.source_wal_segment_size.max(1),
-            persistence: TieredProgressPersistence::new(config.store_path_root_dir.clone()),
+            persistence: TieredProgressPersistence::new(config.store_path_root_dir.clone(), task_group),
             state: Mutex::new(TieredProgressState::default()),
             health,
             loaded: AtomicBool::new(false),
@@ -311,6 +328,10 @@ impl TieredProgressTracker {
         Ok(())
     }
 
+    pub(crate) async fn drain_pending_writes(&self) -> Result<(), StoreError> {
+        self.persistence.drain().await
+    }
+
     pub(crate) const fn retry_poll_interval(&self) -> Duration {
         self.retry_backoff_initial
     }
@@ -365,7 +386,7 @@ impl TieredProgressTracker {
         record: DerivedRecordId,
         request: &TieredDispatchRequest,
         now_millis: u64,
-    ) -> Result<Result<FailureRecordOutcome, RetryCapacityRejection>, StoreError> {
+    ) -> Result<Result<RetryLedgerRecordResult, RetryCapacityRejection>, StoreError> {
         self.validate_epoch(record)?;
         let mut state_guard = self.state.lock().await;
         let mut candidate = state_guard.clone();
@@ -378,7 +399,7 @@ impl TieredProgressTracker {
         {
             CursorAdvanceDisposition::AlreadyCommitted => {
                 if !candidate.retries.contains_key(&record) {
-                    return Ok(Ok(FailureRecordOutcome::AlreadyCommitted));
+                    return Ok(Ok(RetryLedgerRecordResult::AlreadyCommitted));
                 }
                 None
             }
@@ -418,7 +439,7 @@ impl TieredProgressTracker {
         self.persist_candidate(&candidate).await?;
         *state_guard = candidate.clone();
         self.refresh_health(&candidate, now_millis, self.health_readiness(&candidate, now_millis));
-        Ok(Ok(FailureRecordOutcome::Recorded))
+        Ok(Ok(RetryLedgerRecordResult::Recorded))
     }
 
     pub(crate) async fn due_retries(&self, now_millis: u64) -> Vec<TieredRetryEntry> {
@@ -544,12 +565,16 @@ impl TieredProgressTracker {
         let minimum_pinned_offset = state.retries.keys().map(|record| record.physical_offset()).min();
         let minimum_pinned_wal_segment =
             minimum_pinned_offset.map(|offset| offset / self.source_wal_segment_size * self.source_wal_segment_size);
+        let oldest_failed_at_millis = state.retries.values().map(|entry| entry.first_failed_at_millis).min();
         *self.health.write() = TieredDispatchHealth {
             readiness: readiness.unwrap_or(TieredDispatchReadiness::Healthy),
             cursor: state.cursor,
             retry_count: state.retries.len(),
             retry_source_bytes: retry_source_bytes(&state.retries),
-            oldest_retry_age: oldest_retry_age(&state.retries, now_millis),
+            oldest_retry_age: Duration::from_millis(
+                oldest_failed_at_millis.map_or(0, |first| now_millis.saturating_sub(first)),
+            ),
+            oldest_failed_at_millis,
             minimum_pinned_offset,
             minimum_pinned_wal_segment,
         };

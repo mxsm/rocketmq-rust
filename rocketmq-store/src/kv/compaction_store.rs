@@ -40,7 +40,6 @@ use crate::kv::compaction_generation::CompactionQueues;
 use crate::kv::compaction_generation::CompactionRecord;
 use crate::kv::compaction_generation::CurrentPointer;
 use crate::kv::compaction_generation::GenerationMetadata;
-use crate::log_file::mapped_file::MappedFile;
 use crate::runtime::StoreRuntimeScope;
 
 type PayloadResolver = dyn Fn(i64, i32) -> Option<Bytes> + Send + Sync;
@@ -412,33 +411,6 @@ impl CompactionStore {
             .insert(record.queue_offset, record);
     }
 
-    pub fn dispatch_from_commit_log<MF: MappedFile>(
-        &self,
-        dispatch_request: &DispatchRequest,
-        commit_log_file: &MF,
-    ) -> bool {
-        if !dispatch_request.success
-            || dispatch_request.msg_size <= 0
-            || dispatch_request.commit_log_offset < 0
-            || dispatch_request.consume_queue_offset < 0
-        {
-            return false;
-        }
-        let file_from_offset = commit_log_file.get_file_from_offset() as i64;
-        if dispatch_request.commit_log_offset < file_from_offset {
-            return false;
-        }
-        let pos = (dispatch_request.commit_log_offset - file_from_offset) as usize;
-        if commit_log_file
-            .get_data(pos, dispatch_request.msg_size as usize)
-            .is_none()
-        {
-            return false;
-        }
-        self.put_dispatch_message(dispatch_request);
-        true
-    }
-
     pub async fn compact_once(&self) -> Result<usize, StoreError> {
         let _generation_guard = self.generation_lock.lock().await;
         self.cleanup_retired().await?;
@@ -542,38 +514,6 @@ impl CompactionStore {
         self.fail_if(FaultStage::Cleanup)?;
         self.cleanup_retired().await?;
         Ok(removed)
-    }
-
-    pub(crate) async fn rollback_to_previous_generation(&self) -> Result<bool, StoreError> {
-        let _generation_guard = self.generation_lock.lock().await;
-        let (current, previous, next_generation) = {
-            let state = self.state.read();
-            let Some(previous) = state.previous.clone() else {
-                return Ok(false);
-            };
-            (state.current.clone(), previous, state.next_generation)
-        };
-        if let Some(root) = self.root.clone() {
-            compaction_generation::write_current(
-                self.runtime_scope()?,
-                root,
-                CurrentPointer {
-                    current: previous.metadata.generation,
-                    previous: Some(current.metadata.generation),
-                    next_generation,
-                },
-            )
-            .await?;
-        }
-        let mut state = self.state.write();
-        state.current = previous;
-        state.previous = Some(current);
-        state.read_state = CompactionReadState::Recovering {
-            generation: state.current.metadata.generation,
-            durable_watermark: state.current.metadata.max_physical_offset,
-            required_wal_position: state.current.metadata.max_physical_offset,
-        };
-        Ok(true)
     }
 
     async fn materialize_queues(&self, queues: &CompactionQueues) -> Result<CompactionQueues, StoreError> {

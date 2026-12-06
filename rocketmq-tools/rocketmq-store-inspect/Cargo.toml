@@ -30,7 +30,7 @@ rust-version.workspace = true
 [dependencies]
 rocketmq-error         = { workspace = true }
 rocketmq-model         = { workspace = true }
-rocketmq-store         = { workspace = true }
+rocketmq-store         = { workspace = true, features = ["extended_timeline"] }
 rocketmq-store-rocksdb = { workspace = true }
 
 
@@ -39,7 +39,7 @@ tabled         = "0.22.0"
 bytes          = { workspace = true }
 cheetah-string = { workspace = true }
 config         = { workspace = true }
-fs2            = "0.4"
+fs4            = "1.1.1"
 serde          = { workspace = true }
 serde_json     = { workspace = true }
 

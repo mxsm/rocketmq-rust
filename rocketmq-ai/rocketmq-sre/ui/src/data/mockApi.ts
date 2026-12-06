@@ -1,4 +1,5 @@
 import { ApiError, type SreApi } from "@/api/client";
+
 import type {
   ActionItem,
   ActionItemPatchRequest,
@@ -64,6 +65,8 @@ import {
 } from "./phase4AutonomyDemo";
 import { phase4AutonomyScopes } from "./phase4AutonomySettingsDemo";
 import { createModelLifecycleMock } from "./modelLifecycleMock";
+import { createKnowledgeMock } from "./knowledgeMock";
+import { createEvidenceQualityDemo, demoCapabilityQuality } from "./evidenceQualityDemo";
 import { phase4ModelCapabilities } from "./phase4ModelDemo";
 import {
   demoIncidentOperations,
@@ -93,6 +96,10 @@ function wait(signal?: AbortSignal) {
       { once: true },
     );
   });
+}
+
+async function manualRunServiceUnavailable(): Promise<never> {
+  throw new ApiError(503, "run_service_unavailable", "Run service unavailable");
 }
 
 function clone<T>(value: T): T {
@@ -225,14 +232,15 @@ function mockDiagnosticPack(resource: string) {
 }
 
 export function createMockSreApi(auth?: ApiRequestContext): SreApi {
+  const qualityDemo = createEvidenceQualityDemo();
   const clusters = clone(demoClusters);
   const conversations = clone(phase1Conversations.items);
   const conversationTurns = new Map<string, ConversationTurnView[]>();
-  const investigations = clone(phase1Investigations.items);
+  const investigations = [...clone(phase1Investigations.items), ...qualityDemo.investigations];
   const incidents = clone(phase1Incidents.items);
   const inspections = clone(phase1Inspections.items);
   const recommendations = clone(phase1Recommendations.items);
-  const evidence = clone(phase1Evidence.items);
+  const evidence = [...clone(phase1Evidence.items), ...qualityDemo.evidence];
   const postmortems = mockPostmortems;
   const actionItems = mockActionItems;
   const incidentOperations = clone(demoIncidentOperations);
@@ -272,6 +280,7 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
   };
 
   return {
+    ...createKnowledgeMock(clone(phase1Knowledge.items), auth, wait),
     listClusters: async (signal) => {
       await wait(signal);
       return clone(
@@ -317,9 +326,19 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         ],
       };
     },
-    getCoverage: async (signal) => {
+    getEvidenceTasks: async (clusterId, _binding, signal) => {
       await wait(signal);
-      return clone(demoCoverage);
+      scope(clusterId);
+      return unavailable("persisted evidence collection tasks");
+    },
+    getCoverage: async (signal, clusterId, binding) => {
+      await wait(signal);
+      if (clusterId) scope(clusterId);
+      const view = binding ? investigations.find((item) => item.investigation.id === binding.investigationId && item.investigation.cluster_id === clusterId && item.investigation.tenant_id === (auth?.tenantId ?? DEMO_TENANT_ID)) : undefined;
+      const revision = binding ? view?.diagnosis_revisions.find((item) => item.id === binding.revisionId) : undefined;
+      if (binding && (!clusterId || !view || !revision)) throw new ApiError(404, "diagnosis_revision_not_found", "diagnosis revision was not found in the authorized cluster");
+      const boundEvidence = revision ? evidence.filter((item) => revision.evidence_ids.includes(item.evidence_id)) : evidence;
+      return { ...clone(demoCoverage), quality: { ...demoCapabilityQuality(clusterId, auth?.tenantId ?? DEMO_TENANT_ID, boundEvidence), investigation_id: binding?.investigationId ?? null, revision_id: binding?.revisionId ?? null } };
     },
     getHealth: async (signal) => {
       await wait(signal);
@@ -496,6 +515,12 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
       }
       return clone(result);
     },
+    getAnswerPreview: async () => {
+      throw new ApiError(503, "saved_answer_required", "Answer previews require persisted evidence.");
+    },
+    createInvestigation: async () => {
+      throw new ApiError(503, "investigation_service_required", "Creating an investigation requires a control plane.");
+    },
     listConversationTurns: async (id, signal) => {
       await wait(signal);
       const conversation =
@@ -617,7 +642,27 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
       const turns = conversationTurns.get(id) ?? [];
       turns.push(result);
       conversationTurns.set(id, turns);
+      evidence.push({
+        ...clone(phase1Evidence.items[0]),
+        evidence_id: evidenceId,
+        tenant_id: conversation.conversation.tenant_id,
+        cluster_id: conversation.conversation.cluster_id,
+        source,
+        resource: queryResource,
+        observed_at: now,
+        time_range: { start: new Date(Date.parse(now) - (input.window_seconds ?? 900) * 1000).toISOString(), end: now },
+        freshness_seconds: 2,
+        partial: false,
+        coverage: "available",
+        content_hash: result.answer!.citations[0].content_hash,
+        correlation_id: correlationId,
+        query_id: turnId,
+        warnings: [],
+        content: { storage: "inline", value: { demo: true, source, resource: queryResource, status: "available" } },
+      });
+      conversation.conversation.updated_at = now;
       if (investigationView && diagnosisRevision) {
+        investigationView.investigation.updated_at = now;
         investigationView.diagnosis_revisions.push(diagnosisRevision);
         investigationView.timeline.push({
           id: crypto.randomUUID(),
@@ -714,6 +759,14 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         (item) => item.investigation.cluster_id,
       );
     },
+    // Demo records remain manual; they cannot grant real run controls or receipts.
+    listInvestigationRuns: manualRunServiceUnavailable,
+    getInvestigationRun: manualRunServiceUnavailable,
+    getInvestigationRunControls: manualRunServiceUnavailable,
+    createInvestigationRun: manualRunServiceUnavailable,
+    commandInvestigationRun: manualRunServiceUnavailable,
+    getInvestigationRunEvents: manualRunServiceUnavailable,
+    getInvestigationRunRevision: manualRunServiceUnavailable,
     getInvestigation: async (id, signal) => {
       await wait(signal);
       const result =
@@ -776,6 +829,16 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         unavailable("incident");
       scope(result.incident.cluster_id);
       return clone(result);
+    },
+    getNameserverRouteHistory: async (id, query, signal) => {
+      await wait(signal);
+      scope(query.cluster_id);
+      const incident = incidents.find((item) => item.incident.id === id)?.incident;
+      if (!incident || incident.cluster_id !== query.cluster_id || (auth && incident.tenant_id !== auth.tenantId) ||
+          ![`topic/${query.topic}`, `namesrv-route/${query.topic}`].includes(incident.resource ?? "")) {
+        return unavailable("incident");
+      }
+      throw new ApiError(503, "route_history_unavailable", "Route history requires a control plane.");
     },
     getIncidentTopology: async (id, signal) => {
       await wait(signal);
@@ -889,6 +952,25 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         cluster_mutation_performed: false,
       });
     },
+    getGithubWorkflowContext: async (kind, id, cluster, signal) => {
+      await wait(signal);
+      scope(cluster);
+      const obj = kind === "incident" ? incidents.find(v => v.incident.id === id)?.incident :
+        investigations.find(v => v.investigation.id === id)?.investigation;
+      if (!obj || obj.cluster_id !== cluster) return unavailable(kind);
+      return {tenant_id: obj.tenant_id, cluster_id: cluster, object_id:id, object_kind:kind, resource:obj.resource ?? null,
+        window_start: new Date(Date.parse(obj.created_at) - 86400000).toISOString(), window_end:obj.updated_at, items:[], partial:false, deployments:[], deployments_partial:false};
+    },
+    getIncidentHandoffs: async (id, _before, signal) => {
+      await wait(signal);
+      const view = incidents.find((item) => item.incident.id === id) ?? unavailable("incident");
+      scope(view.incident.cluster_id);
+      return { tenant_id: view.incident.tenant_id, cluster_id: view.incident.cluster_id,
+        incident_id: id, current_basis: null, versions: [], notification_targets: [], targets_truncated: false, next_before: null };
+    },
+    applyIncidentHandoff: async () => {
+      throw new ApiError(503, "handoff_service_required", "Recording a shift handoff requires a control plane.");
+    },
     getShiftHandoff: async (clusterId, signal) => {
       await wait(signal);
       if (clusterId) {
@@ -908,6 +990,7 @@ export function createMockSreApi(auth?: ApiRequestContext): SreApi {
         ] as const) {
           summary[key] = [];
         }
+        summary.incident_activity = { ended_incidents: [], awaiting_acknowledgement: [], truncated_groups: [] };
       }
       return summary;
     },

@@ -76,8 +76,8 @@ fn load_config_table_with(
 pub struct KVConfigManager {
     /// Configuration storage: namespace -> (key -> value)
     pub(crate) config_table: Arc<dashmap::DashMap<Namespace, ConfigMap>>,
-    /// Runtime inner for accessing configuration
-    pub(crate) name_server_runtime_inner: NameServerRuntimeHandle,
+    /// Non-owning handle to the NameServer runtime, used to access configuration
+    pub(crate) name_server_runtime_handle: NameServerRuntimeHandle,
     /// Bounded, lifecycle-owned durable-before-publish mutation service.
     mutation_service: Result<KvMutationService, SharedError>,
     /// Production persistence owner. Absence is retained only for legacy
@@ -90,13 +90,14 @@ impl KVConfigManager {
     ///
     /// # Arguments
     ///
-    /// * `namesrv_config` - The configuration for the Namesrv.
+    /// * `name_server_runtime_handle` - Non-owning handle to the NameServer runtime;
+    ///   holds a weak reference to the runtime root and provides access to configuration.
     ///
     /// # Returns
     ///
     /// A new `KVConfigManager` instance.
     pub(crate) fn new(
-        name_server_runtime_inner: NameServerRuntimeHandle,
+        name_server_runtime_handle: NameServerRuntimeHandle,
         metadata_io: Option<Result<MetadataIoActor, RuntimeError>>,
         service_context: &ChildServiceContext,
         target: PathBuf,
@@ -126,7 +127,7 @@ impl KVConfigManager {
         };
         Self {
             config_table,
-            name_server_runtime_inner,
+            name_server_runtime_handle,
             mutation_service,
             metadata_io,
         }
@@ -165,10 +166,11 @@ impl KVConfigManager {
     /// A reference to the Namesrv configuration.
     #[inline]
     pub fn get_namesrv_config(&self) -> Arc<NamesrvConfig> {
-        self.name_server_runtime_inner.name_server_config()
+        self.name_server_runtime_handle.name_server_config()
     }
 
-    /// Gets the number of pending changes since last persistence
+    /// Gets the number of pending commands in the current mutation snapshot,
+    /// or zero if the snapshot is unavailable.
     #[inline]
     pub fn pending_changes(&self) -> usize {
         self.mutation_snapshot().map_or(0, |snapshot| snapshot.pending_commands)
@@ -180,14 +182,18 @@ impl KVConfigManager {
 }
 
 impl KVConfigManager {
-    /// Loads key-value configurations from a file.
+    /// Loads namespace maps from the configured KV file.
     ///
-    /// # Returns
+    /// A missing or zero-length file leaves the in-memory table unchanged and
+    /// returns `Ok(())`. Each loaded map replaces any existing map for its
+    /// namespace. Namespaces absent from the file are preserved.
     ///
-    /// - `Ok(())` if loading succeeds or file doesn't exist
-    /// - `Err(SharedError)` if deserialization fails
+    /// # Errors
+    ///
+    /// Returns an error if reading the file fails for a reason other than a
+    /// missing file, or if its nonempty contents cannot be decoded.
     pub fn load(&self) -> NameServerResult<()> {
-        let namesrv_config = self.name_server_runtime_inner.name_server_config();
+        let namesrv_config = self.name_server_runtime_handle.name_server_config();
         let config_path = Path::new(namesrv_config.kv_config_path.as_str());
         let config_table =
             load_config_table_with(config_path, |path| std::fs::read_to_string(path)).inspect_err(|error| {
@@ -222,7 +228,7 @@ impl KVConfigManager {
     /// - `Ok(())` if update succeeds
     /// - `Err(SharedError)` if validation fails
     pub fn update_namesrv_config(&self, updates: HashMap<CheetahString, CheetahString>) -> NameServerResult<()> {
-        let result = self.name_server_runtime_inner.update_name_server_config(updates);
+        let result = self.name_server_runtime_handle.update_name_server_config(updates);
 
         if result.is_ok() {
             debug!("Namesrv configuration updated successfully");
@@ -249,17 +255,14 @@ impl KVConfigManager {
         Ok(())
     }
 
-    /// Conditionally persists configuration based on pending changes and time threshold.
+    /// Requests persistence if the mutation service reports pending commands.
     ///
-    /// This method implements deferred persistence to reduce I/O operations:
-    /// - Persists if pending changes exceed AUTO_PERSIST_THRESHOLD
-    /// - Persists if MIN_PERSIST_INTERVAL has elapsed since last persistence
+    /// Returns `Ok(false)` when the observed count is zero. For a positive
+    /// count, waits for `persist_until(deadline)` and returns `Ok(true)` on success.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// - `Ok(true)` if persistence was performed
-    /// - `Ok(false)` if persistence was skipped
-    /// - `Err(SharedError)` if persistence fails
+    /// Propagates any error returned by `persist_until`.
     pub async fn persist_if_needed(&self, deadline: MetadataDeadline) -> NameServerResult<bool> {
         if self.pending_changes() > 0 {
             self.persist_until(deadline).await?;
@@ -269,7 +272,7 @@ impl KVConfigManager {
         }
     }
 
-    /// Forces immediate persistence regardless of thresholds.
+    /// Calls `persist_until(deadline)` unconditionally, whether or not commands are pending.
     ///
     /// This should be called when shutting down or when immediate
     /// durability is required.

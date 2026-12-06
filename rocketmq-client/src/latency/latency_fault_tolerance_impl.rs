@@ -28,8 +28,8 @@ use rocketmq_runtime::ScheduledTaskSnapshot;
 use serde::Serialize;
 
 use crate::latency::latency_fault_tolerance::LatencyFaultTolerance;
-use crate::latency::resolver::Resolver;
-use crate::latency::service_detector::ServiceDetector;
+use crate::latency::resolver::BrokerEndpointResolver;
+use crate::latency::service_detector::BrokerReachabilityProbe;
 use crate::runtime::schedule_client_fixed_delay_task_with_context;
 use crate::runtime::ClientScheduledTaskHandle;
 
@@ -239,8 +239,8 @@ impl<R, S> LatencyFaultToleranceImpl<R, S> {
 
 impl<R, S> LatencyFaultTolerance<CheetahString> for LatencyFaultToleranceImpl<R, S>
 where
-    R: Resolver,
-    S: ServiceDetector,
+    R: BrokerEndpointResolver,
+    S: BrokerReachabilityProbe,
 {
     async fn update_fault_item(
         &self,
@@ -249,14 +249,21 @@ where
         not_available_duration: u64,
         reachable: bool,
     ) {
-        let entry = self
-            .fault_item_table
-            .entry(name.clone())
-            .or_insert_with(|| Arc::new(FaultItem::new(name.clone())));
+        // Every successful send updates its broker's item. Look it up under the shard read lock and
+        // only take the write lock the first time a broker is seen; the item's fields are atomic.
+        let existing = self.fault_item_table.get(&name).map(|item| Arc::clone(item.value()));
+        let item = existing.unwrap_or_else(|| {
+            Arc::clone(
+                self.fault_item_table
+                    .entry(name.clone())
+                    .or_insert_with(|| Arc::new(FaultItem::new(name.clone())))
+                    .value(),
+            )
+        });
 
-        entry.set_current_latency(current_latency);
-        entry.update_not_available_duration_at(not_available_duration, self.clock.now_millis());
-        entry.set_reachable(reachable);
+        item.set_current_latency(current_latency);
+        item.update_not_available_duration_at(not_available_duration, self.clock.now_millis());
+        item.set_reachable(reachable);
 
         if !reachable {
             info!("{} is unreachable, it will not be used until it's reachable", name);
@@ -424,15 +431,14 @@ fn spawn_detector_loop<R, S>(
     scan_interval: Duration,
 ) -> Option<FaultDetectorTaskHandle>
 where
-    R: Resolver,
-    S: ServiceDetector,
+    R: BrokerEndpointResolver,
+    S: BrokerReachabilityProbe,
 {
     match schedule_client_fixed_delay_task_with_context(
         service_context,
         "rocketmq-client-fault-detector",
         initial_delay,
         scan_interval,
-        DETECTOR_TASK_SHUTDOWN_TIMEOUT,
         move || {
             let detector = this.clone();
             async move {
@@ -512,7 +518,7 @@ pub async fn run_latency_fault_detector_lifecycle_probe(
 
 struct ProbeResolver;
 
-impl Resolver for ProbeResolver {
+impl BrokerEndpointResolver for ProbeResolver {
     async fn resolve(&self, _name: &CheetahString) -> Option<CheetahString> {
         None
     }
@@ -520,7 +526,7 @@ impl Resolver for ProbeResolver {
 
 struct ProbeServiceDetector;
 
-impl ServiceDetector for ProbeServiceDetector {
+impl BrokerReachabilityProbe for ProbeServiceDetector {
     async fn detect(&self, _endpoint: &str, _timeout_millis: u64) -> bool {
         true
     }
@@ -707,7 +713,7 @@ mod tests {
 
     struct NoopResolver;
 
-    impl Resolver for NoopResolver {
+    impl BrokerEndpointResolver for NoopResolver {
         async fn resolve(&self, _name: &CheetahString) -> Option<CheetahString> {
             None
         }
@@ -715,7 +721,7 @@ mod tests {
 
     struct NoopServiceDetector;
 
-    impl ServiceDetector for NoopServiceDetector {
+    impl BrokerReachabilityProbe for NoopServiceDetector {
         async fn detect(&self, _endpoint: &str, _timeout_millis: u64) -> bool {
             true
         }
@@ -723,7 +729,7 @@ mod tests {
 
     struct StaticResolver;
 
-    impl Resolver for StaticResolver {
+    impl BrokerEndpointResolver for StaticResolver {
         async fn resolve(&self, _name: &CheetahString) -> Option<CheetahString> {
             Some(CheetahString::from_static_str("127.0.0.1:10911"))
         }
@@ -734,7 +740,7 @@ mod tests {
         release: Arc<tokio::sync::Notify>,
     }
 
-    impl Resolver for BlockingResolver {
+    impl BrokerEndpointResolver for BlockingResolver {
         async fn resolve(&self, _name: &CheetahString) -> Option<CheetahString> {
             self.entered.notify_one();
             self.release.notified().await;
@@ -746,7 +752,7 @@ mod tests {
         timeout_millis: Arc<AtomicU64>,
     }
 
-    impl ServiceDetector for RecordingServiceDetector {
+    impl BrokerReachabilityProbe for RecordingServiceDetector {
         async fn detect(&self, _endpoint: &str, timeout_millis: u64) -> bool {
             self.timeout_millis
                 .store(timeout_millis, std::sync::atomic::Ordering::Release);
@@ -858,7 +864,6 @@ mod tests {
             "latency-fault-detector-sync-shutdown-test",
             Duration::ZERO,
             Duration::from_secs(60),
-            Duration::from_millis(20),
             move || {
                 let started = started_in_task.clone();
                 let dropped = dropped_in_task.clone();
@@ -902,7 +907,6 @@ mod tests {
                 "latency-fault-detector-clean-shutdown-test",
                 Duration::ZERO,
                 Duration::from_secs(60),
-                Duration::from_secs(1),
                 move || {
                     let completed = completed_in_task.clone();
                     async move {
@@ -936,7 +940,6 @@ mod tests {
                 "latency-fault-detector-timeout-shutdown-test",
                 Duration::ZERO,
                 Duration::from_secs(60),
-                Duration::from_millis(20),
                 move || {
                     let dropped = dropped_in_task.clone();
                     let started = started_in_task.clone();

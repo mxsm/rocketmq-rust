@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useParams } from 'react-router-dom';
 import EntityDetailPage from '../components/EntityDetailPage';
 import TopicDetailContent from './topics/TopicDetailContent';
@@ -9,9 +10,9 @@ export default function TopicDetailPage() {
     <EntityDetailPage
       className="entity-detail-page topic-detail-page"
       title={topic}
-      description="Inspect topic offsets, route queues, and API-backed configuration."
+      description={t('Inspect topic offsets, route queues, and API-backed configuration.')}
       backTo="/topics"
-      backLabel="Back to topics"
+      backLabel={t('Back to topics')}
     >
       <TopicDetailContent topicName={topic} />
     </EntityDetailPage>

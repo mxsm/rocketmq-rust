@@ -16,14 +16,14 @@
 
 use rocketmq_client_rust::AllocateMessageQueueAveragely as LegacyAverage;
 use rocketmq_client_rust::AllocateMessageQueueStrategy as LegacyAllocationStrategy;
-use rocketmq_client_rust::PullOutcome;
+use rocketmq_client_rust::PullResponse;
 use rocketmq_client_rust::PullResult;
 use rocketmq_client_rust::PullStatus as LegacyPullStatus;
 use rocketmq_client_rust::QueryResult as LegacyQueryResult;
 use rocketmq_client_rust::SendResult as LegacySendResult;
 use rocketmq_client_rust::SendStatus as LegacySendStatus;
+use rocketmq_client_rust::StoredMessage;
 use rocketmq_model::allocation::AllocateMessageQueueAveragely;
-use rocketmq_model::common::message::message_ext::MessageExt;
 use rocketmq_model::result::PullStatus;
 use rocketmq_model::result::QueryResult;
 use rocketmq_model::result::SendResult;
@@ -40,7 +40,7 @@ fn legacy_client_results_are_canonical_model_types() {
     fn pull_status_identity(value: PullStatus) -> LegacyPullStatus {
         value
     }
-    fn query_identity(value: QueryResult<MessageExt>) -> LegacyQueryResult {
+    fn query_identity(value: QueryResult<StoredMessage>) -> LegacyQueryResult {
         value
     }
 
@@ -67,11 +67,11 @@ fn legacy_allocation_contract_is_the_canonical_model_contract() {
 #[test]
 fn pull_result_adapter_preserves_message_presence_and_order() {
     let absent = PullResult::new(PullStatus::Found, 12, 1, 20, None);
-    let absent_round_trip = PullResult::from(PullOutcome::from(&absent));
+    let absent_round_trip = PullResult::from(PullResponse::from(&absent));
     assert!(absent_round_trip.msg_found_list().is_none());
 
     let present_empty = PullResult::new(PullStatus::Found, 12, 1, 20, Some(Vec::new()));
-    let present_empty_round_trip = PullResult::from(PullOutcome::from(&present_empty));
+    let present_empty_round_trip = PullResult::from(PullResponse::from(&present_empty));
     assert_eq!(
         present_empty_round_trip
             .msg_found_list()
@@ -80,17 +80,17 @@ fn pull_result_adapter_preserves_message_presence_and_order() {
         0
     );
 
-    let mut first = MessageExt::default();
-    first.set_queue_offset(10);
-    let mut second = MessageExt::default();
-    second.set_queue_offset(11);
-    let present = PullOutcome::new(PullStatus::Found, 12, 1, 20, Some(vec![first, second]));
+    let mut first = StoredMessage::default();
+    first.meta.queue_offset = 10;
+    let mut second = StoredMessage::default();
+    second.meta.queue_offset = 11;
+    let present = PullResponse::new(PullStatus::Found, 12, 1, 20, Some(vec![first, second]));
     let present_round_trip = PullResult::from(present);
     let offsets = present_round_trip
         .msg_found_list()
         .expect("the non-empty message collection should remain present")
         .iter()
-        .map(|message| message.queue_offset)
+        .map(|message| message.queue_offset())
         .collect::<Vec<_>>();
     assert_eq!(offsets, vec![10, 11]);
 }

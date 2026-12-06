@@ -17,8 +17,11 @@
 use std::any::Any;
 use std::any::TypeId;
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Instant;
 
+use rocketmq_runtime::CancellationObserver;
 use rocketmq_runtime::OperationContext;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_runtime::TaskGroupId;
@@ -146,36 +149,94 @@ impl RequestMeta {
 #[derive(Clone)]
 pub struct RequestControlView {
     deadline: Option<RequestDeadline>,
+    // A request clones its control for each layer that may stop it. Sharing one lifecycle per
+    // request keeps those clones off the session's watch channels and the task group's
+    // cancellation token, whose reference counts and lock every request of the session shares.
+    lifecycle: Arc<RequestLifecycle>,
+}
+
+/// Session and parent state, independent of the request's deadline.
+pub(crate) enum RequestLifecycleState {
+    Active,
+    ParentCancelled,
+    SessionClosed,
+}
+
+struct RequestLifecycle {
     session: SessionStateView,
     parent_task_group_id: TaskGroupId,
-    parent_cancellation: CancellationToken,
+    stop: LifecycleStop,
+}
+
+/// How a request observes the cancellation of its parent task group.
+enum LifecycleStop {
+    /// A network request observes its session's request stop: a child of the parent task group's
+    /// token that the session cancels whenever it publishes its close or loses its close
+    /// publisher. Waiting on it alone replaces waiting on both session watch channels and the
+    /// parent token, and the observer answers checks and waits without the token's lock, which
+    /// every request of the session would otherwise share.
+    ///
+    /// The parent's cancellation cancels the stop before it returns. Once the session closes
+    /// or the observer wakes, the parent token distinguishes cancellation from a session close.
+    Session {
+        stop: CancellationObserver,
+        parent: TaskGroup,
+    },
+    /// Other requests check and wait on the session channels and the parent token directly.
+    Parent(CancellationToken),
 }
 
 impl RequestControlView {
+    /// Creates a view that waits on the session channels and the parent token directly.
+    #[cfg(test)]
+    pub(crate) fn from_meta(meta: &RequestMeta, session: SessionStateView, parent_task_group: &TaskGroup) -> Self {
+        Self::from_meta_with_session_stop(meta, session, parent_task_group.clone(), None)
+    }
+
     /// Creates an observer view from the canonical metadata and its lifecycle owners.
     ///
     /// The deadline is copied directly from [`RequestMeta`] so every request
     /// layer observes the same absolute expiry instant and original budget.
-    pub(crate) fn from_meta(meta: &RequestMeta, session: SessionStateView, parent_task_group: &TaskGroup) -> Self {
+    ///
+    /// With `session_stop`, the waits observe that token instead of the session channels and
+    /// the parent token. It must observe a child of `parent_task_group`'s token that is cancelled
+    /// whenever `session` publishes its close or loses its close publisher.
+    pub(crate) fn from_meta_with_session_stop(
+        meta: &RequestMeta,
+        session: SessionStateView,
+        parent_task_group: TaskGroup,
+        session_stop: Option<CancellationObserver>,
+    ) -> Self {
+        let parent_task_group_id = parent_task_group.id();
+        let stop = match session_stop {
+            Some(stop) => LifecycleStop::Session {
+                stop,
+                parent: parent_task_group,
+            },
+            None => LifecycleStop::Parent(parent_task_group.cancellation_token()),
+        };
         Self {
             deadline: meta.deadline(),
-            session,
-            parent_task_group_id: parent_task_group.id(),
-            parent_cancellation: parent_task_group.cancellation_token(),
+            lifecycle: Arc::new(RequestLifecycle {
+                session,
+                parent_task_group_id,
+                stop,
+            }),
         }
     }
 
     /// Proves that this control observes the supplied session and task-group
     /// owners rather than merely matching their diagnostic identifiers.
     pub(crate) fn same_lifecycle_owner(&self, session: &SessionStateView, parent_task_group: &TaskGroup) -> bool {
-        self.session.same_canonical_owner(session) && self.parent_task_group_id == parent_task_group.id()
+        self.lifecycle.session.same_canonical_owner(session)
+            && self.lifecycle.parent_task_group_id == parent_task_group.id()
     }
 
     #[cfg(test)]
     pub(crate) fn same_lifecycle_view(&self, other: &Self) -> bool {
         self.deadline == other.deadline
-            && self.session.same_canonical_owner(&other.session)
-            && self.parent_task_group_id == other.parent_task_group_id
+            && self.lifecycle.session.same_canonical_owner(&other.lifecycle.session)
+            && self.lifecycle.parent_task_group_id == other.lifecycle.parent_task_group_id
     }
 
     /// Returns the canonical ingress deadline, when one was supplied.
@@ -190,17 +251,37 @@ impl RequestControlView {
     /// or its parent task group is cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.deadline.is_some_and(RequestDeadline::is_expired)
-            || self.session.is_closed()
-            || self.parent_cancellation.is_cancelled()
+        let expired = || self.deadline.is_some_and(RequestDeadline::is_expired);
+        match &self.lifecycle.stop {
+            // The stop covers the parent; the session channels still answer for a close that the
+            // session published before it cancelled the stop.
+            LifecycleStop::Session { stop, .. } => {
+                stop.is_cancelled() || expired() || self.lifecycle.session.is_closed()
+            }
+            LifecycleStop::Parent(parent) => expired() || self.lifecycle.session.is_closed() || parent.is_cancelled(),
+        }
     }
 
-    pub(crate) fn session_is_closed(&self) -> bool {
-        self.session.is_closed()
+    pub(crate) fn lifecycle_state(&self) -> RequestLifecycleState {
+        // The session reader can publish close after its parent token is cancelled but
+        // before the child observer wakes. Either signal warrants checking the parent.
+        let session_stop_pending =
+            matches!(&self.lifecycle.stop, LifecycleStop::Session { stop, .. } if !stop.is_cancelled());
+        let session_closed = self.lifecycle.session.is_closed();
+        if (session_closed || !session_stop_pending) && self.parent_is_cancelled() {
+            RequestLifecycleState::ParentCancelled
+        } else if session_closed {
+            RequestLifecycleState::SessionClosed
+        } else {
+            RequestLifecycleState::Active
+        }
     }
 
     pub(crate) fn parent_is_cancelled(&self) -> bool {
-        self.parent_cancellation.is_cancelled()
+        match &self.lifecycle.stop {
+            LifecycleStop::Session { parent, .. } => parent.cancellation_token().is_cancelled(),
+            LifecycleStop::Parent(parent) => parent.is_cancelled(),
+        }
     }
 
     /// Derives the lifecycle-only control used to deliver a boundary rejection.
@@ -211,9 +292,7 @@ impl RequestControlView {
     pub(crate) fn boundary_response_control(&self) -> Self {
         Self {
             deadline: None,
-            session: self.session.clone(),
-            parent_task_group_id: self.parent_task_group_id,
-            parent_cancellation: self.parent_cancellation.clone(),
+            lifecycle: Arc::clone(&self.lifecycle),
         }
     }
 
@@ -222,11 +301,38 @@ impl RequestControlView {
     ///
     /// This method only observes lifecycle state; it cannot cause any of the
     /// transitions it waits for.
-    pub async fn cancelled(&self) {
-        let session = self.session.clone();
-        let parent_cancellation = self.parent_cancellation.clone();
+    pub fn cancelled(&self) -> impl Future<Output = ()> + '_ {
+        self.stopped(self.deadline)
+    }
 
-        match self.deadline {
+    /// Waits for an external lifecycle stop without observing the request deadline.
+    ///
+    /// Original one-way requests use this narrower waiter so an admitted
+    /// processor timeout can produce and consume its owned deadline plan
+    /// through the normal one-way policy before terminal completion.
+    pub(crate) fn parent_or_session_cancelled(&self) -> impl Future<Output = ()> + '_ {
+        self.stopped(None)
+    }
+
+    async fn stopped(&self, deadline: Option<RequestDeadline>) {
+        let RequestLifecycle { session, stop, .. } = &*self.lifecycle;
+
+        let parent_cancellation = match stop {
+            LifecycleStop::Session { stop, .. } => {
+                match deadline {
+                    Some(deadline) => {
+                        tokio::select! {
+                            _ = deadline.timeout(std::future::pending::<()>()) => {}
+                            () = stop.cancelled() => {}
+                        }
+                    }
+                    None => stop.cancelled().await,
+                }
+                return;
+            }
+            LifecycleStop::Parent(parent) => parent,
+        };
+        match deadline {
             Some(deadline) => {
                 tokio::select! {
                     _ = deadline.timeout(std::future::pending::<()>()) => {}
@@ -240,20 +346,6 @@ impl RequestControlView {
                     _ = parent_cancellation.cancelled() => {}
                 }
             }
-        }
-    }
-
-    /// Waits for an external lifecycle stop without observing the request deadline.
-    ///
-    /// Original one-way requests use this narrower waiter so an admitted
-    /// processor timeout can produce and consume its owned deadline plan
-    /// through the normal one-way policy before terminal completion.
-    pub(crate) async fn parent_or_session_cancelled(&self) {
-        let session = self.session.clone();
-        let parent_cancellation = self.parent_cancellation.clone();
-        tokio::select! {
-            _ = session.closed() => {}
-            _ = parent_cancellation.cancelled() => {}
         }
     }
 }
@@ -446,6 +538,54 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn request_control_with_a_session_stop_ends_on_that_stop_its_parent_or_its_deadline() {
+        let runtime = RuntimeContext::from_current("request-control-session-stop");
+        let parent = runtime
+            .service_context("request-control-session-stop")
+            .task_group()
+            .clone();
+
+        let (session, _state_tx, _closed_tx) = session_view();
+        let session_stop = parent.cancellation_token().child_token();
+        let closing = RequestControlView::from_meta_with_session_stop(
+            &RequestMeta::new(Instant::now(), None),
+            session,
+            parent.clone(),
+            Some(CancellationObserver::new(session_stop.clone())),
+        );
+        assert!(tokio::time::timeout(Duration::from_secs(1), closing.cancelled())
+            .await
+            .is_err());
+        session_stop.cancel();
+        closing.cancelled().await;
+        closing.parent_or_session_cancelled().await;
+
+        let (session, _state_tx, _closed_tx) = session_view();
+        let deadline = RequestDeadline::after(Duration::from_secs(5));
+        let expiring = RequestControlView::from_meta_with_session_stop(
+            &RequestMeta::new(Instant::now(), Some(deadline)),
+            session,
+            parent.clone(),
+            Some(CancellationObserver::new(parent.cancellation_token().child_token())),
+        );
+        tokio::time::advance(Duration::from_secs(5)).await;
+        expiring.cancelled().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), expiring.parent_or_session_cancelled())
+                .await
+                .is_err(),
+            "the narrower wait ignores the deadline"
+        );
+
+        parent.cancel();
+        expiring.parent_or_session_cancelled().await;
+        assert!(expiring.is_cancelled());
+
+        let report = runtime.shutdown_tasks(Duration::from_secs(1)).await;
+        assert!(report.is_healthy(), "{}", report.to_json());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn request_control_without_a_cancellation_source_remains_pending() {
         let runtime = RuntimeContext::from_current("request-control-pending");
         let meta = RequestMeta::new(Instant::now(), None);
@@ -520,11 +660,13 @@ mod tests {
             rejected_extension(
                 &mut extensions,
                 RequestOrigin::Embedded {
-                    caller: EmbeddedCaller::BrokerProxy
+                    caller: EmbeddedCaller::BrokerProxy,
+                    client_addr: None,
                 }
             ),
             RequestOrigin::Embedded {
-                caller: EmbeddedCaller::BrokerProxy
+                caller: EmbeddedCaller::BrokerProxy,
+                client_addr: None,
             }
         );
         assert_eq!(

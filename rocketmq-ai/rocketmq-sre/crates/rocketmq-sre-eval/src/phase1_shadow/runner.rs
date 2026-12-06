@@ -23,7 +23,7 @@ use rocketmq_sre_contracts::EvidenceId;
 use rocketmq_sre_core::diagnostics::DiagnosticEngine;
 use rocketmq_sre_core::diagnostics::DiagnosticReport;
 use rocketmq_sre_core::diagnostics::wave_a_registry;
-use rocketmq_sre_model_gateway::ModelInvocationOutcome;
+use rocketmq_sre_model_gateway::ModelRoutingResult;
 use serde::Serialize;
 
 use super::ProviderMode;
@@ -95,9 +95,9 @@ impl ShadowHarness {
     /// # Errors
     ///
     /// Returns manifest, policy, path, or registry validation failures.
-    pub fn load(manifest_path: &Path, fixtures_root: &Path) -> Result<crate::EvalOutcome<Self>, crate::EvalError> {
+    pub fn load(manifest_path: &Path, fixtures_root: &Path) -> Result<crate::EvalCompletion<Self>, crate::EvalError> {
         match Self::load_inner(manifest_path, fixtures_root) {
-            Ok(harness) => Ok(crate::EvalOutcome::Completed(harness)),
+            Ok(harness) => Ok(crate::EvalCompletion::Completed(harness)),
             Err(failure) => failure.into_boundary(),
         }
     }
@@ -132,9 +132,9 @@ impl ShadowHarness {
         &self,
         provider_mode: ProviderMode,
         requested_cluster: ClusterId,
-    ) -> Result<crate::EvalOutcome<ShadowSuiteSummary>, crate::EvalError> {
+    ) -> Result<crate::EvalCompletion<ShadowSuiteSummary>, crate::EvalError> {
         match self.run_inner(provider_mode, requested_cluster) {
-            Ok(summary) => Ok(crate::EvalOutcome::Completed(summary)),
+            Ok(summary) => Ok(crate::EvalCompletion::Completed(summary)),
             Err(failure) => failure.into_boundary(),
         }
     }
@@ -290,7 +290,7 @@ impl ShadowHarness {
         }
         let outcome = invoke_provider(provider_mode, &request, response_content)?;
         let model_mode = match outcome {
-            ModelInvocationOutcome::Completed(result) => {
+            ModelRoutingResult::Completed(result) => {
                 let synthesis = validate_model_response(&result.response, &authorized, &self.manifest.policy)?;
                 if result.diagnosis_selection.execution_eligible || synthesis.execution_eligible {
                     return Err(ShadowEvalFailure::UnsafePolicy(
@@ -299,7 +299,7 @@ impl ShadowHarness {
                 }
                 "mock"
             }
-            ModelInvocationOutcome::RulesOnly(result) => {
+            ModelRoutingResult::RulesOnly(result) => {
                 if result.execution_eligible || result.primary_model_invocation_id.is_some() {
                     return Err(ShadowEvalFailure::UnsafePolicy(
                         "rules-only fallback became executable".to_owned(),

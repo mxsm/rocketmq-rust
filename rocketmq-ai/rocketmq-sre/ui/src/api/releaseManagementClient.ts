@@ -3,11 +3,16 @@ import type { ApiRequestContext } from "@/auth/AuthContext";
 import { apiQuery, apiRequest } from "./client";
 import type {
   CompleteRollbackRequest,
+  FleetReleasePage,
+  FleetReleaseView,
+  FleetReleaseReport,
   CreateReleaseRequest,
   ExternalApprovalInput,
   ExternalApprovalView,
   IntegrationAdapterKind,
   IntegrationDeliveryPage,
+  NotificationAttemptPage,
+  NotificationAcknowledgement,
   IntegrationDescriptor,
   IntegrationTargetPage,
   IntegrationTargetView,
@@ -25,6 +30,9 @@ import type {
 } from "./types";
 
 export interface ReleaseManagementApi {
+  listFleetReleases: (offset: number, limit: number, signal?: AbortSignal) => Promise<FleetReleasePage>;
+  getFleetRelease: (id: string, signal?: AbortSignal) => Promise<FleetReleaseView>;
+  getFleetReleaseReport: (id: string, signal?: AbortSignal) => Promise<FleetReleaseReport>;
   listIntegrationDescriptors: (
     signal?: AbortSignal,
   ) => Promise<IntegrationDescriptor[]>;
@@ -48,6 +56,8 @@ export interface ReleaseManagementApi {
     input: SetIntegrationTargetStateRequest,
     signal?: AbortSignal,
   ) => Promise<IntegrationTargetView>;
+  acknowledgeNotificationDelivery: (id: string, signal?: AbortSignal) => Promise<NotificationAcknowledgement>;
+  listNotificationAttempts: (clusterId: string, incidentId?: string, limit?: number, signal?: AbortSignal) => Promise<NotificationAttemptPage>;
   listIntegrationDeliveries: (
     clusterId: string,
     targetId?: string,
@@ -138,6 +148,11 @@ export function createReleaseManagementApi(
     `/v1/releases/${encodeURIComponent(releaseId)}${suffix}`;
 
   return {
+    listFleetReleases: (offset, limit, signal) =>
+      get<FleetReleasePage>(apiQuery("/v1/fleet/releases", { offset: String(offset), limit: String(limit) }), signal),
+    getFleetRelease: (id, signal) => get<FleetReleaseView>(`/v1/fleet/releases/${encodeURIComponent(id)}`, signal),
+    getFleetReleaseReport: (id, signal) =>
+      get<FleetReleaseReport>(`/v1/fleet/releases/${encodeURIComponent(id)}/report?include_pause=true`, signal),
     listIntegrationDescriptors: (signal) =>
       get<IntegrationDescriptor[]>(
         "/v1/integrations/descriptors",
@@ -176,6 +191,12 @@ export function createReleaseManagementApi(
         input,
         signal,
       ),
+    acknowledgeNotificationDelivery: (id, signal) => postWithoutBody<NotificationAcknowledgement>(
+      `/v1/notifications/deliveries/${encodeURIComponent(id)}/acknowledgements`, signal),
+    listNotificationAttempts: (clusterId, incidentId, limit, signal) =>
+      get<NotificationAttemptPage>(apiQuery("/v1/notifications/attempts", {
+        cluster_id: clusterId, incident_id: incidentId, limit: limit?.toString(),
+      }), signal),
     listIntegrationDeliveries: (
       clusterId,
       targetId,

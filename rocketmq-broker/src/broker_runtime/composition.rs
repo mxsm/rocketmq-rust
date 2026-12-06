@@ -20,6 +20,13 @@ use super::*;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_store::BrokerReadStore;
+use std::num::NonZeroUsize;
+
+/// Broker metadata resources are independent files. Writing up to four at once
+/// keeps one slow write, such as a large consumer offset table, from holding
+/// back topic and subscription changes; the metadata lane still caps it.
+const BROKER_METADATA_CONCURRENT_WRITES: NonZeroUsize =
+    NonZeroUsize::new(4).expect("the broker metadata write concurrency is positive");
 
 #[cfg(feature = "otel-metrics")]
 pub(super) fn broker_metrics_sampling_config(
@@ -71,7 +78,6 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
             self.timer_message_store(),
             self.transactional_message_check_service.as_ref(),
             self.ack_message_processor.as_ref(),
-            &self.broker_attached_plugins,
             Arc::clone(&self.is_schedule_service_start),
             Arc::clone(&self.is_transaction_check_service_start),
             Arc::clone(&self.shutdown),
@@ -117,9 +123,7 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .cloned(),
-            self.service_context
-                .as_ref()
-                .map(|context| context.metadata_io().clone()),
+            self.service_context.metadata_io().clone(),
         ))
     }
 
@@ -221,10 +225,7 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
         let order = self.consumer_order_info_manager_handle();
         let escape_bridge = self.escape_bridge();
         let service_context = self.service_context.clone();
-        let queue_lock_manager = service_context
-            .clone()
-            .map(QueueLockManager::new_with_service_context)
-            .expect("BrokerRuntime always has an injected ChildServiceContext");
+        let queue_lock_manager = QueueLockManager::new_with_service_context(service_context.clone());
         let context = Arc::new(
             PopMessageProcessorContext::new(
                 self.pop_policy_state.clone(),
@@ -237,11 +238,7 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
                 PopStoreCapability::new(&escape_bridge),
                 self.broker_stats_manager_handle(),
                 self.pop_inflight_message_counter().clone(),
-                service_context
-                    .as_ref()
-                    .expect("BrokerRuntime always has an injected ChildServiceContext")
-                    .metadata_io()
-                    .clone(),
+                service_context.metadata_io().clone(),
             )
             .with_command_factory(self.command_factory),
         );
@@ -327,7 +324,6 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
             self.timer_message_store(),
             self.transactional_message_check_service.as_ref(),
             self.ack_message_processor.as_ref(),
-            &self.broker_attached_plugins,
             Arc::clone(&self.is_schedule_service_start),
             Arc::clone(&self.is_transaction_check_service_start),
             Arc::clone(&shutdown),
@@ -356,15 +352,12 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
             &self.consumer_offset_manager,
             &schedule,
             self.timer_message_store(),
-            &self.broker_attached_plugins,
             transition,
             self.metadata_io
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .cloned(),
-            self.service_context
-                .as_ref()
-                .map(|context| context.metadata_io().clone()),
+            self.service_context.metadata_io().clone(),
         );
         BrokerPreOnlineService::new(context, self.broker_service_task_group())
     }
@@ -401,21 +394,15 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
         )
     }
 
-    pub(crate) fn broker_task_group_or_current(
-        &self,
-        name: impl Into<Arc<str>>,
-        no_runtime_warning: &'static str,
-    ) -> Option<TaskGroup> {
-        crate::broker_runtime::broker_task_group_or_current(self.service_context.as_ref(), name, no_runtime_warning)
+    pub(crate) fn broker_component_task_group(&self, name: impl Into<Arc<str>>) -> TaskGroup {
+        crate::broker_runtime::broker_component_task_group(&self.service_context, name)
     }
 
-    pub(crate) fn broker_service_task_group(&self) -> Option<TaskGroup> {
-        self.service_context
-            .as_ref()
-            .map(|service_context| service_context.task_group().clone())
+    pub(crate) fn broker_service_task_group(&self) -> TaskGroup {
+        self.service_context.task_group().clone()
     }
 
-    pub(crate) fn broker_service_context(&self) -> Option<ChildServiceContext> {
+    pub(crate) fn broker_service_context(&self) -> ChildServiceContext {
         self.service_context.clone()
     }
 
@@ -424,98 +411,13 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
     }
 
     #[inline]
-    pub fn store_host_mut(&mut self) -> &mut SocketAddr {
-        &mut self.store_host
-    }
-
-    #[inline]
-    pub fn topic_queue_mapping_manager_mut(&mut self) -> &mut TopicQueueMappingManager {
-        Arc::get_mut(&mut self.topic_queue_mapping_manager)
-            .expect("topic queue mapping manager mutation requires an unpublished owner")
-    }
-
-    #[inline]
     pub fn subscription_group_manager_mut(&mut self) -> &mut SubscriptionGroupManager {
         self.subscription_group_manager.as_mut().unwrap()
     }
 
     #[inline]
-    pub fn consumer_filter_manager_mut(&mut self) -> &mut ConsumerFilterManager {
-        self.consumer_filter_manager.as_mut().unwrap()
-    }
-
-    #[inline]
     pub fn message_store_mut(&mut self) -> Option<&mut MS> {
         self.message_store.as_mut().and_then(Arc::get_mut)
-    }
-
-    #[inline]
-    pub fn broker_stats_mut(&mut self) -> &mut Option<Arc<BrokerStats<MS>>> {
-        &mut self.broker_stats
-    }
-
-    #[inline]
-    pub fn timer_message_store_mut(&mut self) -> &mut Option<Arc<TimerMessageStore>> {
-        &mut self.timer_message_store
-    }
-
-    #[inline]
-    pub fn broker_outer_api_mut(&mut self) -> &mut BrokerOuterAPI {
-        &mut self.broker_outer_api
-    }
-
-    #[inline]
-    pub fn producer_manager_mut(&mut self) -> &mut ProducerManager {
-        &mut self.producer_manager
-    }
-
-    #[inline]
-    pub fn consumer_manager_mut(&mut self) -> &mut ConsumerManager {
-        &mut self.consumer_manager
-    }
-
-    #[inline]
-    pub fn broadcast_offset_manager_mut(&mut self) -> &mut BroadcastOffsetManager {
-        &mut self.broadcast_offset_manager
-    }
-
-    #[inline]
-    pub fn topic_queue_mapping_clean_service_mut(&mut self) -> Option<&mut TopicQueueMappingCleanService> {
-        self.topic_queue_mapping_clean_service.as_mut()
-    }
-
-    #[inline]
-    pub fn update_master_haserver_addr_periodically_mut(&mut self) -> &mut bool {
-        &mut self.update_master_haserver_addr_periodically
-    }
-
-    #[inline]
-    pub fn rebalance_lock_manager_mut(&mut self) -> &mut RebalanceLockManager {
-        &mut self.rebalance_lock_manager
-    }
-
-    #[inline]
-    pub fn broker_member_group_mut(&mut self) -> impl std::ops::DerefMut<Target = BrokerMemberGroup> + '_ {
-        self.broker_member_group.write()
-    }
-
-    #[inline]
-    pub fn transactional_message_check_listener_mut(
-        &mut self,
-    ) -> &mut Option<DefaultTransactionalMessageCheckListener> {
-        &mut self.transactional_message_check_listener
-    }
-
-    #[inline]
-    pub fn transactional_message_check_service_mut(
-        &mut self,
-    ) -> Option<&mut Arc<TransactionalMessageCheckService<MS>>> {
-        self.transactional_message_check_service.as_mut()
-    }
-
-    #[inline]
-    pub fn pop_inflight_message_counter_mut(&mut self) -> &mut PopInflightMessageCounter {
-        &mut self.pop_inflight_message_counter
     }
 
     #[inline]
@@ -531,6 +433,10 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
     #[inline]
     pub fn broker_config(&self) -> Arc<BrokerConfig> {
         self.config_state.broker_snapshot()
+    }
+
+    pub(crate) fn lite_client_event_limit(&self) -> crate::broker::broker_runtime_config_state::BrokerClientEventLimit {
+        crate::broker::broker_runtime_config_state::BrokerClientEventLimit::from_runtime(self.config_state.clone())
     }
 
     #[inline]
@@ -675,11 +581,6 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
     }
 
     #[inline]
-    pub fn broker_attached_plugins(&self) -> &[Arc<dyn BrokerAttachedPlugin>] {
-        &self.broker_attached_plugins
-    }
-
-    #[inline]
     pub fn broker_outer_api(&self) -> &BrokerOuterAPI {
         &self.broker_outer_api
     }
@@ -795,11 +696,6 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
     }
 
     #[inline]
-    pub fn slave_synchronize_mut(&mut self) -> Option<&SlaveSynchronize<MS>> {
-        self.slave_synchronize.as_deref()
-    }
-
-    #[inline]
     pub fn update_slave_master_addr(&mut self, master_addr: Option<CheetahString>) {
         self.slave_master_addr.store(master_addr.as_ref());
     }
@@ -826,126 +722,13 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
         Ok(())
     }
 
-    #[cfg(test)]
-    #[inline]
-    pub fn set_message_store_config(
-        &mut self,
-        message_store_config: MessageStoreConfig,
-    ) -> Result<(), BrokerConfigError> {
-        let generation = self.config_state.replace_store(message_store_config)?;
-        let message_store_config = generation.store();
-        if let Some(topic_config_manager) = self.topic_config_manager.as_ref() {
-            topic_config_manager.update_message_store_policy(message_store_config);
-        }
-        self.send_message_policy_state
-            .update_message_store_config(message_store_config);
-        self.pull_message_policy_state.update_store_config(message_store_config);
-        self.pop_policy_state.update_store_config(message_store_config);
-        self.escape_bridge_policy_state
-            .update_message_store_config(message_store_config);
-        Ok(())
-    }
-
-    #[inline]
-    pub fn set_topic_queue_mapping_manager(&mut self, topic_queue_mapping_manager: TopicQueueMappingManager) {
-        self.topic_queue_mapping_manager = Arc::new(topic_queue_mapping_manager);
-    }
-
-    #[inline]
-    pub fn set_subscription_group_manager(&mut self, subscription_group_manager: SubscriptionGroupManager) {
-        self.subscription_group_manager = Some(subscription_group_manager);
-    }
-
-    #[inline]
-    pub fn set_consumer_filter_manager(&mut self, consumer_filter_manager: ConsumerFilterManager) {
-        self.consumer_filter_manager = Some(consumer_filter_manager);
-    }
-
-    #[inline]
-    pub fn set_broker_stats(&mut self, broker_stats: BrokerStats<MS>) {
-        self.broker_stats = Some(Arc::new(broker_stats));
-    }
-
     #[inline]
     pub fn set_timer_message_store(&mut self, timer_message_store: TimerMessageStore) {
         self.timer_message_store = Some(Arc::new(timer_message_store));
     }
 
-    #[inline]
-    pub fn set_broker_outer_api(&mut self, broker_outer_api: BrokerOuterAPI) {
-        self.broker_outer_api = broker_outer_api;
-    }
-
-    #[inline]
-    pub fn set_producer_manager(&mut self, producer_manager: ProducerManager) {
-        self.producer_manager = producer_manager;
-    }
-
-    #[inline]
-    pub fn set_consumer_manager(&mut self, consumer_manager: ConsumerManager) {
-        self.consumer_manager = consumer_manager;
-    }
-
-    #[inline]
-    pub fn set_broadcast_offset_manager(&mut self, broadcast_offset_manager: BroadcastOffsetManager) {
-        self.broadcast_offset_manager = broadcast_offset_manager;
-    }
-
-    #[inline]
-    pub fn set_broker_stats_manager(&mut self, broker_stats_manager: Arc<BrokerStatsManager>) {
-        self.broker_stats_manager = Some(broker_stats_manager);
-    }
-
-    #[inline]
-    pub fn set_topic_queue_mapping_clean_service(
-        &mut self,
-        topic_queue_mapping_clean_service: TopicQueueMappingCleanService,
-    ) {
-        self.topic_queue_mapping_clean_service = Some(topic_queue_mapping_clean_service);
-    }
-
-    #[inline]
-    pub fn set_update_master_haserver_addr_periodically(&mut self, update_master_haserver_addr_periodically: bool) {
-        self.update_master_haserver_addr_periodically = update_master_haserver_addr_periodically;
-    }
-
-    #[inline]
-    pub fn set_should_start_time(&mut self, should_start_time: Arc<AtomicU64>) {
-        self.should_start_time = should_start_time;
-    }
-
-    #[inline]
-    pub fn set_rebalance_lock_manager(&mut self, rebalance_lock_manager: RebalanceLockManager) {
-        self.rebalance_lock_manager = rebalance_lock_manager;
-    }
-
-    #[inline]
-    pub fn set_broker_member_group(&mut self, broker_member_group: BrokerMemberGroup) {
-        self.broker_member_group.publish(broker_member_group);
-    }
-
     pub fn get_min_broker_id_in_group(&self) -> u64 {
         self.online_role_state.min_broker_id()
-    }
-
-    #[inline]
-    pub fn set_transactional_message_check_listener(
-        &mut self,
-        transactional_message_check_listener: DefaultTransactionalMessageCheckListener,
-    ) {
-        self.transactional_message_check_listener = Some(transactional_message_check_listener);
-    }
-
-    #[inline]
-    pub fn set_transactional_message_check_service(
-        &mut self,
-        transactional_message_check_service: TransactionalMessageCheckService<MS>,
-    ) {
-        self.transactional_message_check_service = Some(Arc::new(transactional_message_check_service));
-    }
-
-    pub fn set_pop_inflight_message_counter(&mut self, pop_inflight_message_counter: PopInflightMessageCounter) {
-        self.pop_inflight_message_counter = pop_inflight_message_counter;
     }
 
     pub(super) async fn update_namesrv_addr_inner(&mut self) {
@@ -1009,9 +792,6 @@ impl<MS: BrokerStorePort> BrokerRuntimeState<MS> {
         if let Err(error) = self.change_schedule_service_status(should_start).await {
             error!(?error, should_start, "Failed to change ScheduleMessageService status");
             return;
-        }
-        for plugin in self.broker_attached_plugins.iter() {
-            plugin.status_changed(should_start);
         }
         self.change_transaction_check_service_status(should_start).await;
 
@@ -1167,21 +947,21 @@ impl BrokerRuntime {
         let store_host = broker_address
             .parse::<SocketAddr>()
             .unwrap_or_else(|_| SocketAddr::new(network.bind_address(), network.listen_port()));
-        let scheduled_task_manager = BrokerScheduledTasks::new_with_task_group(service_context.task_group().clone());
-        let bounded_scheduled_tasks = rocketmq_runtime::ScheduledTaskGroup::new(
-            service_context
-                .component("broker.bounded-scheduled")
-                .task_group()
-                .clone(),
+        let scheduled_tasks = rocketmq_runtime::ScheduledTaskGroup::new(
+            service_context.component("broker.scheduled").task_group().clone(),
         );
         let metadata_io = Some(
-            MetadataIoConfig::default()
-                .into_plan()
-                .expect("default metadata I/O config is valid")
-                .start(&service_context.component("broker.metadata-io")),
+            MetadataIoConfig {
+                max_pending_bytes: validated_config.sections().resources().metadata_io_max_pending_bytes(),
+                ..MetadataIoConfig::default()
+            }
+            .into_plan()
+            .expect("validated Broker resources keep the metadata I/O bounds positive")
+            .with_max_concurrent_writes(BROKER_METADATA_CONCURRENT_WRITES)
+            .start(&service_context.component("broker.metadata-io")),
         );
         let broker_outer_api = BrokerOuterAPI::new_with_remoting_command_factory(
-            Arc::new(TransportClientConfig::default()),
+            Arc::new(broker_config.outbound_transport_config()),
             service_context.component("broker.outer-api"),
             transport_telemetry.clone(),
             command_factory,
@@ -1334,20 +1114,18 @@ impl BrokerRuntime {
             notification_processor: None,
             query_assignment_processor: None,
             metadata_io,
-            broker_attached_plugins: vec![],
             transactional_message_service: None,
             slave_synchronize: None,
             slave_master_addr,
             broker_pre_online_service: None,
-            service_context: Some(service_context.clone()),
+            service_context: service_context.clone(),
             lock: Default::default(),
         });
         let broker_config_snapshot = state.broker_config_arc();
         let message_store_config_snapshot = state.message_store_config_arc();
         let store_runtime_config = Arc::new(broker_config_snapshot.store_runtime_config());
-        let mut stats_manager = BrokerStatsManager::new_with_scheduler(
+        let mut stats_manager = BrokerStatsManager::new_with_sampling(
             Arc::clone(&store_runtime_config),
-            Some(Arc::new(scheduled_task_manager.clone())),
             service_context.component("broker.statistics").task_group().clone(),
         );
         #[cfg(feature = "rocksdb_store")]
@@ -1388,11 +1166,7 @@ impl BrokerRuntime {
         let stats_manager = Arc::new(stats_manager);
         state.topic_config_coordinator = Some(Arc::new(TopicConfigCoordinator::new_with_metadata_io(
             state.topic_config_manager_handle(),
-            state
-                .service_context
-                .clone()
-                .expect("BrokerRuntime always owns an injected service context")
-                .component("broker.topic-config"),
+            state.service_context.component("broker.topic-config"),
             state
                 .metadata_io
                 .as_ref()
@@ -1513,10 +1287,7 @@ impl BrokerRuntime {
             Arc::clone(&broker_config_snapshot),
             Arc::clone(&message_store_config_snapshot),
             Arc::downgrade(&escape_bridge),
-            state
-                .service_context
-                .clone()
-                .expect("BrokerRuntime always owns an injected service context"),
+            state.service_context.component("broker.schedule-message"),
         )));
         let client_housekeeping_service = Arc::new(ClientHousekeepingService::new(
             state.producer_manager.connection_housekeeping(),
@@ -1551,10 +1322,7 @@ impl BrokerRuntime {
                     .as_ref()
                     .and_then(|result| result.as_ref().ok())
                     .cloned(),
-                state
-                    .service_context
-                    .as_ref()
-                    .map(|context| context.metadata_io().clone()),
+                state.service_context.metadata_io().clone(),
             ),
             Arc::clone(&state.slave_master_addr),
         )));
@@ -1569,16 +1337,15 @@ impl BrokerRuntime {
                 #[cfg(feature = "rocksdb_store")]
                 rocksdb_config_managers,
             ),
-            lifecycle: BrokerLifecycle::new(scheduled_task_manager, bounded_scheduled_tasks),
+            lifecycle: BrokerLifecycle::new(scheduled_tasks),
         }
     }
 
     pub(crate) fn set_telemetry_runtime_guard(&mut self, guard: rocketmq_observability::TelemetryRuntimeGuard) {
         self.composition.state.log_filter_control = guard.log_filter_handle().and_then(|handle| {
-            let service_context = self.composition.state.service_context.as_ref()?;
             match crate::broker::log_filter_control::BrokerLogFilterControl::start(
                 handle,
-                service_context,
+                &self.composition.state.service_context,
                 self.composition.state.broker_config().store_path_root_dir.as_str(),
             ) {
                 Ok(control) => Some(control),
@@ -1599,7 +1366,7 @@ impl BrokerRuntime {
         &mut self,
         sources: rocketmq_observability::RuntimeDiagnosticsSources,
     ) {
-        sources.set_schedules(self.lifecycle.bounded_scheduled_tasks.observer(&[
+        sources.set_schedules(self.lifecycle.scheduled_tasks.observer(&[
             "broker.registration",
             "broker.member-group.sync",
             "broker.consumer-offset.flush",
@@ -1607,6 +1374,10 @@ impl BrokerRuntime {
         if let Some(Ok(actor)) = self.composition.state.metadata_io.as_ref() {
             sources.set_metadata(actor.observer());
         }
+        self.composition
+            .state
+            .broker_outer_api()
+            .bind_remoting_diagnostics(&sources);
         self.lifecycle.diagnostics_sources = sources;
     }
 
@@ -1618,8 +1389,8 @@ impl BrokerRuntime {
         self.composition.state.message_store_config_arc()
     }
 
-    pub(crate) fn scheduled_task_manager(&self) -> &BrokerScheduledTasks {
-        &self.lifecycle.scheduled_task_manager
+    pub(crate) fn scheduled_tasks(&self) -> &rocketmq_runtime::ScheduledTaskGroup {
+        &self.lifecycle.scheduled_tasks
     }
 
     pub(crate) fn runtime_state_mut(&mut self) -> &mut BrokerRuntimeState<BrokerMessageStore> {

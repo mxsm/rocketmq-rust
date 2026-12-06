@@ -35,6 +35,10 @@ pub mod local_file_consume_queue_store;
 mod queue_offset_operator;
 pub mod single_consume_queue;
 
+#[cfg(feature = "rocksdb_store")]
+pub(crate) use queue_offset_operator::topic_queue_key;
+pub(crate) use queue_offset_operator::QueueOffsetHandle;
+
 /// Shared consume-queue handle with synchronization scoped to one queue.
 ///
 /// Callers must choose shared or exclusive access explicitly. Keeping the lock
@@ -115,10 +119,6 @@ pub(crate) mod multi_dispatch_utils {
     use crate::base::dispatch_request::DispatchRequest;
     use crate::config::message_store_config::MessageStoreConfig;
 
-    pub fn lmq_queue_key(queue_name: &str) -> String {
-        format!("{queue_name}-0")
-    }
-
     pub fn is_need_handle_multi_dispatch(cfg: &MessageStoreConfig, topic: &str) -> bool {
         cfg.enable_multi_dispatch
             && !topic.starts_with(mix_all::RETRY_GROUP_TOPIC_PREFIX)
@@ -133,9 +133,6 @@ pub(crate) mod multi_dispatch_utils {
         let Some(props) = &dr.properties_map else {
             return false;
         };
-        if props.is_empty() {
-            return false;
-        }
 
         let mdq = props.get(MessageConst::PROPERTY_INNER_MULTI_DISPATCH);
         let mqo = props.get(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET);
@@ -148,15 +145,11 @@ pub(crate) mod multi_dispatch_utils {
 mod tests {
     use rocketmq_model::common::message::MessageConst;
     use rocketmq_model::common::topic::TopicValidator;
+    use rocketmq_model::message::Properties;
 
     use super::*;
     use crate::base::dispatch_request::DispatchRequest;
     use crate::config::message_store_config::MessageStoreConfig;
-
-    #[test]
-    fn test_lmq_queue_key() {
-        assert_eq!(multi_dispatch_utils::lmq_queue_key("Q"), "Q-0");
-    }
 
     #[test]
     fn test_is_need_handle_multi_dispatch() {
@@ -203,7 +196,7 @@ mod tests {
 
         // Empty props
         let dr = DispatchRequest {
-            properties_map: Some(HashMap::new()),
+            properties_map: Some(Properties::default()),
             ..Default::default()
         };
         assert!(!multi_dispatch_utils::check_multi_dispatch_queue(&cfg, &dr));
@@ -213,7 +206,7 @@ mod tests {
         props.insert(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), "q1,q2".into());
         props.insert(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(), "1,2".into());
         let dr = DispatchRequest {
-            properties_map: Some(props),
+            properties_map: Some(Properties::try_from_map(&props).unwrap()),
             ..Default::default()
         };
         assert!(multi_dispatch_utils::check_multi_dispatch_queue(&cfg, &dr));
@@ -223,7 +216,7 @@ mod tests {
         props_blank.insert(MessageConst::PROPERTY_INNER_MULTI_DISPATCH.into(), " ".into());
         props_blank.insert(MessageConst::PROPERTY_INNER_MULTI_QUEUE_OFFSET.into(), "2".into());
         let dr = DispatchRequest {
-            properties_map: Some(props_blank),
+            properties_map: Some(Properties::try_from_map(&props_blank).unwrap()),
             ..Default::default()
         };
         assert!(multi_dispatch_utils::check_multi_dispatch_queue(&cfg, &dr));

@@ -27,9 +27,7 @@ use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
 use rocketmq_model::common::config::TopicConfig;
 use rocketmq_model::common::constant::PermName;
-use rocketmq_model::common::message::message_batch::MessageExtBatch;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
+use rocketmq_model::message::StoredMessage;
 use rocketmq_observability::TelemetryHandle;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigSerializeWrapper;
@@ -38,17 +36,19 @@ use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_context::TopicQueueMappingContext;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMappingDetail;
+use rocketmq_store::append::{AppendBatch, AppendMessage};
 use rocketmq_store::BrokerMasterAddressStore;
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::BrokerWriteStore;
 use rocketmq_store::MessageStoreConfig;
 use rocketmq_store::PutMessageResult;
 use rocketmq_store::StoreAppendReceipt;
+use rocketmq_store::StoreHealthScope;
 use rocketmq_store::StoreHealthSnapshot;
 use rocketmq_store_api::MessageAppender;
 use rocketmq_store_api::StoreError;
 use rocketmq_store_api::StoreOperation;
-use rocketmq_store_api::TimerStoreMode;
+use rocketmq_store_api::TimerAdmissionRoute;
 use tracing::debug;
 use tracing::info;
 
@@ -99,10 +99,8 @@ pub(crate) struct SendMessagePolicy {
     pub(crate) reput_lag_reject_bytes: i64,
     pub(crate) broker_role: BrokerRole,
     pub(crate) max_message_size: i32,
-    pub(crate) timer_max_delay_sec: u64,
     pub(crate) timer_precision_ms: u64,
-    pub(crate) timer_store_mode: TimerStoreMode,
-    pub(crate) timer_maximum_horizon_days: u16,
+    pub(crate) timer_route: TimerAdmissionRoute,
     pub(crate) timer_extended_capability_version: u16,
     pub(crate) timer_extended_admission_enable: bool,
     pub(crate) auto_create_topic_enable: bool,
@@ -145,10 +143,8 @@ impl SendMessagePolicy {
             reput_lag_reject_bytes: 0,
             broker_role: message_store_config.broker_role,
             max_message_size: message_store_config.max_message_size,
-            timer_max_delay_sec: message_store_config.timer_max_delay_sec,
             timer_precision_ms: message_store_config.timer_precision_ms,
-            timer_store_mode: message_store_config.timer_store_mode,
-            timer_maximum_horizon_days: message_store_config.timer_extended_admission_horizon_days,
+            timer_route: message_store_config.timer_admission_route(),
             timer_extended_capability_version: u16::from(cfg!(feature = "extended_timeline")),
             timer_extended_admission_enable: message_store_config.timer_extended_admission_enable,
             auto_create_topic_enable: false,
@@ -195,10 +191,8 @@ impl SendMessagePolicy {
     fn apply_message_store_config(&mut self, config: &MessageStoreConfig) {
         self.broker_role = config.broker_role;
         self.max_message_size = config.max_message_size;
-        self.timer_max_delay_sec = config.timer_max_delay_sec;
         self.timer_precision_ms = config.timer_precision_ms;
-        self.timer_store_mode = config.timer_store_mode;
-        self.timer_maximum_horizon_days = config.timer_extended_admission_horizon_days;
+        self.timer_route = config.timer_admission_route();
         self.timer_extended_capability_version = u16::from(cfg!(feature = "extended_timeline"));
         self.timer_extended_admission_enable = config.timer_extended_admission_enable;
     }
@@ -258,27 +252,27 @@ impl SendMessagePolicyState {
 }
 
 trait SendMessageStorePort: Send + Sync {
-    fn health_snapshot(&self) -> Result<StoreHealthSnapshot, MessageStoreUnavailable>;
+    fn health_snapshot(&self, scope: StoreHealthScope) -> Result<StoreHealthSnapshot, MessageStoreUnavailable>;
     fn now(&self) -> Result<u64, MessageStoreUnavailable>;
     fn append_progress(&self) -> Result<(i64, i64), MessageStoreUnavailable>;
-    fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable>;
+    fn look_stored_message_by_offset(&self, offset: i64) -> Result<Option<StoredMessage>, MessageStoreUnavailable>;
     fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<PutMessageResult, MessageStoreUnavailable>> + Send + '_>>;
     fn append_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>>;
     fn append_batch(
         &self,
-        message: MessageExtBatch,
+        message: AppendBatch,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>>;
 }
 
 impl<MS: BrokerWriteStore> SendMessageStorePort for EscapeBridge<MS> {
-    fn health_snapshot(&self) -> Result<StoreHealthSnapshot, MessageStoreUnavailable> {
-        self.send_message_store_health_snapshot()
+    fn health_snapshot(&self, scope: StoreHealthScope) -> Result<StoreHealthSnapshot, MessageStoreUnavailable> {
+        self.send_message_store_health_snapshot(scope)
     }
 
     fn now(&self) -> Result<u64, MessageStoreUnavailable> {
@@ -289,29 +283,29 @@ impl<MS: BrokerWriteStore> SendMessageStorePort for EscapeBridge<MS> {
         self.send_append_progress()
     }
 
-    fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.look_message_by_offset_from_local_store(offset)
+    fn look_stored_message_by_offset(&self, offset: i64) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.look_stored_message_by_offset_from_local_store(offset)
     }
 
     fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<PutMessageResult, MessageStoreUnavailable>> + Send + '_>> {
-        Box::pin(self.put_message_to_local_store(message))
+        rocketmq_runtime::task::box_in_place(|| self.put_message_to_local_store(message))
     }
 
     fn append_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>> {
-        Box::pin(self.send_append_message(message))
+        rocketmq_runtime::task::box_in_place(|| self.send_append_message(message))
     }
 
     fn append_batch(
         &self,
-        message: MessageExtBatch,
+        message: AppendBatch,
     ) -> Pin<Box<dyn Future<Output = Result<StoreAppendReceipt, StoreError>> + Send + '_>> {
-        Box::pin(self.send_append_batch(message))
+        rocketmq_runtime::task::box_in_place(|| self.send_append_batch(message))
     }
 }
 
@@ -340,8 +334,11 @@ impl SendMessageStoreCapability {
         self.provider.upgrade().ok_or(MessageStoreUnavailable)
     }
 
-    pub(crate) fn health_snapshot(&self) -> Result<StoreHealthSnapshot, MessageStoreUnavailable> {
-        self.provider()?.health_snapshot()
+    pub(crate) fn health_snapshot(
+        &self,
+        scope: StoreHealthScope,
+    ) -> Result<StoreHealthSnapshot, MessageStoreUnavailable> {
+        self.provider()?.health_snapshot(scope)
     }
 
     pub(crate) fn now(&self) -> Result<u64, MessageStoreUnavailable> {
@@ -352,13 +349,16 @@ impl SendMessageStoreCapability {
         self.provider()?.append_progress()
     }
 
-    pub(crate) fn look_message_by_offset(&self, offset: i64) -> Result<Option<MessageExt>, MessageStoreUnavailable> {
-        self.provider()?.look_message_by_offset(offset)
+    pub(crate) fn look_stored_message_by_offset(
+        &self,
+        offset: i64,
+    ) -> Result<Option<StoredMessage>, MessageStoreUnavailable> {
+        self.provider()?.look_stored_message_by_offset(offset)
     }
 
     pub(crate) async fn put_message(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         self.provider()?.put_message(message).await
     }
@@ -368,10 +368,10 @@ fn append_store_unavailable() -> StoreError {
     StoreError::new(&rocketmq_error::STORAGE_LIFECYCLE_NOT_STARTED, StoreOperation::Append)
 }
 
-impl MessageAppender<MessageExtBrokerInner> for SendMessageStoreCapability {
+impl MessageAppender<AppendMessage> for SendMessageStoreCapability {
     type Receipt = StoreAppendReceipt;
 
-    async fn append_message(&mut self, message: MessageExtBrokerInner) -> Result<Self::Receipt, StoreError> {
+    async fn append_message(&mut self, message: AppendMessage) -> Result<Self::Receipt, StoreError> {
         self.provider()
             .map_err(|_| append_store_unavailable())?
             .append_message(message)
@@ -379,10 +379,10 @@ impl MessageAppender<MessageExtBrokerInner> for SendMessageStoreCapability {
     }
 }
 
-impl MessageAppender<MessageExtBatch> for SendMessageStoreCapability {
+impl MessageAppender<AppendBatch> for SendMessageStoreCapability {
     type Receipt = StoreAppendReceipt;
 
-    async fn append_message(&mut self, message: MessageExtBatch) -> Result<Self::Receipt, StoreError> {
+    async fn append_message(&mut self, message: AppendBatch) -> Result<Self::Receipt, StoreError> {
         self.provider()
             .map_err(|_| append_store_unavailable())?
             .append_batch(message)
@@ -755,6 +755,7 @@ mod tests {
     use cheetah_string::CheetahString;
     use rocketmq_model::common::broker::broker_role::BrokerRole;
     use rocketmq_store::MessageStoreConfig;
+    use rocketmq_store_api::TimerEngineId;
     use rocketmq_store_api::TimerStoreMode;
 
     use super::SendMessagePolicyState;
@@ -814,8 +815,9 @@ mod tests {
         );
 
         let snapshot = state.snapshot();
-        assert_eq!(snapshot.timer_store_mode, TimerStoreMode::ExtendedTimeline);
-        assert_eq!(snapshot.timer_maximum_horizon_days, 366);
+        assert_eq!(snapshot.timer_route.engine, TimerEngineId::ExtendedTimeline);
+        assert_eq!(snapshot.timer_route.max_delay_sec, 366 * 86_400);
+        assert!(snapshot.timer_route.admission_open);
         assert_eq!(
             snapshot.timer_extended_capability_version,
             u16::from(cfg!(feature = "extended_timeline"))

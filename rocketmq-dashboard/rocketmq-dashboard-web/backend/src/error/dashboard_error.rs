@@ -304,7 +304,7 @@ fn storage_http_projection(error: &PersistenceError) -> DashboardHttpProjection 
             StatusCode::SERVICE_UNAVAILABLE,
             "Storage data directory is already in use",
         ),
-        PersistenceError::ConnectionUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "Storage backend is unavailable"),
+        PersistenceError::ConnectionUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "Storage is unavailable"),
         PersistenceError::Timeout => (StatusCode::GATEWAY_TIMEOUT, "Storage operation timed out"),
         PersistenceError::Conflict => (StatusCode::CONFLICT, "Storage write conflict"),
         PersistenceError::UnsupportedLayout => (StatusCode::INTERNAL_SERVER_ERROR, "Storage layout is unsupported"),
@@ -606,6 +606,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn storage_connection_unavailable_uses_fixed_public_response() {
+        let (status, _, bytes) = failure_response(DashboardError::from(PersistenceError::ConnectionUnavailable)).await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).expect("JSON response"),
+            serde_json::json!({
+                "success": false,
+                "code": "STORAGE_UNAVAILABLE",
+                "message": "Storage is unavailable",
+                "data": null
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn storage_dynamic_and_source_text_never_crosses_http_boundary() {
         let cases = [
             DashboardError::from(PersistenceError::InvalidConfig(
@@ -682,8 +698,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generic_admin_backend_uses_the_tools_descriptor() {
-        let error = AdminError::backend("query", "password=plain-text C:\\private\\admin");
+    async fn generic_admin_operation_failure_uses_the_tools_descriptor() {
+        let error = AdminError::operation_failed("query", "password=plain-text C:\\private\\admin");
         let (status, body, bytes) = failure_response(DashboardError::from(error)).await;
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

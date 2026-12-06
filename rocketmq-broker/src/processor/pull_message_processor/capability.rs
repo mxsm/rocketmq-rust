@@ -15,32 +15,28 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::OnceLock;
 use std::sync::Weak;
 
 #[cfg(test)]
 use std::any::Any;
-#[cfg(test)]
-use tokio::sync::Notify;
 
 use crate::config::broker_config::BrokerConfig;
 use arc_swap::ArcSwap;
 use cheetah_string::CheetahString;
 use rocketmq_model::common::broker::broker_role::BrokerRole;
-#[cfg(test)]
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_protocol::protocol::remoting_command_defaults::application_remoting_command_factory;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
+#[cfg(test)]
+use rocketmq_store::append::AppendMessage;
 use rocketmq_store::ArcMessageFilter;
 use rocketmq_store::BrokerReadStore;
 use rocketmq_store::BrokerStatsManager;
 use rocketmq_store::GetMessageResult;
+#[cfg(test)]
+use rocketmq_store::MessageStore;
 use rocketmq_store::MessageStoreConfig;
 #[cfg(test)]
 use rocketmq_store::PutMessageResult;
-#[cfg(test)]
-use rocketmq_store::StorePorts;
 use rocketmq_transport::api::RpcClientImpl;
 
 use crate::broker::broker_pre_online_capability::BrokerOnlineRoleState;
@@ -256,32 +252,6 @@ impl<MS: BrokerReadStore> PullMessageStorePort for EscapeBridge<MS> {
 /// Non-owning access to the local Store operations used by pull paths.
 pub(crate) struct PullMessageStoreCapability {
     provider: Weak<dyn PullMessageStorePort>,
-    #[cfg(test)]
-    read_barrier: OnceLock<Arc<PullStoreReadBarrier>>,
-}
-
-#[cfg(test)]
-pub(crate) struct PullStoreReadBarrier {
-    entered: Notify,
-    release: Notify,
-}
-
-#[cfg(test)]
-impl PullStoreReadBarrier {
-    pub(crate) fn new() -> Self {
-        Self {
-            entered: Notify::new(),
-            release: Notify::new(),
-        }
-    }
-
-    pub(crate) async fn wait_until_entered(&self) {
-        self.entered.notified().await;
-    }
-
-    pub(crate) fn release(&self) {
-        self.release.notify_one();
-    }
 }
 
 impl PullMessageStoreCapability {
@@ -289,8 +259,6 @@ impl PullMessageStoreCapability {
         let provider: Arc<dyn PullMessageStorePort> = provider.clone();
         Self {
             provider: Arc::downgrade(&provider),
-            #[cfg(test)]
-            read_barrier: std::sync::OnceLock::new(),
         }
     }
 
@@ -320,11 +288,6 @@ impl PullMessageStoreCapability {
         max_msg_bytes: i32,
         message_filter: ArcMessageFilter,
     ) -> Result<Option<GetMessageResult>, MessageStoreUnavailable> {
-        #[cfg(test)]
-        if let Some(barrier) = self.read_barrier.get() {
-            barrier.entered.notify_one();
-            barrier.release.notified().await;
-        }
         self.provider()?
             .get_message(
                 group,
@@ -339,19 +302,14 @@ impl PullMessageStoreCapability {
     }
 
     #[cfg(test)]
-    pub(crate) fn install_read_barrier_for_test(&self, barrier: Arc<PullStoreReadBarrier>) -> bool {
-        self.read_barrier.set(barrier).is_ok()
-    }
-
-    #[cfg(test)]
     pub(crate) async fn put_message_for_test(
         &self,
-        message: MessageExtBrokerInner,
+        message: AppendMessage,
     ) -> Result<PutMessageResult, MessageStoreUnavailable> {
         let provider = self.provider()?;
         let bridge = provider
             .as_any()
-            .downcast_ref::<EscapeBridge<StorePorts>>()
+            .downcast_ref::<EscapeBridge<MessageStore>>()
             .ok_or(MessageStoreUnavailable)?;
         bridge.put_message_to_local_store(message).await
     }
@@ -550,8 +508,8 @@ mod tests {
     use crate::config::broker_config::BrokerConfig;
     use cheetah_string::CheetahString;
     use rocketmq_model::common::broker::broker_role::BrokerRole;
+    use rocketmq_store::MessageStore;
     use rocketmq_store::MessageStoreConfig;
-    use rocketmq_store::StorePorts;
 
     use super::EscapeBridge;
     use super::PullMessagePolicyState;
@@ -594,11 +552,8 @@ mod tests {
 
     #[test]
     fn pull_store_capability_fails_closed_without_provider() {
-        let provider: Weak<dyn PullMessageStorePort> = Weak::<EscapeBridge<StorePorts>>::new();
-        let capability = PullMessageStoreCapability {
-            provider,
-            read_barrier: std::sync::OnceLock::new(),
-        };
+        let provider: Weak<dyn PullMessageStorePort> = Weak::<EscapeBridge<MessageStore>>::new();
+        let capability = PullMessageStoreCapability { provider };
 
         assert!(capability
             .max_offset(&CheetahString::from_static_str("topic"), 0)

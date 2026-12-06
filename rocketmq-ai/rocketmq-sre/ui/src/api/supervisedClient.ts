@@ -2,6 +2,8 @@ import type { ApiRequestContext } from "@/auth/AuthContext";
 
 import { ApiError } from "./client";
 import type {
+  ActionReadinessRequest,
+  ActionReadinessView,
   ActionPlanView,
   ApprovalDecisionRequest,
   ApprovalDecisionResponse,
@@ -15,6 +17,10 @@ import type {
   DiagnosisExecutionConfirmation,
   ExecutionPreconditionEvidenceView,
   ExecutionSubmissionView,
+  ExecutionLookupRequest,
+  ExecutionLookupView,
+  ExecutionObservationView,
+  PlanExecutionPage,
   PrepareExecutionPreconditionRequest,
   QuarantinePage,
   ResourceQuarantine,
@@ -22,6 +28,11 @@ import type {
 } from "./types";
 
 export interface SupervisedSreApi {
+  readActionReadiness: (
+    incidentId: string,
+    input: ActionReadinessRequest,
+    signal?: AbortSignal,
+  ) => Promise<ActionReadinessView>;
   confirmDiagnosisExecution: (
     incidentId: string,
     revisionId: string,
@@ -64,6 +75,9 @@ export interface SupervisedSreApi {
     id: string,
     signal?: AbortSignal,
   ) => Promise<ExecutionSubmissionView>;
+  getExecutionObservation: (id: string, signal?: AbortSignal) => Promise<ExecutionObservationView>;
+  lookupExecution: (input: ExecutionLookupRequest, signal?: AbortSignal) => Promise<ExecutionLookupView>;
+  listPlanExecutions: (planId: string, planHash: string, signal?: AbortSignal) => Promise<PlanExecutionPage>;
   getAudit: (
     correlationId: string,
     signal?: AbortSignal,
@@ -92,6 +106,12 @@ export function createSupervisedSreApi(
   ) => supervisedRequest<T>(path, auth, "POST", body, signal);
 
   return {
+    readActionReadiness: (incidentId, input, signal) =>
+      post<ActionReadinessView>(
+        `/v1/incidents/${encodeURIComponent(incidentId)}/action-readiness`,
+        input,
+        signal,
+      ),
     confirmDiagnosisExecution: (incidentId, revisionId, input, signal) =>
       post<DiagnosisExecutionConfirmation>(
         `/v1/incidents/${encodeURIComponent(incidentId)}/diagnosis-revisions/${encodeURIComponent(revisionId)}/confirm-execution`,
@@ -133,6 +153,12 @@ export function createSupervisedSreApi(
         `/v1/executions/${encodeURIComponent(id)}`,
         signal,
       ),
+    getExecutionObservation: (id, signal) =>
+      get<ExecutionObservationView>(`/v1/executions/${encodeURIComponent(id)}/observation`, signal),
+    lookupExecution: (input, signal) =>
+      post<ExecutionLookupView>("/v1/executions/lookup", input, signal),
+    listPlanExecutions: (planId, planHash, signal) =>
+      get<PlanExecutionPage>(`/v1/plans/${encodeURIComponent(planId)}/executions?${new URLSearchParams({ plan_hash: planHash }).toString()}`, signal),
     getAudit: (correlationId, signal) =>
       get<AuditPage>(
         `/v1/audit/${encodeURIComponent(correlationId)}`,

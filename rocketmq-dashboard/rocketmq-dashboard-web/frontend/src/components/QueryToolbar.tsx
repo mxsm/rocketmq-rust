@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { RotateCcw, Search } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from './ui/Button';
@@ -36,10 +37,8 @@ export default function QueryToolbar({
       {children ? <div className="query-filters">{children}</div> : null}
       <div className="query-actions">
         {onReset ? (
-          <Button type="button" variant="ghost" size="sm" onClick={onReset} aria-label="Reset filters">
-            <RotateCcw size={14} aria-hidden="true" />
-            Reset
-          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onReset} aria-label={t('Reset filters')}>
+            <RotateCcw size={14} aria-hidden="true" />{t('Reset')}</Button>
         ) : null}
         {actions}
       </div>

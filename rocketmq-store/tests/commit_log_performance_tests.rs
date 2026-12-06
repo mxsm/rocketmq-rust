@@ -20,28 +20,26 @@ use std::time::Duration;
 use std::time::Instant;
 
 use cheetah_string::CheetahString;
-use rocketmq_model::common::message::message_ext::MessageExt;
-use rocketmq_model::common::message::message_ext_broker_inner::MessageExtBrokerInner;
 use rocketmq_model::common::message::message_single::Message;
+use rocketmq_store::append::AppendMessage;
 
 /// Helper function to create test message
-fn create_test_message(topic: &str, queue_id: i32, body_size: usize) -> MessageExtBrokerInner {
+fn create_test_message(topic: &str, queue_id: i32, body_size: usize) -> AppendMessage {
     let body = vec![b'X'; body_size];
     let mut message = Message::builder()
         .topic(CheetahString::from(topic))
         .body(body.clone())
         .build_unchecked();
-    message.set_tags(CheetahString::from_static_str("TestTag"));
+    message.set_tags("TestTag").unwrap();
 
-    let mut inner = MessageExtBrokerInner {
-        message_ext_inner: MessageExt {
-            message,
-            ..std::default::Default::default()
+    AppendMessage::from_request(
+        message,
+        rocketmq_store::append::AppendMetadata {
+            queue_id,
+            ..Default::default()
         },
-        ..std::default::Default::default()
-    };
-    (inner).message_ext_inner.set_queue_id(queue_id);
-    inner
+    )
+    .unwrap()
 }
 
 /// Test 1: Verify Phase 1 - Lock-free message encoding

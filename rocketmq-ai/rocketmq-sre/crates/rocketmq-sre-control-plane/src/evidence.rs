@@ -14,6 +14,7 @@
 
 mod blob;
 mod model;
+pub(crate) mod nameserver_history;
 mod repository;
 mod service;
 

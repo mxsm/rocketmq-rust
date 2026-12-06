@@ -186,9 +186,44 @@ impl RemotingCommand {
         self.remark.as_ref()
     }
 
+    /// Returns the extension fields as a map, or `None` if they are absent.
+    ///
+    /// For a decoded header with only raw fields, this builds and caches the map.
+    /// When the map is built, the last value for each repeated key wins. Subsequent
+    /// extension-field lookups, visits, and length calculations use the cached map.
     #[inline]
     pub fn ext_fields(&self) -> Option<&HashMap<CheetahString, CheetahString>> {
         self.ext_fields.as_map()
+    }
+
+    /// Returns the value for `key`, or `None` if the key is absent.
+    ///
+    /// With raw fields, this scans the header and returns the last occurrence.
+    /// With a map, this looks up the key directly. Looking up the key leaves
+    /// the representation unchanged. To read several raw fields in one pass,
+    /// use [`Self::for_each_ext_field`].
+    #[inline]
+    pub fn ext_field(&self, key: &str) -> Option<&str> {
+        self.ext_fields.get(key)
+    }
+
+    /// Visits the extension fields in their current representation.
+    ///
+    /// With raw fields, the visitor sees every pair in header order, including
+    /// repeated keys. With a map, the visitor sees one entry per key in
+    /// unspecified order. Visiting raw fields leaves the map uncreated.
+    pub fn for_each_ext_field<'a>(&'a self, mut visitor: impl FnMut(&'a str, &'a str)) {
+        self.ext_fields.for_each(&mut visitor);
+    }
+
+    /// Returns the number of extension-field pairs and the sum of their key and
+    /// value lengths in bytes.
+    ///
+    /// Counts the same pairs as [`Self::for_each_ext_field`]. Raw fields include
+    /// every occurrence of a repeated key. A map has one pair per key. Reading
+    /// the lengths leaves the representation unchanged.
+    pub fn ext_field_lengths(&self) -> (usize, usize) {
+        self.ext_fields.lengths()
     }
 
     #[inline]

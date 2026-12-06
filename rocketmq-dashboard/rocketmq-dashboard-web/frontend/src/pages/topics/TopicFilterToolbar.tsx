@@ -1,3 +1,4 @@
+import { t } from '../../i18n';
 import { ListFilter } from 'lucide-react';
 import type { ReactNode } from 'react';
 import QueryToolbar from '../../components/QueryToolbar';
@@ -28,18 +29,18 @@ interface TopicFilterToolbarProps {
 }
 
 const messageTypeOptions: Array<{ value: TopicMessageType; label: string }> = [
-  { value: 'NORMAL', label: 'Normal' },
-  { value: 'DELAY', label: 'Delay' },
+  { value: 'NORMAL', get label() { return t('Normal'); } },
+  { value: 'DELAY', get label() { return t('Delay'); } },
   { value: 'FIFO', label: 'FIFO' },
-  { value: 'TRANSACTION', label: 'Transaction' },
-  { value: 'UNSPECIFIED', label: 'Unspecified' }
+  { value: 'TRANSACTION', get label() { return t('Transaction'); } },
+  { value: 'UNSPECIFIED', get label() { return t('Unspecified'); } }
 ];
 
 const categoryOptions: Array<{ value: TopicCategory; label: string }> = [
-  { value: 'APPLICATION', label: 'Application' },
-  { value: 'RETRY', label: 'Retry' },
-  { value: 'DLQ', label: 'DLQ' },
-  { value: 'SYSTEM', label: 'System' }
+  { value: 'APPLICATION', get label() { return t('Application'); } },
+  { value: 'RETRY', get label() { return t('Retry'); } },
+  { value: 'DLQ', get label() { return t('DLQ'); } },
+  { value: 'SYSTEM', get label() { return t('System'); } }
 ];
 
 export default function TopicFilterToolbar({
@@ -66,35 +67,35 @@ export default function TopicFilterToolbar({
   return (
     <QueryToolbar
       searchValue={filters.query}
-      searchPlaceholder="Filter topics"
+      searchPlaceholder={t('Filter topics')}
       onSearchChange={(value) => update('query', value)}
       onReset={reset}
       actions={actions}
     >
       <MultiSelectFilter
-        label="Message types"
-        allLabel="All types"
-        countLabel="types"
+        label={t('Message types')}
+        allLabel={t('All types')}
+        countLabel={t('types')}
         options={messageTypeOptions}
         selected={filters.messageTypes}
         onChange={(messageTypes) => update('messageTypes', messageTypes)}
       />
       <MultiSelectFilter
-        label="Categories"
-        allLabel="All categories"
-        countLabel="categories"
+        label={t('Categories')}
+        allLabel={t('All categories')}
+        countLabel={t('categories')}
         options={categoryOptions}
         selected={filters.categories}
         onChange={(categories) => update('categories', categories)}
       />
       <div className="native-filter-field">
-        <span>Cluster</span>
+        <span>{t('Cluster')}</span>
         <Select value={filters.clusterName} onValueChange={(value) => update('clusterName', value)}>
-          <SelectTrigger aria-label="Cluster filter">
+          <SelectTrigger aria-label={t('Cluster filter')}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All clusters</SelectItem>
+            <SelectItem value="all">{t('All clusters')}</SelectItem>
             {clusterOptions.map((cluster) => <SelectItem key={cluster} value={cluster}>{cluster}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -102,11 +103,11 @@ export default function TopicFilterToolbar({
       <div className="native-filter-field">
         <span>Broker</span>
         <Select value={filters.brokerName} onValueChange={(value) => update('brokerName', value)}>
-          <SelectTrigger aria-label="Broker filter">
+          <SelectTrigger aria-label={t('Broker filter')}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All brokers</SelectItem>
+            <SelectItem value="all">{t('All brokers')}</SelectItem>
             {brokerOptions.map((broker) => <SelectItem key={broker} value={broker}>{broker}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -137,7 +138,7 @@ function MultiSelectFilter<Value extends string>({
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" size="sm" aria-label={`${label}: ${summary}`}>
+        <Button type="button" variant="outline" size="sm" aria-label={t('{label}: {summary}', { label, summary })}>
           <ListFilter size={14} aria-hidden="true" />
           {summary}
         </Button>
