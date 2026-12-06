@@ -17,6 +17,7 @@ use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
 use rocketmq_model::common::message::MessageConst;
 use rocketmq_model::message::StoredMessage;
+use rocketmq_model::message::UserKey;
 use rocketmq_protocol::common::message::message_decoder::validate_message_id;
 
 use super::format_message_timestamp;
@@ -86,15 +87,8 @@ struct MessageOutputConfig<'a> {
 
 impl QueryMsgByIdSubCommand {
     fn is_system_property(key: &str) -> bool {
-        key.starts_with("MIN_OFFSET")
-            || key.starts_with("MAX_OFFSET")
-            || key.starts_with("UNIQ_KEY")
-            || key.starts_with("WAIT")
-            || key.starts_with("CLUSTER")
-            || key.starts_with("CONSUME_START_TIME")
-            || key.starts_with("TRANSACTION_PREPARED")
-            || key.starts_with("TRANSACTION_STATE")
-            || key.starts_with("DELAY")
+        // Retain the two transaction metadata names historically grouped by this command.
+        UserKey::is_reserved(key) || matches!(key, "TRANSACTION_PREPARED" | "TRANSACTION_STATE")
     }
 
     fn print_basic_info(msg: &StoredMessage, broker_addr: &str) {
@@ -496,6 +490,15 @@ mod tests {
         assert!(QueryMsgByIdSubCommand::is_system_property("TRANSACTION_PREPARED"));
         assert!(QueryMsgByIdSubCommand::is_system_property("TRANSACTION_STATE"));
         assert!(QueryMsgByIdSubCommand::is_system_property("DELAY"));
+        assert!(QueryMsgByIdSubCommand::is_system_property("KEYS"));
+        assert!(QueryMsgByIdSubCommand::is_system_property("TAGS"));
+        assert!(QueryMsgByIdSubCommand::is_system_property("TRAN_MSG"));
+        assert!(QueryMsgByIdSubCommand::is_system_property(
+            "CHECK_IMMUNITY_TIME_IN_SECONDS"
+        ));
+        assert!(!QueryMsgByIdSubCommand::is_system_property("WAIT_REASON"));
+        assert!(!QueryMsgByIdSubCommand::is_system_property("CLUSTER_REGION"));
+        assert!(!QueryMsgByIdSubCommand::is_system_property("TRANSACTION_STATE_HINT"));
         assert!(!QueryMsgByIdSubCommand::is_system_property("custom_key"));
         assert!(!QueryMsgByIdSubCommand::is_system_property("orderType"));
     }
