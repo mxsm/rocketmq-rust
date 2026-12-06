@@ -50,5 +50,10 @@
   "engines": {
     "node": ">=18.0",
     "npm": ">=9.0"
+  },
+  "overrides": {
+    "@docusaurus/core": {
+      "tinypool": "^2.1.2"
+    }
   }
 }
