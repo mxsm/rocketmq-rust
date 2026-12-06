@@ -59,12 +59,9 @@ pub trait EvaluationContext {
         self.get(name).cloned()
     }
 
-    /// Get all context variables as a key-value mapping.
+    /// Returns an owned map of all context variables when bulk retrieval is available.
     ///
-    /// # Returns
-    ///
-    /// Returns `Some(HashMap)` containing all variables, or `None` if the context
-    /// has no variables or does not support bulk retrieval.
+    /// `Some` can contain an empty map. `None` means the context does not provide a map.
     fn key_values(&self) -> Option<HashMap<CheetahString, CheetahString>>;
 }
 
