@@ -233,13 +233,10 @@ impl PollingInfoProcessor {
         Ok(Some(final_response))
     }
 
-    /// Get the number of polling requests for a given key
+    /// Returns the number of pending POP polling requests reported by the
+    /// provider for `topic`, `consumer_group`, and `queue_id`.
     ///
-    /// # Arguments
-    /// * `key` - The polling key (topic@consumerGroup@queueId)
-    ///
-    /// # Returns
-    /// The number of polling requests, or 0 if no polling requests exist
+    /// Returns zero if the polling count provider has been dropped.
     fn get_polling_num(&self, topic: &CheetahString, consumer_group: &CheetahString, queue_id: i32) -> i32 {
         self.polling_count_provider
             .upgrade()
