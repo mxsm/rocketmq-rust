@@ -1110,7 +1110,7 @@ export interface ModelUsageMetrics {
   cost_coverage_basis_points: number | null;
 }
 
-export interface ActionOutcomeBreakdown {
+export interface ActionVersionMetrics {
   cluster_id: string;
   action_id: string;
   action_version: string;
@@ -1172,7 +1172,7 @@ export interface AutonomyOperationalReport {
   feedback: AutonomyFeedbackMetrics;
   savings: AutomationSavingsMetrics;
   model_usage: ModelUsageMetrics;
-  action_breakdown: ActionOutcomeBreakdown[];
+  action_breakdown: ActionVersionMetrics[];
   model_breakdown: ModelCostBreakdown[];
   incident_costs: IncidentModelCost[];
   version_effects: VersionEffectComparison[];
