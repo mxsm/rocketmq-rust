@@ -326,7 +326,17 @@ impl Channel {
         self.inner.send_wait_response(request, timeout_millis).await
     }
 
-    /// Enqueues a one-way request on the bounded outbound path.
+    /// Sends a one-way request without waiting for a reply.
+    ///
+    /// On a direct channel, this call awaits the connection send using a deadline
+    /// derived from `timeout_millis`. On a queued channel, `Ok(())` means the
+    /// outbound queue accepted the request. The worker uses the same deadline,
+    /// so the request can expire in the queue or while waiting for the writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request expires before admission, the outbound
+    /// queue is full or unavailable, or the direct send fails or times out.
     pub async fn send_oneway(
         &self,
         request: RemotingCommand,
@@ -928,24 +938,7 @@ impl ChannelInner {
         }
     }
 
-    /// Sends a one-way request without waiting for response (fire-and-forget).
-    ///
-    /// Marks the request as oneway and enqueues it. Does not track response.
-    ///
-    /// # Arguments
-    ///
-    /// * `request` - The command to send
-    /// * `timeout_millis` - Timeout for enqueuing (not for response)
-    ///
-    /// # Returns
-    ///
-    /// - `Ok(().into())`: Request successfully enqueued
-    /// - `Err(ChannelSendRequestFailed)`: Failed to enqueue
-    ///
-    /// # Use Case
-    ///
-    /// Notifications, heartbeats, or any scenario where response is not needed.
-    /// More efficient than `send_wait_response` as it avoids response tracking overhead.
+    /// Sends a one-way request; see [`Channel::send_oneway`] for when `Ok(())` is returned.
     pub async fn send_oneway(
         &self,
         request: RemotingCommand,
