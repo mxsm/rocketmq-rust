@@ -103,9 +103,39 @@ impl Display for ConnectorAdmissionRejection {
     }
 }
 
-/// Decision for a connector read—whether granting a read session or returning
-/// collected data—after separating an expected refusal from an operational
-/// [`ConnectorError`].
+/// A connector's decision to grant a read session or return collected data.
+///
+/// An accepted session lets the read start. The connector can still reject the
+/// result if the read is cancelled or its deadline expires during collection.
+///
+/// # Examples
+///
+/// A caller can count the items in an accepted read and preserve the reason
+/// for an expected refusal. The `?` operator propagates an operational
+/// [`ConnectorError`] before the caller handles the decision.
+///
+/// ```
+/// use rocketmq_sre_connector::ConnectorAdmissionRejection;
+/// use rocketmq_sre_connector::ConnectorDecision;
+/// use rocketmq_sre_connector::ConnectorError;
+///
+/// fn item_count<T>(
+///     read: Result<ConnectorDecision<Vec<T>>, ConnectorError>,
+/// ) -> Result<ConnectorDecision<usize>, ConnectorError> {
+///     Ok(match read? {
+///         ConnectorDecision::Accepted(items) => ConnectorDecision::accepted(items.len()),
+///         ConnectorDecision::Rejected(reason) => ConnectorDecision::rejected(reason),
+///     })
+/// }
+///
+/// let topics = ConnectorDecision::accepted(vec!["orders", "returns"]);
+/// assert_eq!(item_count(Ok(topics))?, ConnectorDecision::accepted(2));
+///
+/// let reason = ConnectorAdmissionRejection::DeadlineExceeded;
+/// let expired = ConnectorDecision::<Vec<&str>>::rejected(reason);
+/// assert_eq!(item_count(Ok(expired))?, ConnectorDecision::rejected(reason));
+/// # Ok::<(), ConnectorError>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorDecision<T> {
     Accepted(T),
