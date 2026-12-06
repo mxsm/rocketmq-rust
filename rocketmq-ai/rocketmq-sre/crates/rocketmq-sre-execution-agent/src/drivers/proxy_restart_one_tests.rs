@@ -98,7 +98,7 @@ impl ProxyRestartClient for FakeRestartClient {
     fn cancel_restart_and_restore<'a>(
         &'a self,
         request: &'a ProxyRestartRestore,
-    ) -> DriverFuture<'a, ProxyRestartRestoreOutcome> {
+    ) -> DriverFuture<'a, ProxyRestartCompensationStatus> {
         Box::pin(async move {
             self.restore_calls
                 .lock()
@@ -106,9 +106,9 @@ impl ProxyRestartClient for FakeRestartClient {
                 .push(request.clone());
             let state = self.state.lock().expect("fake state lock");
             if state.pod_uid == request.expected_uid {
-                Ok(ProxyRestartRestoreOutcome::IngressRestored)
+                Ok(ProxyRestartCompensationStatus::IngressRestored)
             } else {
-                Ok(ProxyRestartRestoreOutcome::ManualTakeoverRequired)
+                Ok(ProxyRestartCompensationStatus::ManualTakeoverRequired)
             }
         })
     }

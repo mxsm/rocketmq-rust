@@ -31,9 +31,9 @@ use super::AgentActionHandler;
 use super::DriverActionReport;
 use super::DriverFuture;
 use super::ProxyRestartClient;
+use super::ProxyRestartCompensationStatus;
 use super::ProxyRestartOneWrite;
 use super::ProxyRestartRestore;
-use super::ProxyRestartRestoreOutcome;
 use super::ProxyRestartState;
 
 // Keep the mutation deadline below the Agent, Executor, and Control Plane
@@ -263,11 +263,11 @@ where
                 })
                 .await?;
             let (outcome_code, summary) = match outcome {
-                ProxyRestartRestoreOutcome::IngressRestored => (
+                ProxyRestartCompensationStatus::IngressRestored => (
                     "proxy_restart_cancelled_ingress_restored",
                     "pending Proxy restart was cancelled and ingress state was restored",
                 ),
-                ProxyRestartRestoreOutcome::ManualTakeoverRequired => (
+                ProxyRestartCompensationStatus::ManualTakeoverRequired => (
                     "proxy_restart_manual_takeover_required",
                     "replacement cannot be automatically reversed; manual takeover is required",
                 ),
