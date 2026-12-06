@@ -33,10 +33,10 @@ use rocketmq_sre_contracts::CorrelationId;
 use rocketmq_sre_contracts::EvidenceSnapshot;
 use serde::Serialize;
 
-use crate::ConnectorAdmissionOutcome;
 use crate::ConnectorAdmissionRejection;
 use crate::ConnectorCapabilitiesView;
 use crate::ConnectorConfig;
+use crate::ConnectorDecision;
 use crate::ConnectorEngine;
 use crate::ConnectorError;
 use crate::ConnectorFailure;
@@ -126,8 +126,8 @@ pub async fn run(config: ConnectorConfig, service_context: ChildServiceContext) 
         .await;
 
     match engine.reconcile().await {
-        Ok(ConnectorAdmissionOutcome::Accepted(())) => {}
-        Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => {
+        Ok(ConnectorDecision::Accepted(())) => {}
+        Ok(ConnectorDecision::Rejected(rejection)) => {
             tracing::warn!(
                 code = rejection.failure().as_str(),
                 retryable = rejection.retryable(),
@@ -167,8 +167,8 @@ pub async fn run(config: ConnectorConfig, service_context: ChildServiceContext) 
             let reconciler = reconciler.clone();
             async move {
                 match reconciler.reconcile().await {
-                    Ok(ConnectorAdmissionOutcome::Accepted(())) => {}
-                    Ok(ConnectorAdmissionOutcome::Rejected(rejection)) => {
+                    Ok(ConnectorDecision::Accepted(())) => {}
+                    Ok(ConnectorDecision::Rejected(rejection)) => {
                         tracing::warn!(
                             code = rejection.failure().as_str(),
                             retryable = rejection.retryable(),
@@ -262,8 +262,8 @@ where
         .map_err(|source| ConnectorError::from_source(crate::ConnectorFailure::InvalidEvidenceQuery, false, source))?;
     let correlation_id = request.query.correlation_id;
     match engine.evidence(request, "internal-api").await? {
-        ConnectorAdmissionOutcome::Accepted(snapshot) => Ok(Json(snapshot)),
-        ConnectorAdmissionOutcome::Rejected(rejection) => Err(ConnectorApiFailure::Rejected {
+        ConnectorDecision::Accepted(snapshot) => Ok(Json(snapshot)),
+        ConnectorDecision::Rejected(rejection) => Err(ConnectorApiFailure::Rejected {
             rejection,
             correlation_id,
         }),
@@ -417,7 +417,7 @@ mod tests {
         assert_eq!(not_ready.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             engine.reconcile().await.expect("mock handshake"),
-            ConnectorAdmissionOutcome::Accepted(())
+            ConnectorDecision::Accepted(())
         );
         let ready = app
             .clone()

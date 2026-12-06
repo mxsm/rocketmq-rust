@@ -31,7 +31,7 @@ use rocketmq_sre_core::diagnostics::{DiagnosticEngine, DiagnosticStatus, Finding
 use serde_json::json;
 
 use super::CancelSignal;
-use crate::{ConnectorAdmissionOutcome, ConnectorAdmissionRejection, ConnectorConfig, ConnectorEngine, RmcpGateway};
+use crate::{ConnectorAdmissionRejection, ConnectorConfig, ConnectorDecision, ConnectorEngine, RmcpGateway};
 
 type TestResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const CLUSTER: &str = "Local-c04-namesrv";
@@ -104,7 +104,7 @@ fn live_namesrv_route_uses_fixed_peer_reads_and_owned_shutdown() -> TestResult<(
             ))
             .await?;
             Box::pin(engine.initialize_sources(context.component("evidence-sources"))).await;
-            if Box::pin(engine.reconcile()).await? != ConnectorAdmissionOutcome::Accepted(()) {
+            if Box::pin(engine.reconcile()).await? != ConnectorDecision::Accepted(()) {
                 return Err(io::Error::other("live MCP compatibility prerequisite was rejected").into());
             }
             // The ordinary ended window is retained. Later live observations
@@ -134,8 +134,8 @@ fn live_namesrv_route_uses_fixed_peer_reads_and_owned_shutdown() -> TestResult<(
             )?;
             read.await?;
             let snapshot = match receiver.await?? {
-                ConnectorAdmissionOutcome::Accepted(snapshot) => snapshot,
-                ConnectorAdmissionOutcome::Rejected(_) => {
+                ConnectorDecision::Accepted(snapshot) => snapshot,
+                ConnectorDecision::Rejected(_) => {
                     return Err(io::Error::other("fixed live route read was rejected").into());
                 }
             };
@@ -153,11 +153,11 @@ fn live_namesrv_route_uses_fixed_peer_reads_and_owned_shutdown() -> TestResult<(
     assert!(shutdown.is_healthy(), "isolated route source did not shut down cleanly");
     assert!(matches!(
         tenant_rejection,
-        ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::TenantMismatch)
+        ConnectorDecision::Rejected(ConnectorAdmissionRejection::TenantMismatch)
     ));
     assert!(matches!(
         cluster_rejection,
-        ConnectorAdmissionOutcome::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
+        ConnectorDecision::Rejected(ConnectorAdmissionRejection::ClusterNotAllowed)
     ));
     assert_eq!(snapshot.tenant_id, config.tenant_id);
     assert_eq!(snapshot.cluster_id, cluster_id);
