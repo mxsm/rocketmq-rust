@@ -105,41 +105,15 @@ where
     with_timeout_named(operation, Duration::from_millis(timeout_ms), future).await
 }
 
-/// Executes multiple futures concurrently with a shared timeout.
+/// Awaits the supplied futures in input order under a single timeout.
 ///
-/// This is useful for operations like batch sending where you want to limit
-/// the total time spent across all operations.
+/// Each future is polled only after the preceding futures succeed. If all
+/// succeed, the returned vector contains their values in input order.
 ///
-/// # Arguments
+/// # Errors
 ///
-/// * `duration` - The total timeout for all operations
-/// * `futures` - Vector of futures to execute
-///
-/// # Returns
-///
-/// * `ClientResult<Vec<T>>` - Results of all completed operations or timeout error
-///
-/// # Example
-///
-/// ```ignore
-/// use crate::ClientResult;
-/// use std::time::Duration;
-///
-/// async fn send_message(id: usize) -> ClientResult<usize> {
-///     tokio::time::sleep(Duration::from_millis(100)).await;
-///     Ok(id)
-/// }
-///
-/// # async fn example() -> ClientResult<()> {
-/// use rocketmq_client_rust::with_timeout_all;
-/// let futures = vec![send_message(1), send_message(2), send_message(3)];
-/// let results: ClientResult<Vec<usize>> =
-///     with_timeout_all(Duration::from_secs(1), futures).await;
-/// assert!(results.is_ok());
-/// assert_eq!(results?.len(), 3);
-/// # Ok(())
-/// # }
-/// ```
+/// Returns the first error from a future or a timeout error if the shared
+/// timeout expires. Neither case returns a partial vector.
 pub async fn with_timeout_all<F, T>(duration: Duration, futures: Vec<F>) -> ClientResult<Vec<T>>
 where
     F: Future<Output = ClientResult<T>> + Send + 'static,
