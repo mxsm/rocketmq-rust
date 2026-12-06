@@ -16,6 +16,7 @@ pub mod check_msg_send_rt_sub_command;
 pub mod consume_message_sub_command;
 pub mod decode_message_id_sub_command;
 pub mod dump_compaction_log_sub_command;
+mod print_body;
 pub mod print_message_sub_command;
 pub mod print_msg_by_queue_sub_command;
 pub mod query_msg_by_id_sub_command;

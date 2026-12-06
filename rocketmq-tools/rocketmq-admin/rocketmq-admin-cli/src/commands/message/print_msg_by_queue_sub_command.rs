@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::print_body::PrintCharset;
+use super::print_body::print_messages;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::message::StoredMessage;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
@@ -35,11 +36,11 @@ pub struct PrintMsgByQueueSubCommand {
     #[arg(
         short = 'c',
         long = "charsetName",
-        required = false,
         default_value = "UTF-8",
-        help = "CharsetName(eg: UTF-8, GBK)"
+        value_parser = PrintCharset::parse,
+        help = "Message body charset (UTF-8, GBK, ISO-8859-1, ASCII)"
     )]
-    charset_name: String,
+    charset_name: PrintCharset,
 
     #[arg(
         short = 's',
@@ -124,7 +125,6 @@ impl CommandExecute for PrintMsgByQueueSubCommand {
             self.print_msg,
             self.calculate_by_tag,
         )?;
-        let charset_name = self.charset_name.trim().to_string();
         let print_body = self.print_body;
 
         MessageService::print_messages_by_queue_by_request_with_credentials(
@@ -133,7 +133,9 @@ impl CommandExecute for PrintMsgByQueueSubCommand {
             client_runtime,
             |event| {
                 match event {
-                    MessagePullEvent::Messages { messages, .. } => print_messages(&messages, &charset_name, print_body),
+                    MessagePullEvent::Messages { messages, .. } => {
+                        print_messages(&messages, self.charset_name, print_body)
+                    }
                     MessagePullEvent::PullError { error } => eprintln!("Pull message error: {}", error),
                     MessagePullEvent::TagCounts(tag_counts) => print_calculate_by_tag(tag_counts),
                     _ => {}
@@ -148,21 +150,5 @@ impl CommandExecute for PrintMsgByQueueSubCommand {
 fn print_calculate_by_tag(tag_counts: Vec<(String, i64)>) {
     for (tag, count) in tag_counts {
         println!("Tag: {:<30} Count: {}", tag, count);
-    }
-}
-
-fn print_messages(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
-    for msg in msgs {
-        let body_str = if print_body {
-            if let Some(body) = msg.body() {
-                String::from_utf8(body.to_vec()).unwrap_or_else(|_| "BINARY".to_string())
-            } else {
-                "EMPTY".to_string()
-            }
-        } else {
-            "NOT PRINT BODY".to_string()
-        };
-        let msg_ref: &StoredMessage = msg;
-        println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body_str);
     }
 }

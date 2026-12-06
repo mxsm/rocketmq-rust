@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::print_body::PrintCharset;
+use super::print_body::print_messages;
 use clap::ArgAction;
 use clap::Parser;
 use rocketmq_error::Result as CanonicalResult;
-use rocketmq_model::message::StoredMessage;
 
 use crate::commands::CommandExecute;
 use rocketmq_admin_core::client_adapter::services::message::MessagePullEvent;
@@ -30,11 +31,11 @@ pub struct PrintMessageSubCommand {
     #[arg(
         short = 'c',
         long = "charsetName",
-        required = false,
         default_value = "UTF-8",
-        help = "CharsetName(eg: UTF-8, GBK)"
+        value_parser = PrintCharset::parse,
+        help = "Message body charset (UTF-8, GBK, ISO-8859-1, ASCII)"
     )]
-    charset_name: String,
+    charset_name: PrintCharset,
 
     #[arg(
         short = 's',
@@ -82,22 +83,6 @@ pub struct PrintMessageSubCommand {
     lmq_parent_topic: Option<String>,
 }
 
-fn print_message(msgs: &[StoredMessage], _charset_name: &str, print_body: bool) {
-    for msg in msgs {
-        let body = if print_body {
-            match msg.body() {
-                Some(bytes) => String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| "BINARY".to_string()),
-                None => "EMPTY".to_string(),
-            }
-        } else {
-            "NOT PRINT BODY".to_string()
-        };
-
-        let msg_ref: &StoredMessage = msg;
-        println!("MSGID: {} {:?} BODY: {}", msg.offset_msg_id(), msg_ref, body);
-    }
-}
-
 impl CommandExecute for PrintMessageSubCommand {
     async fn execute(
         &self,
@@ -111,7 +96,6 @@ impl CommandExecute for PrintMessageSubCommand {
             self.end_timestamp,
             self.lmq_parent_topic.clone(),
         )?;
-        let charset_name = self.charset_name.trim().to_string();
         let print_body = self.print_body;
 
         MessageService::print_messages_by_request_with_credentials(request, credentials, client_runtime, |event| {
@@ -121,7 +105,7 @@ impl CommandExecute for PrintMessageSubCommand {
                     min_offset,
                     max_offset,
                 } => println!("minOffset={}, maxOffset={}, {}", min_offset, max_offset, mq),
-                MessagePullEvent::Messages { messages, .. } => print_message(&messages, &charset_name, print_body),
+                MessagePullEvent::Messages { messages, .. } => print_messages(&messages, self.charset_name, print_body),
                 MessagePullEvent::NoMatched { mq, status, offset } => {
                     println!("{} no matched msg. status={:?}, offset={}", mq, status, offset)
                 }
