@@ -351,8 +351,8 @@ impl Baseline {
                 .await
                 .map_err(|_| "cleanup_original_ingress_restore_failed")?;
             return match result {
-                ProxyRestartRestoreOutcome::IngressRestored => Ok(false),
-                ProxyRestartRestoreOutcome::ManualTakeoverRequired => {
+                ProxyRestartCompensationStatus::IngressRestored => Ok(false),
+                ProxyRestartCompensationStatus::ManualTakeoverRequired => {
                     Err("owner_inspection_required_for_original_name_reuse")
                 }
             };

@@ -53,9 +53,9 @@ use tokio::sync::Mutex;
 
 use super::DriverFuture;
 use super::ProxyRestartClient;
+use super::ProxyRestartCompensationStatus;
 use super::ProxyRestartOneWrite;
 use super::ProxyRestartRestore;
-use super::ProxyRestartRestoreOutcome;
 use super::ProxyRestartState;
 use crate::ExecutionAgentError;
 use crate::config::BrokerAdminDriverConfig;
@@ -731,17 +731,17 @@ impl ProxyRestartClient for ProductionProxyRestartClient {
     fn cancel_restart_and_restore<'a>(
         &'a self,
         request: &'a ProxyRestartRestore,
-    ) -> DriverFuture<'a, ProxyRestartRestoreOutcome> {
+    ) -> DriverFuture<'a, ProxyRestartCompensationStatus> {
         Box::pin(async move {
             let resolved = self.resolve_target(&request.namespace, &request.pod).await?;
             if annotation(&resolved.deployment, OPERATION_ANNOTATION) != Some(request.operation_id.as_str()) {
                 return Err(crate::ExecutionAgentRequestFailure::DriverFailed);
             }
             let Some(pod) = resolved.pod else {
-                return Ok(ProxyRestartRestoreOutcome::ManualTakeoverRequired);
+                return Ok(ProxyRestartCompensationStatus::ManualTakeoverRequired);
             };
             if pod.metadata.uid.as_deref() != Some(request.expected_uid.as_str()) {
-                return Ok(ProxyRestartRestoreOutcome::ManualTakeoverRequired);
+                return Ok(ProxyRestartCompensationStatus::ManualTakeoverRequired);
             }
             let proxy_addr = proxy_addr(&pod, resolved.allowed.remoting_port)?;
             let state = self.query_drain(&proxy_addr).await?;
@@ -749,7 +749,7 @@ impl ProxyRestartClient for ProductionProxyRestartClient {
                 self.cancel_drain(&proxy_addr, &request.operation_id).await?;
             }
             self.clear_restart(&resolved.allowed, &request.operation_id).await?;
-            Ok(ProxyRestartRestoreOutcome::IngressRestored)
+            Ok(ProxyRestartCompensationStatus::IngressRestored)
         })
     }
 }
