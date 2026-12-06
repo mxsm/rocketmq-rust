@@ -39,7 +39,7 @@ vi.mock('./pages/TopologyPage', () => pageModule('Topology workspace'));
 
 function renderApp(path: string) {
   return render(
-    <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[path]}>
       <App />
     </MemoryRouter>
   );
@@ -99,7 +99,7 @@ describe('App routes', () => {
     ['/does-not-exist', '/dashboard']
   ])('redirects %s to %s', async (path, destination) => {
     render(
-      <MemoryRouter initialEntries={[path]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter initialEntries={[path]}>
         <App />
         <LocationProbe />
       </MemoryRouter>

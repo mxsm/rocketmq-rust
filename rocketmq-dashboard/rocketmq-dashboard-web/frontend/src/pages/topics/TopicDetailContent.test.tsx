@@ -174,7 +174,7 @@ describe('TopicDetailContent', () => {
 
   it('refreshes only stats and consumers without leaving the Consumers tab', async () => {
     const { rerender } = render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="orders"
           topic={topicFixture}
@@ -189,7 +189,7 @@ describe('TopicDetailContent', () => {
     expect(topicApi.stats).not.toHaveBeenCalled();
 
     rerender(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="orders"
           topic={topicFixture}
@@ -208,7 +208,7 @@ describe('TopicDetailContent', () => {
 
   it('refreshes only configuration after an Edit revision and keeps the Configuration tab', async () => {
     const { rerender } = render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="orders"
           topic={topicFixture}
@@ -222,7 +222,7 @@ describe('TopicDetailContent', () => {
     expect(topicApi.config).toHaveBeenCalledTimes(1);
 
     rerender(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="orders"
           topic={topicFixture}
@@ -241,7 +241,7 @@ describe('TopicDetailContent', () => {
 
   it('refreshes route, status, and configuration after a broker revision without leaving Overview', async () => {
     const { rerender } = render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="orders"
           topic={topicFixture}
@@ -254,7 +254,7 @@ describe('TopicDetailContent', () => {
     expect(topicApi.stats).toHaveBeenCalledTimes(1);
 
     rerender(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="orders"
           topic={topicFixture}
@@ -402,14 +402,14 @@ describe('TopicDetailContent', () => {
         items: [{ consumerGroup: 'shipping-service', totalDiff: 9, inflightDiff: 1, consumeTps: 3.5 }]
       }));
     const { rerender } = render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent topicName="orders" topic={topicFixture} />
       </MemoryRouter>
     );
 
     await user.click(screen.getByRole('tab', { name: 'Consumers' }));
     rerender(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopicDetailContent
           topicName="shipments"
           topic={{ ...topicFixture, topic: 'shipments', brokerName: 'broker-b', brokers: ['broker-b'] }}

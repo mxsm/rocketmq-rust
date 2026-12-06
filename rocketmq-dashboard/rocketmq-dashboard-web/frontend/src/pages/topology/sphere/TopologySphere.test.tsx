@@ -166,7 +166,7 @@ describe('TopologySphere', () => {
     const { rerender, props } = renderSphere();
 
     rerender(
-      <MemoryRouter initialEntries={['/topology']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter initialEntries={['/topology']}>
         <TopologySphere {...props} hidden />
       </MemoryRouter>
     );

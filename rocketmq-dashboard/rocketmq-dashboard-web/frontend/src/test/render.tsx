@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 export function renderAtRoute(ui: ReactElement, route = '/dashboard') {
   return render(
-    <MemoryRouter initialEntries={[route]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+    <MemoryRouter initialEntries={[route]}>
       {ui}
     </MemoryRouter>
   );
