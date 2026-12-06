@@ -78,10 +78,7 @@ impl ConsumerConnection {
         min_version
     }
 
-    /// Gets a clone of the connection set.
-    ///
-    /// # Returns
-    /// A cloned HashSet of all connections
+    /// Returns a shared reference to the set of consumer connections.
     pub fn get_connection_set(&self) -> &HashSet<Connection> {
         &self.connection_set
     }
