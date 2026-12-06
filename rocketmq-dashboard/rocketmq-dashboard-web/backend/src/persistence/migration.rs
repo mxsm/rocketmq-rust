@@ -810,12 +810,13 @@ mod tests {
             .expect("connect PostgreSQL storage test database");
         // Isolate the legacy schema so this failure/recovery case never edits
         // the shared contract tables or their migration markers.
+        // The identifier is a fixed prefix followed by hexadecimal UUID digits.
         let schema = format!("governance_{}", uuid::Uuid::now_v7().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
             .execute(&pool)
             .await
             .expect("create isolated migration schema");
-        sqlx::query(&format!("SET search_path TO {schema}"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET search_path TO {schema}")))
             .execute(&pool)
             .await
             .expect("select isolated migration schema");
@@ -896,7 +897,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("restore default schema");
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&pool)
             .await
             .expect("remove isolated test schema");
