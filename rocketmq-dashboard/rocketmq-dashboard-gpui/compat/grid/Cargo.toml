@@ -1,0 +1,20 @@
+# Copyright 2026 The RocketMQ Rust Authors
+# Licensed under the Apache License, Version 2.0 (the "License").
+# You may obtain a copy of the License at https://www.apache.org/licenses/LICENSE-2.0
+
+[package]
+name = "grid"
+version = "0.18.0"
+edition = "2024"
+rust-version = "1.95.0"
+license = "Apache-2.0"
+publish = false
+description = "Compatibility adapter for the grid dependency of GPUI's layout engine"
+
+[features]
+default = ["std"]
+std = ["grid-upstream/std"]
+serde = ["std", "grid-upstream/serde"]
+
+[dependencies]
+grid-upstream = { package = "grid", version = "1.0.1", default-features = false }

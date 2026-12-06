@@ -24,6 +24,12 @@ const SQLITE_CLOCK_MS: &str = "CAST((julianday('now') - 2440587.5) * 86400000 AS
 const MYSQL_CLOCK_MS: &str = "TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', UTC_TIMESTAMP(3)) DIV 1000";
 const POSTGRES_CLOCK_MS: &str = "FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT";
 
+fn select_clock<DB: sqlx::Database>(expression: &'static str) -> QueryBuilder<DB> {
+    let mut query = QueryBuilder::new("SELECT ");
+    query.push(expression);
+    query
+}
+
 impl SqlDashboardStore {
     pub(crate) async fn acquire_history_lease(
         &self,
@@ -71,8 +77,8 @@ macro_rules! acquire_lease {
     };
     (@inner $executor:expr, $clock:expr, $environment:expr, $holder:expr, $ttl:expr, $lock:expr, $insert_suffix:expr) => {{
         let name = HistoryLease::name_for($environment);
-        let clock_query = format!("SELECT {}", $clock);
-        let now: i64 = sqlx::query_scalar(&clock_query)
+        let now: i64 = select_clock($clock)
+            .build_query_scalar()
             .fetch_one($executor)
             .await
             .map_err(map_query_error)?;
@@ -197,8 +203,8 @@ async fn acquire_mysql_once(
     ttl: i64,
 ) -> Result<Option<HistoryLease>, PersistenceError> {
     let name = HistoryLease::name_for(environment_id);
-    let clock_query = format!("SELECT {MYSQL_CLOCK_MS}");
-    let now: i64 = sqlx::query_scalar(&clock_query)
+    let now: i64 = select_clock(MYSQL_CLOCK_MS)
+        .build_query_scalar()
         .fetch_one(pool)
         .await
         .map_err(map_query_error)?;
@@ -228,7 +234,8 @@ async fn acquire_mysql_once(
 
     let mut transaction = pool.begin().await.map_err(map_query_error)?;
     let result = async {
-        let now: i64 = sqlx::query_scalar(&clock_query)
+        let now: i64 = select_clock(MYSQL_CLOCK_MS)
+            .build_query_scalar()
             .fetch_one(&mut *transaction)
             .await
             .map_err(map_query_error)?;
@@ -310,8 +317,8 @@ async fn renew_sqlite(
         if renew_or_release!(&mut *connection, SQLITE_CLOCK_MS, lease, ttl, false) != 1 {
             return Ok(None);
         }
-        let clock_query = format!("SELECT {SQLITE_CLOCK_MS}");
-        let now: i64 = sqlx::query_scalar(&clock_query)
+        let now: i64 = select_clock(SQLITE_CLOCK_MS)
+            .build_query_scalar()
             .fetch_one(&mut *connection)
             .await
             .map_err(map_query_error)?;
@@ -334,8 +341,8 @@ async fn renew_mysql(
         if renew_or_release!(&mut *transaction, MYSQL_CLOCK_MS, lease, ttl, false) != 1 {
             return Ok(None);
         }
-        let clock_query = format!("SELECT {MYSQL_CLOCK_MS}");
-        let now: i64 = sqlx::query_scalar(&clock_query)
+        let now: i64 = select_clock(MYSQL_CLOCK_MS)
+            .build_query_scalar()
             .fetch_one(&mut *transaction)
             .await
             .map_err(map_query_error)?;
@@ -358,8 +365,8 @@ async fn renew_postgres(
         if renew_or_release!(&mut *transaction, POSTGRES_CLOCK_MS, lease, ttl, false) != 1 {
             return Ok(None);
         }
-        let clock_query = format!("SELECT {POSTGRES_CLOCK_MS}");
-        let now: i64 = sqlx::query_scalar(&clock_query)
+        let now: i64 = select_clock(POSTGRES_CLOCK_MS)
+            .build_query_scalar()
             .fetch_one(&mut *transaction)
             .await
             .map_err(map_query_error)?;
