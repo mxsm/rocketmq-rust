@@ -232,12 +232,13 @@ pub struct LocalFileOffsetStoreLifecycleProbe {
 }
 
 impl LocalFileOffsetStore {
-    /// Creates a local offset store with a process-derived command budget.
+    /// Creates a local offset store whose persistence queue uses a child of the
+    /// supplied client instance's resource budget.
     ///
     /// # Panics
     ///
-    /// Panics when the process memory limit is unavailable. Production
-    /// composition should prefer [`Self::try_new`].
+    /// Panics if the child budget for the persistence queue cannot be created.
+    /// Use [`Self::try_new`] to handle that error.
     pub fn new(
         service_context: ChildServiceContext,
         client_instance: Arc<MQClientInstance>,
