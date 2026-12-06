@@ -260,7 +260,7 @@ async fn exercise_and_cleanup(
         )
         .await?
         .map_err(|_| "original_restore_failed")?;
-        if restore != ProxyRestartRestoreOutcome::ManualTakeoverRequired {
+        if restore != ProxyRestartCompensationStatus::ManualTakeoverRequired {
             return Err("deleted_original_uid_requires_manual_takeover");
         }
         report.original_uid_restore_requires_manual_takeover = true;

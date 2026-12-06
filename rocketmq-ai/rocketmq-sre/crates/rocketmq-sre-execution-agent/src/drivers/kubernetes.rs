@@ -106,7 +106,7 @@ pub struct ProxyRestartRestore {
 
 /// Result of the bounded restart compensation primitive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ProxyRestartRestoreOutcome {
+pub enum ProxyRestartCompensationStatus {
     IngressRestored,
     ManualTakeoverRequired,
 }
@@ -126,7 +126,7 @@ pub trait ProxyRestartClient: Send + Sync {
     fn cancel_restart_and_restore<'a>(
         &'a self,
         request: &'a ProxyRestartRestore,
-    ) -> DriverFuture<'a, ProxyRestartRestoreOutcome>;
+    ) -> DriverFuture<'a, ProxyRestartCompensationStatus>;
 }
 
 /// Sanitized Deployment state for the digest-only one-canary rollout.
