@@ -103,10 +103,11 @@ namesrvRouteResponseCacheShards = 16
 # Default: 3000. Raise alongside cluster size / broker churn rate.
 unRegisterBrokerQueueCapacity = 5000
 
-# Registration delta publication is restart-scoped. Keep false for the first
-# canary, then enable after no-op/changed counters and Java mixed-version route
-# digests remain aligned.
-enableRegistrationDelta = false
+# Registration delta: publish only the topic routes a registration changed.
+# Default: true. Routes match full rebuilds and Java 5.5.0 step for step in the
+# route differential test. Set false to roll back to full rebuilds; the setting
+# is read at startup only.
+enableRegistrationDelta = true
 
 # Cluster-test external route protection. Entries are scoped by resolved
 # endpoint generation; positive and negative results use separate short TTLs.
