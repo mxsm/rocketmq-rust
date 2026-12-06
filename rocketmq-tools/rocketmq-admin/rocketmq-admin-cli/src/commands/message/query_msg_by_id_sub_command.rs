@@ -36,7 +36,7 @@ pub struct QueryMsgByIdSubCommand {
         long = "messageId",
         required = true,
         action = clap::ArgAction::Append,
-        help = "Message ID to query (32-char hex for IPv4, 40-char for IPv6). Can be specified multiple times."
+        help = "Message ID to query (32-char hex for IPv4, 56-char for IPv6). Can be specified multiple times."
     )]
     message_ids: Vec<String>,
 
