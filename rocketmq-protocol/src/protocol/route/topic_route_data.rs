@@ -36,7 +36,9 @@ pub struct TopicRouteData {
     pub broker_datas: Vec<BrokerData>,
     #[serde(rename = "filterServerTable")]
     pub filter_server_table: HashMap<CheetahString, Vec<CheetahString>>,
-    #[serde(rename = "topicQueueMappingInfo", alias = "topicQueueMappingByBroker")]
+    /// Java names this field `topicQueueMappingByBroker`; Java clients ignore any other name.
+    /// Earlier Rust NameServers wrote `topicQueueMappingInfo`, which still decodes.
+    #[serde(rename = "topicQueueMappingByBroker", alias = "topicQueueMappingInfo")]
     pub topic_queue_mapping_by_broker: Option<HashMap<CheetahString, TopicQueueMappingInfo>>,
 }
 
@@ -118,7 +120,7 @@ struct StandardJsonTopicRouteData<'a> {
     broker_datas: Vec<StandardJsonBrokerData<'a>>,
     #[serde(rename = "filterServerTable")]
     filter_server_table: BTreeMap<String, &'a Vec<CheetahString>>,
-    #[serde(rename = "topicQueueMappingInfo")]
+    #[serde(rename = "topicQueueMappingByBroker")]
     topic_queue_mapping_by_broker: Option<BTreeMap<String, StandardJsonTopicQueueMappingInfo<'a>>>,
 }
 
@@ -231,7 +233,8 @@ mod tests {
         assert!(serialized.contains("\"queueDatas\":["));
         assert!(serialized.contains("\"brokerDatas\":["));
         assert!(serialized.contains("\"filterServerTable\":{\"key\":[\"value\"]}"));
-        assert!(serialized.contains("\"topicQueueMappingInfo\":{\"broker\":{"));
+        assert!(serialized.contains("\"topicQueueMappingByBroker\":{\"broker\":{"));
+        assert!(!serialized.contains("topicQueueMappingInfo"));
 
         let decoded = TopicRouteData::decode(serialized.as_bytes()).unwrap();
         assert_eq!(decoded, topic_route_data);
@@ -310,6 +313,20 @@ mod tests {
         assert!(broker_addrs_index < broker_addrs_second_index);
         assert!(filter_server_index < filter_server_second_index);
         assert!(curr_id_map_index < curr_id_map_second_index);
+        assert!(encoded.contains("\"topicQueueMappingByBroker\":{"));
+        assert!(!encoded.contains("topicQueueMappingInfo"));
+    }
+
+    #[test]
+    fn decode_accepts_the_mapping_name_earlier_rust_name_servers_wrote() {
+        let body = br#"{"brokerDatas":[],"filterServerTable":{},"queueDatas":[],"topicQueueMappingInfo":{"broker":{"topic":"topic","scope":"scope","totalQueues":1,"bname":"broker","epoch":1,"dirty":false,"currIdMap":{"0":0}}}}"#;
+
+        let decoded = TopicRouteData::decode(body).expect("decode a route from an earlier Rust NameServer");
+
+        assert!(decoded
+            .topic_queue_mapping_by_broker
+            .as_ref()
+            .is_some_and(|items| items.contains_key(&CheetahString::from("broker"))));
     }
 
     #[test]

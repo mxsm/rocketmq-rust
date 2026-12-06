@@ -354,7 +354,28 @@ impl RouteInfoManager {
 // Broker Registration
 // ============================================================================
 
+/// What `update_broker_addr_table` decided about a registration.
+enum BrokerAddrUpdate {
+    Accepted {
+        register_first: bool,
+        min_broker_id_changed: bool,
+        topology_changed: bool,
+    },
+    /// The address already registered for this broker id has a newer state version. Java
+    /// answers this registration with an empty result.
+    StaleStateVersion,
+    /// A single-topic registration arrived before the broker's first full registration.
+    /// Java's `registerBroker` returns null here and the request fails.
+    SingleTopicBeforeFirstRegistration,
+}
+
 impl RouteInfoManager {
+    /// Registers a broker and publishes the routes the registration changed.
+    ///
+    /// Returns `Ok(None)` when the registration is refused the way Java refuses it with a null
+    /// result: a single-topic registration before the broker's first full registration. The
+    /// caller answers it with `SYSTEM_ERROR`. A registration rejected for an older state version
+    /// returns an empty result, as in Java.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn register_broker_session(
         &self,
@@ -369,7 +390,7 @@ impl RouteInfoManager {
         topic_config_wrapper: TopicConfigAndMappingSerializeWrapper,
         filter_server_list: Vec<CheetahString>,
         broker_session: BrokerSession,
-    ) -> RouteResult<RegisterBrokerResult> {
+    ) -> RouteResult<Option<RegisterBrokerResult>> {
         let registration_span = rocketmq_observability::trace::namesrv::broker_registration_span();
         let _registration_guard = registration_span.enter();
         let route_mutation = self.route_mutations.begin_mutation();
@@ -405,15 +426,25 @@ impl RouteInfoManager {
         )?;
 
         // Step 3: Check if broker registration should be rejected
-        let Some((register_first, is_min_broker_id_changed, broker_topology_changed)) = update_result else {
-            warn!(
-                "Broker registration rejected due to version conflict: cluster={}, broker={}, id={}, addr={}",
-                cluster_name, broker_name, broker_id, broker_addr
-            );
-            self.metrics.record_broker_registration(self.active_broker_count());
-            self.metrics.record_registration_delta("rejected", 0);
-            registration_span.record("result", "rejected");
-            return Ok(result);
+        let (register_first, is_min_broker_id_changed, broker_topology_changed) = match update_result {
+            BrokerAddrUpdate::Accepted {
+                register_first,
+                min_broker_id_changed,
+                topology_changed,
+            } => (register_first, min_broker_id_changed, topology_changed),
+            rejected @ (BrokerAddrUpdate::StaleStateVersion | BrokerAddrUpdate::SingleTopicBeforeFirstRegistration) => {
+                warn!(
+                    "Broker registration rejected: cluster={}, broker={}, id={}, addr={}",
+                    cluster_name, broker_name, broker_id, broker_addr
+                );
+                self.metrics.record_broker_registration(self.active_broker_count());
+                self.metrics.record_registration_delta("rejected", 0);
+                registration_span.record("result", "rejected");
+                return Ok(match rejected {
+                    BrokerAddrUpdate::SingleTopicBeforeFirstRegistration => None,
+                    _ => Some(result),
+                });
+            }
         };
 
         // Step 2: Update cluster membership only after registration validation succeeds.
@@ -548,15 +579,10 @@ impl RouteInfoManager {
 
         self.metrics.record_broker_registration(self.active_broker_count());
         registration_span.record("result", "success");
-        Ok(result)
+        Ok(Some(result))
     }
 
     /// Update broker address table with conflict detection.
-    ///
-    /// Returns:
-    /// - Ok(Some((register_first, is_min_broker_id_changed, topology_changed))): Success
-    /// - Ok(None): Registration rejected due to version conflict
-    /// - Err: Other errors
     fn update_broker_addr_table(
         &self,
         cluster_name: &CheetahString,
@@ -566,7 +592,7 @@ impl RouteInfoManager {
         zone_name: Option<&CheetahString>,
         enable_acting_master: Option<bool>,
         topic_config_wrapper: &TopicConfigAndMappingSerializeWrapper,
-    ) -> RouteResult<Option<(bool, bool, bool)>> {
+    ) -> RouteResult<BrokerAddrUpdate> {
         let broker_name_arc: BrokerName = broker_name.clone();
         let mut is_min_broker_id_changed = false;
 
@@ -626,7 +652,7 @@ impl RouteInfoManager {
                             let rejected_broker_info = BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone());
                             self.broker_live_table.remove(&rejected_broker_info);
 
-                            return Ok(None); // Registration rejected
+                            return Ok(BrokerAddrUpdate::StaleStateVersion);
                         }
                     }
                 }
@@ -650,7 +676,7 @@ impl RouteInfoManager {
                     broker_id,
                     broker_addr
                 );
-                return Ok(None); // Registration rejected
+                return Ok(BrokerAddrUpdate::SingleTopicBeforeFirstRegistration);
             }
 
             // Check if this is first registration
@@ -665,7 +691,11 @@ impl RouteInfoManager {
             if topology_changed {
                 self.broker_addr_table.insert(broker_name_arc, new_broker_data);
             }
-            return Ok(Some((register_first, is_min_broker_id_changed, topology_changed)));
+            return Ok(BrokerAddrUpdate::Accepted {
+                register_first,
+                min_broker_id_changed: is_min_broker_id_changed,
+                topology_changed,
+            });
         } else {
             // New broker, create it
             register_first = true;
@@ -684,7 +714,11 @@ impl RouteInfoManager {
             self.broker_addr_table.insert(broker_name_arc, broker_data);
         }
 
-        Ok(Some((register_first, is_min_broker_id_changed, true)))
+        Ok(BrokerAddrUpdate::Accepted {
+            register_first,
+            min_broker_id_changed: is_min_broker_id_changed,
+            topology_changed: true,
+        })
     }
 
     /// Update topic queue table with deletion and prime-slave handling.
@@ -2495,6 +2529,7 @@ mod tests {
                     test_broker_session(harnesses[usize::from(broker_id != mix_all::MASTER_ID)].remote_address()),
                 )
                 .expect("registration should succeed")
+                .expect("registration should be accepted")
         };
 
         let before_master = register(&slave_addr, 1, &slave_addr);

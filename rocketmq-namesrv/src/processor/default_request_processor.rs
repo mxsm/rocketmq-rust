@@ -354,6 +354,13 @@ impl DefaultRequestProcessor {
                 filter_server_list,
                 broker_session,
             )?;
+        let Some(register_broker_result) = register_broker_result else {
+            // Java answers a registration its route manager refuses with a null result this way.
+            return Ok(self.command_factory.create_response_command_with_code_remark(
+                RemotingSysResponseCode::SystemError,
+                "register broker failed",
+            ));
+        };
         if self
             .name_server_runtime_handle
             .name_server_config()

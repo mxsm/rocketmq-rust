@@ -3452,6 +3452,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn single_topic_registration_before_the_first_one_fails_like_java() {
+        let bootstrap = build_default_bootstrap();
+        let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))
+            .await
+            .unwrap();
+        let cluster_name = CheetahString::from_static_str("cluster-single");
+        let broker_name = CheetahString::from_static_str("broker-single");
+        let master_addr = CheetahString::from_static_str("10.0.0.30:10911");
+        let slave_addr = CheetahString::from_static_str("10.0.0.31:10911");
+        let perm = PermName::PERM_READ | PermName::PERM_WRITE;
+        let mut master = register_broker_request(
+            &cluster_name,
+            &broker_name,
+            &master_addr,
+            MASTER_ID,
+            &master_addr,
+            &CheetahString::from_static_str("zone-single"),
+            false,
+            topic_config_wrapper(&[("single-topic-a", 0, perm), ("single-topic-b", 0, perm)]),
+            Vec::new(),
+        );
+        let response = process_with_default_processor(&bootstrap, &harness, &mut master).await;
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+
+        let mut slave = register_broker_request(
+            &cluster_name,
+            &broker_name,
+            &slave_addr,
+            1,
+            &slave_addr,
+            &CheetahString::from_static_str("zone-single"),
+            false,
+            topic_config_wrapper(&[("single-topic-a", 0, perm)]),
+            Vec::new(),
+        );
+        let response = process_with_default_processor(&bootstrap, &harness, &mut slave).await;
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
+        assert_eq!(
+            response.remark().map(|remark| remark.as_str()),
+            Some("register broker failed")
+        );
+        let brokers = bootstrap
+            .name_server_runtime
+            .inner
+            .route_info_manager()
+            .get_all_cluster_info()
+            .broker_addr_table
+            .expect("the master is registered");
+        let broker_addrs = brokers[&broker_name].broker_addrs();
+        assert_eq!(broker_addrs.len(), 1);
+        assert_eq!(broker_addrs.get(&MASTER_ID), Some(&master_addr));
+    }
+
+    #[tokio::test]
     async fn register_broker_via_default_processor_populates_route_contract() {
         let bootstrap = build_default_bootstrap();
         let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))
