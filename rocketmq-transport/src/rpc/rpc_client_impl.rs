@@ -477,9 +477,11 @@ impl RpcClient for RpcClientImpl {
             .await
     }
 
-    /// Invokes RPC request with message queue context
+    /// Invokes an RPC using a deadline set before the queue metadata lookup.
     ///
-    /// This method resolves broker name from message queue and delegates to `invoke()`.
+    /// A broker name resolved from `mq` replaces the broker name in the request
+    /// header. If the lookup yields no name, the header keeps its existing value.
+    /// Both paths use the original deadline.
     async fn invoke_mq<H: CommandCustomHeader + TopicRequestHeaderTrait>(
         &self,
         mq: MessageQueue,
