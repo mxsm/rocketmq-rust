@@ -405,6 +405,21 @@ enum RegistrationOutcome {
 /// address that went offline.
 type UnregistrationNotices = HashMap<CheetahString, (HashMap<u64, CheetahString>, CheetahString)>;
 
+fn deduplicate_unregistrations(mut requests: Vec<BrokerUnregistrationRequest>) -> Vec<BrokerUnregistrationRequest> {
+    if requests.len() > 1 {
+        let mut seen = HashSet::new();
+        requests.retain(|request| {
+            seen.insert((
+                request.header.cluster_name.clone(),
+                request.header.broker_addr.clone(),
+                request.expected_channel_id.clone(),
+                request.expected_generation,
+            ))
+        });
+    }
+    requests
+}
+
 /// The table changes of a batch of unregistrations; the affected topics still have to be published.
 struct AppliedUnregistrations {
     affected_topics: HashSet<TopicName>,
@@ -1430,12 +1445,6 @@ impl RouteInfoManager {
         broker_id: u64,
     ) -> RouteResult<()> {
         let route_mutation = self.route_mutations.begin_mutation();
-        let affected_topics: HashSet<TopicName> = self
-            .topic_queue_table
-            .topics_for_broker(broker_name.as_str())
-            .into_iter()
-            .collect();
-
         // Step 1: Remove from broker live table
         // Still unpublished under the mutation gate.
         let broker_addr_info = BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone());
@@ -1466,18 +1475,22 @@ impl RouteInfoManager {
 
         // Step 4: If broker completely removed, clean up cluster and topics
         // Complete source-table cleanup before publishing affected topics.
-        if broker_empty {
+        let affected_topics = if broker_empty {
             self.broker_addr_table.remove(&broker_name);
             self.verified_topic_sets.forget(broker_name.as_str());
             self.cluster_addr_table
                 .remove_broker(cluster_name.as_str(), broker_name.as_str());
-            self.cleanup_topics_for_broker(broker_name.as_str())?;
-
             info!(
                 "Broker completely removed: cluster={}, broker={}",
                 cluster_name, broker_name
             );
-        }
+            self.cleanup_topics_for_broker(broker_name.as_str())
+        } else {
+            self.topic_queue_table
+                .topics_for_broker(broker_name.as_str())
+                .into_iter()
+                .collect()
+        };
 
         self.publish_topic_route_snapshots(&route_mutation, affected_topics);
         self.metrics.record_active_broker_count(self.active_broker_count());
@@ -1485,21 +1498,14 @@ impl RouteInfoManager {
     }
 
     /// Clean up topics associated with a removed broker
-    fn cleanup_topics_for_broker(&self, broker_name: &str) -> RouteResult<()> {
-        for topic in self.topic_queue_table.topics_for_broker(broker_name) {
-            // Remove broker from topic
-            self.topic_queue_table.remove_broker(topic.as_ref(), broker_name);
-            self.topic_queue_mapping_info_table
-                .remove_broker(topic.as_ref(), broker_name);
+    fn cleanup_topics_for_broker(&self, broker_name: &str) -> HashSet<TopicName> {
+        let topics = self.topic_queue_table.remove_broker_queues(broker_name);
+        if !self.topic_queue_mapping_info_table.is_empty() {
+            for topic in &topics {
+                self.topic_queue_mapping_info_table.remove_broker(topic, broker_name);
+            }
         }
-
-        // Clean up empty topics
-        let removed_count = self.topic_queue_table.cleanup_empty_topics();
-        if removed_count > 0 {
-            debug!("Cleaned up {} empty topics after broker removal", removed_count);
-        }
-
-        Ok(())
+        topics
     }
 
     /// Batch unregister brokers from the name server
@@ -1525,6 +1531,7 @@ impl RouteInfoManager {
     }
 
     pub(crate) fn un_register_broker_requests(&self, requests: Vec<BrokerUnregistrationRequest>) {
+        let requests = deduplicate_unregistrations(requests);
         let route_mutation = self.route_mutations.begin_mutation();
         let Some(applied) = self.apply_unregistrations(&route_mutation, requests) else {
             return;
@@ -1545,18 +1552,8 @@ impl RouteInfoManager {
             return None;
         }
 
-        let mut seen = HashSet::new();
         let mut un_register_requests = Vec::with_capacity(requests.len());
         for request in requests {
-            let dedup_key = (
-                request.header.cluster_name.clone(),
-                request.header.broker_addr.clone(),
-                request.expected_channel_id.clone(),
-                request.expected_generation,
-            );
-            if !seen.insert(dedup_key) {
-                continue;
-            }
             if request.expected_channel_id.is_some() || request.expected_generation.is_some() {
                 let broker_addr_info =
                     BrokerAddrInfo::new(request.header.cluster_name.clone(), request.header.broker_addr.clone());
@@ -1583,11 +1580,6 @@ impl RouteInfoManager {
         if un_register_requests.is_empty() {
             return None;
         }
-        let affected_topics = un_register_requests
-            .iter()
-            .flat_map(|request| self.topic_queue_table.topics_for_broker(request.broker_name.as_str()))
-            .collect();
-
         // Track brokers that are completely removed vs reduced (still have addresses)
         let mut removed_broker: HashSet<CheetahString> = HashSet::new();
         let mut reduced_broker: HashSet<CheetahString> = HashSet::new();
@@ -1657,6 +1649,7 @@ impl RouteInfoManager {
 
             // Step 4: Update cluster table if broker completely removed
             if remove_broker_name {
+                need_notify_broker_map.remove(broker_name);
                 self.cluster_addr_table
                     .remove_broker(cluster_name.as_str(), broker_name.as_str());
 
@@ -1679,7 +1672,7 @@ impl RouteInfoManager {
         self.run_before_topic_cleanup_hook();
 
         // Step 5: Clean topics by unregister requests
-        self.clean_topic_by_un_register_requests(&removed_broker, &reduced_broker);
+        let affected_topics = self.clean_topic_by_un_register_requests(&removed_broker, &reduced_broker);
         Some(AppliedUnregistrations {
             affected_topics,
             need_notify_broker_map,
@@ -1713,51 +1706,32 @@ impl RouteInfoManager {
         &self,
         removed_broker: &HashSet<CheetahString>,
         reduced_broker: &HashSet<CheetahString>,
-    ) {
-        for (topic, broker_name) in self.topic_queue_table.topic_broker_pairs_for_brokers(removed_broker) {
-            if let Some(removed_qd) = self
-                .topic_queue_table
-                .remove_broker(topic.as_str(), broker_name.as_str())
-            {
-                debug!(
-                    "removeTopicByBrokerName, remove one broker's topic {} {:?}",
-                    topic, removed_qd
-                );
-            }
-            self.topic_queue_mapping_info_table
-                .remove_broker(topic.as_str(), broker_name.as_str());
-        }
-
-        let removed_topic_count = self.topic_queue_table.cleanup_empty_topics();
-        if removed_topic_count > 0 {
-            debug!(
-                "removeTopicByBrokerName, remove {} topics with no remaining queue data",
-                removed_topic_count
-            );
-        }
-
-        let reduced_brokers_requiring_write_wipe = reduced_broker
+    ) -> HashSet<TopicName> {
+        let mut removed = removed_broker
             .iter()
-            .filter_map(|broker_name| {
-                let broker_data = self.broker_addr_table.get(broker_name.as_str())?;
-                let no_master_exists = broker_data.broker_addrs().is_empty()
-                    || broker_data.broker_addrs().keys().min().copied().unwrap_or(0) > 0;
+            .map(|broker| self.cleanup_topics_for_broker(broker));
+        let mut affected_topics = removed.next().unwrap_or_default();
+        for topics in removed {
+            affected_topics.extend(topics);
+        }
 
-                (broker_data.enable_acting_master() && no_master_exists).then(|| broker_name.clone())
-            })
-            .collect::<HashSet<_>>();
-
-        for (topic, broker_name) in self
-            .topic_queue_table
-            .topic_broker_pairs_for_brokers(&reduced_brokers_requiring_write_wipe)
-        {
-            if let Some(queue_data) = self.topic_queue_table.get(topic.as_str(), broker_name.as_str()) {
-                let perm = queue_data.perm() & !PermName::PERM_WRITE;
-                self.topic_queue_table
-                    .update_queue_data_perm(topic.as_str(), broker_name.as_str(), perm as i32);
+        for broker in reduced_broker.difference(removed_broker) {
+            let wipe_write = self.broker_addr_table.get(broker).is_some_and(|data| {
+                data.enable_acting_master() && !data.broker_addrs().contains_key(&mix_all::MASTER_ID)
+            });
+            for topic in self.topic_queue_table.topics_for_broker(broker) {
+                if wipe_write {
+                    if let Some(queue) = self.topic_queue_table.get(&topic, broker) {
+                        let perm = queue.perm() & !PermName::PERM_WRITE;
+                        self.topic_queue_table
+                            .update_queue_data_perm(&topic, broker, perm as i32);
+                    }
+                }
+                affected_topics.insert(topic);
             }
         }
         self.metrics.record_active_broker_count(self.active_broker_count());
+        affected_topics
     }
 }
 
@@ -2332,6 +2306,8 @@ mod tests {
 
     use super::*;
     use crate::bootstrap::Builder;
+
+    mod unregistration;
 
     fn expect_found<T>(result: RouteResult<TopicRouteLookupStatus<T>>, expectation: &str) -> T {
         match result.expect(expectation) {
