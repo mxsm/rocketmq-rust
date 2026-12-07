@@ -134,9 +134,9 @@ impl Fixture {
     }
 }
 
-pub(crate) fn saved(outcome: MonitorMutationOutcome) -> MonitorRuleView {
+pub(crate) fn saved(outcome: MonitorRuleCommitResult) -> MonitorRuleView {
     match outcome {
-        MonitorMutationOutcome::Saved(rule) => rule,
+        MonitorRuleCommitResult::Saved(rule) => rule,
         other => panic!("Expected saved rule: {other:?}"),
     }
 }
@@ -149,22 +149,22 @@ fn monitor_rules_cas_is_per_environment_and_rejects_delete_recreate_and_stale_co
         let first = saved(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 0, 0)).await.unwrap());
         assert!(first.updated_at_epoch_ms.is_some());
         assert_eq!(first.status, MonitorRuleStatus::Ready);
-        assert!(matches!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 9, 9)).await.unwrap(), MonitorMutationOutcome::Conflict { latest: Some(rule) } if rule == first));
+        assert!(matches!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 9, 9)).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: Some(rule) } if rule == first));
         let (one, two) = tokio::join!(
             fixture.services.mutate_monitor_rule(0, fixture.request("orders", first.revision, 2, 20)),
             fixture.services.mutate_monitor_rule(0, fixture.request("orders", first.revision, 3, 30)),
         );
         let current = match (one.unwrap(), two.unwrap()) {
-            (MonitorMutationOutcome::Saved(rule), MonitorMutationOutcome::Conflict { latest: Some(latest) })
-            | (MonitorMutationOutcome::Conflict { latest: Some(latest) }, MonitorMutationOutcome::Saved(rule)) => { assert_eq!(rule, latest); rule },
+            (MonitorRuleCommitResult::Saved(rule), MonitorRuleCommitResult::Conflict { latest: Some(latest) })
+            | (MonitorRuleCommitResult::Conflict { latest: Some(latest) }, MonitorRuleCommitResult::Saved(rule)) => { assert_eq!(rule, latest); rule },
             other => panic!("Exactly one concurrent edit must commit: {other:?}"),
         };
         let delete = MonitorRuleMutation { change: MonitorRuleChange::Delete, ..fixture.request("orders", current.revision, 0, 0) };
-        assert_eq!(fixture.services.mutate_monitor_rule(0, delete.clone()).await.unwrap(), MonitorMutationOutcome::Deleted);
-        assert_eq!(fixture.services.mutate_monitor_rule(0, delete).await.unwrap(), MonitorMutationOutcome::Conflict { latest: None });
+        assert_eq!(fixture.services.mutate_monitor_rule(0, delete.clone()).await.unwrap(), MonitorRuleCommitResult::Deleted);
+        assert_eq!(fixture.services.mutate_monitor_rule(0, delete).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: None });
         let recreated = saved(fixture.services.mutate_monitor_rule(0, fixture.request("orders", 0, 4, 40)).await.unwrap());
         assert!(recreated.revision > current.revision);
-        assert!(matches!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", current.revision, 99, 99)).await.unwrap(), MonitorMutationOutcome::Conflict { latest: Some(rule) } if rule == recreated));
+        assert!(matches!(fixture.services.mutate_monitor_rule(0, fixture.request("orders", current.revision, 99, 99)).await.unwrap(), MonitorRuleCommitResult::Conflict { latest: Some(rule) } if rule == recreated));
         let (progress, _) = tokio::sync::mpsc::unbounded_channel();
         fixture.services.mutate_with_progress(ConfigMutation::CreateEnvironment("Staging".into()), progress).await.unwrap();
         assert_ne!(fixture.environment(), first_environment);

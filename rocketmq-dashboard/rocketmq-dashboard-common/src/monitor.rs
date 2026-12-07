@@ -137,8 +137,12 @@ impl MonitorRuleMutation {
     }
 }
 
+/// Outcome of committing a single monitoring rule.
+///
+/// `Saved` and `Deleted` are returned only after the store has committed the
+/// document; `Conflict` carries the latest stored rule, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MonitorMutationOutcome {
+pub enum MonitorRuleCommitResult {
     Saved(MonitorRuleView),
     Deleted,
     Conflict { latest: Option<MonitorRuleView> },
