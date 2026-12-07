@@ -17,6 +17,7 @@
 //! These modules use DashMap for sharded lock-backed concurrent access,
 //! replacing the previous global RwLock approach.
 
+mod broker_entries;
 mod broker_table;
 mod cluster_table;
 mod filter_server_table;

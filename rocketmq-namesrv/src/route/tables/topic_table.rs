@@ -14,7 +14,8 @@
 
 //! Topic queue table with concurrent access
 //!
-//! Manages topic -> broker -> queue data mappings using nested DashMap.
+//! Manages topic -> broker -> queue data mappings: a DashMap of topics, each holding a small
+//! vector of brokers.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -22,6 +23,8 @@ use std::sync::Arc;
 
 use dashmap::DashMap;
 use rocketmq_protocol::protocol::route::route_data_view::QueueData;
+
+use super::broker_entries::BrokerEntries;
 
 use crate::route::types::public_name_from_route;
 use crate::route::types::route_broker_name;
@@ -34,12 +37,12 @@ use crate::route::types::TopicName;
 /// Topic queue table: Topic -> (Broker -> QueueData)
 ///
 /// This table maintains the mapping of topics to their queue configurations
-/// across different brokers. Uses nested DashMap for fine-grained concurrency.
+/// across different brokers. Topics live in a sharded `DashMap`; each topic's brokers are a
+/// small vector, see [`BrokerEntries`].
 ///
 /// # Performance
-/// - Read operations: O(1) average with sharded locking
-/// - Write operations: O(1) average, per-entry lock
-/// - Memory: ~40 bytes overhead per entry (DashMap metadata)
+/// - Lookups: O(1) average for the topic, then linear in the topic's route width
+/// - Memory: one vector allocation per topic, independent of the core count
 ///
 /// # Example
 /// ```no_run
@@ -54,7 +57,7 @@ use crate::route::types::TopicName;
 pub struct TopicQueueTable {
     /// Outer map: Topic name -> Broker map
     /// Inner map: Broker name -> Queue data
-    inner: DashMap<RouteTopicName, DashMap<RouteBrokerName, Arc<QueueData>>>,
+    inner: DashMap<RouteTopicName, BrokerEntries<Arc<QueueData>>>,
     /// Reverse index: Broker name -> topic set
     broker_topics: DashMap<RouteBrokerName, HashSet<RouteTopicName>>,
 }
@@ -114,7 +117,7 @@ impl TopicQueueTable {
     pub fn get(&self, topic: &str, broker: &str) -> Option<Arc<QueueData>> {
         self.inner
             .get(topic)
-            .and_then(|brokers| brokers.get(broker).map(|entry| Arc::clone(entry.value())))
+            .and_then(|brokers| brokers.get(broker).map(Arc::clone))
     }
 
     /// Whether `broker` has queue data for `topic`, without cloning it.
@@ -137,7 +140,7 @@ impl TopicQueueTable {
             .map(|brokers| {
                 brokers
                     .iter()
-                    .map(|entry| (public_name_from_route(entry.key()), Arc::clone(entry.value())))
+                    .map(|(broker, queue_data)| (public_name_from_route(broker), Arc::clone(queue_data)))
                     .collect()
             })
             .unwrap_or_default()
@@ -154,7 +157,7 @@ impl TopicQueueTable {
         self.inner.get(topic).map(|brokers| {
             brokers
                 .iter()
-                .map(|entry| (public_name_from_route(entry.key()), Arc::clone(entry.value())))
+                .map(|(broker, queue_data)| (public_name_from_route(broker), Arc::clone(queue_data)))
                 .collect()
         })
     }
@@ -168,10 +171,7 @@ impl TopicQueueTable {
     /// # Returns
     /// Removed queue data if existed
     pub fn remove_broker(&self, topic: &str, broker: &str) -> Option<Arc<QueueData>> {
-        let removed = self
-            .inner
-            .get(topic)
-            .and_then(|brokers| brokers.remove(broker).map(|(_, v)| v));
+        let removed = self.inner.get_mut(topic).and_then(|mut brokers| brokers.remove(broker));
         if removed.is_some() {
             self.remove_topic_from_broker_index(topic, broker);
         }
@@ -187,8 +187,8 @@ impl TopicQueueTable {
     /// true if topic existed and was removed
     pub fn remove_topic(&self, topic: &str) -> bool {
         if let Some((_, brokers)) = self.inner.remove(topic) {
-            for broker_entry in brokers.iter() {
-                self.remove_topic_from_broker_index(topic, broker_entry.key().as_str());
+            for (broker, _) in brokers.iter() {
+                self.remove_topic_from_broker_index(topic, broker.as_str());
             }
             true
         } else {
@@ -254,10 +254,10 @@ impl TopicQueueTable {
     /// # Returns
     /// true if update succeeded, false if topic-broker not found
     pub fn update_queue_data_perm(&self, topic: &str, broker_name: &str, perm: i32) -> bool {
-        if let Some(brokers) = self.inner.get(topic) {
-            if let Some(mut entry) = brokers.get_mut(broker_name) {
+        if let Some(mut brokers) = self.inner.get_mut(topic) {
+            if let Some(entry) = brokers.get_mut(broker_name) {
                 // Create new QueueData with updated permission
-                let old_data = entry.value();
+                let old_data = &*entry;
                 let new_data = QueueData::new(
                     old_data.broker_name().clone(),
                     old_data.read_queue_nums(),
@@ -265,7 +265,7 @@ impl TopicQueueTable {
                     perm as u32,
                     old_data.topic_sys_flag(),
                 );
-                *entry.value_mut() = Arc::new(new_data);
+                *entry = Arc::new(new_data);
                 return true;
             }
         }
@@ -284,7 +284,7 @@ impl TopicQueueTable {
                 let queue_datas: Vec<Arc<QueueData>> = entry
                     .value()
                     .iter()
-                    .map(|broker_entry| Arc::clone(broker_entry.value()))
+                    .map(|(_, queue_data)| Arc::clone(queue_data))
                     .collect();
                 (topic, queue_datas)
             })
@@ -302,8 +302,8 @@ impl TopicQueueTable {
         self.inner
             .iter()
             .filter_map(|entry| {
-                let first_queue = entry.value().iter().next()?;
-                predicate(first_queue.value().as_ref()).then(|| public_name_from_route(entry.key()))
+                let first_queue = entry.value().first()?;
+                predicate(first_queue.as_ref()).then(|| public_name_from_route(entry.key()))
             })
             .collect()
     }
