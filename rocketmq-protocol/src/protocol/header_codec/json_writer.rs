@@ -12,20 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use bytes::BytesMut;
+use bytes::BufMut;
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Appends one JSON string without allocating a temporary escaped value.
-pub(crate) fn write_json_string(out: &mut BytesMut, value: &str) {
-    out.extend_from_slice(b"\"");
+/// Appends one JSON string, escaped as serde_json escapes it, without allocating a temporary
+/// escaped value.
+pub(crate) fn write_json_string(out: &mut impl BufMut, value: &str) {
+    out.put_slice(b"\"");
     let bytes = value.as_bytes();
     if bytes
         .iter()
         .all(|byte| *byte >= 0x20 && *byte != b'"' && *byte != b'\\')
     {
-        out.extend_from_slice(bytes);
-        out.extend_from_slice(b"\"");
+        out.put_slice(bytes);
+        out.put_slice(b"\"");
         return;
     }
     let mut copied_until = 0usize;
@@ -40,9 +41,9 @@ pub(crate) fn write_json_string(out: &mut BytesMut, value: &str) {
             b'\x0c' => Some(b"\\f".as_slice()),
             b'\r' => Some(b"\\r".as_slice()),
             0x00..=0x1f => {
-                out.extend_from_slice(&bytes[copied_until..index]);
-                out.extend_from_slice(b"\\u00");
-                out.extend_from_slice(&[HEX[(byte >> 4) as usize], HEX[(byte & 0x0f) as usize]]);
+                out.put_slice(&bytes[copied_until..index]);
+                out.put_slice(b"\\u00");
+                out.put_slice(&[HEX[(byte >> 4) as usize], HEX[(byte & 0x0f) as usize]]);
                 copied_until = index + 1;
                 continue;
             }
@@ -50,18 +51,20 @@ pub(crate) fn write_json_string(out: &mut BytesMut, value: &str) {
         };
 
         if let Some(escape) = escape {
-            out.extend_from_slice(&bytes[copied_until..index]);
-            out.extend_from_slice(escape);
+            out.put_slice(&bytes[copied_until..index]);
+            out.put_slice(escape);
             copied_until = index + 1;
         }
     }
 
-    out.extend_from_slice(&bytes[copied_until..]);
-    out.extend_from_slice(b"\"");
+    out.put_slice(&bytes[copied_until..]);
+    out.put_slice(b"\"");
 }
 
 #[cfg(test)]
 mod tests {
+    use bytes::BytesMut;
+
     use super::*;
 
     #[test]

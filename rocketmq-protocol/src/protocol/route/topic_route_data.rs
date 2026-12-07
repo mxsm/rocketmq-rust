@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use cheetah_string::CheetahString;
@@ -22,9 +21,10 @@ use serde::Serialize;
 use crate::protocol::fastjson::quote_unquoted_numeric_object_keys;
 use crate::protocol::route::route_data_view::BrokerData;
 use crate::protocol::route::route_data_view::QueueData;
+use crate::protocol::route::topic_route_json;
+use crate::protocol::route::topic_route_json::MapKeyOrder;
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use crate::protocol::RemotingDeserializable;
-use crate::protocol::RemotingSerializable;
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, Eq, PartialEq)]
 pub struct TopicRouteData {
@@ -90,8 +90,21 @@ impl TopicRouteData {
     ///
     /// The observable difference from the legacy path is deterministic map key ordering,
     /// which mirrors Java's `MapSortField` behavior for route responses.
+    ///
+    /// # Errors
+    ///
+    /// This encoding does not fail; the `Result` is kept for existing callers.
     pub fn encode_standard_json(&self) -> rocketmq_error::Result<Vec<u8>> {
-        StandardJsonTopicRouteData::from(self).encode()
+        Ok(topic_route_json::encode(self, MapKeyOrder::Sorted))
+    }
+
+    /// Encodes route data as the legacy JSON body, the bytes `serde_json` writes for it:
+    /// map keys stay in each map's iteration order and integer keys are quoted.
+    ///
+    /// Writes directly without serde's intermediate state, for per-request route responses.
+    #[must_use]
+    pub fn encode_legacy_json(&self) -> Vec<u8> {
+        topic_route_json::encode(self, MapKeyOrder::Iteration)
     }
 
     pub fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self> {
@@ -106,102 +119,6 @@ impl TopicRouteData {
                 };
                 <Self as RemotingDeserializable>::decode_str(&normalized_body)
             }
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct StandardJsonTopicRouteData<'a> {
-    #[serde(rename = "orderTopicConf")]
-    order_topic_conf: Option<&'a CheetahString>,
-    #[serde(rename = "queueDatas")]
-    queue_datas: &'a [QueueData],
-    #[serde(rename = "brokerDatas")]
-    broker_datas: Vec<StandardJsonBrokerData<'a>>,
-    #[serde(rename = "filterServerTable")]
-    filter_server_table: BTreeMap<String, &'a Vec<CheetahString>>,
-    #[serde(rename = "topicQueueMappingByBroker")]
-    topic_queue_mapping_by_broker: Option<BTreeMap<String, StandardJsonTopicQueueMappingInfo<'a>>>,
-}
-
-#[derive(Serialize)]
-struct StandardJsonBrokerData<'a> {
-    cluster: &'a str,
-    #[serde(rename = "brokerName")]
-    broker_name: &'a CheetahString,
-    #[serde(rename = "brokerAddrs")]
-    broker_addrs: BTreeMap<String, &'a CheetahString>,
-    #[serde(rename = "zoneName")]
-    zone_name: Option<&'a CheetahString>,
-    #[serde(rename = "enableActingMaster")]
-    enable_acting_master: bool,
-}
-
-#[derive(Serialize)]
-struct StandardJsonTopicQueueMappingInfo<'a> {
-    topic: Option<&'a CheetahString>,
-    scope: Option<&'a CheetahString>,
-    #[serde(rename = "totalQueues")]
-    total_queues: i32,
-    bname: Option<&'a CheetahString>,
-    epoch: i64,
-    dirty: bool,
-    #[serde(rename = "currIdMap")]
-    curr_id_map: Option<BTreeMap<String, i32>>,
-}
-
-impl<'a> From<&'a TopicRouteData> for StandardJsonTopicRouteData<'a> {
-    fn from(value: &'a TopicRouteData) -> Self {
-        Self {
-            order_topic_conf: value.order_topic_conf.as_ref(),
-            queue_datas: &value.queue_datas,
-            broker_datas: value.broker_datas.iter().map(StandardJsonBrokerData::from).collect(),
-            filter_server_table: value
-                .filter_server_table
-                .iter()
-                .map(|(broker_addr, filter_servers)| (broker_addr.to_string(), filter_servers))
-                .collect(),
-            topic_queue_mapping_by_broker: value.topic_queue_mapping_by_broker.as_ref().map(|mapping| {
-                mapping
-                    .iter()
-                    .map(|(broker_name, info)| (broker_name.to_string(), StandardJsonTopicQueueMappingInfo::from(info)))
-                    .collect()
-            }),
-        }
-    }
-}
-
-impl<'a> From<&'a BrokerData> for StandardJsonBrokerData<'a> {
-    fn from(value: &'a BrokerData) -> Self {
-        Self {
-            cluster: value.cluster(),
-            broker_name: value.broker_name(),
-            broker_addrs: value
-                .broker_addrs()
-                .iter()
-                .map(|(broker_id, broker_addr)| (broker_id.to_string(), broker_addr))
-                .collect(),
-            zone_name: value.zone_name(),
-            enable_acting_master: value.enable_acting_master(),
-        }
-    }
-}
-
-impl<'a> From<&'a TopicQueueMappingInfo> for StandardJsonTopicQueueMappingInfo<'a> {
-    fn from(value: &'a TopicQueueMappingInfo) -> Self {
-        Self {
-            topic: value.topic.as_ref(),
-            scope: value.scope.as_ref(),
-            total_queues: value.total_queues,
-            bname: value.bname.as_ref(),
-            epoch: value.epoch,
-            dirty: value.dirty,
-            curr_id_map: value.curr_id_map.as_ref().map(|mapping| {
-                mapping
-                    .iter()
-                    .map(|(queue_id, mapped_id)| (queue_id.to_string(), *mapped_id))
-                    .collect()
-            }),
         }
     }
 }
