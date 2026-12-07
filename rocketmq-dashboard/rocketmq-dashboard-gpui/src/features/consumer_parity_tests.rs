@@ -536,7 +536,7 @@ fn consumer_edit_form_decreases_default_sixteen_and_submits_a_multi_field_versio
         draw(&root, cx, 1440., 1100.);
         click_debug(cx, selector);
     }
-    backend.queue_patch(Ok(ConsumerConfigPatchOutcome::Applied {
+    backend.queue_patch(Ok(ConsumerConfigPatchReply::Applied {
         previous_generation: 7,
         generation: 8,
     }));

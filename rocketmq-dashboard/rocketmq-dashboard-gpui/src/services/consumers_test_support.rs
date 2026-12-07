@@ -17,7 +17,7 @@
 use std::{collections::VecDeque, sync::Mutex};
 
 use rocketmq_dashboard_common::{
-    ConsumerClients, ConsumerConfigPatchCommand, ConsumerConfigPatchOutcome, ConsumerConfiguration,
+    ConsumerClients, ConsumerConfigPatchCommand, ConsumerConfigPatchReply, ConsumerConfiguration,
     ConsumerCreateCommand, ConsumerDeleteCommand, ConsumerDiagnosticPayload, ConsumerDiagnosticRequest,
     ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation, ConsumerProgress,
     ProducerConnectionQuery, ProducerConnections, ProducerInventory,
@@ -53,7 +53,7 @@ struct Queues {
     producer_inventory: VecDeque<Result<ProducerInventory, UiError>>,
     producer_connections: VecDeque<Result<ConsumerObservation<ProducerConnections>, UiError>>,
     create: VecDeque<Result<ConsumerMutationReport, UiError>>,
-    patch: VecDeque<Result<ConsumerConfigPatchOutcome, UiError>>,
+    patch: VecDeque<Result<ConsumerConfigPatchReply, UiError>>,
     delete: VecDeque<Result<ConsumerMutationReport, UiError>>,
 }
 
@@ -65,7 +65,7 @@ pub(crate) struct FakeConsumerBackend {
     next_inventory_completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     next_inventory_started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     next_producer_completion: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
-    next_patch_result: Mutex<Option<tokio::sync::oneshot::Receiver<Result<ConsumerConfigPatchOutcome, UiError>>>>,
+    next_patch_result: Mutex<Option<tokio::sync::oneshot::Receiver<Result<ConsumerConfigPatchReply, UiError>>>>,
     next_patch_started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     next_diagnostic_result: Mutex<Option<tokio::sync::oneshot::Receiver<Result<ConsumerDiagnosticPayload, UiError>>>>,
     next_diagnostic_started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
@@ -101,7 +101,7 @@ impl FakeConsumerBackend {
         *self.next_patch_started.lock().expect("patch started") = Some(sender);
         receiver
     }
-    pub fn queue_pending_patch(&self) -> tokio::sync::oneshot::Sender<Result<ConsumerConfigPatchOutcome, UiError>> {
+    pub fn queue_pending_patch(&self) -> tokio::sync::oneshot::Sender<Result<ConsumerConfigPatchReply, UiError>> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         *self.next_patch_result.lock().expect("patch result") = Some(receiver);
         sender
@@ -140,7 +140,7 @@ impl FakeConsumerBackend {
         ConsumerObservation<ProducerConnections>
     );
     queue_method!(queue_create, create, ConsumerMutationReport);
-    queue_method!(queue_patch, patch, ConsumerConfigPatchOutcome);
+    queue_method!(queue_patch, patch, ConsumerConfigPatchReply);
     queue_method!(queue_delete, delete, ConsumerMutationReport);
 
     pub fn calls(&self) -> ConsumerCalls {
@@ -305,7 +305,7 @@ impl ConsumerAndProducerAdmin for FakeConsumerBackend {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerConfigPatchCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerConfigPatchOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<ConsumerConfigPatchReply, UiError>> {
         self.calls
             .lock()
             .expect("Consumer fake calls")

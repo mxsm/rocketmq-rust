@@ -24,7 +24,7 @@ use gpui::{
 use gpui_component::{Root, WindowExt as _};
 use rocketmq_dashboard_common::{
     ConnectionScope, ConsumerCapabilities, ConsumerCategory, ConsumerClientIdentity, ConsumerClientObservation,
-    ConsumerClients, ConsumerConfigEntries, ConsumerConfigIdentity, ConsumerConfigPatchOutcome, ConsumerConfigSnapshot,
+    ConsumerClients, ConsumerConfigEntries, ConsumerConfigIdentity, ConsumerConfigPatchReply, ConsumerConfigSnapshot,
     ConsumerConfiguration, ConsumerConnectionState, ConsumerDiagnosticKind, ConsumerDiagnosticPayload,
     ConsumerFailureCode, ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory,
     ConsumerMutationGuarantee, ConsumerMutationKind, ConsumerMutationReport, ConsumerObservation,
@@ -397,7 +397,7 @@ fn configuration_form_retains_conflicted_draft_and_blocks_same_command_replay(cx
     let input = cx.read(|app| form.read(app).number_input(ConsumerNumberField::RetryMax));
     cx.update(|window, app| input.update(app, |input, cx| input.set_value("3", window, cx)));
     draw(&root, cx, 1440., 960.);
-    fake.queue_patch(Ok(ConsumerConfigPatchOutcome::GenerationConflict {
+    fake.queue_patch(Ok(ConsumerConfigPatchReply::GenerationConflict {
         expected_generation: 7,
         actual_generation: 8,
     }));

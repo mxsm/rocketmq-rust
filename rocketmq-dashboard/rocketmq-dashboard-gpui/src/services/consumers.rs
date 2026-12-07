@@ -21,7 +21,7 @@ pub(crate) mod test_support;
 use std::{future::Future, sync::Arc};
 
 use rocketmq_dashboard_common::{
-    AuditAction, AuditConsumerField, ConsumerClients, ConsumerConfigPatchCommand, ConsumerConfigPatchOutcome,
+    AuditAction, AuditConsumerField, ConsumerClients, ConsumerConfigPatchCommand, ConsumerConfigPatchReply,
     ConsumerConfiguration, ConsumerCreateCommand, ConsumerDeleteCommand, ConsumerDiagnosticPayload,
     ConsumerDiagnosticRequest, ConsumerIdentity, ConsumerInventory, ConsumerMutationReport, ConsumerObservation,
     ConsumerObservationState, ConsumerProgress, OperationResource, ProducerConnectionQuery, ProducerConnections,
@@ -129,7 +129,7 @@ pub(crate) trait ConsumerAndProducerAdmin: Send + Sync {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerConfigPatchCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerConfigPatchOutcome, UiError>>;
+    ) -> ServiceFuture<'_, Result<ConsumerConfigPatchReply, UiError>>;
     fn delete(
         &self,
         scope: ConsumerRequestScope,
@@ -264,7 +264,7 @@ impl ConsumerAndProducerAdmin for RealConsumerBackend {
         &self,
         scope: ConsumerRequestScope,
         command: ConsumerConfigPatchCommand,
-    ) -> ServiceFuture<'_, Result<ConsumerConfigPatchOutcome, UiError>> {
+    ) -> ServiceFuture<'_, Result<ConsumerConfigPatchReply, UiError>> {
         Box::pin(async move {
             self.provider()?
                 .patch_consumer_configuration(scope.revision, command)
@@ -486,7 +486,7 @@ impl AppServices {
         }
         self.run_mutation("gpui-service-consumer-config-patch", operation, async move {
             match backend.patch_configuration(scope, command).await? {
-                ConsumerConfigPatchOutcome::PersistenceIncomplete {
+                ConsumerConfigPatchReply::PersistenceIncomplete {
                     applied,
                     previous_generation,
                     generation,
@@ -498,14 +498,14 @@ impl AppServices {
                     persistence,
                     invalidations: consumer_invalidations(group),
                 }),
-                ConsumerConfigPatchOutcome::GenerationConflict {
+                ConsumerConfigPatchReply::GenerationConflict {
                     expected_generation,
                     actual_generation,
                 } => Ok(ConsumerConfigMutationResult::GenerationConflict {
                     expected_generation,
                     actual_generation,
                 }),
-                ConsumerConfigPatchOutcome::Applied {
+                ConsumerConfigPatchReply::Applied {
                     previous_generation,
                     generation,
                 } => {
@@ -766,7 +766,7 @@ mod tests {
         let fake = Arc::new(FakeConsumerBackend::default());
         fake.queue_create(Ok(outcome(ConsumerMutationKind::Create)));
         fake.queue_inventory(Ok(catalog.clone()));
-        fake.queue_patch(Ok(rocketmq_dashboard_common::ConsumerConfigPatchOutcome::Applied {
+        fake.queue_patch(Ok(rocketmq_dashboard_common::ConsumerConfigPatchReply::Applied {
             previous_generation: 7,
             generation: 8,
         }));
@@ -870,7 +870,7 @@ mod tests {
         fake.queue_inventory(Ok(incomplete_inventory(
             rocketmq_dashboard_common::ConsumerObservationState::Unknown,
         )));
-        fake.queue_patch(Ok(rocketmq_dashboard_common::ConsumerConfigPatchOutcome::Applied {
+        fake.queue_patch(Ok(rocketmq_dashboard_common::ConsumerConfigPatchReply::Applied {
             previous_generation: 7,
             generation: 8,
         }));
