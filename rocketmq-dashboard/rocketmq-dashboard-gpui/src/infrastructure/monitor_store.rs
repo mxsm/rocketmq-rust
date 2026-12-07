@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rocketmq_dashboard_common::{
-    EnvironmentConnectionSnapshot, MonitorMutationOutcome, MonitorRuleMutation, MonitorRulesSnapshot, OperationContext,
+    EnvironmentConnectionSnapshot, MonitorRuleCommitResult, MonitorRuleMutation, MonitorRulesSnapshot, OperationContext,
 };
 #[cfg(test)]
 use rocketmq_dashboard_common::{OperationActor, OperationResource};
@@ -91,7 +91,7 @@ impl MonitorStore {
         &self,
         request: MonitorRuleMutation,
         context: OperationContext,
-    ) -> Result<MonitorMutationOutcome, ConfigStoreFailure> {
+    ) -> Result<MonitorRuleCommitResult, ConfigStoreFailure> {
         #[cfg(test)]
         {
             let pending = self.next_commit.lock().take();

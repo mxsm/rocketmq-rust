@@ -17,7 +17,7 @@
 use super::*;
 use crate::infrastructure::{environment_store::MonitorMigrationState, monitor_store::MonitorRule};
 use rocketmq_dashboard_common::{
-    MonitorMutationOutcome, MonitorRuleChange, MonitorRuleMutation, MonitorValidationError,
+    MonitorRuleChange, MonitorRuleCommitResult, MonitorRuleMutation, MonitorValidationError,
 };
 
 impl DesktopConfigStore {
@@ -25,7 +25,7 @@ impl DesktopConfigStore {
         &self,
         request: MonitorRuleMutation,
         context: OperationContext,
-    ) -> Result<MonitorMutationOutcome, ConfigStoreFailure> {
+    ) -> Result<MonitorRuleCommitResult, ConfigStoreFailure> {
         request.validate().map_err(ConfigStoreFailure::validation)?;
         if request.environment_id != context.environment_id
             || context.resource != OperationResource::Monitor(request.consumer_group.clone())
@@ -65,7 +65,7 @@ impl DesktopConfigStore {
             } => {
                 if let Some(index) = scoped {
                     let latest = Some(document.monitors.rules[index].view());
-                    return Ok(MonitorMutationOutcome::Conflict { latest });
+                    return Ok(MonitorRuleCommitResult::Conflict { latest });
                 }
                 document.monitors.rules.iter().position(|rule| {
                     rule.environment_id.is_none()
@@ -98,7 +98,7 @@ impl DesktopConfigStore {
                 .any(|record| record.context.request_id == context.request_id)
         {
             let latest = index.map(|index| document.monitors.rules[index].view());
-            return Ok(MonitorMutationOutcome::Conflict { latest });
+            return Ok(MonitorRuleCommitResult::Conflict { latest });
         }
         let next_revision = document
             .monitors
@@ -145,13 +145,13 @@ impl DesktopConfigStore {
                 } else {
                     document.monitors.rules.push(saved);
                 }
-                (LocalOperationKind::MonitorSaved, MonitorMutationOutcome::Saved(view))
+                (LocalOperationKind::MonitorSaved, MonitorRuleCommitResult::Saved(view))
             }
             MonitorRuleChange::Delete => {
                 if let Some(index) = index {
                     document.monitors.rules.remove(index);
                 }
-                (LocalOperationKind::MonitorDeleted, MonitorMutationOutcome::Deleted)
+                (LocalOperationKind::MonitorDeleted, MonitorRuleCommitResult::Deleted)
             }
         };
         finish_local_document(&mut document, context, kind)?;

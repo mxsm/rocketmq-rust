@@ -24,8 +24,8 @@ use std::{
 
 use rocketmq_dashboard_common::{
     AuditAcceptedOperation, AuditAction, AuditFacts, AuditFilter, AuditOutcome, AuditQuery,
-    EnvironmentConnectionSnapshot, HistoryMetricKind, HistoryPoint, HistoryRetention, MonitorMutationOutcome,
-    MonitorRuleChange, MonitorRuleMutation, MonitorThresholds, OperationActor, OperationResource,
+    EnvironmentConnectionSnapshot, HistoryMetricKind, HistoryPoint, HistoryRetention, MonitorRuleChange,
+    MonitorRuleCommitResult, MonitorRuleMutation, MonitorThresholds, OperationActor, OperationResource,
 };
 use rocketmq_dashboard_storage::{
     DashboardStore, DatabaseConnection, DesktopDocument, StorageEngine, StorageErrorKind, StorageOptions,
@@ -204,7 +204,7 @@ fn exercise_native_adapters(engine: StorageEngine, url: String) {
                 .commit(request.clone(), monitor_context.clone())
                 .await
                 .unwrap(),
-            MonitorMutationOutcome::Saved(_)
+            MonitorRuleCommitResult::Saved(_)
         ));
         assert!(matches!(
             monitor_a
@@ -219,7 +219,7 @@ fn exercise_native_adapters(engine: StorageEngine, url: String) {
                 )
                 .await
                 .unwrap(),
-            MonitorMutationOutcome::Conflict { .. }
+            MonitorRuleCommitResult::Conflict { .. }
         ));
         let observed = first.load_desktop().await.unwrap().unwrap();
         assert!(

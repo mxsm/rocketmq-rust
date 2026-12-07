@@ -15,7 +15,7 @@
 //! Owned local rule operations. The canonical commit includes the terminal audit event.
 
 use rocketmq_dashboard_common::{
-    AuditAction, AuditFacts, AuditOutcome, MonitorMutationOutcome, MonitorRuleChange, MonitorRuleMutation,
+    AuditAction, AuditFacts, AuditOutcome, MonitorRuleChange, MonitorRuleCommitResult, MonitorRuleMutation,
     MonitorRulesSnapshot, OperationResource,
 };
 
@@ -26,7 +26,7 @@ use super::{
 };
 use crate::state::{UiError, UiErrorCode};
 
-impl MutationAudit for MonitorMutationOutcome {
+impl MutationAudit for MonitorRuleCommitResult {
     fn audit(&self) -> (AuditOutcome, AuditFacts) {
         match self {
             Self::Saved(_) | Self::Deleted => (AuditOutcome::Succeeded, AuditFacts::default()),
@@ -61,7 +61,7 @@ impl AppServices {
         &self,
         revision: u64,
         request: MonitorRuleMutation,
-    ) -> Result<MonitorMutationOutcome, UiError> {
+    ) -> Result<MonitorRuleCommitResult, UiError> {
         request.validate().map_err(|source| {
             UiError::caused_by("The Monitor rule is invalid.", UiErrorCode::Validation, false, source)
         })?;

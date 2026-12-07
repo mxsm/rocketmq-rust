@@ -26,7 +26,7 @@ use gpui_component::{
     input::{Input, InputState},
     table::{Column, Table, TableDelegate, TableState},
 };
-use rocketmq_dashboard_common::{MonitorMutationOutcome, MonitorRuleStatus, MonitorRuleView};
+use rocketmq_dashboard_common::{MonitorRuleCommitResult, MonitorRuleStatus, MonitorRuleView};
 
 use super::{monitor_dialog::MonitorDialog, monitors_store::MonitorsStore};
 use crate::i18n::{editable_dialog_title, placeholder, table_header, tr};
@@ -378,8 +378,8 @@ impl MonitorsView {
                 if result.is_ok() { view.refresh(cx); }
                 if view.form.as_ref().map(Entity::entity_id) != Some(form_id) { return; }
                 match result {
-                    Ok(MonitorMutationOutcome::Conflict { latest }) => { form.update(cx, |form, cx| { form.busy = false; form.conflict = Some(latest); form.error = Some("The saved rule changed. Your draft is preserved; review the authoritative state below.".into()); cx.notify(); }); },
-                    Ok(MonitorMutationOutcome::Saved(_) | MonitorMutationOutcome::Deleted) => { view.form = None; window.close_all_dialogs(cx); }
+                    Ok(MonitorRuleCommitResult::Conflict { latest }) => { form.update(cx, |form, cx| { form.busy = false; form.conflict = Some(latest); form.error = Some("The saved rule changed. Your draft is preserved; review the authoritative state below.".into()); cx.notify(); }); },
+                    Ok(MonitorRuleCommitResult::Saved(_) | MonitorRuleCommitResult::Deleted) => { view.form = None; window.close_all_dialogs(cx); }
                     Err(error) => form.update(cx, |form, cx| { form.busy = false; form.error = Some(error.summary().into()); cx.notify(); }),
                 }
                 cx.notify();
