@@ -21,6 +21,39 @@ use rocketmq_model::result::SendResult;
 use rocketmq_model::result::SendStatus;
 use rocketmq_model::topic::TopicConfig;
 use rocketmq_model::topic::TopicFilterType;
+use serde::Deserialize;
+
+#[test]
+fn unknown_topic_filter_preserves_the_owned_string_error_position() {
+    struct OwnedFilter;
+    impl<'de> Deserialize<'de> for OwnedFilter {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            let value = String::deserialize(de)?;
+            match value.as_str() {
+                "SINGLE_TAG" | "MULTI_TAG" => Ok(OwnedFilter),
+                _ => Err(serde::de::Error::unknown_variant(&value, &["SINGLE_TAG", "MULTI_TAG"])),
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct Envelope<T> {
+        #[serde(rename = "topicFilterType")]
+        _filter: T,
+    }
+    fn rejection<T: serde::de::DeserializeOwned>(input: &str) -> (String, usize, usize) {
+        let error = serde_json::from_str::<T>(input).err().expect("filter must be rejected");
+        (error.to_string(), error.line(), error.column())
+    }
+    for scalar in [r#""X""#, r#""escaped\u0020tag""#, "false"] {
+        assert_eq!(rejection::<TopicFilterType>(scalar), rejection::<OwnedFilter>(scalar));
+        let object = format!("{{\n \"topicFilterType\":{scalar}  \n}}");
+        assert_eq!(
+            rejection::<Envelope<TopicFilterType>>(&object),
+            rejection::<Envelope<OwnedFilter>>(&object)
+        );
+    }
+}
 
 #[test]
 fn message_queue_contract_preserves_wire_order_and_display() {

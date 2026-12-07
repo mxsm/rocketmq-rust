@@ -118,18 +118,18 @@ impl<'de> Deserialize<'de> for TopicFilterType {
     {
         struct FilterVisitor;
         impl serde::de::Visitor<'_> for FilterVisitor {
-            type Value = TopicFilterType;
+            type Value = Result<TopicFilterType, String>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
                 formatter.write_str("a string")
             }
 
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                match value {
+                Ok(match value {
                     "SINGLE_TAG" => Ok(TopicFilterType::SingleTag),
                     "MULTI_TAG" => Ok(TopicFilterType::MultiTag),
-                    _ => Err(E::unknown_variant(value, &["SINGLE_TAG", "MULTI_TAG"])),
-                }
+                    _ => Err(value.to_owned()),
+                })
             }
 
             fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
@@ -139,7 +139,11 @@ impl<'de> Deserialize<'de> for TopicFilterType {
                 }
             }
         }
-        deserializer.deserialize_string(FilterVisitor)
+        // Build a variant error after the deserializer has consumed the string, as the original
+        // owned-string conversion did. Reporting it inside the visitor changes its wire position.
+        deserializer
+            .deserialize_string(FilterVisitor)?
+            .map_err(|value| serde::de::Error::unknown_variant(&value, &["SINGLE_TAG", "MULTI_TAG"]))
     }
 }
 
