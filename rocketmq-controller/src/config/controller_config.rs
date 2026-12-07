@@ -160,7 +160,7 @@ pub struct ControllerConfig {
     /// Configuration blacklist (configs that cannot be updated via command)
     ///
     /// These configs can only be changed by restarting the process.
-    /// Default: "configBlackList;configStorePath"
+    /// Defaults to `configBlackList;configStorePath;maintenanceCheckpointRoot`.
     pub config_black_list: String,
 
     /// Enable signed identity verification for Controller requests.
