@@ -31,22 +31,21 @@ pub(crate) struct ZoneRequest {
 }
 
 impl ZoneRequest {
+    /// Reads the zone fields without building the request's extension-field map, which every
+    /// route read would otherwise pay for.
     pub(crate) fn from_command(request: &RemotingCommand) -> Self {
-        let Some(ext_fields) = request.get_ext_fields() else {
-            return Self::default();
-        };
-        let zone_mode = ext_fields
-            .get(mix_all::ZONE_MODE)
+        let zone_mode = request
+            .ext_field(mix_all::ZONE_MODE)
             .and_then(|value| value.parse::<bool>().ok())
             .unwrap_or(false);
         if !zone_mode {
             return Self::default();
         }
 
-        let zone_name = ext_fields
-            .get(mix_all::ZONE_NAME)
+        let zone_name = request
+            .ext_field(mix_all::ZONE_NAME)
             .filter(|value| !value.trim().is_empty())
-            .cloned();
+            .map(CheetahString::from);
         Self { zone_name }
     }
 

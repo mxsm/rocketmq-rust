@@ -1766,6 +1766,16 @@ impl RouteInfoManager {
     }
 
     pub(crate) fn load_topic_route_view(&self, topic: &str) -> RouteResult<TopicRouteLookupStatus<TopicRouteView>> {
+        self.load_topic_route_view_with_config(topic, &self.name_server_runtime_handle.name_server_config())
+    }
+
+    /// Loads a route view with configuration the caller already holds, so a route read does not
+    /// reach the configuration through the runtime handle a second time.
+    pub(crate) fn load_topic_route_view_with_config(
+        &self,
+        topic: &str,
+        config: &crate::NamesrvConfig,
+    ) -> RouteResult<TopicRouteLookupStatus<TopicRouteView>> {
         use rocketmq_model::common::topic::TopicValidator;
 
         let Some(snapshot) = self.route_mutations.load(topic) else {
@@ -1776,12 +1786,7 @@ impl RouteInfoManager {
             topic, snapshot.version, snapshot.published_at
         );
 
-        if !self
-            .name_server_runtime_handle
-            .name_server_config()
-            .support_acting_master
-            || topic.starts_with(TopicValidator::SYNC_BROKER_MEMBER_GROUP_PREFIX)
-        {
+        if !config.support_acting_master || topic.starts_with(TopicValidator::SYNC_BROKER_MEMBER_GROUP_PREFIX) {
             return Ok(TopicRouteLookupStatus::Found(snapshot.base_view()));
         }
 

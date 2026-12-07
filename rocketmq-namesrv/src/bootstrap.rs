@@ -1016,7 +1016,7 @@ impl NameServerRuntime {
             self.inner.namesrv_metrics(),
             self.inner.remoting_command_factory(),
         )
-        .with_runtime_handle(runtime_handle)
+        .with_config_source(runtime_handle.name_server_config_source())
         .with_workload_admission(Arc::clone(&self.inner.workload_admission))
         .with_auth_runtime(auth_runtime)
         .with_detailed_authorization_requirement(detailed_requirement);
@@ -1273,7 +1273,7 @@ impl Builder {
             );
 
             NameServerRuntimeInner {
-                config: ArcSwap::from(Arc::clone(&initial_config)),
+                config: Arc::new(ArcSwap::from(Arc::clone(&initial_config))),
                 config_update_lock: parking_lot::Mutex::new(()),
                 config_transaction_lock: tokio::sync::Mutex::new(()),
                 config_generations: parking_lot::RwLock::new(ConfigGenerationState::new(Arc::clone(&initial_config))),
@@ -1333,7 +1333,7 @@ impl Builder {
 /// Separates immutable components from explicitly synchronized runtime state.
 /// Configuration updates publish a new immutable composite snapshot.
 pub(crate) struct NameServerRuntimeInner {
-    config: ArcSwap<NameServerRuntimeConfig>,
+    config: Arc<ArcSwap<NameServerRuntimeConfig>>,
     config_update_lock: parking_lot::Mutex<()>,
     config_transaction_lock: tokio::sync::Mutex<()>,
     config_generations: parking_lot::RwLock<ConfigGenerationState>,
@@ -1369,6 +1369,32 @@ struct NameServerRuntimeConfig {
     controller_config: Option<Arc<ControllerConfig>>,
 }
 
+/// Read access to the live NameServer configuration for request processors.
+///
+/// Every request reads the configuration. Loading through this source takes no shared reference
+/// count, so concurrent readers do not contend on one counter, and holding the source does not
+/// keep the runtime alive.
+#[derive(Clone)]
+pub(crate) struct NamesrvConfigSource(Arc<ArcSwap<NameServerRuntimeConfig>>);
+
+impl NamesrvConfigSource {
+    /// Loads the current configuration. Hold the view only for the request that reads it.
+    pub(crate) fn load(&self) -> NamesrvConfigView {
+        NamesrvConfigView(self.0.load())
+    }
+}
+
+/// The NameServer configuration at the time it was loaded.
+pub(crate) struct NamesrvConfigView(arc_swap::Guard<Arc<NameServerRuntimeConfig>>);
+
+impl std::ops::Deref for NamesrvConfigView {
+    type Target = NamesrvConfig;
+
+    fn deref(&self) -> &NamesrvConfig {
+        &self.0.name_server_config
+    }
+}
+
 /// Cloneable non-owning access to the NameServer runtime.
 ///
 /// Runtime-owned child services use this handle so the service graph cannot
@@ -1391,6 +1417,11 @@ impl NameServerRuntimeHandle {
         self.inner.upgrade()
     }
 
+    /// Returns whether the runtime still exists, without taking a reference to it.
+    pub(crate) fn is_live(&self) -> bool {
+        self.inner.strong_count() > 0
+    }
+
     fn runtime(&self) -> Arc<NameServerRuntimeInner> {
         // Child services are shut down and awaited before the runtime root is
         // released. Callers that may outlive that boundary use `upgrade`.
@@ -1400,6 +1431,10 @@ impl NameServerRuntimeHandle {
 
     pub(crate) fn name_server_config(&self) -> Arc<NamesrvConfig> {
         self.runtime().name_server_config()
+    }
+
+    pub(crate) fn name_server_config_source(&self) -> NamesrvConfigSource {
+        NamesrvConfigSource(Arc::clone(&self.runtime().config))
     }
 
     pub(crate) fn update_name_server_config(
@@ -2823,7 +2858,7 @@ mod tests {
         );
         let original_code = request.code();
         processor
-            .process_command(&auth_context, original_code, request, broker_session)
+            .process_command(Some(&auth_context), original_code, request, broker_session)
             .await
             .expect("request processing should succeed")
             .expect("processor should always return a response")
