@@ -85,13 +85,20 @@ pub trait FileQueueLifeCycle: Swappable {
     /// The number of files deleted.
     fn delete_expired_file(&self, min_commit_log_pos: i64) -> i32;
 
-    /// Rolls over to the next file in the queue, based on the provided offset.
+    /// Computes a logical queue offset for resuming a read beyond the file
+    /// containing `next_begin_offset`.
+    ///
+    /// A single consume queue returns the next file boundary in queue units.
+    /// A batch consume queue returns the base offset of the first valid record
+    /// in the next file. If the current record or that next record cannot be
+    /// located, it returns the maximum queue offset.
     ///
     /// # Arguments
-    /// * `next_begin_offset` - The offset to start the next file at.
+    /// * `next_begin_offset` - Current logical queue offset in the file being read.
     ///
     /// # Returns
-    /// The offset at which the next file begins.
+    /// Logical queue offset from which to resume reading in the next file, or
+    /// the maximum queue offset when the next record cannot be located.
     fn roll_next_file(&self, next_begin_offset: i64) -> i64;
 
     /// Checks if the first file in the queue is available for operations.
