@@ -43,6 +43,36 @@ fn factory_trait_object_compiles_and_evaluates_through_the_typed_api() {
 }
 
 #[test]
+fn sql92_accepts_fractional_literals_without_a_leading_zero() {
+    let filter = sql92_filter_from_factory();
+    let mut context = MessageEvaluationContext::new();
+    context.put("ratio", "0.5");
+
+    for (selector, expected) in [
+        ("ratio = .5", true),
+        ("ratio > -.5", true),
+        ("ratio = -.5", false),
+        ("ratio = .5E+0", true),
+        ("ratio < .5e-1", false),
+    ] {
+        let expression = filter.try_compile(selector).unwrap();
+        assert_eq!(
+            expression.evaluate(&context).unwrap(),
+            Value::Boolean(expected),
+            "{selector}"
+        );
+    }
+
+    for selector in ["ratio = .", "ratio = -.", "ratio = .E1"] {
+        let Err(error) = filter.try_compile(selector) else {
+            panic!("expected {selector} to fail");
+        };
+        assert_eq!(error.kind(), FilterCompileErrorKind::UnexpectedToken);
+        assert_eq!(error.position(), Some(8));
+    }
+}
+
+#[test]
 fn sql92_string_literals_preserve_utf8_and_escaped_quotes() {
     let filter = sql92_filter_from_factory();
     let mut context = MessageEvaluationContext::new();
