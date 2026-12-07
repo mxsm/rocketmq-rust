@@ -89,8 +89,9 @@ namesrvWorkloadAdmissionTimeoutMillis = 100
 routeFreshnessSampleInterval = 1000
 
 # Typed zone filtering and response cache have independent rollback switches.
-# Enable typed zone filtering in shadow first. Keep the cache disabled until
-# registration generation churn and RSS are proven within budget.
+# Enable typed zone filtering in shadow first. Keep the response cache off:
+# writing a route response costs less than a cache lookup, and enabling it
+# raised CPU per route read and RSS in benchmarks at route widths 4 and 16.
 namesrvTypedZoneRouteEnable = false
 namesrvTypedZoneRouteShadow = false
 namesrvRouteResponseCacheEnable = false
