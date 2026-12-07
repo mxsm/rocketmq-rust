@@ -1,6 +1,6 @@
 ---
 name: github-pr-review-merge
-description: Review RocketMQ Rust pull requests against their linked issues and CI results, approve and merge when authorized, and prepare Dependabot updates locally for maintainer-owned pull requests.
+description: Review RocketMQ Rust pull requests against their linked issues, apply the CI policy for the reviewed changes, approve and merge when authorized, and prepare maintainer-owned Dependabot replacements.
 ---
 
 # Review and merge a pull request
@@ -28,16 +28,19 @@ Find open PRs linked to the issue through GitHub or a closing reference. Compare
 
 1. Give first-time contributors priority. For this policy, a first-time contributor is a human author with no previously merged PR in this repository when you make the selection. Check the author's merged PR history in the repository.
 2. Within each priority group, prefer the PR with the earliest GitHub creation time. If the timestamps match, prefer the lower PR number.
-3. Apply the normal review, CI, and branch requirements to the preferred PR. Follow its pending checks before moving to the next candidate. If a blocker makes it ineligible, report the blocker and consider the next candidate. When the user authorizes action on a specific PR only, report any preferred alternative and stay within that scope.
+3. Apply the review, branch requirements, and CI policy below to the preferred PR. Follow pending checks only when that policy requires a wait. If a blocker makes it ineligible, report the blocker and consider the next candidate. When the user authorizes action on a specific PR only, report any preferred alternative and stay within that scope.
 
 After GitHub confirms the selected PR merged, recheck each remaining PR's current diff. For every still-open PR fully superseded by the merge, thank the contributor, link the issue and the merged PR, and explain which priority rule or eligibility requirement determined the selection. Post that explanation and close the duplicate when the authorized workflow covers it. For review-only requests or actions outside the authorized scope, report the proposed closures to the user.
 
-## Check CI on the reviewed commit
+## Apply the CI policy to the reviewed changes
 
-Inspect all reported checks and identify which ones are required. Distinguish passed, failed, pending, cancelled, skipped, and missing results. Read failure logs to determine whether they expose a code defect or a CI infrastructure problem. If no checks apply, state that. An expected required check that has never reported is still outstanding.
+Read the full diff at the current PR head. The documentation and website rule applies when every change is confined to documentation, the website, or both. Examples include README text, Rustdoc or CLI help text in a Rust file, and website pages, components, styles, assets, and site-only configuration or dependencies. A PR that also changes runtime behavior outside the site, shared dependencies, or shared CI follows the ordinary policy. A title, label, or directory name alone cannot establish scope.
 
-- **Ordinary merge.** Merge when the review is clear, applicable CI has passed, and branch requirements are satisfied. When asked to finish the merge, follow running checks to completion. Report the check and cause if a failure or cancellation blocks the merge.
-- **Administrator merge.** When the user has authorized the merge, the authenticated account is a repository administrator, and CI is the only outstanding gate, the administrator may merge directly despite pending or unsuccessful checks. Check for independent blockers such as implementation defects, conflicts, or outstanding review requirements before using the override. Use ordinary merging whenever possible. Report each bypassed check and its actual state. If GitHub rejects the override, leave the PR open and report the reason.
+**Documentation and website changes.** Once the review is clear and a merge is authorized, approve as applicable and merge immediately. CI is informational even if checks are pending, failing, cancelled, or missing. Do not wait for checks or rerun them. If required checks alone block the merge, use the administrator override below immediately when permitted. Honor an explicit user instruction to wait for CI. A confirmed defect, including one identified by a check, still blocks approval.
+
+**Ordinary CI policy for other changes.** Inspect the reported checks on the reviewed commit and identify which ones are required. Distinguish passed, failed, pending, cancelled, skipped, and missing results. Read failure logs to determine whether they expose a code defect or a CI infrastructure problem. If no checks apply, state that. An expected required check that has never reported is still outstanding. When asked to finish the merge, follow running checks to completion and merge once the review, applicable CI, and branch requirements are satisfied. Report the check and cause if a failure or cancellation blocks the merge.
+
+**Administrator merge.** When the user has authorized the merge, the authenticated account is a repository administrator, and CI is the only outstanding gate, the administrator may merge directly despite pending or unsuccessful checks. Check for independent blockers such as implementation defects, conflicts, or outstanding review requirements before using the override. Use an ordinary merge when GitHub already permits it. Report each bypassed check and its actual state, including a required check with no result. If the override is unavailable or GitHub rejects it, leave the PR open and report the reason.
 
 ## Set the PR title, approval body, and merge subject
 
@@ -51,5 +54,5 @@ Prefer the linked issue's title text. For a template prefix such as `[Doc📝]`,
 When omitting the emoji, put one space after `]`, as in `[ISSUE #123] Fix message loss during broker shutdown`. Use the exact single-line text for the approval and merge subject. Put review findings and CI details in the conversation.
 
 1. Correct the PR title if needed. When formal approval is requested or required, confirm an eligible reviewer approved the reviewed commit. To submit an authorized approval, use GitHub's create-review API with `event=APPROVE`, the reviewed `commit_id`, and the exact `body`. GitHub prohibits self-approval. For an authorized merge of the submitter's own PR, proceed directly if neither the user nor branch rules require approval. Otherwise report the outstanding review.
-2. Use a repository-supported merge method that accepts an explicit commit subject. With `gh pr merge`, pass `--subject` and `--match-head-commit` on both the ordinary and admin paths. If new commits arrive, review the changes and their CI before proceeding. If the available merge method cannot preserve the subject, report the blocker.
+2. Use a repository-supported merge method that accepts an explicit commit subject. With `gh pr merge`, pass `--subject` and `--match-head-commit` on both the ordinary and admin paths. If new commits arrive, review the new diff and reapply its CI policy before proceeding. If the available merge method cannot preserve the subject, report the blocker.
 3. Verify the merged state and read the landed commit subject from GitHub. Check it against the expected text and any approval body submitted in this workflow. Follow a queued merge until it completes or encounters a blocker. After an ambiguous response or timeout, read the existing review and merge state before retrying. Report the PR link, review conclusion, actual CI state, and approval and merge outcomes.
