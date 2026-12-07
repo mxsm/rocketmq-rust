@@ -541,8 +541,7 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'\'' => self.read_string(position)?,
-            b'-' if self.peek_byte(1).is_some_and(|next| next.is_ascii_digit()) => self.read_number(position)?,
-            b'0'..=b'9' => self.read_number(position)?,
+            b'0'..=b'9' | b'.' | b'-' => self.read_number(position)?,
             _ if is_ident_start(byte) => self.read_identifier(),
             _ => {
                 return Err(compile_error::lex_error(
@@ -582,7 +581,15 @@ impl<'a> Lexer<'a> {
 
     fn read_number(&mut self, position: usize) -> Result<Token, FilterCompileError> {
         let start = self.cursor;
-        self.cursor += 1;
+        if self.bytes[self.cursor] == b'-' {
+            self.cursor += 1;
+        }
+        if !matches!(self.bytes[self.cursor..], [b'0'..=b'9', ..] | [b'.', b'0'..=b'9', ..]) {
+            return Err(compile_error::lex_error(
+                FilterCompileErrorKind::UnexpectedToken,
+                position,
+            ));
+        }
         while self.cursor < self.bytes.len() && self.bytes[self.cursor].is_ascii_digit() {
             self.cursor += 1;
         }
