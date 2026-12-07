@@ -172,7 +172,7 @@
     "path": ".github/workflows/container-foundation-ci.yml",
     "actions": {
       "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
-      "docker/setup-buildx-action": "594f3bf4285d9ea8dc53c9a0c9c4092420091003",
+      "docker/setup-buildx-action": "f87e5991a6d7451dcb8d9637bfbc97413f497069",
       "anchore/sbom-action/download-syft": "dfcb83b97731532d72be422cbc51ee64adb6fd56",
       "aquasecurity/setup-trivy": "81e514348e19b6112ce2a7e3ecbafe19c1e1f567",
       "sigstore/cosign-installer": "881c63bd87e38389154debd8331404ce7ca8a3ab",
