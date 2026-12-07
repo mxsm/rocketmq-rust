@@ -765,6 +765,14 @@ pub struct NamesrvConfig {
     )]
     pub unregister_broker_batch_time_millis: u64,
 
+    /// How the inactive-Broker scan finds expired Brokers: `off` scans every live Broker,
+    /// `shadow` also keeps a deadline index and reports when it disagrees with the scan, and
+    /// `active` uses the index plus a full scan every `expiry_safety_scan_interval`.
+    ///
+    /// Keep this `off`. The full scan runs every `scan_not_active_broker_interval` and takes
+    /// about 14 us for 1,000 Brokers and 120 us for 10,000, while the index adds work to every
+    /// heartbeat. `active` also leaves a Broker whose session closed without cleanup to the
+    /// safety scan.
     #[serde(alias = "expiryIndexMode", default)]
     pub expiry_index_mode: ExpiryIndexMode,
 
