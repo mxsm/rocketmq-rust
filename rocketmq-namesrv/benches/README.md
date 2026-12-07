@@ -10,6 +10,15 @@ capacity result. The 20k/100k Topic profiles are the capacity workloads; run
 them on an otherwise idle, fixed-frequency host before changing production
 defaults.
 
+Registration writes replay the initial request by default. Set
+`compressedRegister` to `true` to encode the broker body in compressed form
+and checksum the transmitted bytes. Set `registrationChange` to `version`
+to advance that broker's data-version counter on every write, or to `churn`
+to also replace 1% of its topic names (at least one). Each broker's counter
+continues from warm-up into measurement. The harness prepares changed requests
+in bounded batches before timing their network round trips. Reported trace
+throughput excludes this client-side preparation.
+
 ## Reproduce
 
 ```powershell

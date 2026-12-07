@@ -48,6 +48,19 @@ pub(crate) struct RouteWorkloadProfile {
     pub(crate) write_percent: u8,
     pub(crate) zone_percent: u8,
     pub(crate) standard_json_percent: u8,
+    #[serde(default)]
+    pub(crate) compressed_register: bool,
+    #[serde(default)]
+    pub(crate) registration_change: RegistrationChange,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RegistrationChange {
+    #[default]
+    Unchanged,
+    Version,
+    Churn,
 }
 
 impl RouteWorkloadProfile {
@@ -211,6 +224,7 @@ pub(crate) mod network {
     use rocketmq_protocol::protocol::header::namesrv::config_header::GetNamesrvConfigRequestHeader;
     use rocketmq_protocol::protocol::header::namesrv::register_broker_header::RegisterBrokerRequestHeader;
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
+    use rocketmq_protocol::protocol::DataVersion;
     use rocketmq_runtime::RuntimeContext;
     use rocketmq_runtime::ShutdownDeadline;
     use rocketmq_transport::api::DefaultRequestProcessor;
@@ -220,8 +234,10 @@ pub(crate) mod network {
     use rocketmq_transport::api::TransportClientConfig;
     use serde::Serialize;
     use tokio::sync::oneshot;
+    use tokio::sync::RwLock;
     use tokio::task::JoinHandle;
 
+    use super::RegistrationChange;
     use super::RouteWorkloadProfile;
     use super::WorkloadOperation;
     use super::WorkloadTraceEntry;
@@ -310,8 +326,137 @@ pub(crate) mod network {
         clients: Vec<Arc<TransportClient<DefaultRequestProcessor>>>,
         runtime_context: RuntimeContext,
         topics: Vec<CheetahString>,
-        registration_requests: Vec<RemotingCommand>,
+        registrations: Vec<BrokerRegistration>,
         next_opaque: AtomicI32,
+    }
+
+    pub(crate) struct BrokerRegistration {
+        pub(crate) initial: RemotingCommand,
+        updates: Option<Box<RegistrationUpdates>>,
+        turn: RwLock<()>,
+    }
+
+    struct RegistrationUpdates {
+        broker_index: usize,
+        compressed: bool,
+        body: RegisterBrokerBody,
+        churn_topics: Vec<(usize, CheetahString)>,
+    }
+
+    impl BrokerRegistration {
+        pub(crate) fn new(
+            profile: &RouteWorkloadProfile,
+            broker_index: usize,
+            topic_indexes: &[usize],
+            topics: &[CheetahString],
+        ) -> Result<Self> {
+            if topic_indexes.is_empty() {
+                bail!("benchmark broker {broker_index} owns no topics");
+            }
+            let mut wrapper = TopicConfigAndMappingSerializeWrapper::default();
+            let config = &mut wrapper.topic_config_serialize_wrapper;
+            config.data_version = DataVersion::with_values(1, 1, 1);
+            config
+                .topic_config_table
+                .try_reserve(topic_indexes.len())
+                .context("reserve benchmark topic configuration")?;
+            for &index in topic_indexes {
+                let topic = topics[index].clone();
+                config
+                    .topic_config_table
+                    .insert(topic.clone(), TopicConfig::with_perm(topic, 4, 4, 6));
+            }
+            let churn_topics = if profile.registration_change == RegistrationChange::Churn {
+                topic_indexes[..(topic_indexes.len() / 100).max(1)]
+                    .iter()
+                    .map(|&index| (index, topics[index].clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let updates = RegistrationUpdates {
+                broker_index,
+                compressed: profile.compressed_register,
+                body: RegisterBrokerBody::new(wrapper, Vec::new()),
+                churn_topics,
+            };
+            Ok(Self {
+                initial: updates.request()?,
+                updates: (profile.registration_change != RegistrationChange::Unchanged).then(|| Box::new(updates)),
+                turn: RwLock::new(()),
+            })
+        }
+
+        pub(crate) fn next_request(
+            &mut self,
+            topics: &mut [CheetahString],
+            broker_count: usize,
+        ) -> Result<RemotingCommand> {
+            let Some(updates) = self.updates.as_deref_mut() else {
+                return Ok(self.initial.clone());
+            };
+            let config = &mut updates
+                .body
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper;
+            let version = config.data_version.increment_counter();
+            for (index, old_name) in &mut updates.churn_topics {
+                let new_name = CheetahString::from_string(format!(
+                    "RouteBenchChurn-{}-{index:06}-{version}",
+                    updates.broker_index
+                ));
+                config.topic_config_table.remove(old_name.as_str());
+                config
+                    .topic_config_table
+                    .insert(new_name.clone(), TopicConfig::with_perm(new_name.clone(), 4, 4, 6));
+                // A shared topic is sampled through its first owner, including after this owner renames it.
+                if *index % broker_count == updates.broker_index {
+                    topics[*index] = new_name.clone();
+                }
+                *old_name = new_name;
+            }
+            updates.request()
+        }
+    }
+
+    impl RegistrationUpdates {
+        fn request(&self) -> Result<RemotingCommand> {
+            let body = self.body.encode(self.compressed);
+            if body.is_empty() {
+                bail!(
+                    "failed to encode registration for benchmark broker {}",
+                    self.broker_index
+                );
+            }
+            let broker_name = CheetahString::from_string(format!("route-bench-broker-{:04}", self.broker_index));
+            let broker_addr = CheetahString::from_string(format!("127.0.0.1:{}", 30_000 + self.broker_index));
+            let mut request = RemotingCommand::create_request_command(
+                RequestCode::RegisterBroker,
+                RegisterBrokerRequestHeader::new(
+                    broker_name,
+                    broker_addr.clone(),
+                    CheetahString::from_static_str("RouteBenchCluster"),
+                    broker_addr,
+                    0,
+                    Some(120_000),
+                    Some(false),
+                    self.compressed,
+                    crc32_utils::crc32(&body),
+                ),
+            )
+            .set_version(RocketMqVersion::V5_0_0 as i32)
+            .set_body(body);
+            request.make_custom_header_to_net();
+            request.add_ext_field(
+                mix_all::ZONE_NAME,
+                if self.broker_index.is_multiple_of(2) {
+                    "zone-a"
+                } else {
+                    "zone-b"
+                },
+            );
+            Ok(request)
+        }
     }
 
     #[derive(Clone, Debug, Serialize)]
@@ -338,6 +483,30 @@ pub(crate) mod network {
         elapsed_micros: u64,
         response_bytes: usize,
         success: bool,
+    }
+
+    impl RequestSample {
+        fn from_response(started: Instant, response: &RemotingCommand) -> Self {
+            Self {
+                elapsed_micros: started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
+                response_bytes: response.body().map_or(0, |body| body.len()),
+                success: ResponseCode::from(response.code()) == ResponseCode::Success,
+            }
+        }
+    }
+
+    struct TraceSamples {
+        latencies: Vec<u64>,
+        errors: usize,
+        response_bytes: u64,
+    }
+
+    impl TraceSamples {
+        fn record(&mut self, sample: RequestSample) {
+            self.latencies.push(sample.elapsed_micros);
+            self.response_bytes = self.response_bytes.saturating_add(sample.response_bytes as u64);
+            self.errors += usize::from(!sample.success);
+        }
     }
 
     impl RouteBenchHarness {
@@ -369,7 +538,7 @@ pub(crate) mod network {
                 clients,
                 runtime_context,
                 topics: Vec::new(),
-                registration_requests: Vec::new(),
+                registrations: Vec::new(),
                 next_opaque: AtomicI32::new(1),
             };
             harness.wait_until_ready().await?;
@@ -387,13 +556,13 @@ pub(crate) mod network {
                 }
             }
 
-            self.registration_requests.clear();
-            self.registration_requests
+            self.registrations.clear();
+            self.registrations
                 .try_reserve(profile.brokers)
                 .context("reserve benchmark broker registrations")?;
             for (broker_index, topic_indexes) in broker_topics.into_iter().enumerate() {
-                let request = self.registration_request(broker_index, &topic_indexes)?;
-                let response = self.invoke(broker_index, request.clone()).await?;
+                let broker = BrokerRegistration::new(profile, broker_index, &topic_indexes, &self.topics)?;
+                let response = self.invoke(broker_index, broker.initial.clone()).await?;
                 if ResponseCode::from(response.code()) != ResponseCode::Success {
                     bail!(
                         "benchmark broker {broker_index} registration failed with {:?}: {:?}",
@@ -401,12 +570,16 @@ pub(crate) mod network {
                         response.remark()
                     );
                 }
-                self.registration_requests.push(request);
+                self.registrations.push(broker);
             }
             Ok(())
         }
 
-        pub(crate) async fn run_trace(&self, profile: &RouteWorkloadProfile, seed: u64) -> Result<RouteTraceMetrics> {
+        pub(crate) async fn run_trace(
+            &mut self,
+            profile: &RouteWorkloadProfile,
+            seed: u64,
+        ) -> Result<RouteTraceMetrics> {
             let trace = profile.trace(seed);
             let route_reads = trace
                 .iter()
@@ -421,26 +594,37 @@ pub(crate) mod network {
                 .iter()
                 .filter(|entry| entry.operation == WorkloadOperation::RouteRead && entry.standard_json)
                 .count();
-            let started = Instant::now();
-            let mut pending = FuturesUnordered::new();
-            let mut trace = trace.into_iter();
-            for entry in trace.by_ref().take(profile.connections) {
-                pending.push(self.execute(entry));
-            }
-
-            let mut latencies = Vec::with_capacity(profile.operations);
-            let mut errors = 0;
-            let mut response_bytes = 0_u64;
-            while let Some(sample) = pending.next().await {
-                let sample = sample?;
-                latencies.push(sample.elapsed_micros);
-                response_bytes = response_bytes.saturating_add(sample.response_bytes as u64);
-                errors += usize::from(!sample.success);
-                if let Some(entry) = trace.next() {
-                    pending.push(self.execute(entry));
+            let mut samples = TraceSamples {
+                latencies: Vec::with_capacity(profile.operations),
+                errors: 0,
+                response_bytes: 0,
+            };
+            let elapsed = match profile.registration_change {
+                RegistrationChange::Unchanged => {
+                    let started = Instant::now();
+                    let mut pending = FuturesUnordered::new();
+                    let mut entries = trace.into_iter();
+                    for entry in entries.by_ref().take(profile.connections) {
+                        pending.push(self.execute(entry));
+                    }
+                    while let Some(sample) = pending.next().await {
+                        samples.record(sample?);
+                        if let Some(entry) = entries.next() {
+                            pending.push(self.execute(entry));
+                        }
+                    }
+                    started.elapsed()
                 }
-            }
-            let elapsed = started.elapsed();
+                RegistrationChange::Version | RegistrationChange::Churn => {
+                    self.run_changed_trace(&trace, profile.connections, &mut samples)
+                        .await?
+                }
+            };
+            let TraceSamples {
+                mut latencies,
+                errors,
+                response_bytes,
+            } = samples;
             latencies.sort_unstable();
             Ok(RouteTraceMetrics {
                 operations: profile.operations,
@@ -497,21 +681,81 @@ pub(crate) mod network {
             Ok(())
         }
 
+        async fn run_changed_trace(
+            &mut self,
+            mut entries: &[WorkloadTraceEntry],
+            connections: usize,
+            samples: &mut TraceSamples,
+        ) -> Result<Duration> {
+            let mut elapsed = Duration::ZERO;
+            while !entries.is_empty() {
+                // Compression and serialization model work done by the Broker before it sends a registration.
+                let requests = self.prepare_changed_batch(entries)?;
+                entries = &entries[requests.len()..];
+                let started = Instant::now();
+                let mut pending = futures::stream::iter(requests)
+                    .map(|(entry, request)| self.execute_changed(entry, request))
+                    .buffer_unordered(connections);
+                while let Some(sample) = pending.next().await {
+                    samples.record(sample?);
+                }
+                elapsed += started.elapsed();
+            }
+            Ok(elapsed)
+        }
+
+        fn prepare_changed_batch(
+            &mut self,
+            entries: &[WorkloadTraceEntry],
+        ) -> Result<Vec<(WorkloadTraceEntry, RemotingCommand)>> {
+            const BATCH_BYTES: usize = 64 * 1024 * 1024;
+            let broker_count = self.registrations.len();
+            let mut requests = Vec::new();
+            let mut bytes = 0;
+            for &entry in entries {
+                let request = match entry.operation {
+                    WorkloadOperation::RouteRead => self.route_request(entry),
+                    WorkloadOperation::RegistrationWrite => {
+                        self.registrations[entry.broker_index].next_request(&mut self.topics, broker_count)?
+                    }
+                };
+                bytes += size_of::<RemotingCommand>() + request.body().map_or(0, |body| body.len());
+                requests.push((entry, request));
+                if bytes >= BATCH_BYTES {
+                    break;
+                }
+            }
+            Ok(requests)
+        }
+
         async fn execute(&self, entry: WorkloadTraceEntry) -> Result<RequestSample> {
             let client_index = (entry.topic_index ^ entry.broker_index) % self.clients.len();
             let request = match entry.operation {
                 WorkloadOperation::RouteRead => self.route_request(entry),
-                WorkloadOperation::RegistrationWrite => {
-                    self.registration_requests[entry.broker_index % self.registration_requests.len()].clone()
-                }
+                WorkloadOperation::RegistrationWrite => self.registrations[entry.broker_index].initial.clone(),
             };
             let started = Instant::now();
             let response = self.invoke(client_index, request).await?;
-            Ok(RequestSample {
-                elapsed_micros: started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
-                response_bytes: response.body().map_or(0, |body| body.len()),
-                success: ResponseCode::from(response.code()) == ResponseCode::Success,
-            })
+            Ok(RequestSample::from_response(started, &response))
+        }
+
+        async fn execute_changed(&self, entry: WorkloadTraceEntry, request: RemotingCommand) -> Result<RequestSample> {
+            let client_index = (entry.topic_index ^ entry.broker_index) % self.clients.len();
+            let _read_turn;
+            let _write_turn;
+            match entry.operation {
+                WorkloadOperation::RegistrationWrite => {
+                    // A Broker sends its next distinct version once the previous registration is visible.
+                    _write_turn = self.registrations[entry.broker_index].turn.write().await;
+                }
+                WorkloadOperation::RouteRead => {
+                    let owner = entry.topic_index % self.registrations.len();
+                    _read_turn = self.registrations[owner].turn.read().await;
+                }
+            }
+            let started = Instant::now();
+            let response = self.invoke(client_index, request).await?;
+            Ok(RequestSample::from_response(started, &response))
         }
 
         async fn invoke(&self, client_index: usize, request: RemotingCommand) -> Result<RemotingCommand> {
@@ -550,57 +794,6 @@ pub(crate) mod network {
                     .add_ext_field(mix_all::ZONE_NAME, "zone-a");
             }
             request
-        }
-
-        fn registration_request(&self, broker_index: usize, topic_indexes: &[usize]) -> Result<RemotingCommand> {
-            if topic_indexes.is_empty() {
-                bail!("benchmark broker {broker_index} owns no topics");
-            }
-            let broker_name = CheetahString::from_string(format!("route-bench-broker-{broker_index:04}"));
-            let broker_addr = CheetahString::from_string(format!("127.0.0.1:{}", 30_000 + broker_index));
-            let mut wrapper = TopicConfigAndMappingSerializeWrapper::default();
-            wrapper.topic_config_serialize_wrapper.data_version.set_counter(1);
-            wrapper.topic_config_serialize_wrapper.data_version.set_timestamp(1);
-            wrapper.topic_config_serialize_wrapper.data_version.set_state_version(1);
-            wrapper
-                .topic_config_serialize_wrapper
-                .topic_config_table
-                .try_reserve(topic_indexes.len())
-                .context("reserve benchmark topic configuration")?;
-            for &topic_index in topic_indexes {
-                let topic = self.topics[topic_index].clone();
-                wrapper
-                    .topic_config_serialize_wrapper
-                    .topic_config_table
-                    .insert(topic.clone(), TopicConfig::with_perm(topic, 4, 4, 6));
-            }
-            let body = RegisterBrokerBody::new(wrapper, Vec::new()).encode(false);
-            let mut request = RemotingCommand::create_request_command(
-                RequestCode::RegisterBroker,
-                RegisterBrokerRequestHeader::new(
-                    broker_name,
-                    broker_addr.clone(),
-                    CheetahString::from_static_str("RouteBenchCluster"),
-                    broker_addr,
-                    0,
-                    Some(120_000),
-                    Some(false),
-                    false,
-                    crc32_utils::crc32(&body),
-                ),
-            )
-            .set_version(RocketMqVersion::V5_0_0 as i32)
-            .set_body(body);
-            request.make_custom_header_to_net();
-            request.add_ext_field(
-                mix_all::ZONE_NAME,
-                if broker_index.is_multiple_of(2) {
-                    "zone-a"
-                } else {
-                    "zone-b"
-                },
-            );
-            Ok(request)
         }
 
         async fn wait_until_ready(&self) -> Result<()> {
