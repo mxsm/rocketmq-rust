@@ -136,7 +136,7 @@ impl JavaBrokerProperties {
             if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
                 continue;
             }
-            let separator = line.find(['=', ':']).or_else(|| line.find(char::is_whitespace));
+            let separator = line.find(|ch: char| ch == '=' || ch == ':' || ch.is_whitespace());
             let Some(separator) = separator else {
                 return Err(invalid_property(
                     format!("line {}", line_index + 1),
@@ -144,12 +144,9 @@ impl JavaBrokerProperties {
                     "key=value, key:value, or key value",
                 ));
             };
-            let key = line[..separator].trim();
-            let value = line[separator + 1..]
-                .trim_start_matches(char::is_whitespace)
-                .strip_prefix(['=', ':'])
-                .unwrap_or(&line[separator + 1..])
-                .trim();
+            let (key, rest) = line.split_at(separator);
+            let rest = rest.trim_start();
+            let value = rest.strip_prefix(['=', ':']).unwrap_or(rest).trim();
             if key.is_empty() {
                 return Err(invalid_property(
                     format!("line {}", line_index + 1),
