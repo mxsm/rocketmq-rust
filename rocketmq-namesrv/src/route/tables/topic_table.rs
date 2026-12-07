@@ -65,6 +65,12 @@ pub struct TopicQueueTable {
     queue_removal_epoch: AtomicU64,
 }
 
+#[derive(Default)]
+pub(crate) struct QueueChanges {
+    pub(crate) inserted: usize,
+    pub(crate) updated: usize,
+}
+
 impl Clone for TopicQueueTable {
     fn clone(&self) -> Self {
         Self {
@@ -119,6 +125,55 @@ impl TopicQueueTable {
             .insert(route_broker.clone(), Arc::new(queue_data));
         self.broker_topics.entry(route_broker).or_default().insert(index_topic);
         previous
+    }
+
+    /// Applies one broker's registration, acquiring the reverse-index entry once. The caller
+    /// serializes the batch with the route mutation gate. Equal queues keep their existing Arc.
+    pub(crate) fn upsert_broker_queues<'a>(
+        &self,
+        broker: &BrokerName,
+        queues: impl Iterator<Item = (&'a TopicName, QueueData)>,
+        mut changed: impl FnMut(&'a TopicName),
+    ) -> QueueChanges {
+        let mut queues = queues.peekable();
+        let mut changes = QueueChanges::default();
+        if queues.peek().is_none() {
+            return changes;
+        }
+        let mut indexed = self.broker_topics.entry(broker.clone()).or_default();
+        if indexed.is_empty() {
+            indexed.reserve(queues.size_hint().0);
+        }
+        let mut previous_value: Option<Arc<QueueData>> = None;
+        for (topic, queue) in queues {
+            let mut brokers = self.inner.entry(topic.clone()).or_default();
+            let previous = brokers.get_mut(broker.as_str());
+            if previous.as_deref().is_some_and(|current| **current == queue) {
+                continue;
+            }
+            // Identical queue settings for neighbouring input entries can share immutable
+            // storage. Permission changes replace an Arc in just the affected table entry.
+            let shared = match &previous_value {
+                Some(shared) if **shared == queue => Arc::clone(shared),
+                _ => {
+                    let shared = Arc::new(queue);
+                    previous_value = Some(Arc::clone(&shared));
+                    shared
+                }
+            };
+            if let Some(previous) = previous {
+                tracing::debug!("topic changed, {} OLD: {:?} NEW: {:?}", topic, previous, shared);
+                *previous = shared;
+                changes.updated += 1;
+            } else {
+                tracing::debug!("new topic registered, {} {:?}", topic, shared);
+                brokers.insert(broker.clone(), shared);
+                indexed.insert(topic.clone());
+                changes.inserted += 1;
+            }
+            changed(topic);
+        }
+        changes
     }
 
     /// Get queue data for a specific topic-broker pair
@@ -509,6 +564,57 @@ mod tests {
         let retrieved = table.get("TestTopic", "broker-a").unwrap();
         assert_eq!(retrieved.read_queue_nums(), 8);
         assert_eq!(retrieved.write_queue_nums(), 8);
+    }
+
+    #[test]
+    fn registration_batch_matches_individual_inserts_and_keeps_equal_queues() {
+        let individual = TopicQueueTable::new();
+        let batch = TopicQueueTable::new();
+        let broker = BrokerName::from_static_str("test-broker");
+        let other = BrokerName::from_static_str("other");
+        for table in [&individual, &batch] {
+            table.insert(
+                "shared".into(),
+                other.clone(),
+                QueueData::new(other.clone(), 3, 3, 6, 0),
+            );
+            for topic in ["unchanged", "changed", "removed"] {
+                table.insert(topic.into(), broker.clone(), create_test_queue_data(2, 2));
+            }
+            table.remove_broker("removed", &broker);
+        }
+        let epoch = batch.queue_removal_epoch();
+        let retained = batch.get("unchanged", &broker).unwrap();
+        let topics: Vec<(TopicName, u32)> = [("unchanged", 2), ("changed", 3), ("shared", 3), ("new", 3)]
+            .into_iter()
+            .map(|(topic, count)| (topic.into(), count))
+            .collect();
+        let mut dirty = HashSet::new();
+        let counts = batch.upsert_broker_queues(
+            &broker,
+            topics
+                .iter()
+                .map(|(topic, count)| (topic, create_test_queue_data(*count, *count))),
+            |topic| {
+                dirty.insert(topic.clone());
+            },
+        );
+        assert_eq!((counts.inserted, counts.updated), (2, 1));
+        assert_eq!(dirty, HashSet::from(["changed".into(), "new".into(), "shared".into()]));
+        assert!(Arc::ptr_eq(&retained, &batch.get("unchanged", &broker).unwrap()));
+        for (topic, count) in &topics {
+            individual.insert(topic.clone(), broker.clone(), create_test_queue_data(*count, *count));
+            assert_eq!(batch.get_topic_queues(topic), individual.get_topic_queues(topic));
+        }
+        for name in [&broker, &other] {
+            assert_eq!(
+                batch.topics_for_broker(name).into_iter().collect::<HashSet<_>>(),
+                individual.topics_for_broker(name).into_iter().collect::<HashSet<_>>()
+            );
+        }
+        assert_eq!(batch.queue_removal_epoch(), epoch);
+        assert!(batch.update_queue_data_perm("new", &broker, 4));
+        assert_eq!(batch.get("shared", &broker).unwrap().perm(), 6);
     }
 
     #[test]
