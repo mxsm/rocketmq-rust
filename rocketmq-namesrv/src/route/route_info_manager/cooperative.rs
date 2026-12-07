@@ -14,7 +14,7 @@
 
 //! Route mutations for request handlers that must not hold a Tokio worker for long.
 //!
-//! A registration or unregistration still changes the source tables in one hold of the mutation
+//! A registration or the unregistration of one broker still changes the source tables in one hold of the mutation
 //! gate, so every mutation stays atomic for management reads and for other mutations. The work
 //! around that hold is split up:
 //!
@@ -27,6 +27,7 @@
 //!   snapshot is rebuilt from the tables as they are when it is published, so a mutation that
 //!   runs between two chunks cannot leave a stale route behind.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::BuildHasher;
 use std::hash::RandomState;
@@ -37,7 +38,11 @@ use rocketmq_model::common::mix_all;
 use rocketmq_protocol::protocol::namesrv::RegisterBrokerResult;
 use tracing::Instrument;
 
+use super::deduplicate_unregistrations;
+use super::log_unregistrations;
 use super::BrokerRegistration;
+use super::BrokerUnregistration;
+use super::MinBrokerIdNotice;
 use super::RegistrationOutcome;
 use super::RouteInfoManager;
 use crate::route::batch_unregistration_service::BrokerUnregistrationRequest;
@@ -201,8 +206,11 @@ impl RouteInfoManager {
             match outcome {
                 RegistrationOutcome::Refused(result) => Ok(result),
                 RegistrationOutcome::Applied(mut applied) => {
-                    self.publish_route_snapshots_in_chunks(std::mem::take(&mut applied.dirty_topics))
-                        .await;
+                    self.publish_route_snapshots_in_chunks(
+                        std::mem::take(&mut applied.dirty_topics),
+                        std::mem::take(&mut applied.notices),
+                    )
+                    .await;
                     Ok(Some(self.finish_broker_registration(applied, &registration_span)))
                 }
             }
@@ -211,18 +219,29 @@ impl RouteInfoManager {
         .await
     }
 
-    /// Applies a batch of unregistrations like `un_register_broker_requests`, publishing the
-    /// affected routes in chunks.
+    /// Removes each broker atomically, publishing shared topics once per batch when possible.
     pub(crate) async fn un_register_broker_requests_cooperatively(&self, requests: Vec<BrokerUnregistrationRequest>) {
-        let applied = {
-            let route_mutation = self.route_mutations.begin_mutation();
-            self.apply_unregistrations(&route_mutation, requests)
-        };
-        let Some(applied) = applied else {
-            return;
-        };
-        self.publish_route_snapshots_in_chunks(applied.affected_topics).await;
-        self.notify_unregistrations(applied.need_notify_broker_map);
+        let turn = self.mutation_request_turn().await;
+        let retain_turn = requests.iter().any(|request| request.expected_generation.is_none());
+        let mut pending = PendingUnregistrations::new(self, requests, turn);
+        while let Some(group) = pending.groups.next() {
+            pending.apply(group);
+            if !pending.notices.is_empty() {
+                pending.take_publication().publish().await;
+            }
+            if !pending.groups.as_slice().is_empty() {
+                if retain_turn {
+                    // An explicit unregister has no generation guard. Keep later registrations
+                    // behind it so it cannot remove a newly registered broker.
+                    tokio::task::yield_now().await;
+                } else {
+                    drop(pending.turn.take());
+                    tokio::task::yield_now().await;
+                    pending.turn = self.mutation_request_turn().await;
+                }
+            }
+        }
+        pending.take_publication().publish().await;
     }
 
     /// Finds the topics of an unchanged registration that have no queue for the broker.
@@ -274,28 +293,111 @@ impl RouteInfoManager {
         })
     }
 
-    /// Republishes `topics`, one chunk per hold of the mutation gate.
-    pub(super) async fn publish_route_snapshots_in_chunks(&self, topics: HashSet<TopicName>) {
-        let mut pending = PendingRoutePublication {
-            manager: self,
-            topics: topics.into_iter().collect(),
+    pub(super) async fn publish_route_snapshots_in_chunks(
+        &self,
+        topics: HashSet<TopicName>,
+        notices: Vec<MinBrokerIdNotice>,
+    ) {
+        PendingRoutePublication::new(self, topics, notices).publish().await;
+    }
+}
+
+/// Owns the accepted work across yields, including source changes awaiting route publication.
+struct PendingUnregistrations<'a> {
+    manager: &'a RouteInfoManager,
+    turn: Option<tokio::sync::SemaphorePermit<'a>>,
+    groups: std::vec::IntoIter<Vec<BrokerUnregistrationRequest>>,
+    affected_topics: HashSet<TopicName>,
+    notices: Vec<MinBrokerIdNotice>,
+    removals: Vec<BrokerUnregistration>,
+}
+
+impl<'a> PendingUnregistrations<'a> {
+    fn new(
+        manager: &'a RouteInfoManager,
+        requests: Vec<BrokerUnregistrationRequest>,
+        turn: Option<tokio::sync::SemaphorePermit<'a>>,
+    ) -> Self {
+        let mut groups = Vec::<Vec<BrokerUnregistrationRequest>>::new();
+        let mut by_name = HashMap::new();
+        for request in deduplicate_unregistrations(requests) {
+            let index = by_name.entry(request.header.broker_name.clone()).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[*index].push(request);
+        }
+        Self {
+            manager,
+            turn,
+            groups: groups.into_iter(),
+            affected_topics: HashSet::new(),
+            notices: Vec::new(),
+            removals: Vec::new(),
+        }
+    }
+
+    fn apply(&mut self, requests: Vec<BrokerUnregistrationRequest>) {
+        let applied = {
+            let mutation = self.manager.route_mutations.begin_mutation();
+            self.manager.apply_unregistrations(&mutation, requests)
         };
-        while !pending.topics.is_empty() {
-            pending.publish_next_chunk();
-            if !pending.topics.is_empty() {
+        if self.affected_topics.is_empty() {
+            self.affected_topics = applied.affected_topics;
+        } else {
+            self.affected_topics.extend(applied.affected_topics);
+        }
+        self.notices.extend(applied.notices);
+        self.removals.extend(applied.removals);
+    }
+
+    fn take_publication(&mut self) -> PendingRoutePublication<'a> {
+        PendingRoutePublication::new(
+            self.manager,
+            std::mem::take(&mut self.affected_topics),
+            std::mem::take(&mut self.notices),
+        )
+    }
+}
+
+impl Drop for PendingUnregistrations<'_> {
+    fn drop(&mut self) {
+        // Cancellation can happen between brokers or during publication. Complete the accepted
+        // requests before the batch service releases their pending keys.
+        while let Some(group) = self.groups.next() {
+            self.apply(group);
+        }
+        drop(self.take_publication());
+        drop(self.turn.take());
+        log_unregistrations(std::mem::take(&mut self.removals));
+    }
+}
+
+/// Sends already-versioned election notices once every changed route is published, including on cancellation.
+struct PendingRoutePublication<'a> {
+    manager: &'a RouteInfoManager,
+    topics: Vec<TopicName>,
+    notices: Vec<MinBrokerIdNotice>,
+}
+
+impl<'a> PendingRoutePublication<'a> {
+    fn new(manager: &'a RouteInfoManager, topics: HashSet<TopicName>, notices: Vec<MinBrokerIdNotice>) -> Self {
+        Self {
+            manager,
+            topics: topics.into_iter().collect(),
+            notices,
+        }
+    }
+
+    async fn publish(mut self) {
+        while !self.topics.is_empty() {
+            self.publish_next_chunk();
+            if !self.topics.is_empty() {
                 tokio::task::yield_now().await;
             }
         }
     }
-}
 
-/// Routes changed in the tables but not yet republished.
-struct PendingRoutePublication<'a> {
-    manager: &'a RouteInfoManager,
-    topics: Vec<TopicName>,
-}
-
-impl PendingRoutePublication<'_> {
     fn publish_next_chunk(&mut self) {
         let chunk_start = self.topics.len().saturating_sub(ROUTE_PUBLISH_CHUNK);
         let chunk = self.topics.split_off(chunk_start);
@@ -306,13 +408,12 @@ impl PendingRoutePublication<'_> {
 
 impl Drop for PendingRoutePublication<'_> {
     fn drop(&mut self) {
-        if self.topics.is_empty() {
-            return;
+        // Finish publication synchronously on cancellation, still bounding each gate hold.
+        while !self.topics.is_empty() {
+            self.publish_next_chunk();
         }
-        // The request was cancelled between chunks. The tables already hold the change, so
-        // publish the rest now rather than leave routes behind them until a later mutation.
-        let route_mutation = self.manager.route_mutations.begin_mutation();
-        self.manager
-            .publish_topic_route_snapshots(&route_mutation, std::mem::take(&mut self.topics));
+        for notice in self.notices.drain(..) {
+            self.manager.send_min_broker_id_notice(notice);
+        }
     }
 }

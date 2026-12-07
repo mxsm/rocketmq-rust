@@ -142,8 +142,8 @@ impl TopicQueueTable {
             .is_some_and(|brokers| brokers.contains_key(broker))
     }
 
-    /// A counter raised after every removal of a broker's queue data: by `remove_broker`,
-    /// `remove_topic` and `clear`. Inserts and permission updates leave it alone.
+    /// A counter raised when an operation removes any queue data. Inserts and permission
+    /// updates leave it alone.
     ///
     /// While it is unchanged, every queue that was present when it was read is still present.
     /// A removal that runs concurrently with the read may not be counted yet; callers that
@@ -207,6 +207,26 @@ impl TopicQueueTable {
             self.note_queue_removal();
         }
         removed
+    }
+
+    /// Removes the broker's queues and returns the topics to republish. The caller serializes
+    /// route mutations while the reverse index is detached from the forward table.
+    pub(crate) fn remove_broker_queues(&self, broker: &str) -> HashSet<TopicName> {
+        let Some((_, mut topics)) = self.broker_topics.remove(broker) else {
+            return HashSet::new();
+        };
+        topics.retain(|topic| {
+            let mut removed = false;
+            self.inner.remove_if_mut(topic.as_str(), |_, queues| {
+                removed = queues.remove(broker).is_some();
+                queues.is_empty()
+            });
+            removed
+        });
+        if !topics.is_empty() {
+            self.note_queue_removal();
+        }
+        topics
     }
 
     /// Remove entire topic
@@ -444,6 +464,34 @@ mod tests {
 
     fn create_test_queue_data_with_flag(read_count: u32, write_count: u32, topic_sys_flag: u32) -> QueueData {
         QueueData::new("test-broker".into(), read_count, write_count, 6, topic_sys_flag)
+    }
+
+    #[test]
+    fn removing_a_brokers_queues_matches_individual_removals() {
+        let bulk = TopicQueueTable::new();
+        for (topic, broker) in [("only-a", "a"), ("shared", "a"), ("shared", "b"), ("only-b", "b")] {
+            bulk.insert(topic.into(), broker.into(), create_test_queue_data(4, 8));
+        }
+        let individual = bulk.clone();
+        let expected: HashSet<_> = individual.topics_for_broker("a").into_iter().collect();
+        for topic in &expected {
+            individual.remove_broker(topic, "a");
+        }
+        individual.cleanup_empty_topics();
+
+        let old_epoch = bulk.queue_removal_epoch();
+        assert_eq!(bulk.remove_broker_queues("a"), expected);
+        assert!(bulk.queue_removal_epoch() > old_epoch);
+        for topic in ["only-a", "shared", "only-b"] {
+            assert_eq!(bulk.get_topic_queues_map(topic), individual.get_topic_queues_map(topic));
+        }
+        for broker in ["a", "b"] {
+            let topics: HashSet<_> = bulk.topics_for_broker(broker).into_iter().collect();
+            assert_eq!(topics, individual.topics_for_broker(broker).into_iter().collect());
+        }
+        let after_removal = bulk.queue_removal_epoch();
+        assert!(bulk.remove_broker_queues("a").is_empty());
+        assert_eq!(bulk.queue_removal_epoch(), after_removal);
     }
 
     #[test]

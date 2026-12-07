@@ -401,24 +401,97 @@ enum RegistrationOutcome {
     Applied(AppliedRegistration),
 }
 
-/// Brokers to notify after an unregistration, by broker name: the remaining addresses and the
-/// address that went offline.
-type UnregistrationNotices = HashMap<CheetahString, (HashMap<u64, CheetahString>, CheetahString)>;
+/// Captures the recipients and their election version under the same gate that changed the broker.
+struct MinBrokerIdNotice {
+    broker_name: CheetahString,
+    version: u64,
+    recipients: Vec<CheetahString>,
+    header: NotifyMinBrokerIdChangeRequestHeader,
+}
+
+fn deduplicate_unregistrations(mut requests: Vec<BrokerUnregistrationRequest>) -> Vec<BrokerUnregistrationRequest> {
+    if requests.len() > 1 {
+        let mut seen = HashSet::new();
+        requests.retain(|request| {
+            seen.insert((
+                request.header.cluster_name.clone(),
+                request.header.broker_addr.clone(),
+                request.expected_channel_id.clone(),
+                request.expected_generation,
+            ))
+        });
+    }
+    requests
+}
 
 /// The table changes of a batch of unregistrations; the affected topics still have to be published.
+#[derive(Default)]
 struct AppliedUnregistrations {
     affected_topics: HashSet<TopicName>,
-    need_notify_broker_map: UnregistrationNotices,
+    notices: Vec<MinBrokerIdNotice>,
+    removals: Vec<BrokerUnregistration>,
+}
+
+struct BrokerUnregistration {
+    header: UnRegisterBrokerRequestHeader,
+    was_live: bool,
+    status: UnregistrationStatus,
+}
+
+#[derive(PartialEq, Eq)]
+enum UnregistrationStatus {
+    Stale,
+    UnknownBroker,
+    Address,
+    Broker,
+    Cluster,
+}
+
+/// A log sink can block. Describe the outcome captured under the gate after releasing it.
+fn log_unregistrations(removals: Vec<BrokerUnregistration>) {
+    for removal in removals {
+        let header = removal.header;
+        if removal.status == UnregistrationStatus::Stale {
+            debug!(broker_addr = %header.broker_addr, "ignore stale or duplicate channel-destroy event");
+            continue;
+        }
+        let addr = BrokerAddrInfo::new(header.cluster_name, header.broker_addr);
+        info!(
+            "unregisterBroker, remove from brokerLiveTable {}, {}",
+            if removal.was_live { "OK" } else { "Failed" },
+            addr
+        );
+        if removal.status != UnregistrationStatus::UnknownBroker {
+            info!(
+                "unregisterBroker, remove addr from brokerAddrTable, broker={}, addr={}",
+                header.broker_name, addr.broker_addr
+            );
+        }
+        if matches!(
+            removal.status,
+            UnregistrationStatus::Broker | UnregistrationStatus::Cluster
+        ) {
+            info!(
+                "unregisterBroker, remove name from brokerAddrTable OK, {}",
+                header.broker_name
+            );
+        }
+        if removal.status == UnregistrationStatus::Cluster {
+            info!(
+                "unregisterBroker, remove cluster from clusterAddrTable {}",
+                addr.cluster_name
+            );
+        }
+    }
 }
 
 struct AppliedRegistration {
     result: RegisterBrokerResult,
     dirty_topics: HashSet<TopicName>,
-    min_broker_id_changed: bool,
+    notices: Vec<MinBrokerIdNotice>,
     cluster_name: CheetahString,
     broker_name: CheetahString,
     broker_addr: CheetahString,
-    broker_addr_info: Arc<BrokerAddrInfo>,
     broker_id: u64,
     register_first: bool,
 }
@@ -469,6 +542,7 @@ impl RouteInfoManager {
             RegistrationOutcome::Refused(result) => Ok(result),
             RegistrationOutcome::Applied(mut applied) => {
                 self.publish_topic_route_snapshots(&route_mutation, std::mem::take(&mut applied.dirty_topics));
+                drop(route_mutation);
                 Ok(Some(self.finish_broker_registration(applied, &registration_span)))
             }
         }
@@ -480,7 +554,7 @@ impl RouteInfoManager {
     /// registration skip the per-topic lookups; see [`TopicQueuePresence`].
     fn apply_broker_registration(
         &self,
-        _mutation: &RouteMutationGuard<'_>,
+        mutation: &RouteMutationGuard<'_>,
         registration_span: &tracing::Span,
         registration: BrokerRegistration,
         presence: Option<&TopicQueuePresence>,
@@ -666,14 +740,24 @@ impl RouteInfoManager {
             }
         }
 
+        let notice = if is_min_broker_id_changed {
+            self.broker_addr_table.get(&broker_name).and_then(|broker| {
+                let ha_addr = self
+                    .broker_live_table
+                    .get(broker_addr_info.as_ref())
+                    .and_then(|live| live.ha_server_addr.clone());
+                self.prepare_min_broker_id_notice(mutation, &broker_name, broker.broker_addrs(), None, ha_addr)
+            })
+        } else {
+            None
+        };
         Ok(RegistrationOutcome::Applied(AppliedRegistration {
             result,
             dirty_topics,
-            min_broker_id_changed: is_min_broker_id_changed,
+            notices: notice.into_iter().collect(),
             cluster_name,
             broker_name,
             broker_addr,
-            broker_addr_info,
             broker_id,
             register_first,
         }))
@@ -687,31 +771,17 @@ impl RouteInfoManager {
     ) -> RegisterBrokerResult {
         let AppliedRegistration {
             result,
-            min_broker_id_changed,
+            notices,
             cluster_name,
             broker_name,
             broker_addr,
-            broker_addr_info,
             broker_id,
             register_first,
             ..
         } = applied;
 
-        // Step 8: Notify if min broker ID changed
-        if min_broker_id_changed
-            && self
-                .name_server_runtime_handle
-                .name_server_config()
-                .notify_min_broker_id_changed
-        {
-            if let Some(broker_data) = self.broker_addr_table.get(&broker_name) {
-                let ha_server_addr = self
-                    .broker_live_table
-                    .get(broker_addr_info.as_ref())
-                    .map(|item| item.ha_server_addr.clone())
-                    .unwrap_or_default();
-                self.notify_min_broker_id_changed(&broker_name, broker_data.broker_addrs(), None, ha_server_addr);
-            }
+        for notice in notices {
+            self.send_min_broker_id_notice(notice);
         }
 
         debug!(
@@ -1114,67 +1184,57 @@ impl RouteInfoManager {
             .collect()
     }
 
-    /// Notify when minimum broker ID has changed (for master election)
-    ///
-    /// This method notifies brokers when the minimum broker ID changes,
-    /// which is critical for acting master mode where the slave with the
-    /// smallest broker ID becomes the acting master.
-    ///
-    /// # Arguments
-    /// * `broker_addrs` - Map of broker IDs to addresses
-    /// * `offline_broker_addr` - Address of broker going offline (if any)
-    /// * `ha_server_addr` - HA server address
-    fn notify_min_broker_id_changed(
+    /// Reserves the notification in source-mutation order, even if route publication yields.
+    fn prepare_min_broker_id_notice(
         &self,
+        _mutation: &RouteMutationGuard<'_>,
         broker_name: &CheetahString,
         broker_addrs: &HashMap<u64, CheetahString>,
         offline_broker_addr: Option<CheetahString>,
         ha_server_addr: Option<CheetahString>,
-    ) {
-        if broker_addrs.is_empty() {
-            return;
+    ) -> Option<MinBrokerIdNotice> {
+        if !self
+            .name_server_runtime_handle
+            .name_server_config()
+            .notify_min_broker_id_changed
+        {
+            return None;
         }
-
-        let min_broker_id = match broker_addrs.keys().min().copied() {
-            Some(id) => id,
-            None => return,
-        };
-
-        let min_broker_addr = broker_addrs.get(&min_broker_id).cloned();
-
-        let request_header = NotifyMinBrokerIdChangeRequestHeader::new(
+        let (&min_broker_id, min_broker_addr) = broker_addrs.iter().min_by_key(|(id, _)| *id)?;
+        let recipients = Self::choose_broker_addrs_to_notify(broker_addrs, &offline_broker_addr);
+        let header = NotifyMinBrokerIdChangeRequestHeader::new(
             Some(min_broker_id),
             None,
-            min_broker_addr,
-            offline_broker_addr.clone(),
+            Some(min_broker_addr.clone()),
+            offline_broker_addr,
             ha_server_addr,
         );
+        let version = self.min_broker_notify_sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        self.min_broker_notify_versions.insert(broker_name.clone(), version);
+        Some(MinBrokerIdNotice {
+            broker_name: broker_name.clone(),
+            version,
+            recipients,
+            header,
+        })
+    }
 
-        // Choose which brokers to notify
-        let broker_addrs_notify = Self::choose_broker_addrs_to_notify(broker_addrs, &offline_broker_addr);
-
-        if broker_addrs_notify.is_empty() {
-            return;
-        }
-
+    /// Dispatches a prepared notice after the associated routes have been published.
+    fn send_min_broker_id_notice(&self, notice: MinBrokerIdNotice) {
+        let MinBrokerIdNotice {
+            broker_name,
+            version: notification_version,
+            recipients: broker_addrs_notify,
+            header,
+        } = notice;
         info!(
-            "Min broker id changed to {}, notify {:?}, offline broker addr {:?}",
-            min_broker_id, broker_addrs_notify, offline_broker_addr
+            "Min broker id changed to {:?}, notify {:?}, offline broker addr {:?}",
+            header.min_broker_id, broker_addrs_notify, header.offline_broker_addr
         );
-
-        // Create remoting command
-        let request = build_min_broker_id_change_request(
-            &self.name_server_runtime_handle.remoting_command_factory(),
-            request_header,
-        );
-        let notification_version = self.min_broker_notify_sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        self.min_broker_notify_versions
-            .insert(broker_name.clone(), notification_version);
-
-        // Send notification to each broker asynchronously
+        let request =
+            build_min_broker_id_change_request(&self.name_server_runtime_handle.remoting_command_factory(), header);
         let task_group = self.name_server_runtime_handle.task_group();
         let name_server_runtime_handle = self.name_server_runtime_handle.clone();
-        let broker_name = broker_name.clone();
         let notification_versions = Arc::clone(&self.min_broker_notify_versions);
         let concurrency = self.min_broker_notify_concurrency;
         if let Err(error) = task_group.spawn_service("namesrv.notify-min-broker-id", async move {
@@ -1430,12 +1490,6 @@ impl RouteInfoManager {
         broker_id: u64,
     ) -> RouteResult<()> {
         let route_mutation = self.route_mutations.begin_mutation();
-        let affected_topics: HashSet<TopicName> = self
-            .topic_queue_table
-            .topics_for_broker(broker_name.as_str())
-            .into_iter()
-            .collect();
-
         // Step 1: Remove from broker live table
         // Still unpublished under the mutation gate.
         let broker_addr_info = BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone());
@@ -1466,18 +1520,22 @@ impl RouteInfoManager {
 
         // Step 4: If broker completely removed, clean up cluster and topics
         // Complete source-table cleanup before publishing affected topics.
-        if broker_empty {
+        let affected_topics = if broker_empty {
             self.broker_addr_table.remove(&broker_name);
             self.verified_topic_sets.forget(broker_name.as_str());
             self.cluster_addr_table
                 .remove_broker(cluster_name.as_str(), broker_name.as_str());
-            self.cleanup_topics_for_broker(broker_name.as_str())?;
-
             info!(
                 "Broker completely removed: cluster={}, broker={}",
                 cluster_name, broker_name
             );
-        }
+            self.cleanup_topics_for_broker(broker_name.as_str())
+        } else {
+            self.topic_queue_table
+                .topics_for_broker(broker_name.as_str())
+                .into_iter()
+                .collect()
+        };
 
         self.publish_topic_route_snapshots(&route_mutation, affected_topics);
         self.metrics.record_active_broker_count(self.active_broker_count());
@@ -1485,21 +1543,14 @@ impl RouteInfoManager {
     }
 
     /// Clean up topics associated with a removed broker
-    fn cleanup_topics_for_broker(&self, broker_name: &str) -> RouteResult<()> {
-        for topic in self.topic_queue_table.topics_for_broker(broker_name) {
-            // Remove broker from topic
-            self.topic_queue_table.remove_broker(topic.as_ref(), broker_name);
-            self.topic_queue_mapping_info_table
-                .remove_broker(topic.as_ref(), broker_name);
+    fn cleanup_topics_for_broker(&self, broker_name: &str) -> HashSet<TopicName> {
+        let topics = self.topic_queue_table.remove_broker_queues(broker_name);
+        if !self.topic_queue_mapping_info_table.is_empty() {
+            for topic in &topics {
+                self.topic_queue_mapping_info_table.remove_broker(topic, broker_name);
+            }
         }
-
-        // Clean up empty topics
-        let removed_count = self.topic_queue_table.cleanup_empty_topics();
-        if removed_count > 0 {
-            debug!("Cleaned up {} empty topics after broker removal", removed_count);
-        }
-
-        Ok(())
+        topics
     }
 
     /// Batch unregister brokers from the name server
@@ -1525,148 +1576,125 @@ impl RouteInfoManager {
     }
 
     pub(crate) fn un_register_broker_requests(&self, requests: Vec<BrokerUnregistrationRequest>) {
+        let requests = deduplicate_unregistrations(requests);
         let route_mutation = self.route_mutations.begin_mutation();
-        let Some(applied) = self.apply_unregistrations(&route_mutation, requests) else {
-            return;
-        };
+        let applied = self.apply_unregistrations(&route_mutation, requests);
         self.publish_topic_route_snapshots(&route_mutation, applied.affected_topics);
-        self.notify_unregistrations(applied.need_notify_broker_map);
+        drop(route_mutation);
+        for notice in applied.notices {
+            self.send_min_broker_id_notice(notice);
+        }
+        log_unregistrations(applied.removals);
     }
 
     /// Applies unregistrations to the source tables without publishing their routes.
     ///
-    /// Returns `None` when no request matches a current registration.
+    /// Captures outcomes for logging after the mutation gate is released.
     fn apply_unregistrations(
         &self,
-        _mutation: &RouteMutationGuard<'_>,
+        mutation: &RouteMutationGuard<'_>,
         requests: Vec<BrokerUnregistrationRequest>,
-    ) -> Option<AppliedUnregistrations> {
+    ) -> AppliedUnregistrations {
         if requests.is_empty() {
-            return None;
+            return AppliedUnregistrations::default();
         }
 
-        let mut seen = HashSet::new();
+        let mut has_current_registration = false;
         let mut un_register_requests = Vec::with_capacity(requests.len());
         for request in requests {
-            let dedup_key = (
-                request.header.cluster_name.clone(),
-                request.header.broker_addr.clone(),
-                request.expected_channel_id.clone(),
-                request.expected_generation,
-            );
-            if !seen.insert(dedup_key) {
-                continue;
-            }
-            if request.expected_channel_id.is_some() || request.expected_generation.is_some() {
+            let current = if request.expected_channel_id.is_some() || request.expected_generation.is_some() {
                 let broker_addr_info =
                     BrokerAddrInfo::new(request.header.cluster_name.clone(), request.header.broker_addr.clone());
-                let matches_current_registration =
-                    self.broker_live_table.get(&broker_addr_info).is_some_and(|live_info| {
-                        request
-                            .expected_channel_id
-                            .as_ref()
-                            .is_none_or(|expected| &live_info.channel_id == expected)
-                            && request
-                                .expected_generation
-                                .is_none_or(|expected| live_info.generation() == expected)
-                    });
-                if !matches_current_registration {
-                    debug!(
-                        broker_addr = %request.header.broker_addr,
-                        "ignore stale or duplicate channel-destroy event"
-                    );
-                    continue;
-                }
-            }
-            un_register_requests.push(request.header);
+                self.broker_live_table.get(&broker_addr_info).is_some_and(|live_info| {
+                    request
+                        .expected_channel_id
+                        .as_ref()
+                        .is_none_or(|expected| &live_info.channel_id == expected)
+                        && request
+                            .expected_generation
+                            .is_none_or(|expected| live_info.generation() == expected)
+                })
+            } else {
+                true
+            };
+            has_current_registration |= current;
+            un_register_requests.push(BrokerUnregistration {
+                header: request.header,
+                was_live: false,
+                status: if current {
+                    UnregistrationStatus::UnknownBroker
+                } else {
+                    UnregistrationStatus::Stale
+                },
+            });
         }
-        if un_register_requests.is_empty() {
-            return None;
+        if !has_current_registration {
+            return AppliedUnregistrations {
+                removals: un_register_requests,
+                ..Default::default()
+            };
         }
-        let affected_topics = un_register_requests
-            .iter()
-            .flat_map(|request| self.topic_queue_table.topics_for_broker(request.broker_name.as_str()))
-            .collect();
-
         // Track brokers that are completely removed vs reduced (still have addresses)
         let mut removed_broker: HashSet<CheetahString> = HashSet::new();
         let mut reduced_broker: HashSet<CheetahString> = HashSet::new();
 
-        // Track brokers that need notification for min broker ID change
-        // Key: broker_name, Value: (broker_addrs, offline_broker_addr)
-        let mut need_notify_broker_map: UnregistrationNotices = HashMap::new();
+        let mut offline_minima = HashMap::new();
 
         // Process each unregistration request
-        for un_register_request in &un_register_requests {
-            let broker_name = &un_register_request.broker_name;
-            let cluster_name = &un_register_request.cluster_name;
-            let broker_addr = &un_register_request.broker_addr;
-            let broker_id = un_register_request.broker_id;
+        for removal in un_register_requests
+            .iter_mut()
+            .filter(|removal| removal.status != UnregistrationStatus::Stale)
+        {
+            let broker_name = &removal.header.broker_name;
+            let cluster_name = &removal.header.cluster_name;
+            let broker_addr = &removal.header.broker_addr;
 
             // Step 1: Remove from broker live table
             let broker_addr_info = BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone());
-            let prev_live_info = self.broker_live_table.remove(&broker_addr_info);
-            info!(
-                "unregisterBroker, remove from brokerLiveTable {}, {}",
-                if prev_live_info.is_some() { "OK" } else { "Failed" },
-                broker_addr_info
-            );
+            removal.was_live = self.broker_live_table.remove(&broker_addr_info).is_some();
 
             // Step 2: Remove from filter server table
-            self.filter_server_table.remove(&Arc::new(broker_addr_info.clone()));
+            self.filter_server_table.remove(&broker_addr_info);
 
             // Step 3: Process broker address table
-            let mut remove_broker_name = false;
-            let mut is_min_broker_id_changed = false;
-
             if let Some(broker_data) = self.broker_addr_table.get(broker_name) {
                 let mut broker_data_clone = (*broker_data).clone();
                 let broker_addrs = broker_data_clone.broker_addrs_mut();
 
-                // Check if min broker ID will change
-                if !broker_addrs.is_empty() {
-                    if let Some(&min_id) = broker_addrs.keys().min() {
-                        if broker_id == min_id {
-                            is_min_broker_id_changed = true;
-                        }
-                    }
-                }
+                let removing_minimum = broker_addrs
+                    .iter()
+                    .min_by_key(|(id, _)| *id)
+                    .is_some_and(|(_, minimum_addr)| minimum_addr == broker_addr);
 
                 // Remove the broker address
                 broker_addrs.retain(|_id, addr| addr.as_str() != broker_addr.as_str());
-
-                info!(
-                    "unregisterBroker, remove addr from brokerAddrTable, broker={}, addr={}",
-                    broker_name, broker_addr
-                );
 
                 if broker_addrs.is_empty() {
                     // Broker completely removed
                     self.broker_addr_table.remove(broker_name);
                     self.verified_topic_sets.forget(broker_name.as_str());
-                    info!("unregisterBroker, remove name from brokerAddrTable OK, {}", broker_name);
-                    remove_broker_name = true;
+                    removal.status = UnregistrationStatus::Broker;
                 } else {
                     // Broker still has addresses, update it
-                    if is_min_broker_id_changed {
-                        need_notify_broker_map.insert(broker_name.clone(), (broker_addrs.clone(), broker_addr.clone()));
+                    removal.status = UnregistrationStatus::Address;
+                    if removing_minimum {
+                        offline_minima.insert(broker_name.clone(), broker_addr.clone());
                     }
                     self.broker_addr_table.insert(broker_name.clone(), broker_data_clone);
                 }
             }
 
             // Step 4: Update cluster table if broker completely removed
-            if remove_broker_name {
+            if removal.status == UnregistrationStatus::Broker {
+                offline_minima.remove(broker_name);
+                self.min_broker_notify_versions.remove(broker_name);
                 self.cluster_addr_table
                     .remove_broker(cluster_name.as_str(), broker_name.as_str());
 
                 // Check if cluster is now empty
                 if self.cluster_addr_table.get_brokers(cluster_name.as_str()).is_empty() {
                     self.cluster_addr_table.remove_cluster(cluster_name.as_str());
-                    info!(
-                        "unregisterBroker, remove cluster from clusterAddrTable {}",
-                        cluster_name
-                    );
+                    removal.status = UnregistrationStatus::Cluster;
                 }
 
                 removed_broker.insert(broker_name.clone());
@@ -1679,29 +1707,23 @@ impl RouteInfoManager {
         self.run_before_topic_cleanup_hook();
 
         // Step 5: Clean topics by unregister requests
-        self.clean_topic_by_un_register_requests(&removed_broker, &reduced_broker);
-        Some(AppliedUnregistrations {
-            affected_topics,
-            need_notify_broker_map,
-        })
-    }
-
-    /// Step 6 of unregistration: notifies brokers whose minimum broker id changed.
-    fn notify_unregistrations(&self, need_notify_broker_map: UnregistrationNotices) {
-        if !need_notify_broker_map.is_empty()
-            && self
-                .name_server_runtime_handle
-                .name_server_config()
-                .notify_min_broker_id_changed
-        {
-            for (broker_name, (broker_addrs, offline_broker_addr)) in need_notify_broker_map {
-                // Check if broker exists and has acting master enabled
-                if let Some(broker_data) = self.broker_addr_table.get(&broker_name) {
-                    if broker_data.enable_acting_master() {
-                        self.notify_min_broker_id_changed(&broker_name, &broker_addrs, Some(offline_broker_addr), None);
-                    }
+        let affected_topics = self.clean_topic_by_un_register_requests(&removed_broker, &reduced_broker);
+        // All addresses in this group have now been removed. Later removals of non-minimum
+        // IDs must also be reflected in the recipient list and in the election version.
+        let notices = offline_minima
+            .into_iter()
+            .filter_map(|(name, offline)| {
+                let broker = self.broker_addr_table.get(&name)?;
+                if !broker.enable_acting_master() {
+                    return None;
                 }
-            }
+                self.prepare_min_broker_id_notice(mutation, &name, broker.broker_addrs(), Some(offline), None)
+            })
+            .collect();
+        AppliedUnregistrations {
+            affected_topics,
+            notices,
+            removals: un_register_requests,
         }
     }
 
@@ -1713,51 +1735,32 @@ impl RouteInfoManager {
         &self,
         removed_broker: &HashSet<CheetahString>,
         reduced_broker: &HashSet<CheetahString>,
-    ) {
-        for (topic, broker_name) in self.topic_queue_table.topic_broker_pairs_for_brokers(removed_broker) {
-            if let Some(removed_qd) = self
-                .topic_queue_table
-                .remove_broker(topic.as_str(), broker_name.as_str())
-            {
-                debug!(
-                    "removeTopicByBrokerName, remove one broker's topic {} {:?}",
-                    topic, removed_qd
-                );
-            }
-            self.topic_queue_mapping_info_table
-                .remove_broker(topic.as_str(), broker_name.as_str());
-        }
-
-        let removed_topic_count = self.topic_queue_table.cleanup_empty_topics();
-        if removed_topic_count > 0 {
-            debug!(
-                "removeTopicByBrokerName, remove {} topics with no remaining queue data",
-                removed_topic_count
-            );
-        }
-
-        let reduced_brokers_requiring_write_wipe = reduced_broker
+    ) -> HashSet<TopicName> {
+        let mut removed = removed_broker
             .iter()
-            .filter_map(|broker_name| {
-                let broker_data = self.broker_addr_table.get(broker_name.as_str())?;
-                let no_master_exists = broker_data.broker_addrs().is_empty()
-                    || broker_data.broker_addrs().keys().min().copied().unwrap_or(0) > 0;
+            .map(|broker| self.cleanup_topics_for_broker(broker));
+        let mut affected_topics = removed.next().unwrap_or_default();
+        for topics in removed {
+            affected_topics.extend(topics);
+        }
 
-                (broker_data.enable_acting_master() && no_master_exists).then(|| broker_name.clone())
-            })
-            .collect::<HashSet<_>>();
-
-        for (topic, broker_name) in self
-            .topic_queue_table
-            .topic_broker_pairs_for_brokers(&reduced_brokers_requiring_write_wipe)
-        {
-            if let Some(queue_data) = self.topic_queue_table.get(topic.as_str(), broker_name.as_str()) {
-                let perm = queue_data.perm() & !PermName::PERM_WRITE;
-                self.topic_queue_table
-                    .update_queue_data_perm(topic.as_str(), broker_name.as_str(), perm as i32);
+        for broker in reduced_broker.difference(removed_broker) {
+            let wipe_write = self.broker_addr_table.get(broker).is_some_and(|data| {
+                data.enable_acting_master() && !data.broker_addrs().contains_key(&mix_all::MASTER_ID)
+            });
+            for topic in self.topic_queue_table.topics_for_broker(broker) {
+                if wipe_write {
+                    if let Some(queue) = self.topic_queue_table.get(&topic, broker) {
+                        let perm = queue.perm() & !PermName::PERM_WRITE;
+                        self.topic_queue_table
+                            .update_queue_data_perm(&topic, broker, perm as i32);
+                    }
+                }
+                affected_topics.insert(topic);
             }
         }
         self.metrics.record_active_broker_count(self.active_broker_count());
+        affected_topics
     }
 }
 
@@ -2332,6 +2335,8 @@ mod tests {
 
     use super::*;
     use crate::bootstrap::Builder;
+
+    mod unregistration;
 
     fn expect_found<T>(result: RouteResult<TopicRouteLookupStatus<T>>, expectation: &str) -> T {
         match result.expect(expectation) {

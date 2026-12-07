@@ -295,13 +295,10 @@ async fn run_batch_unregistration_service(
         };
         let (unregistration_requests, registrations) = batch.into_parts();
         let batch_len = unregistration_requests.len();
-        let route_info_manager = runtime.route_info_manager();
-        // Queue behind request handlers asynchronously instead of blocking this worker on the gate.
-        let mutation_turn = route_info_manager.mutation_request_turn().await;
-        route_info_manager
+        runtime
+            .route_info_manager()
             .un_register_broker_requests_cooperatively(unregistration_requests)
             .await;
-        drop(mutation_turn);
         metrics.record_unregistration_batch(batch_len);
         drop(registrations);
         tokio::task::yield_now().await;
