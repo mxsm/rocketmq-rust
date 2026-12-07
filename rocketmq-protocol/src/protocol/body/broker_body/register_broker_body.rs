@@ -20,9 +20,10 @@ use bytes::BufMut;
 use bytes::Bytes;
 use bytes::BytesMut;
 use cheetah_string::CheetahString;
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use flate2::Decompress;
 use rocketmq_model::topic::TopicConfig;
 use rocketmq_model::version::RocketMqVersion;
 use serde::Deserialize;
@@ -179,8 +180,7 @@ impl RegisterBrokerBody {
 
         let uncompressed_data = bytes_mut.freeze();
 
-        // Compress data using Deflate with best compression
-        let mut encoder = DeflateEncoder::new(Vec::with_capacity(uncompressed_data.len() / 2), Compression::best());
+        let mut encoder = ZlibEncoder::new(Vec::with_capacity(uncompressed_data.len() / 2), Compression::best());
 
         match encoder.write_all(uncompressed_data.as_ref()) {
             Ok(_) => {}
@@ -237,8 +237,8 @@ impl RegisterBrokerBody {
             return Ok(body);
         }
 
-        // Decompress data
-        let decoder = DeflateDecoder::new(bytes.as_ref());
+        // Java uses a zlib wrapper. Earlier Rust Brokers wrote raw DEFLATE blocks.
+        let decoder = ZlibDecoder::new_with_decompress(bytes.as_ref(), Decompress::new(has_zlib_header(bytes)));
         let read_limit = u64::try_from(limits.max_decompressed_bytes)
             .unwrap_or(u64::MAX)
             .saturating_add(1);
@@ -348,6 +348,14 @@ impl RegisterBrokerBody {
 
         Ok(register_broker_body)
     }
+}
+
+fn has_zlib_header(bytes: &[u8]) -> bool {
+    let Some(&[method, flags]) = bytes.first_chunk::<2>() else {
+        return false;
+    };
+    // RFC 1950 specifies DEFLATE, a window of at most 32 KiB, and a header divisible by 31.
+    method & 0x0f == 8 && method >> 4 <= 7 && u16::from_be_bytes([method, flags]).is_multiple_of(31)
 }
 
 fn invalid_registration(reason: impl Into<String>) -> rocketmq_error::Error {
