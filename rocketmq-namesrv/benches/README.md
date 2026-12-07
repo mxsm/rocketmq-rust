@@ -120,6 +120,35 @@ mixed-20k-w4) and throughput is similar.
 - Cache and admission labels are fixed enums. Topic, Broker address, and remote
   IP are deliberately excluded.
 
+### Reading the RSS figures
+
+`VmHWM` includes registration, route reads and connection setup. The historical
+`mem-*` profiles use one connection, while the read profiles use 64. To measure
+what reading adds, sample `Rss` in `/proc/<pid>/smaps_rollup` at each phase of
+one server process, keeping the client connections open. A Docker Linux run on
+December 7–8, 2026 used 20,000 topics, 20 brokers, route width 16, 64 client
+connections and eight server workers. Each row follows one uninstrumented PID.
+
+| Allocator | After registration (KiB) | After reading every topic once (KiB) | After 200,000 additional reads (KiB) |
+| --- | ---: | ---: | ---: |
+| glibc | 303,460 | 311,376 | 325,708 |
+| mimalloc | 347,636 | 351,272 | 337,908 |
+
+Reading established the remaining 44 client sessions and added about 6.2 MiB
+of live Rust allocations. In separate runs with page tracking, resident pages
+containing live allocations grew by 20,188 KiB with glibc and 8,740 KiB with
+mimalloc. Resident pages previously used by Rust and now empty grew by 1,144 KiB
+with glibc and fell by 26,132 KiB with mimalloc. Thread stacks added 980 KiB
+with each allocator. Including file-backed pages and the remaining named
+mimalloc arena pages accounted for the total RSS changes of +22,324 and
+−16,784 KiB to within 16 KiB. Route-response caching and acting-master views
+were disabled for these measurements.
+
+The original cache constructor requested 525,816 bytes even when caching was
+disabled. A prototype that deferred this allocation was dropped after median
+`mixed-20k-w4` throughput fell 3.27% in six paired rounds and 5.04% in a
+balanced 48-run confirmation. Both results exceeded the 2% loss budget.
+
 ## Rollout and rollback
 
 1. Shared route views and disabled-metrics freshness gating are always active.

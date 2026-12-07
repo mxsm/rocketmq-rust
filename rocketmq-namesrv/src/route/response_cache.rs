@@ -18,7 +18,6 @@ use std::mem::size_of;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use crate::NameServerResult;
 use bytes::Bytes;
@@ -143,44 +142,28 @@ struct RouteResponseCacheCounters {
 }
 
 pub(crate) struct RouteResponseCache {
-    cache: OnceLock<SegmentedCache<RouteCacheKey, CachedRouteBody>>,
-    config: RouteResponseCacheConfig,
+    cache: SegmentedCache<RouteCacheKey, CachedRouteBody>,
+    max_single_response_bytes: usize,
     counters: Arc<RouteResponseCacheCounters>,
 }
 
 impl RouteResponseCache {
     pub(crate) fn from_namesrv_config(config: &NamesrvConfig) -> Self {
-        let cache = Self::new(RouteResponseCacheConfig {
+        Self::new(RouteResponseCacheConfig {
             max_bytes: config.namesrv_route_response_cache_max_bytes.max(1),
             max_entries: config.namesrv_route_response_cache_max_entries.max(1),
             max_single_response_bytes: config.namesrv_route_response_cache_max_single_response_bytes.max(1),
             shards: config.namesrv_route_response_cache_shards.max(1),
-        });
-        if config.namesrv_route_response_cache_enable {
-            cache.segments();
-        }
-        cache
-    }
-
-    /// A runtime configuration update can enable caching after a bypass-only startup.
-    fn segments(&self) -> &SegmentedCache<RouteCacheKey, CachedRouteBody> {
-        self.cache.get_or_init(|| self.build_cache())
+        })
     }
 
     fn new(config: RouteResponseCacheConfig) -> Self {
-        Self {
-            cache: OnceLock::new(),
-            config,
-            counters: Arc::new(RouteResponseCacheCounters::default()),
-        }
-    }
-
-    fn build_cache(&self) -> SegmentedCache<RouteCacheKey, CachedRouteBody> {
-        let max_bytes = self.config.max_bytes.max(1);
-        let max_entries = self.config.max_entries.max(1);
+        let max_bytes = config.max_bytes.max(1);
+        let max_entries = config.max_entries.max(1);
         let minimum_entry_weight = max_bytes.div_ceil(max_entries).clamp(1, u64::from(u32::MAX)) as u32;
-        let eviction_counters = Arc::clone(&self.counters);
-        SegmentedCache::builder(self.config.shards.max(1))
+        let counters = Arc::new(RouteResponseCacheCounters::default());
+        let eviction_counters = Arc::clone(&counters);
+        let cache = SegmentedCache::builder(config.shards.max(1))
             .max_capacity(max_bytes)
             .weigher(move |key: &RouteCacheKey, value: &CachedRouteBody| {
                 let estimated = value.bytes().len().saturating_add(key.estimated_overhead());
@@ -189,7 +172,12 @@ impl RouteResponseCache {
             .eviction_listener(move |_key, _value, _cause| {
                 eviction_counters.evictions.fetch_add(1, Ordering::Relaxed);
             })
-            .build()
+            .build();
+        Self {
+            cache,
+            max_single_response_bytes: usize::try_from(config.max_single_response_bytes).unwrap_or(usize::MAX),
+            counters,
+        }
     }
 
     pub(crate) fn get_or_try_insert_with(
@@ -197,8 +185,7 @@ impl RouteResponseCache {
         key: RouteCacheKey,
         encode: impl FnOnce() -> NameServerResult<Vec<u8>>,
     ) -> NameServerResult<RouteResponseCacheResult> {
-        let cache = self.segments();
-        if let Some(value) = cache.get(&key) {
+        if let Some(value) = self.cache.get(&key) {
             return Ok(match value {
                 CachedRouteBody::Ready(body) => {
                     self.counters.hits.fetch_add(1, Ordering::Relaxed);
@@ -208,7 +195,7 @@ impl RouteResponseCache {
                     }
                 }
                 CachedRouteBody::Oversize(body) => {
-                    cache.invalidate(&key);
+                    self.cache.invalidate(&key);
                     self.counters.oversize.fetch_add(1, Ordering::Relaxed);
                     RouteResponseCacheResult {
                         body,
@@ -219,8 +206,9 @@ impl RouteResponseCache {
         }
 
         self.counters.misses.fetch_add(1, Ordering::Relaxed);
-        let max_single_response_bytes = usize::try_from(self.config.max_single_response_bytes).unwrap_or(usize::MAX);
-        let value = cache
+        let max_single_response_bytes = self.max_single_response_bytes;
+        let value = self
+            .cache
             .try_get_with(key.clone(), || {
                 encode().map(|body| {
                     let body = Bytes::from(body);
@@ -239,7 +227,7 @@ impl RouteResponseCache {
                 status: RouteResponseCacheStatus::Miss,
             }),
             CachedRouteBody::Oversize(body) => {
-                cache.invalidate(&key);
+                self.cache.invalidate(&key);
                 self.counters.oversize.fetch_add(1, Ordering::Relaxed);
                 Ok(RouteResponseCacheResult {
                     body,
@@ -251,7 +239,7 @@ impl RouteResponseCache {
 
     /// Returns the retained response bytes, the one statistic a route read records.
     pub(crate) fn weighted_size(&self) -> u64 {
-        self.cache.get().map_or(0, SegmentedCache::weighted_size)
+        self.cache.weighted_size()
     }
 
     pub(crate) fn stats(&self) -> RouteResponseCacheStats {
@@ -260,16 +248,14 @@ impl RouteResponseCache {
             misses: self.counters.misses.load(Ordering::Relaxed),
             oversize: self.counters.oversize.load(Ordering::Relaxed),
             evictions: self.counters.evictions.load(Ordering::Relaxed),
-            entry_count: self.cache.get().map_or(0, SegmentedCache::entry_count),
-            weighted_size: self.weighted_size(),
+            entry_count: self.cache.entry_count(),
+            weighted_size: self.cache.weighted_size(),
         }
     }
 
     #[cfg(test)]
     fn run_pending_tasks(&self) {
-        if let Some(cache) = self.cache.get() {
-            cache.run_pending_tasks();
-        }
+        self.cache.run_pending_tasks();
     }
 }
 
@@ -318,21 +304,6 @@ mod tests {
             variant,
             encoding,
         )
-    }
-
-    #[test]
-    fn disabled_cache_remains_unallocated_until_an_eligible_request() {
-        let cache = RouteResponseCache::from_namesrv_config(&NamesrvConfig::default());
-        assert_eq!(cache.weighted_size(), 0);
-        assert_eq!(cache.stats(), RouteResponseCacheStats::default());
-        assert!(cache.cache.get().is_none());
-
-        let key = key(1, RouteVariant::Base, JsonEncoding::Standard);
-        let first = cache.get_or_try_insert_with(key.clone(), || Ok(vec![9])).unwrap();
-        let second = cache.get_or_try_insert_with(key, || Ok(vec![7])).unwrap();
-        assert_eq!(first.status, RouteResponseCacheStatus::Miss);
-        assert_eq!(second.status, RouteResponseCacheStatus::Hit);
-        assert_eq!(second.body.as_ref(), &[9]);
     }
 
     #[test]
