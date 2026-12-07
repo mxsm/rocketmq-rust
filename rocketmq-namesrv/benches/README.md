@@ -66,6 +66,48 @@ baseline, and admission remains observe-only. The raw artifacts are intentionall
 kept under ignored `target/namesrv-bench` storage and must be rerun for the
 20k/100k Topic profiles before production enablement.
 
+## 2026-12-06 Linux comparison with Java 5.5.0
+
+Commit `ada4335a5`, built with the release image's features
+(`observability,otlp-metrics,otlp-traces,otlp-logs,allocator-mimalloc`), against
+the `apache/rocketmq:5.5.0` image with its default JVM settings (OpenJDK 8,
+`-Xms1g -Xmx1g`). Docker Desktop on Windows (WSL 2, 16 logical CPUs): the
+NameServer container on CPUs 0-7, the benchmark container on CPUs 8-15, on one
+Docker network. The benchmark runs in external-server mode
+(`NAMESRV_BENCH_ENDPOINT`). Each run uses a fresh NameServer, one warm-up pass
+and one measured pass. CPU is the NameServer container's cgroup CPU time during
+the measured pass, divided by operations; RSS is the server process's `VmHWM`.
+Medians of 4 rounds with alternating order; every run had zero errors.
+
+The workloads are custom profiles passed with `NAMESRV_BENCH_MANIFEST` (seed
+`9191`, 50% standard JSON, no zone requests):
+
+| Workload | Topics | Brokers | Brokers per topic | Connections | Operations | Writes |
+|---|---:|---:|---:|---:|---:|---:|
+| reg-noop-2k / 5k / 10k | 2,000 / 5,000 / 10,000 | 1 | 1 | 1 | 200 | 100% |
+| read-20k-w4-1m / w16-1m | 20,000 | 20 | 4 / 16 | 64 | 1,000,000 | 0 |
+| mixed-20k-w4 | 20,000 | 20 | 4 | 64 | 40,000 | 1% |
+| mem-20k / mem-20k-w4 / mem-100k | 20,000 / 20,000 / 100,000 | 20 | 1 / 4 / 1 | 1 | 100 | 0 |
+
+| Workload | Rust ops/s | Java ops/s | Rust / Java | Rust CPU/op | Java CPU/op | Rust p99 | Java p99 | Rust RSS | Java RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| reg-noop-2k | 917 | 598 | 1.53 | 2.20 ms | 12.65 ms | 1.57 ms | 2.85 ms | 80 MB | 617 MB |
+| reg-noop-5k | 380 | 353 | 1.08 | 5.19 ms | 11.83 ms | 3.58 ms | 4.15 ms | 88 MB | 609 MB |
+| reg-noop-10k | 173 | 169 | 1.02 | 11.35 ms | 17.92 ms | 7.75 ms | 10.63 ms | 92 MB | 622 MB |
+| read-20k-w4-1m | 122,664 | 89,772 | 1.37 | 49.1 us | 59.8 us | 1.27 ms | 2.42 ms | 182 MB | 643 MB |
+| read-20k-w16-1m | 117,068 | 63,777 | 1.84 | 57.3 us | 80.6 us | 1.52 ms | 3.93 ms | 388 MB | 787 MB |
+| mixed-20k-w4 | 70,071 | 36,935 | 1.90 | 106.0 us | 133.6 us | 3.39 ms | 6.07 ms | 404 MB | 654 MB |
+| mem-20k | 5,544 | 2,084 | 2.66 | 0.66 ms | 7.87 ms | 0.27 ms | 0.81 ms | 78 MB | 459 MB |
+| mem-20k-w4 | 5,502 | 2,336 | 2.36 | 1.24 ms | 5.54 ms | 0.25 ms | 0.80 ms | 118 MB | 461 MB |
+| mem-100k | 5,923 | 2,255 | 2.63 | 1.41 ms | 10.71 ms | 0.25 ms | 0.68 ms | 202 MB | 624 MB |
+
+CPU per operation for the short `mem-*` and `reg-noop-*` runs includes fixed
+startup and JIT work and is only indicative. One Java round of read-20k-w4-1m
+(28.7k ops/s) was an outlier; the median is unaffected. With the system
+allocator instead of mimalloc, Rust's RSS is lower at small and medium sizes
+(21 MB for reg-noop-2k, 42 MB for mem-20k, 151 MB for mem-100k, about 280 MB for
+mixed-20k-w4) and throughput is similar.
+
 ## Metric boundaries
 
 - `rocketmq_namesrv_route_request_latency` is handler latency only.
