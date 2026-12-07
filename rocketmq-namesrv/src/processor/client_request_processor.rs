@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -75,7 +73,6 @@ pub struct ClientRequestProcessor {
     kvconfig_manager: Arc<KVConfigManager>,
     metrics: NameServerMetrics,
     command_factory: RemotingCommandFactory,
-    need_check_namesrv_ready: AtomicBool,
     startup_time_millis: u64,
 }
 
@@ -105,7 +102,6 @@ impl ClientRequestProcessor {
 
     pub(crate) fn new(name_server_runtime_handle: NameServerRuntimeHandle) -> Self {
         Self {
-            need_check_namesrv_ready: AtomicBool::new(true),
             startup_time_millis: time_utils::current_millis(),
             config: name_server_runtime_handle.name_server_config_source(),
             route_info_manager: name_server_runtime_handle.route_info_manager(),
@@ -137,8 +133,8 @@ impl ClientRequestProcessor {
         if route_config.need_wait_for_service {
             let elapsed_millis = time_utils::current_millis().saturating_sub(self.startup_time_millis);
             let wait_seconds_millis = route_config.wait_seconds_for_service as u64 * 1000;
-            let namesrv_ready =
-                !self.need_check_namesrv_ready.load(Ordering::Relaxed) || elapsed_millis >= wait_seconds_millis;
+            // Readiness depends on uptime alone, as in Java since apache/rocketmq#9183.
+            let namesrv_ready = elapsed_millis >= wait_seconds_millis;
 
             if !namesrv_ready {
                 warn!("name server not ready. request code {}", request.code());
@@ -180,9 +176,6 @@ impl ClientRequestProcessor {
             {
                 metrics.record_route_freshness(freshness_ms);
             }
-        }
-        if self.need_check_namesrv_ready.load(Ordering::Relaxed) {
-            self.need_check_namesrv_ready.store(false, Ordering::Relaxed);
         }
 
         let mut route_with_order_config;

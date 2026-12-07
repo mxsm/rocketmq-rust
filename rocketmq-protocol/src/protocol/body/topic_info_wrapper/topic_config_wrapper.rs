@@ -23,7 +23,14 @@ use crate::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMapping
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use crate::protocol::DataVersion;
 
+/// A broker's topic configuration and static topic mappings, as sent in a registration body.
+///
+/// The JSON object carries the mapping fields and the [`TopicConfigSerializeWrapper`] fields
+/// side by side. Decoding reads all five fields in one pass: through `#[serde(flatten)]` serde
+/// would first buffer the whole object, the topic table included, as generic values and then
+/// decode it a second time, which cost most of a NameServer's CPU per broker registration.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(from = "TopicConfigAndMappingWire")]
 pub struct TopicConfigAndMappingSerializeWrapper {
     #[serde(rename = "topicQueueMappingInfoMap")]
     pub topic_queue_mapping_info_map: HashMap<CheetahString /* topic */, TopicQueueMappingInfo>,
@@ -36,6 +43,36 @@ pub struct TopicConfigAndMappingSerializeWrapper {
 
     #[serde(flatten)]
     pub topic_config_serialize_wrapper: TopicConfigSerializeWrapper,
+}
+
+/// The decoded form of [`TopicConfigAndMappingSerializeWrapper`]: the same required fields, with
+/// unknown fields ignored, all at the top level.
+#[derive(Deserialize)]
+struct TopicConfigAndMappingWire {
+    #[serde(rename = "topicQueueMappingInfoMap")]
+    topic_queue_mapping_info_map: HashMap<CheetahString, TopicQueueMappingInfo>,
+    #[serde(rename = "topicQueueMappingDetailMap")]
+    topic_queue_mapping_detail_map: HashMap<CheetahString, TopicQueueMappingDetail>,
+    #[serde(rename = "mappingDataVersion")]
+    mapping_data_version: DataVersion,
+    #[serde(rename = "topicConfigTable")]
+    topic_config_table: HashMap<CheetahString, TopicConfig>,
+    #[serde(rename = "dataVersion")]
+    data_version: DataVersion,
+}
+
+impl From<TopicConfigAndMappingWire> for TopicConfigAndMappingSerializeWrapper {
+    fn from(wire: TopicConfigAndMappingWire) -> Self {
+        Self {
+            topic_queue_mapping_info_map: wire.topic_queue_mapping_info_map,
+            topic_queue_mapping_detail_map: wire.topic_queue_mapping_detail_map,
+            mapping_data_version: wire.mapping_data_version,
+            topic_config_serialize_wrapper: TopicConfigSerializeWrapper {
+                topic_config_table: wire.topic_config_table,
+                data_version: wire.data_version,
+            },
+        }
+    }
 }
 
 impl TopicConfigAndMappingSerializeWrapper {
@@ -121,6 +158,108 @@ mod tests {
             Some(&topic_config)
         );
         assert_eq!(wrapper.data_version(), &data_version);
+    }
+
+    /// The derived decoding this type used before, kept as the reference.
+    #[derive(Deserialize)]
+    struct FlattenedReference {
+        #[serde(rename = "topicQueueMappingInfoMap")]
+        topic_queue_mapping_info_map: HashMap<CheetahString, TopicQueueMappingInfo>,
+        #[serde(rename = "topicQueueMappingDetailMap")]
+        topic_queue_mapping_detail_map: HashMap<CheetahString, TopicQueueMappingDetail>,
+        #[serde(rename = "mappingDataVersion")]
+        mapping_data_version: DataVersion,
+        #[serde(flatten)]
+        topic_config_serialize_wrapper: TopicConfigSerializeWrapper,
+    }
+
+    fn sample_wrapper() -> TopicConfigAndMappingSerializeWrapper {
+        let mut wrapper = TopicConfigAndMappingSerializeWrapper::default();
+        for index in 0..8 {
+            let mut topic_config = TopicConfig::new(format!("topic-{index}"));
+            topic_config.read_queue_nums = index;
+            topic_config.write_queue_nums = index + 1;
+            wrapper
+                .topic_config_serialize_wrapper
+                .topic_config_table
+                .insert(CheetahString::from(format!("topic-{index}")), topic_config);
+        }
+        let mut data_version = DataVersion::default();
+        data_version.set_counter(7);
+        data_version.set_timestamp(1_700_000_000_000);
+        wrapper.topic_config_serialize_wrapper.data_version = data_version;
+        wrapper.mapping_data_version.set_counter(2);
+        wrapper
+            .topic_queue_mapping_info_map
+            .insert("static-topic".into(), TopicQueueMappingInfo::default());
+        wrapper.topic_queue_mapping_detail_map.insert(
+            "static-topic".into(),
+            TopicQueueMappingDetail {
+                topic_queue_mapping_info: TopicQueueMappingInfo::default(),
+                hosted_queues: Some(HashMap::new()),
+            },
+        );
+        wrapper
+    }
+
+    fn decode_both(json: &str) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        let current = serde_json::from_str::<TopicConfigAndMappingSerializeWrapper>(json)
+            .ok()
+            .map(|wrapper| serde_json::to_value(wrapper).unwrap());
+        let reference = serde_json::from_str::<FlattenedReference>(json).ok().map(|reference| {
+            serde_json::to_value(TopicConfigAndMappingSerializeWrapper {
+                topic_queue_mapping_info_map: reference.topic_queue_mapping_info_map,
+                topic_queue_mapping_detail_map: reference.topic_queue_mapping_detail_map,
+                mapping_data_version: reference.mapping_data_version,
+                topic_config_serialize_wrapper: reference.topic_config_serialize_wrapper,
+            })
+            .unwrap()
+        });
+        (current, reference)
+    }
+
+    #[test]
+    fn single_pass_decoding_matches_the_flattened_decoding() {
+        let encoded = serde_json::to_value(sample_wrapper()).unwrap();
+        let mut with_unknown = encoded.clone();
+        with_unknown
+            .as_object_mut()
+            .unwrap()
+            .insert("unknownField".into(), serde_json::json!({"nested": [1, 2]}));
+        for value in [encoded.clone(), with_unknown] {
+            let (current, reference) = decode_both(&value.to_string());
+            assert!(current.is_some());
+            assert_eq!(current, reference);
+            assert_eq!(current.as_ref(), Some(&encoded));
+        }
+
+        for missing in [
+            "topicConfigTable",
+            "dataVersion",
+            "mappingDataVersion",
+            "topicQueueMappingInfoMap",
+            "topicQueueMappingDetailMap",
+        ] {
+            let mut value = encoded.clone();
+            value.as_object_mut().unwrap().remove(missing);
+            let (current, reference) = decode_both(&value.to_string());
+            assert!(current.is_none(), "missing {missing} must still fail");
+            assert!(reference.is_none(), "missing {missing} failed before as well");
+        }
+    }
+
+    #[test]
+    fn decodes_a_java_registration_wrapper() {
+        let json = r#"{"dataVersion":{"counter":3,"stateVersion":0,"timestamp":1700000000000},"mappingDataVersion":{"counter":0,"stateVersion":0,"timestamp":1700000000000},"topicConfigTable":{"TopicA":{"attributes":{},"order":false,"perm":6,"readQueueNums":4,"topicFilterType":"SINGLE_TAG","topicName":"TopicA","topicSysFlag":0,"writeQueueNums":4}},"topicQueueMappingDetailMap":{},"topicQueueMappingInfoMap":{}}"#;
+
+        let wrapper: TopicConfigAndMappingSerializeWrapper = serde_json::from_str(json).unwrap();
+        let (current, reference) = decode_both(json);
+
+        assert_eq!(current, reference);
+        let table = wrapper.topic_config_serialize_wrapper().topic_config_table();
+        assert_eq!(table.len(), 1);
+        assert_eq!(table[&CheetahString::from("TopicA")].read_queue_nums, 4);
+        assert_eq!(wrapper.topic_config_serialize_wrapper().data_version().get_counter(), 3);
     }
 
     fn create_topic_config(name: &str) -> (CheetahString, TopicConfig) {
