@@ -194,6 +194,7 @@ pub(crate) mod network {
     use anyhow::Context;
     use anyhow::Result;
     use cheetah_string::CheetahString;
+    use futures::future::join_all;
     use futures::stream::FuturesUnordered;
     use futures::StreamExt;
     use rocketmq_model::common::config::TopicConfig;
@@ -211,6 +212,7 @@ pub(crate) mod network {
     use rocketmq_protocol::protocol::header::namesrv::register_broker_header::RegisterBrokerRequestHeader;
     use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
     use rocketmq_runtime::RuntimeContext;
+    use rocketmq_runtime::ShutdownDeadline;
     use rocketmq_transport::api::DefaultRequestProcessor;
     use rocketmq_transport::api::OutboundRequestResult;
     use rocketmq_transport::api::ServerConfig;
@@ -473,12 +475,21 @@ pub(crate) mod network {
             Ok(sample.response_bytes)
         }
 
+        /// Stops every client and then checks the shared runtime context for leaks.
+        ///
+        /// Each client is drained through its graceful shutdown first. The
+        /// immediate `TransportClient::shutdown` only requests aborts, and the
+        /// report it retains for the client's task group is the one the later
+        /// context shutdown returns, so a scan task that was not yet dropped at
+        /// that moment would be reported as leaked.
         pub(crate) async fn shutdown(self) -> Result<()> {
-            for client in &self.clients {
-                client.shutdown();
+            let deadline = ShutdownDeadline::after(Duration::from_secs(10));
+            let reports = join_all(self.clients.iter().map(|client| client.shutdown_graceful(deadline))).await;
+            if let Some((index, report)) = reports.iter().enumerate().find(|(_, report)| !report.is_healthy()) {
+                bail!("route benchmark client {index} did not shut down cleanly: {report:?}");
             }
             self.runtime_context
-                .shutdown_tasks(Duration::from_secs(10))
+                .shutdown_tasks_until(deadline)
                 .await
                 .assert_no_task_leak()
                 .map_err(anyhow::Error::msg)
