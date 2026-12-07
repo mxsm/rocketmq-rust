@@ -240,7 +240,20 @@ impl<T: Serialize> RemotingSerializable for T {
 impl<T: serde::de::DeserializeOwned> RemotingDeserializable for T {
     type Output = T;
     fn decode(bytes: &[u8]) -> rocketmq_error::Result<Self::Output> {
-        serde_json::from_slice(bytes).map_err(|error| crate::error::serialization_source("deserialize", "JSON", error))
+        json_from_slice(bytes).map_err(|error| crate::error::serialization_source("deserialize", "JSON", error))
+    }
+}
+
+/// Decodes JSON exactly as `serde_json::from_slice` does, but checks UTF-8 once for the whole
+/// input instead of once per JSON string, which is faster for string-heavy bodies.
+///
+/// `from_slice` does not check the UTF-8 of strings it skips, such as unknown fields, so input
+/// that is not valid UTF-8 as a whole still goes through `from_slice` and is accepted or rejected
+/// as before.
+pub(crate) fn json_from_slice<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => serde_json::from_str(text),
+        Err(_) => serde_json::from_slice(bytes),
     }
 }
 
@@ -545,5 +558,53 @@ mod tests {
         assert_eq!(error.descriptor(), &rocketmq_error::CORE_SERIALIZATION_FAILED);
         assert_eq!(error.descriptor().public_message(), "Serialization failed");
         assert_json_source(&error);
+    }
+
+    /// The generic decode checks UTF-8 once for the whole body; it must accept and reject the
+    /// same bodies as `serde_json::from_slice` and decode the same values.
+    #[test]
+    fn generic_decode_matches_a_byte_slice_parse() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        struct Body {
+            name: String,
+            #[serde(default)]
+            tags: Vec<String>,
+        }
+
+        let with_byte = |text: &str, byte: u8| {
+            let mut body = text.as_bytes().to_vec();
+            let at = body.iter().position(|b| *b == b'?').expect("placeholder");
+            body[at] = byte;
+            body
+        };
+        let bodies = [
+            br#"{"name":"plain","tags":["a","b"]}"#.to_vec(),
+            r#"{"name":"主题-ü","tags":["esc\"apedé\n"]}"#.as_bytes().to_vec(),
+            br#"{"name":"lone \ud800"}"#.to_vec(),
+            br#"{"name":1}"#.to_vec(),
+            br#"{"name":"x"} trailing"#.to_vec(),
+            with_byte(r#"{"name":"bad?"}"#, 0xff),
+            with_byte(r#"{"name":"x","unknown":"bad?"}"#, 0xff),
+            with_byte(r#"{"name":"x","unknown":{"k?":1}}"#, 0xff),
+            with_byte(r#"{?"name":"x"}"#, 0xc3),
+        ];
+        let mut accepted = 0;
+        for (index, body) in bodies.iter().enumerate() {
+            let decoded = <Body as RemotingDeserializable>::decode(body);
+            let expected = serde_json::from_slice::<Body>(body);
+            match (decoded, expected) {
+                (Ok(decoded), Ok(expected)) => {
+                    accepted += 1;
+                    assert_eq!(decoded, expected, "body {index}");
+                }
+                (Err(_), Err(_)) => {}
+                (decoded, expected) => panic!(
+                    "body {index}: decode ok {} but byte-slice parse ok {}",
+                    decoded.is_ok(),
+                    expected.is_ok()
+                ),
+            }
+        }
+        assert_eq!(accepted, 4, "two valid bodies and two skipped invalid strings decode");
     }
 }
