@@ -31,6 +31,12 @@ def issue(update):
     return {"title": update.title, "body": bot.issue_body(update)}
 
 
+def github_page(items, link):
+    response = BytesIO(json.dumps(items).encode())
+    response.headers = {"Link": link}
+    return response
+
+
 class DependencyScanTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -307,12 +313,28 @@ class IssuePublicationTests(unittest.TestCase):
 
     def test_pagination_preserves_closed_issue_history(self):
         github = bot.GitHub("owner/repo", "mock-token")
-        first = [{"number": i} for i in range(100)]
-        with patch.object(github, "request", side_effect=[first, [{"number": 100}]]) as request:
+        filters = "state=closed&creator=github-actions%5Bbot%5D&per_page=100"
+        first_url = f"https://api.github.com/repos/owner/repo/issues?{filters}"
+        next_url = f"https://api.github.com/repositories/123/issues?{filters}&page=2&after=opaque%2Bcursor%3D"
+        closed = candidate("closed-on-next-page")
+        last_page = [{"number": i} for i in range(99)] + [issue(closed)]
+        pages = [
+            github_page([{"number": 100}], f'<{first_url}>; rel="first", <{next_url}>; rel="next"'),
+            github_page(last_page, f'<{first_url}>; rel="prev"'),
+        ]
+        with patch.object(bot, "urlopen", side_effect=pages) as urlopen:
             records = github.list("issues", state="closed", creator="github-actions[bot]")
-        self.assertEqual(len(records), 101)
-        self.assertIn("creator=github-actions%5Bbot%5D", request.call_args_list[0].args[0])
-        self.assertIn("page=2", request.call_args_list[1].args[0])
+        self.assertEqual([call.args[0].full_url for call in urlopen.call_args_list], [first_url, next_url])
+        self.assertEqual(records, [{"number": 100}, *last_page])
+        self.assertEqual(bot.select_updates([closed], [], records), [])
+
+    def test_pagination_rejects_next_links_outside_the_github_api(self):
+        github = bot.GitHub("owner/repo", "mock-token")
+        page = github_page([], '<https://example.com/issues?after=cursor>; rel="next"')
+        with patch.object(bot, "urlopen", return_value=page) as urlopen:
+            with self.assertRaises(ValueError):
+                github.list("issues", state="open")
+        urlopen.assert_called_once()
 
 
 if __name__ == "__main__":

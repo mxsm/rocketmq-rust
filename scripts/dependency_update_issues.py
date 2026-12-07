@@ -43,6 +43,7 @@ MAX_NEW_PER_RUN = 5
 VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+GITHUB_API = "https://api.github.com"
 MARKER = re.compile(r"<!-- dependency-update-issue:v1:([0-9a-f]{20}):([0-9a-f]{20}):([0-9a-f]{20}) -->")
 TEMPLATE_LABEL = "enhancement✨"
 
@@ -422,23 +423,27 @@ class GitHub:
     def __init__(self, repository: str, token: str):
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII) or not token:
             raise ValueError("A repository and GH_TOKEN are required for publication")
-        self.repository = repository
+        self.repo_url = f"{GITHUB_API}/repos/{repository}"
         self.owner = repository.split("/", 1)[0]
         self.token = token
 
     def request(self, endpoint: str, payload: dict | None = None):
-        return self._request(f"/repos/{self.repository}/{endpoint}", payload)
+        with self._open(f"{self.repo_url}/{endpoint}", payload) as response:
+            return json.load(response)
 
     def authenticated_issue_creator(self) -> str:
-        user = self._request("/user")
+        with self._open(f"{GITHUB_API}/user") as response:
+            user = json.load(response)
         login = user.get("login") if isinstance(user, dict) else None
         if not isinstance(login, str) or login.casefold() != self.owner.casefold():
             raise ValueError("DEPENDENCY_ISSUE_TOKEN must authenticate as the repository owner")
         return login
 
-    def _request(self, path: str, payload: dict | None = None):
+    def _open(self, url: str, payload: dict | None = None):
+        if not url.startswith(f"{GITHUB_API}/"):
+            raise ValueError("Expected an HTTPS URL on api.github.com")
         request = Request(
-            f"https://api.github.com{path}",
+            url,
             data=json.dumps(payload).encode("utf-8") if payload is not None else None,
             headers={
                 "Authorization": f"Bearer {self.token}",
@@ -449,21 +454,24 @@ class GitHub:
             },
         )
         try:
-            with urlopen(request, timeout=30) as response:
-                return json.load(response)
+            return urlopen(request, timeout=30)
         except HTTPError as error:
-            raise RuntimeError(f"GitHub {request.get_method()} {path}: HTTP {error.code}") from None
+            raise RuntimeError(f"GitHub {request.get_method()} {request.selector}: HTTP {error.code}") from None
 
     def list(self, endpoint: str, **query) -> list[dict]:
-        records, page = [], 1
+        records = []
+        url = f"{self.repo_url}/{endpoint}?{urlencode({**query, 'per_page': 100})}"
         while True:
-            batch = self.request(f"{endpoint}?{urlencode({**query, 'per_page': 100, 'page': page})}")
+            with self._open(url) as response:
+                batch = json.load(response)
+                next_link = re.search(r'<([^>]+)>\s*;\s*rel="next"', response.headers.get("Link", ""))
             if not isinstance(batch, list):
                 raise ValueError(f"Unexpected GitHub list response for {endpoint}")
             records.extend(batch)
-            if len(batch) < 100:
+            if next_link is None:
                 return records
-            page += 1
+            # A numbered next page can also require an opaque cursor.
+            url = next_link[1]
 
 
 def publish(updates: list[Update], github: GitHub) -> None:
