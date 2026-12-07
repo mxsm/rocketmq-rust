@@ -40,39 +40,20 @@
 //!
 //! # Examples
 //!
-//! ```rust,ignore
-//! use rocketmq_filter::expression::{BinaryExpression, Expression, EvaluationContext, Value, EvaluationError};
-//! use cheetah_string::CheetahString;
+//! ```rust
+//! use rocketmq_filter::expression::{
+//!     AlwaysFalseExpression, AlwaysTrueExpression, BaseBinaryExpression, BinaryExpression,
+//! };
 //!
-//! // Example implementation of a simple comparison expression
-//! struct EqualsExpression {
-//!     left: Box<dyn Expression>,
-//!     right: Box<dyn Expression>,
-//!     symbol: CheetahString,
-//! }
-//!
-//! impl BinaryExpression for EqualsExpression {
-//!     fn left(&self) -> &Box<dyn Expression> {
-//!         &self.left
-//!     }
-//!
-//!     fn right(&self) -> &Box<dyn Expression> {
-//!         &self.right
-//!     }
-//!
-//!     fn get_expression_symbol(&self) -> Option<&CheetahString> {
-//!         Some(&self.symbol)
-//!     }
-//! }
-//!
-//! impl Expression for EqualsExpression {
-//!     fn evaluate(&self, context: &dyn EvaluationContext) -> Result<Value, EvaluationError> {
-//!         let left_value = self.left.evaluate(context)?;
-//!         let right_value = self.right.evaluate(context)?;
-//!         // Compare values and return boolean result
-//!         Ok(Value::Boolean(left_value == right_value))
-//!     }
-//! }
+//! let mut expr = BaseBinaryExpression::new(
+//!     Box::new(AlwaysTrueExpression),
+//!     Box::new(AlwaysTrueExpression),
+//!     "AND".into(),
+//! );
+//! assert_eq!(expr.left().to_string(), "TRUE");
+//! expr.set_right(Box::new(AlwaysFalseExpression));
+//! assert_eq!(expr.right().to_string(), "FALSE");
+//! assert_eq!(expr.to_string(), "(TRUE AND FALSE)");
 //! ```
 //!
 //! # See Also
