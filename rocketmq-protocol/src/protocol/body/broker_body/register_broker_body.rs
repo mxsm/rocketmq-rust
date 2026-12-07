@@ -227,7 +227,15 @@ impl RegisterBrokerBody {
 
         // Fast path: non-compressed data
         if !compressed {
-            let body = serde_json::from_slice::<RegisterBrokerBody>(bytes.as_ref()).map_err(|source| {
+            // One UTF-8 check of the whole body instead of one per JSON string: a large topic
+            // table holds hundreds of thousands of short strings, and `from_str` trusts its input.
+            // Both forms reject the same bodies, since a non-ASCII byte outside a JSON string is
+            // a syntax error anyway.
+            let text = std::str::from_utf8(bytes.as_ref()).map_err(|source| {
+                error!("Failed to decode RegisterBrokerBody: {:?}", source);
+                invalid_registration_source(source)
+            })?;
+            let body = serde_json::from_str::<RegisterBrokerBody>(text).map_err(|source| {
                 error!("Failed to decode RegisterBrokerBody: {:?}", source);
                 invalid_registration_source(source)
             })?;
@@ -591,6 +599,85 @@ mod tests {
         let invalid_json = b"{ invalid json }";
         let result = RegisterBrokerBody::decode(&Bytes::from(invalid_json.to_vec()), false, RocketMqVersion::V5_0_0);
         assert!(result.is_err(), "Should fail with invalid JSON");
+    }
+
+    /// The uncompressed path checks UTF-8 once and parses the body as text; it must accept and
+    /// reject exactly the bodies a byte-slice parse does, and decode the same values.
+    #[test]
+    fn uncompressed_decode_matches_a_byte_slice_parse() {
+        let empty = String::from_utf8(RegisterBrokerBody::default().encode(false)).expect("encoded body is JSON text");
+        assert_eq!(empty.matches("\"topicConfigTable\":{}").count(), 1);
+        let with_table = |table: &[u8]| {
+            let (head, tail) = empty.split_once("\"topicConfigTable\":{}").expect("table field");
+            let mut body = head.as_bytes().to_vec();
+            body.extend_from_slice(b"\"topicConfigTable\":");
+            body.extend_from_slice(table);
+            body.extend_from_slice(tail.as_bytes());
+            body
+        };
+        let topic = |key: &str, name: &str| {
+            format!(
+                r#""{key}":{{"topicName":"{name}","readQueueNums":8,"writeQueueNums":8,"perm":6,"topicFilterType":"SINGLE_TAG","topicSysFlag":0,"order":false,"attributes":{{"+k":"v"}}}}"#
+            )
+        };
+        let valid = format!(
+            "{{{},{},{}}}",
+            topic("plain", "plain"),
+            topic("主题-ü", "主题-ü"),
+            topic(r#"esc\"apedé\n"#, r#"esc\"apedé\n"#)
+        );
+        let mut invalid_in_string = with_table(format!("{{{}}}", topic("bad-utf8", "bad-utf8")).as_bytes());
+        let at = invalid_in_string
+            .windows(8)
+            .position(|window| window == b"bad-utf8")
+            .expect("topic name");
+        invalid_in_string[at + 3] = 0xff;
+        let mut invalid_outside_string = with_table(b"{}");
+        invalid_outside_string.insert(1, 0xc3);
+        let mut trailing = with_table(b"{}");
+        trailing.extend_from_slice(b" x");
+
+        let bodies = [
+            with_table(valid.as_bytes()),
+            with_table(format!("{{{}}}", topic("lone", r"\ud800")).as_bytes()),
+            with_table(format!("{{{},{}}}", topic("dup", "first"), topic("dup", "second")).as_bytes()),
+            with_table(br#"{"wrong":{"topicName":"wrong","readQueueNums":"8"}}"#),
+            invalid_in_string,
+            invalid_outside_string,
+            trailing,
+        ];
+        let mut accepted = 0;
+        for (index, body) in bodies.iter().enumerate() {
+            let decoded = RegisterBrokerBody::decode(&Bytes::from(body.clone()), false, RocketMqVersion::V5_0_0);
+            let expected = serde_json::from_slice::<RegisterBrokerBody>(body);
+            match (decoded, expected) {
+                (Ok(decoded), Ok(expected)) => {
+                    accepted += 1;
+                    let decoded = decoded.topic_config_serialize_wrapper();
+                    let expected = expected.topic_config_serialize_wrapper();
+                    assert_eq!(
+                        decoded.topic_config_serialize_wrapper(),
+                        expected.topic_config_serialize_wrapper(),
+                        "body {index}"
+                    );
+                }
+                (Err(_), Err(_)) => {}
+                (decoded, expected) => panic!(
+                    "body {index}: decode ok {} but byte-slice parse ok {}",
+                    decoded.is_ok(),
+                    expected.is_ok()
+                ),
+            }
+        }
+        assert_eq!(accepted, 2, "the valid table and the duplicate key decode");
+        let decoded = RegisterBrokerBody::decode(&Bytes::from(bodies[0].clone()), false, RocketMqVersion::V5_0_0)
+            .expect("valid body decodes");
+        let table = decoded
+            .topic_config_serialize_wrapper()
+            .topic_config_serialize_wrapper()
+            .topic_config_table();
+        assert!(table.contains_key("主题-ü"));
+        assert!(table.contains_key("esc\"aped\u{e9}\n"));
     }
 
     #[test]
