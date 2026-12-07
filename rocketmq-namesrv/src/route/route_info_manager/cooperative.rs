@@ -39,7 +39,9 @@ use rocketmq_protocol::protocol::namesrv::RegisterBrokerResult;
 use tracing::Instrument;
 
 use super::deduplicate_unregistrations;
+use super::log_unregistrations;
 use super::BrokerRegistration;
+use super::BrokerUnregistration;
 use super::MinBrokerIdNotice;
 use super::RegistrationOutcome;
 use super::RouteInfoManager;
@@ -240,6 +242,7 @@ impl RouteInfoManager {
             }
         }
         pending.take_publication().publish().await;
+        drop(turn);
     }
 
     /// Finds the topics of an unchanged registration that have no queue for the broker.
@@ -306,6 +309,7 @@ struct PendingUnregistrations<'a> {
     groups: std::vec::IntoIter<Vec<BrokerUnregistrationRequest>>,
     affected_topics: HashSet<TopicName>,
     notices: Vec<MinBrokerIdNotice>,
+    removals: Vec<BrokerUnregistration>,
 }
 
 impl<'a> PendingUnregistrations<'a> {
@@ -324,6 +328,7 @@ impl<'a> PendingUnregistrations<'a> {
             groups: groups.into_iter(),
             affected_topics: HashSet::new(),
             notices: Vec::new(),
+            removals: Vec::new(),
         }
     }
 
@@ -332,14 +337,13 @@ impl<'a> PendingUnregistrations<'a> {
             let mutation = self.manager.route_mutations.begin_mutation();
             self.manager.apply_unregistrations(&mutation, requests)
         };
-        if let Some(applied) = applied {
-            if self.affected_topics.is_empty() {
-                self.affected_topics = applied.affected_topics;
-            } else {
-                self.affected_topics.extend(applied.affected_topics);
-            }
-            self.notices.extend(applied.notices);
+        if self.affected_topics.is_empty() {
+            self.affected_topics = applied.affected_topics;
+        } else {
+            self.affected_topics.extend(applied.affected_topics);
         }
+        self.notices.extend(applied.notices);
+        self.removals.extend(applied.removals);
     }
 
     fn take_publication(&mut self) -> PendingRoutePublication<'a> {
@@ -359,6 +363,7 @@ impl Drop for PendingUnregistrations<'_> {
             self.apply(group);
         }
         drop(self.take_publication());
+        log_unregistrations(std::mem::take(&mut self.removals));
     }
 }
 

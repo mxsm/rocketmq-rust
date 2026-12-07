@@ -425,9 +425,64 @@ fn deduplicate_unregistrations(mut requests: Vec<BrokerUnregistrationRequest>) -
 }
 
 /// The table changes of a batch of unregistrations; the affected topics still have to be published.
+#[derive(Default)]
 struct AppliedUnregistrations {
     affected_topics: HashSet<TopicName>,
     notices: Vec<MinBrokerIdNotice>,
+    removals: Vec<BrokerUnregistration>,
+}
+
+struct BrokerUnregistration {
+    header: UnRegisterBrokerRequestHeader,
+    was_live: bool,
+    status: UnregistrationStatus,
+}
+
+#[derive(PartialEq, Eq)]
+enum UnregistrationStatus {
+    Stale,
+    UnknownBroker,
+    Address,
+    Broker,
+    Cluster,
+}
+
+/// A log sink can block. Describe the outcome captured under the gate after releasing it.
+fn log_unregistrations(removals: Vec<BrokerUnregistration>) {
+    for removal in removals {
+        let header = removal.header;
+        if removal.status == UnregistrationStatus::Stale {
+            debug!(broker_addr = %header.broker_addr, "ignore stale or duplicate channel-destroy event");
+            continue;
+        }
+        let addr = BrokerAddrInfo::new(header.cluster_name, header.broker_addr);
+        info!(
+            "unregisterBroker, remove from brokerLiveTable {}, {}",
+            if removal.was_live { "OK" } else { "Failed" },
+            addr
+        );
+        if removal.status != UnregistrationStatus::UnknownBroker {
+            info!(
+                "unregisterBroker, remove addr from brokerAddrTable, broker={}, addr={}",
+                header.broker_name, addr.broker_addr
+            );
+        }
+        if matches!(
+            removal.status,
+            UnregistrationStatus::Broker | UnregistrationStatus::Cluster
+        ) {
+            info!(
+                "unregisterBroker, remove name from brokerAddrTable OK, {}",
+                header.broker_name
+            );
+        }
+        if removal.status == UnregistrationStatus::Cluster {
+            info!(
+                "unregisterBroker, remove cluster from clusterAddrTable {}",
+                addr.cluster_name
+            );
+        }
+    }
 }
 
 struct AppliedRegistration {
@@ -1523,55 +1578,61 @@ impl RouteInfoManager {
     pub(crate) fn un_register_broker_requests(&self, requests: Vec<BrokerUnregistrationRequest>) {
         let requests = deduplicate_unregistrations(requests);
         let route_mutation = self.route_mutations.begin_mutation();
-        let Some(applied) = self.apply_unregistrations(&route_mutation, requests) else {
-            return;
-        };
+        let applied = self.apply_unregistrations(&route_mutation, requests);
         self.publish_topic_route_snapshots(&route_mutation, applied.affected_topics);
         drop(route_mutation);
         for notice in applied.notices {
             self.send_min_broker_id_notice(notice);
         }
+        log_unregistrations(applied.removals);
     }
 
     /// Applies unregistrations to the source tables without publishing their routes.
     ///
-    /// Returns `None` when no request matches a current registration.
+    /// Captures outcomes for logging after the mutation gate is released.
     fn apply_unregistrations(
         &self,
         mutation: &RouteMutationGuard<'_>,
         requests: Vec<BrokerUnregistrationRequest>,
-    ) -> Option<AppliedUnregistrations> {
+    ) -> AppliedUnregistrations {
         if requests.is_empty() {
-            return None;
+            return AppliedUnregistrations::default();
         }
 
+        let mut has_current_registration = false;
         let mut un_register_requests = Vec::with_capacity(requests.len());
         for request in requests {
-            if request.expected_channel_id.is_some() || request.expected_generation.is_some() {
+            let current = if request.expected_channel_id.is_some() || request.expected_generation.is_some() {
                 let broker_addr_info =
                     BrokerAddrInfo::new(request.header.cluster_name.clone(), request.header.broker_addr.clone());
-                let matches_current_registration =
-                    self.broker_live_table.get(&broker_addr_info).is_some_and(|live_info| {
-                        request
-                            .expected_channel_id
-                            .as_ref()
-                            .is_none_or(|expected| &live_info.channel_id == expected)
-                            && request
-                                .expected_generation
-                                .is_none_or(|expected| live_info.generation() == expected)
-                    });
-                if !matches_current_registration {
-                    debug!(
-                        broker_addr = %request.header.broker_addr,
-                        "ignore stale or duplicate channel-destroy event"
-                    );
-                    continue;
-                }
-            }
-            un_register_requests.push(request.header);
+                self.broker_live_table.get(&broker_addr_info).is_some_and(|live_info| {
+                    request
+                        .expected_channel_id
+                        .as_ref()
+                        .is_none_or(|expected| &live_info.channel_id == expected)
+                        && request
+                            .expected_generation
+                            .is_none_or(|expected| live_info.generation() == expected)
+                })
+            } else {
+                true
+            };
+            has_current_registration |= current;
+            un_register_requests.push(BrokerUnregistration {
+                header: request.header,
+                was_live: false,
+                status: if current {
+                    UnregistrationStatus::UnknownBroker
+                } else {
+                    UnregistrationStatus::Stale
+                },
+            });
         }
-        if un_register_requests.is_empty() {
-            return None;
+        if !has_current_registration {
+            return AppliedUnregistrations {
+                removals: un_register_requests,
+                ..Default::default()
+            };
         }
         // Track brokers that are completely removed vs reduced (still have addresses)
         let mut removed_broker: HashSet<CheetahString> = HashSet::new();
@@ -1580,26 +1641,22 @@ impl RouteInfoManager {
         let mut offline_minima = HashMap::new();
 
         // Process each unregistration request
-        for un_register_request in &un_register_requests {
-            let broker_name = &un_register_request.broker_name;
-            let cluster_name = &un_register_request.cluster_name;
-            let broker_addr = &un_register_request.broker_addr;
+        for removal in un_register_requests
+            .iter_mut()
+            .filter(|removal| removal.status != UnregistrationStatus::Stale)
+        {
+            let broker_name = &removal.header.broker_name;
+            let cluster_name = &removal.header.cluster_name;
+            let broker_addr = &removal.header.broker_addr;
 
             // Step 1: Remove from broker live table
             let broker_addr_info = BrokerAddrInfo::new(cluster_name.clone(), broker_addr.clone());
-            let prev_live_info = self.broker_live_table.remove(&broker_addr_info);
-            info!(
-                "unregisterBroker, remove from brokerLiveTable {}, {}",
-                if prev_live_info.is_some() { "OK" } else { "Failed" },
-                broker_addr_info
-            );
+            removal.was_live = self.broker_live_table.remove(&broker_addr_info).is_some();
 
             // Step 2: Remove from filter server table
-            self.filter_server_table.remove(&Arc::new(broker_addr_info.clone()));
+            self.filter_server_table.remove(&broker_addr_info);
 
             // Step 3: Process broker address table
-            let mut remove_broker_name = false;
-
             if let Some(broker_data) = self.broker_addr_table.get(broker_name) {
                 let mut broker_data_clone = (*broker_data).clone();
                 let broker_addrs = broker_data_clone.broker_addrs_mut();
@@ -1612,19 +1669,14 @@ impl RouteInfoManager {
                 // Remove the broker address
                 broker_addrs.retain(|_id, addr| addr.as_str() != broker_addr.as_str());
 
-                info!(
-                    "unregisterBroker, remove addr from brokerAddrTable, broker={}, addr={}",
-                    broker_name, broker_addr
-                );
-
                 if broker_addrs.is_empty() {
                     // Broker completely removed
                     self.broker_addr_table.remove(broker_name);
                     self.verified_topic_sets.forget(broker_name.as_str());
-                    info!("unregisterBroker, remove name from brokerAddrTable OK, {}", broker_name);
-                    remove_broker_name = true;
+                    removal.status = UnregistrationStatus::Broker;
                 } else {
                     // Broker still has addresses, update it
+                    removal.status = UnregistrationStatus::Address;
                     if removing_minimum {
                         offline_minima.insert(broker_name.clone(), broker_addr.clone());
                     }
@@ -1633,7 +1685,7 @@ impl RouteInfoManager {
             }
 
             // Step 4: Update cluster table if broker completely removed
-            if remove_broker_name {
+            if removal.status == UnregistrationStatus::Broker {
                 offline_minima.remove(broker_name);
                 self.min_broker_notify_versions.remove(broker_name);
                 self.cluster_addr_table
@@ -1642,10 +1694,7 @@ impl RouteInfoManager {
                 // Check if cluster is now empty
                 if self.cluster_addr_table.get_brokers(cluster_name.as_str()).is_empty() {
                     self.cluster_addr_table.remove_cluster(cluster_name.as_str());
-                    info!(
-                        "unregisterBroker, remove cluster from clusterAddrTable {}",
-                        cluster_name
-                    );
+                    removal.status = UnregistrationStatus::Cluster;
                 }
 
                 removed_broker.insert(broker_name.clone());
@@ -1671,10 +1720,11 @@ impl RouteInfoManager {
                 self.prepare_min_broker_id_notice(mutation, &name, broker.broker_addrs(), Some(offline), None)
             })
             .collect();
-        Some(AppliedUnregistrations {
+        AppliedUnregistrations {
             affected_topics,
             notices,
-        })
+            removals: un_register_requests,
+        }
     }
 
     /// Clean topic queue data by unregister requests

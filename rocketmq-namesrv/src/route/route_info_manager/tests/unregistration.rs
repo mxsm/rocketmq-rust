@@ -141,7 +141,7 @@ async fn minimum_id_notice_names_only_final_survivors_and_is_discarded_when_the_
             requests.push(slave);
         }
         let mutation = manager.route_mutations.begin_mutation();
-        let applied = manager.apply_unregistrations(&mutation, requests).unwrap();
+        let applied = manager.apply_unregistrations(&mutation, requests);
         if remove_all {
             assert!(applied.notices.is_empty());
         } else {
@@ -169,7 +169,7 @@ async fn cancelling_route_publication_cannot_supersede_a_recovered_master() {
     register_topics(&manager, "a", 10912, 1, 1, &topics).await;
     let applied = {
         let mutation = manager.route_mutations.begin_mutation();
-        manager.apply_unregistrations(&mutation, vec![master]).unwrap()
+        manager.apply_unregistrations(&mutation, vec![master])
     };
     let [notice] = applied.notices.as_slice() else {
         panic!("expected the surviving slave's notice")
