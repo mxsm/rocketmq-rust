@@ -38,6 +38,7 @@ use rocketmq_security_api::combine_layered_authorization;
 use rocketmq_security_api::AuthorizationDecision;
 use rocketmq_security_api::DetailedDecision;
 use rocketmq_security_api::IngressDecision;
+use rocketmq_security_api::LayerFailureKind;
 use rocketmq_security_api::LayerRequirement;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
@@ -55,7 +56,9 @@ pub(crate) use self::cluster_test_request_processor::ClusterTestRouteLookup;
 pub(crate) use self::cluster_test_request_processor::ClusterTestTopicRouteResolution;
 pub(crate) use self::cluster_test_request_processor::TransportClusterTestRouteLookup;
 use crate::bootstrap::InFlightRequestTracker;
+#[cfg(test)]
 use crate::bootstrap::NameServerRuntimeHandle;
+use crate::bootstrap::NamesrvConfigSource;
 use crate::processor::default_request_processor::DefaultRequestProcessor;
 use crate::processor::workload_admission::NameServerWorkloadAdmission;
 use crate::processor::workload_admission::WorkloadAdmissionClass;
@@ -95,14 +98,23 @@ impl RequestProcessor for NameServerRequestProcessorWrapper {
 
 pub(crate) type RequestCodeType = i32;
 
+/// Dispatches NameServer requests to the processor registered for each request code.
+///
+/// The transport clones the processor for every request, so the state sits behind one `Arc`:
+/// a clone takes one reference count instead of one per field.
 #[derive(Clone)]
 pub struct NameServerRequestProcessor {
-    processor_table: Arc<HashMap<RequestCodeType, NameServerRequestProcessorWrapper>>,
+    inner: Arc<NameServerRequestProcessorState>,
+}
+
+#[derive(Clone)]
+struct NameServerRequestProcessorState {
+    processor_table: HashMap<RequestCodeType, NameServerRequestProcessorWrapper>,
     default_request_processor: Option<NameServerRequestProcessorWrapper>,
     in_flight_requests: Option<Arc<InFlightRequestTracker>>,
     auth_runtime: Option<Arc<AuthRuntime>>,
     detailed_authorization_requirement: Option<LayerRequirement>,
-    runtime_handle: Option<NameServerRuntimeHandle>,
+    config: Option<NamesrvConfigSource>,
     workload_admission: Option<Arc<NameServerWorkloadAdmission>>,
     metrics: NameServerMetrics,
     command_factory: RemotingCommandFactory,
@@ -116,17 +128,7 @@ impl Default for NameServerRequestProcessor {
 
 impl NameServerRequestProcessor {
     pub fn new() -> Self {
-        Self {
-            processor_table: Arc::new(HashMap::new()),
-            default_request_processor: None,
-            in_flight_requests: None,
-            auth_runtime: None,
-            detailed_authorization_requirement: None,
-            runtime_handle: None,
-            workload_admission: None,
-            metrics: NameServerMetrics::noop(),
-            command_factory: application_remoting_command_factory(),
-        }
+        Self::from_state(None, NameServerMetrics::noop(), application_remoting_command_factory())
     }
 
     pub(crate) fn new_with_in_flight_tracker(
@@ -134,106 +136,142 @@ impl NameServerRequestProcessor {
         metrics: NameServerMetrics,
         command_factory: RemotingCommandFactory,
     ) -> Self {
+        Self::from_state(Some(in_flight_requests), metrics, command_factory)
+    }
+
+    fn from_state(
+        in_flight_requests: Option<Arc<InFlightRequestTracker>>,
+        metrics: NameServerMetrics,
+        command_factory: RemotingCommandFactory,
+    ) -> Self {
         Self {
-            processor_table: Arc::new(HashMap::new()),
-            default_request_processor: None,
-            in_flight_requests: Some(in_flight_requests),
-            auth_runtime: None,
-            detailed_authorization_requirement: None,
-            runtime_handle: None,
-            workload_admission: None,
-            metrics,
-            command_factory,
+            inner: Arc::new(NameServerRequestProcessorState {
+                processor_table: HashMap::new(),
+                default_request_processor: None,
+                in_flight_requests,
+                auth_runtime: None,
+                detailed_authorization_requirement: None,
+                config: None,
+                workload_admission: None,
+                metrics,
+                command_factory,
+            }),
         }
     }
 
+    /// Returns the state for setup. Clones it only if the processor was cloned before setup ended.
+    fn state_mut(&mut self) -> &mut NameServerRequestProcessorState {
+        Arc::make_mut(&mut self.inner)
+    }
+
     pub fn register_processor(&mut self, request_code: RequestCode, processor: NameServerRequestProcessorWrapper) {
-        Arc::make_mut(&mut self.processor_table).insert(request_code as i32, processor);
+        self.state_mut().processor_table.insert(request_code as i32, processor);
     }
 
     pub fn register_default_processor(&mut self, processor: NameServerRequestProcessorWrapper) {
-        self.default_request_processor = Some(processor);
+        self.state_mut().default_request_processor = Some(processor);
     }
 
     pub(crate) fn with_auth_runtime(mut self, auth_runtime: Option<Arc<AuthRuntime>>) -> Self {
-        self.auth_runtime = auth_runtime;
+        self.state_mut().auth_runtime = auth_runtime;
         self
     }
 
     pub(crate) fn with_detailed_authorization_requirement(mut self, requirement: LayerRequirement) -> Self {
-        self.detailed_authorization_requirement = Some(requirement);
+        self.state_mut().detailed_authorization_requirement = Some(requirement);
         self
     }
 
-    pub(crate) fn with_runtime_handle(mut self, runtime_handle: NameServerRuntimeHandle) -> Self {
-        self.runtime_handle = Some(runtime_handle);
+    pub(crate) fn with_config_source(mut self, config: NamesrvConfigSource) -> Self {
+        self.state_mut().config = Some(config);
         self
     }
 
     pub(crate) fn with_workload_admission(mut self, admission: Arc<NameServerWorkloadAdmission>) -> Self {
-        self.workload_admission = Some(admission);
+        self.state_mut().workload_admission = Some(admission);
         self
     }
 }
 
 impl NameServerRequestProcessor {
+    /// Returns whether authorization can read the request's authentication context.
+    ///
+    /// Without an auth runtime and with an optional detailed layer every request is allowed and
+    /// the context is never read, so the request path skips building it (two formatted strings).
+    fn needs_auth_context(&self) -> bool {
+        self.inner.auth_runtime.is_some()
+            || self.inner.detailed_authorization_requirement == Some(LayerRequirement::Required)
+    }
+
+    /// Processes one request. `auth_context` may be `None` only when
+    /// [`Self::needs_auth_context`] is false; a missing context with an auth runtime is denied.
     pub(crate) async fn process_command(
         &mut self,
-        auth_context: &RemotingAuthContext,
+        auth_context: Option<&RemotingAuthContext>,
         original_code: i32,
         request: &mut RemotingCommand,
         broker_session: Option<crate::route::types::BrokerSession>,
     ) -> crate::NameServerResult<Option<RemotingCommand>> {
         let request_started = Instant::now();
         let _in_flight_guard = self
+            .inner
             .in_flight_requests
             .as_ref()
             .map(|in_flight_requests| in_flight_requests.enter());
-        let route_request_started = (original_code == RequestCode::GetRouteinfoByTopic as i32).then(Instant::now);
+        let route_request_started =
+            (original_code == RequestCode::GetRouteinfoByTopic as i32).then_some(request_started);
         let request_class = match classify_namesrv_request(RequestCode::from(original_code)) {
             Some(request_class) => request_class,
             None => {
                 let error = crate::namesrv_error::authentication_failed();
-                self.metrics.record_security_event(NameServerSecurityEvent::AuthDenied);
+                self.inner
+                    .metrics
+                    .record_security_event(NameServerSecurityEvent::AuthDenied);
                 let view = PublicErrorView::try_new(error.descriptor(), error.context())
                     .unwrap_or_else(|_| PublicErrorView::descriptor_only(error.descriptor()));
                 return Ok(Some(error_response(
                     view,
                     RemotingErrorTarget::Reply {
-                        factory: &self.command_factory,
+                        factory: &self.inner.command_factory,
                         opaque: request.opaque(),
                     },
                 )));
             }
         };
         let metric_class = metric_workload_class(WorkloadAdmissionClass::from(request_class));
-        let detailed_requirement = self.detailed_authorization_requirement.unwrap_or_else(|| {
-            self.auth_runtime
+        let detailed_requirement = self.inner.detailed_authorization_requirement.unwrap_or_else(|| {
+            self.inner
+                .auth_runtime
                 .as_ref()
                 .map(|auth_runtime| auth_runtime.detailed_authorization_requirement())
                 .unwrap_or(LayerRequirement::Optional)
         });
-        let detailed = match &self.auth_runtime {
-            Some(auth_runtime) => {
+        let detailed = match (&self.inner.auth_runtime, auth_context) {
+            (Some(auth_runtime), Some(auth_context)) => {
                 auth_runtime
                     .evaluate_remoting_detailed_for_code(auth_context, request, original_code)
                     .await
             }
-            None => Ok(DetailedDecision::Abstain),
+            (Some(_), None) => Err(LayerFailureKind::Unavailable),
+            (None, _) => Ok(DetailedDecision::Abstain),
         };
         if !matches!(
             combine_layered_authorization(Ok(IngressDecision::AllowToContinue), detailed_requirement, || detailed,),
             Ok(AuthorizationDecision::Allow)
         ) {
             tracing::warn!(
-                remote_endpoint = %auth_context.source_ip().unwrap_or("embedded"),
+                remote_endpoint = %auth_context
+                    .and_then(RemotingAuthContext::source_ip)
+                    .unwrap_or("embedded"),
                 request_class = request_class.as_str(),
                 reason_code = "protocol-auth-denied",
                 "NameServer request denied"
             );
             let error = crate::namesrv_error::permission_denied("authorize");
-            self.metrics.record_security_event(NameServerSecurityEvent::AuthDenied);
-            self.metrics.record_request(
+            self.inner
+                .metrics
+                .record_security_event(NameServerSecurityEvent::AuthDenied);
+            self.inner.metrics.record_request(
                 metric_class,
                 NameServerRequestStatus::Rejected,
                 request_started.elapsed(),
@@ -244,112 +282,113 @@ impl NameServerRequestProcessor {
             return Ok(Some(error_response(
                 view,
                 RemotingErrorTarget::Reply {
-                    factory: &self.command_factory,
+                    factory: &self.inner.command_factory,
                     opaque: request.opaque(),
                 },
             )));
         }
         let admission_class = WorkloadAdmissionClass::from(request_class);
-        let admission_config = self
-            .runtime_handle
-            .as_ref()
-            .map(NameServerRuntimeHandle::name_server_config);
-        let _admission_lease = if let (Some(admission), Some(config)) = (&self.workload_admission, admission_config) {
-            if !config.namesrv_workload_admission_enable {
-                None
-            } else if config.namesrv_workload_admission_observe_only {
-                let lease = admission.try_observe(admission_class);
-                let event = if lease.is_some() {
-                    NameServerAdmissionEvent::Acquired
+        let admission_config = self.inner.config.as_ref().map(NamesrvConfigSource::load);
+        let _admission_lease =
+            if let (Some(admission), Some(config)) = (&self.inner.workload_admission, admission_config) {
+                if !config.namesrv_workload_admission_enable {
+                    None
+                } else if config.namesrv_workload_admission_observe_only {
+                    let lease = admission.try_observe(admission_class);
+                    let event = if lease.is_some() {
+                        NameServerAdmissionEvent::Acquired
+                    } else {
+                        NameServerAdmissionEvent::ObserveSaturated
+                    };
+                    record_admission_metric(&self.inner.metrics, admission, admission_class, event);
+                    lease
                 } else {
-                    NameServerAdmissionEvent::ObserveSaturated
-                };
-                record_admission_metric(&self.metrics, admission, admission_class, event);
-                lease
-            } else {
-                match admission.acquire(admission_class).await {
-                    Ok(lease) => {
-                        let event = if lease.was_queued() {
-                            NameServerAdmissionEvent::Queued
-                        } else {
-                            NameServerAdmissionEvent::Acquired
-                        };
-                        record_admission_metric(&self.metrics, admission, admission_class, event);
-                        Some(lease)
-                    }
-                    Err(rejection) => {
-                        let event = match rejection {
-                            workload_admission::WorkloadAdmissionRejection::QueueFull => {
-                                NameServerAdmissionEvent::Rejected
-                            }
-                            workload_admission::WorkloadAdmissionRejection::TimedOut => {
-                                NameServerAdmissionEvent::TimedOut
-                            }
-                        };
-                        record_admission_metric(&self.metrics, admission, admission_class, event);
-                        tracing::warn!(
-                            request_class = admission_class.as_str(),
-                            reason = rejection.as_str(),
-                            "NameServer workload admission rejected request"
-                        );
-                        if let Some(started) = route_request_started {
-                            self.metrics.record_route_request(started.elapsed());
-                            self.metrics.record_route_error(
-                                rocketmq_observability::metrics::namesrv::NameServerRouteFailureLabel::Rejected,
-                            );
+                    match admission.acquire(admission_class).await {
+                        Ok(lease) => {
+                            let event = if lease.was_queued() {
+                                NameServerAdmissionEvent::Queued
+                            } else {
+                                NameServerAdmissionEvent::Acquired
+                            };
+                            record_admission_metric(&self.inner.metrics, admission, admission_class, event);
+                            Some(lease)
                         }
-                        let response =
-                            workload_admission_rejection_response(&self.command_factory, rejection, request.opaque());
-                        let response_bytes = response.body().map_or(0, bytes::Bytes::len);
-                        self.metrics.record_request(
-                            metric_class,
-                            NameServerRequestStatus::Rejected,
-                            request_started.elapsed(),
-                            response_bytes,
-                        );
-                        return Ok(Some(response));
+                        Err(rejection) => {
+                            let event = match rejection {
+                                workload_admission::WorkloadAdmissionRejection::QueueFull => {
+                                    NameServerAdmissionEvent::Rejected
+                                }
+                                workload_admission::WorkloadAdmissionRejection::TimedOut => {
+                                    NameServerAdmissionEvent::TimedOut
+                                }
+                            };
+                            record_admission_metric(&self.inner.metrics, admission, admission_class, event);
+                            tracing::warn!(
+                                request_class = admission_class.as_str(),
+                                reason = rejection.as_str(),
+                                "NameServer workload admission rejected request"
+                            );
+                            if let Some(started) = route_request_started {
+                                self.inner.metrics.record_route_request(started.elapsed());
+                                self.inner.metrics.record_route_error(
+                                    rocketmq_observability::metrics::namesrv::NameServerRouteFailureLabel::Rejected,
+                                );
+                            }
+                            let response = workload_admission_rejection_response(
+                                &self.inner.command_factory,
+                                rejection,
+                                request.opaque(),
+                            );
+                            let response_bytes = response.body().map_or(0, bytes::Bytes::len);
+                            self.inner.metrics.record_request(
+                                metric_class,
+                                NameServerRequestStatus::Rejected,
+                                request_started.elapsed(),
+                                response_bytes,
+                            );
+                            return Ok(Some(response));
+                        }
                     }
                 }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let had_admission_lease = _admission_lease.is_some();
-        let response = match self.processor_table.get(&original_code).cloned() {
-            None => match self.default_request_processor.clone() {
+        let response = match self.inner.processor_table.get(&original_code) {
+            None => match &self.inner.default_request_processor {
                 None => {
                     let response = error_response(
                         PublicErrorView::descriptor_only(&PROTOCOL_REQUEST_UNSUPPORTED),
                         RemotingErrorTarget::Reply {
-                            factory: &self.command_factory,
+                            factory: &self.inner.command_factory,
                             opaque: request.opaque(),
                         },
                     );
                     Ok(Some(response))
                 }
-                Some(mut processor) => processor_response(&mut processor, request, broker_session).await,
+                Some(processor) => processor_response(processor, request, broker_session).await,
             },
-            Some(mut processor) => processor_response(&mut processor, request, broker_session).await,
+            Some(processor) => processor_response(processor, request, broker_session).await,
         };
         if let Some(started) = route_request_started {
-            self.metrics.record_route_request(started.elapsed());
+            self.inner.metrics.record_route_request(started.elapsed());
             match &response {
                 Ok(Some(command))
                     if command.code() == rocketmq_protocol::code::response_code::ResponseCode::TopicNotExist as i32 =>
                 {
-                    self.metrics.record_route_error(
+                    self.inner.metrics.record_route_error(
                         rocketmq_observability::metrics::namesrv::NameServerRouteFailureLabel::NotFound,
                     );
                 }
                 Ok(Some(command))
                     if command.code() != rocketmq_protocol::code::response_code::ResponseCode::Success as i32 =>
                 {
-                    self.metrics.record_route_error(
+                    self.inner.metrics.record_route_error(
                         rocketmq_observability::metrics::namesrv::NameServerRouteFailureLabel::Rejected,
                     );
                 }
                 Err(_) => {
-                    self.metrics.record_route_error(
+                    self.inner.metrics.record_route_error(
                         rocketmq_observability::metrics::namesrv::NameServerRouteFailureLabel::Internal,
                     );
                 }
@@ -372,13 +411,14 @@ impl NameServerRequestProcessor {
             Ok(None) => (NameServerRequestStatus::Success, 0),
             Err(_) => (NameServerRequestStatus::Error, 0),
         };
-        self.metrics
+        self.inner
+            .metrics
             .record_request(metric_class, request_status, request_started.elapsed(), response_bytes);
         drop(_admission_lease);
         if had_admission_lease {
-            if let Some(admission) = &self.workload_admission {
+            if let Some(admission) = &self.inner.workload_admission {
                 record_admission_metric(
-                    &self.metrics,
+                    &self.inner.metrics,
                     admission,
                     admission_class,
                     NameServerAdmissionEvent::Released,
@@ -391,8 +431,14 @@ impl NameServerRequestProcessor {
 
 impl RequestProcessor for NameServerRequestProcessor {
     async fn process(&mut self, request: &mut RemotingRequest) -> crate::NameServerResult<ResponseAction> {
-        let auth_context = RemotingAuthContext::from_request(request)
-            .map_err(|error| crate::namesrv_error::from_error(error.into()))?;
+        let auth_context = if self.needs_auth_context() {
+            Some(
+                RemotingAuthContext::from_request(request)
+                    .map_err(|error| crate::namesrv_error::from_error(error.into()))?,
+            )
+        } else {
+            None
+        };
         let original_code = request.original_identity().original_code();
         let broker_session = if matches!(
             RequestCode::from(original_code),
@@ -403,7 +449,12 @@ impl RequestProcessor for NameServerRequestProcessor {
             None
         };
         let response = self
-            .process_command(&auth_context, original_code, request.command_mut(), broker_session)
+            .process_command(
+                auth_context.as_ref(),
+                original_code,
+                request.command_mut(),
+                broker_session,
+            )
             .await?;
         try_into_reply_action(response)
     }
@@ -413,7 +464,7 @@ impl RequestProcessor for NameServerRequestProcessor {
             return;
         };
         if observation.original_code() == RequestCode::GetRouteinfoByTopic as i32 {
-            self.metrics.record_route_response_write(
+            self.inner.metrics.record_route_response_write(
                 observation.write_elapsed(),
                 observation.end_to_end_elapsed(),
                 matches!(observation.event(), ResponseDeliveryEvent::DeliveryCompleted(_)),
@@ -423,7 +474,7 @@ impl RequestProcessor for NameServerRequestProcessor {
 }
 
 async fn processor_response(
-    processor: &mut NameServerRequestProcessorWrapper,
+    processor: &NameServerRequestProcessorWrapper,
     request: &mut RemotingCommand,
     broker_session: Option<crate::route::types::BrokerSession>,
 ) -> crate::NameServerResult<Option<RemotingCommand>> {
@@ -524,11 +575,11 @@ mod tests {
     }
 
     #[test]
-    fn cloned_nameserver_processors_share_the_dispatch_table() {
+    fn cloned_nameserver_processors_share_their_state() {
         let processor = NameServerRequestProcessor::new();
         let cloned = processor.clone();
 
-        assert!(Arc::ptr_eq(&processor.processor_table, &cloned.processor_table));
+        assert!(Arc::ptr_eq(&processor.inner, &cloned.inner));
     }
 
     #[test]
@@ -579,7 +630,7 @@ mod tests {
             RemotingCommand::create_remoting_command(RequestCode::RegisterBroker.to_i32()).set_opaque(0x5a5a);
 
         let response = processor
-            .process_command(&auth_context(), request.code(), &mut request, None)
+            .process_command(Some(&auth_context()), request.code(), &mut request, None)
             .await
             .expect("authorization denial should be encoded as a response")
             .expect("authorization denial should return a command");
@@ -613,7 +664,7 @@ mod tests {
 
         let response = processor
             .process_command(
-                &auth_context(),
+                Some(&auth_context()),
                 RequestCode::RegisterBroker.to_i32(),
                 &mut request,
                 None,
@@ -638,7 +689,7 @@ mod tests {
         let mut request = route_request(0x5a5b);
 
         let response = processor
-            .process_command(&auth_context(), request.code(), &mut request, None)
+            .process_command(Some(&auth_context()), request.code(), &mut request, None)
             .await
             .expect("required abstention should produce a response")
             .expect("required abstention should return a command");
@@ -659,7 +710,7 @@ mod tests {
         let mut request = route_request(0x5a5c);
 
         let response = processor
-            .process_command(&auth_context(), request.code(), &mut request, None)
+            .process_command(Some(&auth_context()), request.code(), &mut request, None)
             .await
             .expect("optional abstention should reach the route handler")
             .expect("route handler should return a command");
@@ -669,6 +720,70 @@ mod tests {
             ResponseCode::from(response.code()),
             ResponseCode::RequestCodeNotSupported
         );
+    }
+
+    #[tokio::test]
+    async fn requests_without_authorization_need_no_auth_context() {
+        let runtime = RuntimeContext::from_current("namesrv-no-auth-context-test");
+        let bootstrap = crate::bootstrap::Builder::new(
+            runtime.service_context("namesrv-bootstrap"),
+            rocketmq_observability::TelemetryHandle::noop(),
+        )
+        .build();
+        let mut processor = route_processor(&bootstrap, None, LayerRequirement::Optional);
+        assert!(!processor.needs_auth_context());
+        assert!(route_processor(&bootstrap, None, LayerRequirement::Required).needs_auth_context());
+        let mut request = route_request(0x5a60);
+
+        let response = processor
+            .process_command(None, request.code(), &mut request, None)
+            .await
+            .expect("a request without authorization should reach the route handler")
+            .expect("route handler should return a command");
+
+        assert_ne!(ResponseCode::from(response.code()), ResponseCode::NoPermission);
+        assert_ne!(
+            ResponseCode::from(response.code()),
+            ResponseCode::RequestCodeNotSupported
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_auth_context_is_denied_when_an_auth_runtime_is_configured() {
+        let runtime = RuntimeContext::from_current("namesrv-missing-auth-context-test");
+        let route_code = RequestCode::GetRouteinfoByTopic.to_i32().to_string();
+        let whitelisted_runtime = Arc::new(
+            AuthRuntimeBuilder::new(
+                AuthConfig {
+                    authentication_enabled: true,
+                    authorization_enabled: true,
+                    authentication_whitelist: CheetahString::from_string(route_code.clone()),
+                    authorization_whitelist: CheetahString::from_string(route_code),
+                    ..AuthConfig::default()
+                },
+                runtime.service_context("namesrv-whitelist-auth"),
+            )
+            .build()
+            .await
+            .expect("whitelisted auth runtime should initialize"),
+        );
+        let bootstrap = crate::bootstrap::Builder::new(
+            runtime.service_context("namesrv-bootstrap"),
+            rocketmq_observability::TelemetryHandle::noop(),
+        )
+        .build();
+        let mut processor = route_processor(&bootstrap, Some(whitelisted_runtime), LayerRequirement::Optional);
+        assert!(processor.needs_auth_context());
+        let mut request = route_request(0x5a61);
+
+        let response = processor
+            .process_command(None, request.code(), &mut request, None)
+            .await
+            .expect("a missing context should produce a response")
+            .expect("a missing context should return a command");
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::NoPermission);
+        assert_eq!(response.opaque(), 0x5a61);
     }
 
     #[tokio::test]
@@ -685,7 +800,7 @@ mod tests {
 
         let response = processor
             .process_command(
-                &auth_context(),
+                Some(&auth_context()),
                 RequestCode::GetRouteinfoByTopic.to_i32(),
                 &mut request,
                 None,
@@ -728,7 +843,12 @@ mod tests {
         );
         let mut allowed_request = route_request(0x5a5d);
         let allowed = allowed_processor
-            .process_command(&auth_context(), allowed_request.code(), &mut allowed_request, None)
+            .process_command(
+                Some(&auth_context()),
+                allowed_request.code(),
+                &mut allowed_request,
+                None,
+            )
             .await
             .expect("whitelisted authorization should reach the route handler")
             .expect("route handler should return a command");
@@ -754,7 +874,7 @@ mod tests {
         );
         let mut denied_request = route_request(0x5a5e);
         let denied = denied_processor
-            .process_command(&auth_context(), denied_request.code(), &mut denied_request, None)
+            .process_command(Some(&auth_context()), denied_request.code(), &mut denied_request, None)
             .await
             .expect("detailed denial should produce a response")
             .expect("detailed denial should return a command");

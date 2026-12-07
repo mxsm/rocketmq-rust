@@ -186,8 +186,9 @@ impl RouteMutationCoordinator {
 
     /// Loads exactly one published pointer for the requested topic.
     pub(crate) fn load(&self, topic: &str) -> Option<Arc<TopicRouteSnapshot>> {
-        let publisher = self.snapshots.get(topic).map(|entry| Arc::clone(entry.value()))?;
-        publisher.load_full()
+        // Loads under the shard guard instead of cloning the publisher first: one fewer shared
+        // reference count per route read.
+        self.snapshots.get(topic)?.value().load_full()
     }
 }
 

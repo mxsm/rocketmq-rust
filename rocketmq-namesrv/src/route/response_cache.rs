@@ -237,6 +237,11 @@ impl RouteResponseCache {
         }
     }
 
+    /// Returns the retained response bytes, the one statistic a route read records.
+    pub(crate) fn weighted_size(&self) -> u64 {
+        self.cache.weighted_size()
+    }
+
     pub(crate) fn stats(&self) -> RouteResponseCacheStats {
         RouteResponseCacheStats {
             hits: self.counters.hits.load(Ordering::Relaxed),

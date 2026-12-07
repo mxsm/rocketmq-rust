@@ -72,6 +72,8 @@ namesrvWorkloadAdmissionTimeoutMillis = 100
 routeFreshnessSampleInterval = 1000
 namesrvTypedZoneRouteEnable = false
 namesrvTypedZoneRouteShadow = false
+# Keep the route response cache off: writing a route response costs less than a
+# cache lookup, and enabling it raised CPU per route read and RSS in benchmarks.
 namesrvRouteResponseCacheEnable = false
 namesrvRouteResponseCacheMaxBytes = 67108864
 namesrvRouteResponseCacheMaxEntries = 10000
@@ -102,7 +104,9 @@ kvMutationQueueCapacity = 1024
 kvMutationBatchSize = 100
 
 # Expiry index
-expiryIndexMode = "shadow"
+# Keep the expiry index off: the full inactive-Broker scan takes about 14 us
+# for 1,000 Brokers, and the index only adds work to every heartbeat.
+expiryIndexMode = "off"
 expirySafetyScanInterval = 300000
 
 # Whether to support acting master functionality

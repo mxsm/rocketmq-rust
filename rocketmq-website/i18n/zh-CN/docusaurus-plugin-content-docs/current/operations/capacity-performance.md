@@ -41,6 +41,22 @@ RocksDB 存储的元数据仍伴随本地 CommitLog。分层存储是另一个�
 
 网络容量应包含流入正文、协议开销、复制、消费流出、重试、路由/控制流量和追平。Proxy 增加一跳，并有自己的接纳和流保留开销。TLS、压缩会改变 CPU 成本，应测量实际选中的路径。
 
+## Topic 很多的 Broker
+
+每个 Broker 每隔 `broker.registerNameServerPeriod`（默认 30 秒）把整张 Topic 表发给每个 NameServer。不压缩时，使用默认 Topic 属性的注册体每个 Topic 约 200 字节；名字更长或有自定义属性时会更大。
+
+| 单个 Broker 的 Topic 数 | Broker 配置 |
+| --- | --- |
+| 约 5,000 以内（注册体约 1 MB 以内） | 保持默认。 |
+| 超过约 5,000 | 设置 `broker.compressedRegister = true`，并考虑 `broker.forceRegister = false`。 |
+| 超过 10 万，或未压缩注册体接近 16 MiB | 再设置 `broker.enableSplitRegistration = true`。 |
+
+- **`compressedRegister`** 用 deflate 压缩注册体。5,000 个 Topic 的测试中注册体从 1.04 MB 降到 15 KB；测试用的 Topic 名非常相似，真实名字的压缩比会低一些。Broker 每个周期对每个 NameServer 的编码时间从 0.9 ms 变为 9 ms，NameServer 解码没有变慢。Java 和 Rust NameServer 都接受压缩注册。
+- **`forceRegister = false`** 先发一个很小的 `QUERY_DATA_VERSION` 请求，只有 NameServer 返回有变化时才发送 Topic 表。查询本身也会刷新 Broker 的存活时间；NameServer 不认识该 Broker 时（例如重启后）会返回有变化。每个无变化的周期都能省下 Broker 的编码和 NameServer 的解码，后者每 2 万个 Topic 约 11–13 ms CPU。默认值 `true` 与 Java 相同。
+- **`enableSplitRegistration`** 每个请求只带 `broker.splitRegistrationSize`（默认 800）个 Topic。Rust NameServer 单次注册最多接受 10 万个 Topic、线上 16 MiB、解压后 64 MiB，每个 remoting 帧也限制在 16 MiB。只在碰到这些上限时才开启分片。开启后每个分片都会推进 Topic 数据版本，Broker 每个周期都会发送全部 Topic，`forceRegister` 不再起作用。
+
+NameServer 侧保持 `enableRegistrationDelta = true`（默认），让无变化的注册不重建路由；`expiryIndexMode` 和 `namesrvRouteResponseCacheEnable` 保持关闭。见 [NameServer 配置](../reference/service-configuration.md#nameserver)。
+
 ## 定位限制阶段
 
 | 观察结果 | 调查方向 | 首个受控调整 |

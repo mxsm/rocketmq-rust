@@ -83,8 +83,10 @@ kept under ignored `target/namesrv-bench` storage and must be rerun for the
 1. Shared route views and disabled-metrics freshness gating are always active.
 2. Set `namesrvTypedZoneRouteShadow=true`; compare route digests before setting
    `namesrvTypedZoneRouteEnable=true`.
-3. Keep `namesrvRouteResponseCacheEnable=false` until registration churn and
-   RSS remain within budget; then roll out 1%, 10%, 50%, and 100%.
+3. Keep `namesrvRouteResponseCacheEnable=false`. Route responses are written
+   directly, which costs less than a cache lookup: on Linux with 20,000 topics
+   the cache raised server CPU per read by 5-34% at width 4 and 26-31% at
+   width 16, lowered QPS, and raised peak RSS.
 4. Keep `namesrvWorkloadAdmissionObserveOnly=true` until classification and
    saturation metrics are clean; then enable rejection.
 

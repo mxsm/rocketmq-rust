@@ -52,8 +52,9 @@ needWaitForService = false
 | `scanNotActiveBrokerInterval` | u64 / `5000` | 单位为毫秒，领域校验范围为 `1..=3600000`；管理接口变更需要重启。 |
 | `needWaitForService` | bool / `false` | 启用配置的启动等待行为，需要重启。 |
 | `waitSecondsForService` | i32 / `45` | 单位为秒，范围 `0..=3600`，与毫秒级扫描间隔不同。 |
-| `namesrvRouteResponseCacheEnable` | bool / `false` | 可在运行时切换的路由响应缓存行为；缓存容量与分片数为独立字段。 |
+| `namesrvRouteResponseCacheEnable` | bool / `false` | 路由响应缓存，可在运行时切换。建议保持关闭：直接写出路由响应比查缓存更省，压测中路由宽度为 4 和 16 时开启缓存都会增加每次路由读取的 NameServer CPU 和内存。zone 过滤请求和 `orderMessageEnable=true` 时不走缓存。容量与分片数为独立字段。 |
 | `enableRegistrationDelta` | bool / `true` | 注册时只发布有变化的 Topic 路由。设为 `false` 回退为全量重建路由；仅在启动时读取。 |
+| `expiryIndexMode` | string / `off` | 取值 `off`、`shadow` 或 `active`。建议保持 `off`：失活 Broker 全量扫描 1,000 个 Broker 约 14 µs，过期索引会给每次心跳增加开销，且没有可测到的收益。`active` 要靠 `expirySafetyScanInterval`（默认 300000 ms）发现会话已关闭但未清理的 Broker。 |
 | `enableControllerInNamesrv` | bool / `false` | 要求 `embedded-controller` feature；未编译该能力时启动失败。它与普通 NameServer 路由服务不同。 |
 
 ### 管理接口更新行为

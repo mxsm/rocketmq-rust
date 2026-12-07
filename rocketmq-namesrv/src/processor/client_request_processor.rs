@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
 use rocketmq_model::version::RocketMqVersion;
+use rocketmq_observability::metrics::namesrv::NameServerMetrics;
 use rocketmq_observability::metrics::namesrv::NameServerRouteCacheEvent;
 use rocketmq_observability::metrics::namesrv::NameServerRouteStage;
 use rocketmq_protocol::code::request_code::RequestCode;
@@ -28,7 +28,6 @@ use rocketmq_protocol::protocol::header::client_request_header::GetRouteInfoRequ
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
 use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
-use rocketmq_protocol::protocol::RemotingSerializable;
 use rocketmq_runtime::common::time_utils;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
@@ -39,11 +38,15 @@ use tracing::debug;
 use tracing::warn;
 
 use crate::bootstrap::NameServerRuntimeHandle;
+use crate::bootstrap::NamesrvConfigSource;
+use crate::kvconfig::kvconfig_mananger::KVConfigManager;
 use crate::processor::NAMESPACE_ORDER_TOPIC_CONFIG;
 use crate::route::response_cache::JsonEncoding;
 use crate::route::response_cache::RouteCacheKey;
 use crate::route::response_cache::RouteCachePolicy;
+use crate::route::response_cache::RouteResponseCache;
 use crate::route::response_cache::RouteResponseCacheStatus;
+use crate::route::route_info_manager::RouteInfoManager;
 use crate::route::route_info_manager::TopicRouteLookupStatus;
 use crate::route::zone_filter::filter_route_by_zone;
 use crate::route::zone_filter::ZoneRequest;
@@ -57,10 +60,19 @@ thread_local! {
 }
 
 /// Client request processor for handling route info queries
+/// Answers `GetRouteinfoByTopic`.
+///
+/// The processor holds the services a route read uses instead of reaching them through the
+/// runtime handle: each handle access upgrades a weak reference and clones an `Arc`, and every
+/// core contends on those shared counters.
 pub struct ClientRequestProcessor {
     name_server_runtime_handle: NameServerRuntimeHandle,
+    config: NamesrvConfigSource,
+    route_info_manager: Arc<RouteInfoManager>,
+    route_response_cache: Arc<RouteResponseCache>,
+    kvconfig_manager: Arc<KVConfigManager>,
+    metrics: NameServerMetrics,
     command_factory: RemotingCommandFactory,
-    need_check_namesrv_ready: AtomicBool,
     startup_time_millis: u64,
 }
 
@@ -77,10 +89,9 @@ impl ClientRequestProcessor {
         &self,
         request: &mut RemotingCommand,
     ) -> crate::NameServerResult<Option<RemotingCommand>> {
-        let _runtime_guard = self
-            .name_server_runtime_handle
-            .upgrade()
-            .ok_or_else(|| crate::namesrv_error::not_initialized("namesrv-runtime"))?;
+        if !self.name_server_runtime_handle.is_live() {
+            return Err(crate::namesrv_error::not_initialized("namesrv-runtime"));
+        }
         debug!(
             "Name server ClientRequestProcessor Received request code: {:?}",
             RequestCode::from(request.code())
@@ -90,12 +101,15 @@ impl ClientRequestProcessor {
     }
 
     pub(crate) fn new(name_server_runtime_handle: NameServerRuntimeHandle) -> Self {
-        let command_factory = name_server_runtime_handle.remoting_command_factory();
         Self {
-            need_check_namesrv_ready: AtomicBool::new(true),
             startup_time_millis: time_utils::current_millis(),
+            config: name_server_runtime_handle.name_server_config_source(),
+            route_info_manager: name_server_runtime_handle.route_info_manager(),
+            route_response_cache: name_server_runtime_handle.route_response_cache(),
+            kvconfig_manager: name_server_runtime_handle.kvconfig_manager(),
+            metrics: name_server_runtime_handle.namesrv_metrics(),
+            command_factory: name_server_runtime_handle.remoting_command_factory(),
             name_server_runtime_handle,
-            command_factory,
         }
     }
 
@@ -114,13 +128,13 @@ impl ClientRequestProcessor {
                 return Err(crate::namesrv_error::from_error(error));
             }
         };
-        let route_config = self.name_server_runtime_handle.name_server_config();
+        let route_config = self.config.load();
 
         if route_config.need_wait_for_service {
             let elapsed_millis = time_utils::current_millis().saturating_sub(self.startup_time_millis);
             let wait_seconds_millis = route_config.wait_seconds_for_service as u64 * 1000;
-            let namesrv_ready =
-                !self.need_check_namesrv_ready.load(Ordering::Relaxed) || elapsed_millis >= wait_seconds_millis;
+            // Readiness depends on uptime alone, as in Java since apache/rocketmq#9183.
+            let namesrv_ready = elapsed_millis >= wait_seconds_millis;
 
             if !namesrv_ready {
                 warn!("name server not ready. request code {}", request.code());
@@ -137,9 +151,8 @@ impl ClientRequestProcessor {
 
         // Lookup topic route data
         let topic_route_view = match self
-            .name_server_runtime_handle
-            .route_info_manager()
-            .load_topic_route_view(request_header.topic.as_ref())
+            .route_info_manager
+            .load_topic_route_view_with_config(request_header.topic.as_ref(), &route_config)
         {
             Ok(TopicRouteLookupStatus::Found(data)) => data,
             Ok(TopicRouteLookupStatus::NotFound) => {
@@ -154,25 +167,21 @@ impl ClientRequestProcessor {
                 return Err(error);
             }
         };
-        let metrics = self.name_server_runtime_handle.namesrv_metrics();
+        let metrics = &self.metrics;
         if metrics.should_record_route_freshness(route_config.route_freshness_sample_interval) {
             metrics.record_route_freshness_sampled();
             if let Some(freshness_ms) = self
-                .name_server_runtime_handle
-                .route_info_manager()
+                .route_info_manager
                 .route_freshness_millis(topic_route_view.route_data())
             {
                 metrics.record_route_freshness(freshness_ms);
             }
         }
-        if self.need_check_namesrv_ready.load(Ordering::Relaxed) {
-            self.need_check_namesrv_ready.store(false, Ordering::Relaxed);
-        }
 
         let mut route_with_order_config;
         let topic_route_data = if route_config.order_message_enable {
             route_with_order_config = topic_route_view.route_data().as_ref().clone();
-            route_with_order_config.order_topic_conf = self.name_server_runtime_handle.kvconfig_manager().get_kvconfig(
+            route_with_order_config.order_topic_conf = self.kvconfig_manager.get_kvconfig(
                 &CheetahString::from_static_str(NAMESPACE_ORDER_TOPIC_CONFIG),
                 &request_header.topic,
             );
@@ -204,14 +213,16 @@ impl ClientRequestProcessor {
             external_route: false,
         };
         let encode = || {
-            let encode_started = Instant::now();
+            let encode_started = metrics.is_enabled().then(Instant::now);
             let result = encode_topic_route_response_for_zone(
                 topic_route_data,
                 request.version(),
                 request_header.accept_standard_json_only,
                 force_java_zone_legacy_json,
             );
-            metrics.record_route_stage(NameServerRouteStage::Encode, encode_started.elapsed());
+            if let Some(encode_started) = encode_started {
+                metrics.record_route_stage(NameServerRouteStage::Encode, encode_started.elapsed());
+            }
             result
         };
         let content = if cache_policy.is_eligible() {
@@ -226,7 +237,7 @@ impl ClientRequestProcessor {
                 topic_route_view.variant(),
                 encoding,
             );
-            let cache = self.name_server_runtime_handle.route_response_cache();
+            let cache = &self.route_response_cache;
             cache.get_or_try_insert_with(key, encode).map(|cache_result| {
                 if metrics.is_enabled() {
                     let cache_event = match cache_result.status {
@@ -234,7 +245,7 @@ impl ClientRequestProcessor {
                         RouteResponseCacheStatus::Miss => NameServerRouteCacheEvent::Miss,
                         RouteResponseCacheStatus::Oversize => NameServerRouteCacheEvent::Oversize,
                     };
-                    metrics.record_route_cache(cache_event, cache.stats().weighted_size);
+                    metrics.record_route_cache(cache_event, cache.weighted_size());
                 }
                 cache_result.body
             })
@@ -242,10 +253,7 @@ impl ClientRequestProcessor {
             if metrics.is_enabled() {
                 metrics.record_route_cache(
                     NameServerRouteCacheEvent::Bypass,
-                    self.name_server_runtime_handle
-                        .route_response_cache()
-                        .stats()
-                        .weighted_size,
+                    self.route_response_cache.weighted_size(),
                 );
             }
             encode().map(Bytes::from)
@@ -270,8 +278,7 @@ impl ClientRequestProcessor {
             && request.ext_field(NAMESERVER_ROUTE_ORIGIN_V1) == Some("1")
         {
             if let Some(origin) = self
-                .name_server_runtime_handle
-                .route_info_manager()
+                .route_info_manager
                 .observation_origin(request_header.topic.as_str(), &topic_route_view)
             {
                 if let Ok(value) = serde_json::to_string(&origin) {
@@ -300,14 +307,13 @@ pub(crate) fn encode_topic_route_response_for_zone(
 ) -> crate::NameServerResult<Vec<u8>> {
     #[cfg(test)]
     ROUTE_ENCODE_COUNT.with(|count| count.set(count.get() + 1));
-    let result = if force_java_zone_legacy_json {
-        topic_route_data.encode()
-    } else if should_use_standard_json(request_version, accept_standard_json_only) {
-        topic_route_data.encode_standard_json()
+    if !force_java_zone_legacy_json && should_use_standard_json(request_version, accept_standard_json_only) {
+        topic_route_data
+            .encode_standard_json()
+            .map_err(|error| crate::namesrv_error::serialization("encode-topic-route", "json", error))
     } else {
-        topic_route_data.encode()
-    };
-    result.map_err(|error| crate::namesrv_error::serialization("encode-topic-route", "json", error))
+        Ok(topic_route_data.encode_legacy_json())
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +333,8 @@ pub(crate) fn should_use_standard_json(request_version: i32, accept_standard_jso
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+
+    use rocketmq_protocol::protocol::RemotingSerializable;
 
     use rocketmq_protocol::protocol::route::route_data_view::BrokerData;
     use rocketmq_protocol::protocol::route::route_data_view::QueueData;

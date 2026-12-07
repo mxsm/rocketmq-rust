@@ -14,6 +14,7 @@
 
 pub mod route_data_view;
 pub mod topic_route_data;
+mod topic_route_json;
 
 /// Optional extension on an exact, unfiltered NameServer topic route read.
 pub const NAMESERVER_ROUTE_ORIGIN_V1: &str = "nameserverRouteOriginV1";
