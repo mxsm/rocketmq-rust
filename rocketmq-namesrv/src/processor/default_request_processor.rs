@@ -15,7 +15,6 @@
 use core::str;
 use std::collections::HashMap;
 use std::time::Duration;
-use std::time::Instant;
 
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
@@ -25,15 +24,11 @@ use rocketmq_error::CORE_INTERNAL_FAILURE;
 use rocketmq_error::PROTOCOL_REQUEST_UNSUPPORTED;
 use rocketmq_model::common::mix_all;
 use rocketmq_model::common::mix_all::string_to_properties;
-use rocketmq_model::utils::crc32_utils;
-use rocketmq_model::version::RocketMqVersion;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::RemotingSysResponseCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::body::broker_body::broker_member_group::GetBrokerMemberGroupResponseBody;
-use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerBody;
 use rocketmq_protocol::protocol::body::topic::topic_list::TopicList;
-use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use rocketmq_protocol::protocol::header::namesrv::broker_request::BrokerHeartbeatRequestHeader;
 use rocketmq_protocol::protocol::header::namesrv::broker_request::GetBrokerMemberGroupRequestHeader;
 use rocketmq_protocol::protocol::header::namesrv::broker_request::UnRegisterBrokerRequestHeader;
@@ -60,6 +55,7 @@ use rocketmq_protocol::protocol::route::topic_route_data::TopicRouteData;
 use rocketmq_protocol::protocol::DataVersion;
 use rocketmq_protocol::protocol::RemotingDeserializable;
 use rocketmq_protocol::protocol::RemotingSerializable;
+use rocketmq_runtime::blocking::BlockingExecutor;
 use rocketmq_runtime::MetadataDeadline;
 use rocketmq_transport::api::error_response;
 use rocketmq_transport::api::RemotingErrorTarget;
@@ -70,6 +66,10 @@ use rocketmq_transport::api::SessionView;
 use tracing::debug;
 use tracing::warn;
 
+mod registration_decode;
+
+use self::registration_decode::decode_registration;
+use self::registration_decode::RegistrationDecodeError;
 use crate::bootstrap::NameServerRuntimeHandle;
 use crate::processor::NAMESPACE_ORDER_TOPIC_CONFIG;
 use crate::route::route_info_manager::BrokerRegistration;
@@ -79,6 +79,7 @@ use crate::NamesrvConfig;
 pub struct DefaultRequestProcessor {
     name_server_runtime_handle: NameServerRuntimeHandle,
     command_factory: RemotingCommandFactory,
+    decode_executor: BlockingExecutor,
 }
 
 impl RequestProcessor for DefaultRequestProcessor {
@@ -286,11 +287,12 @@ impl DefaultRequestProcessor {
 
 #[allow(clippy::new_without_default)]
 impl DefaultRequestProcessor {
-    pub(crate) fn new(name_server_runtime_handle: NameServerRuntimeHandle) -> Self {
+    pub(crate) fn new(name_server_runtime_handle: NameServerRuntimeHandle, decode_executor: BlockingExecutor) -> Self {
         let command_factory = name_server_runtime_handle.remoting_command_factory();
         Self {
             name_server_runtime_handle,
             command_factory,
+            decode_executor,
         }
     }
 }
@@ -303,37 +305,28 @@ impl DefaultRequestProcessor {
         let request_header = request
             .decode_command_custom_header::<RegisterBrokerRequestHeader>()
             .map_err(crate::namesrv_error::from_error)?;
-        if !check_sum_crc32(request, &request_header) {
-            // Java answers a checksum mismatch with SYSTEM_ERROR and this exact remark.
-            return Ok(self
-                .command_factory
-                .create_response_command_with_code_remark(RemotingSysResponseCode::SystemError, "crc32 not match"));
-        }
-
+        let limits = self
+            .name_server_runtime_handle
+            .name_server_config()
+            .register_broker_decode_limits();
+        let decoded = match decode_registration(request, &request_header, limits, &self.decode_executor).await {
+            Ok(decoded) => decoded,
+            Err(RegistrationDecodeError::ChecksumMismatch) => {
+                return Ok(self.command_factory.create_response_command_with_code_remark(
+                    RemotingSysResponseCode::SystemError,
+                    "crc32 not match",
+                ));
+            }
+            Err(RegistrationDecodeError::Request(error)) => return Err(error),
+        };
         let mut response_command = self.command_factory.create_success_response_command();
-        let broker_version = RocketMqVersion::try_from(request.version() as u32)?;
-        let decode_started = Instant::now();
         let wire_bytes = request.body().map_or(0, bytes::Bytes::len);
-        let topic_config_wrapper;
-        let mut filter_server_list = Vec::new();
-        if broker_version >= RocketMqVersion::V3_0_11 {
-            let decode_limits = self
-                .name_server_runtime_handle
-                .name_server_config()
-                .register_broker_decode_limits();
-            let register_broker_body =
-                extract_register_broker_body_from_request(request, &request_header, decode_limits)?;
-            topic_config_wrapper = register_broker_body.topic_config_serialize_wrapper;
-            filter_server_list = register_broker_body.filter_server_list;
-        } else {
-            topic_config_wrapper = extract_register_topic_config_from_request(request)?;
-        }
         self.name_server_runtime_handle
             .route_info_manager()
             .record_registration_decode(
                 wire_bytes,
                 (!request_header.compressed).then_some(wire_bytes),
-                decode_started.elapsed(),
+                decoded.decode_duration,
             );
         let heartbeat_timeout_millis = request_header
             .heartbeat_timeout_millis
@@ -357,8 +350,8 @@ impl DefaultRequestProcessor {
                     .and_then(|map| map.get(mix_all::ZONE_NAME).cloned()),
                 timeout_millis: heartbeat_timeout_millis,
                 enable_acting_master: request_header.enable_acting_master,
-                topic_config_wrapper,
-                filter_server_list,
+                topic_config_wrapper: decoded.body.topic_config_serialize_wrapper,
+                filter_server_list: decoded.body.filter_server_list,
                 broker_session,
             })
             .await?;
@@ -740,69 +733,6 @@ impl DefaultRequestProcessor {
     }
 }
 
-fn extract_register_topic_config_from_request(
-    request: &RemotingCommand,
-) -> crate::NameServerResult<TopicConfigAndMappingSerializeWrapper> {
-    if let Some(body_inner) = request.body() {
-        if !body_inner.is_empty() {
-            return TopicConfigAndMappingSerializeWrapper::decode(body_inner.as_ref())
-                .inspect_err(|e| {
-                    warn!("Failed to decode TopicConfigAndMappingSerializeWrapper: {:?}", e);
-                })
-                .map_err(crate::namesrv_error::from_error);
-        }
-    }
-
-    // When body is empty or None, create default wrapper with explicitly initialized DataVersion
-    let mut topic_config_wrapper = TopicConfigAndMappingSerializeWrapper::default();
-    topic_config_wrapper
-        .topic_config_serialize_wrapper
-        .data_version
-        .set_counter(0);
-    topic_config_wrapper
-        .topic_config_serialize_wrapper
-        .data_version
-        .set_timestamp(0);
-    topic_config_wrapper
-        .topic_config_serialize_wrapper
-        .data_version
-        .set_state_version(0);
-
-    Ok(topic_config_wrapper)
-}
-
-fn extract_register_broker_body_from_request(
-    request: &RemotingCommand,
-    request_header: &RegisterBrokerRequestHeader,
-    limits: rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerDecodeLimits,
-) -> crate::NameServerResult<RegisterBrokerBody> {
-    if let Some(body_inner) = request.body() {
-        if !body_inner.is_empty() {
-            let version = request.rocketmq_version();
-            return RegisterBrokerBody::decode_with_limits(body_inner, request_header.compressed, version, limits)
-                .inspect_err(|e| {
-                    warn!("Failed to decode RegisterBrokerBody: {:?}", e);
-                })
-                .map_err(crate::namesrv_error::from_error);
-        }
-    }
-    let mut register_broker_body = RegisterBrokerBody::default();
-    register_broker_body
-        .topic_config_serialize_wrapper
-        .mapping_data_version
-        .set_counter(0);
-    register_broker_body
-        .topic_config_serialize_wrapper
-        .mapping_data_version
-        .set_timestamp(0);
-    register_broker_body
-        .topic_config_serialize_wrapper
-        .mapping_data_version
-        .set_state_version(0);
-
-    Ok(register_broker_body)
-}
-
 /// Builds the RegisterBroker response header the way Java does: an address the NameServer does not
 /// know is left out (null in Java) rather than sent as an empty string. A Java slave applies any
 /// non-null `haServerAddr`, so an empty one would replace its HA master address with "".
@@ -812,20 +742,6 @@ fn register_broker_response_header(
 ) -> RegisterBrokerResponseHeader {
     let known = |addr: CheetahString| (!addr.is_empty()).then_some(addr);
     RegisterBrokerResponseHeader::new(known(ha_server_addr), known(master_addr))
-}
-
-fn check_sum_crc32(request: &RemotingCommand, request_header: &RegisterBrokerRequestHeader) -> bool {
-    if request_header.body_crc32 != 0 {
-        let crc_32 = crc32_utils::crc32_bytes(request.get_body());
-        if crc_32 != request_header.body_crc32 {
-            warn!(
-                "receive registerBroker request,crc32 not match,origin:{}, cal:{}",
-                request_header.body_crc32, crc_32,
-            );
-            return false;
-        }
-    }
-    true
 }
 
 fn validate_blacklist_config_exist(
@@ -889,136 +805,8 @@ mod tests {
     use rocketmq_protocol::code::request_code::RequestCode;
     use rocketmq_protocol::code::response_code::ResponseCode;
     use rocketmq_protocol::protocol::header::namesrv::config_header::GetNamesrvConfigRequestHeader;
-    use rocketmq_protocol::protocol::header::namesrv::register_broker_header::RegisterBrokerRequestHeader;
 
     use super::*;
-
-    #[test]
-    fn extract_register_topic_config_from_request_with_body() {
-        // Use invalid JSON data that will cause decode to fail
-        let body = vec![0xFF, 0xFE, 0xFD, 0xFC]; // Invalid JSON bytes
-        let request = RemotingCommand::create_remoting_command(RequestCode::RegisterTopicInNamesrv).set_body(body);
-
-        // Should return error since body is invalid JSON
-        let result = extract_register_topic_config_from_request(&request);
-        // Verify decode fails with invalid data
-        assert!(result.is_err(), "Expected decode to fail with invalid JSON");
-    }
-
-    #[test]
-    fn extract_register_topic_config_from_request_without_body() {
-        let request = RemotingCommand::new_request(0, vec![]);
-        let result = extract_register_topic_config_from_request(&request).expect("should succeed with empty body");
-
-        // Verify DataVersion is explicitly initialized with zeros (align with Java logic)
-        let data_version = &result.topic_config_serialize_wrapper.data_version;
-        assert_eq!(data_version.get_counter(), 0, "counter should be 0");
-        assert_eq!(data_version.get_timestamp(), 0, "timestamp should be 0");
-        assert_eq!(data_version.get_state_version(), 0, "stateVersion should be 0");
-    }
-
-    #[test]
-    fn extract_register_topic_config_from_request_with_empty_body() {
-        // Test with empty body (should initialize DataVersion to zeros)
-        let request = RemotingCommand::new_request(0, vec![]);
-        let result = extract_register_topic_config_from_request(&request).expect("should succeed with empty body");
-
-        // Verify DataVersion fields are explicitly set to 0 (Java behavior)
-        let data_version = &result.topic_config_serialize_wrapper.data_version;
-        assert_eq!(data_version.get_counter(), 0, "counter should be 0");
-        assert_eq!(data_version.get_timestamp(), 0, "timestamp should be 0");
-        assert_eq!(data_version.get_state_version(), 0, "stateVersion should be 0");
-    }
-
-    #[test]
-    fn extract_register_broker_body_from_request_with_body() {
-        let body: Vec<u8> = vec![/* some valid encoded data */];
-        let request = RemotingCommand::new_request(0, body);
-        let request_header = RegisterBrokerRequestHeader::default();
-        // Should return Ok with default body since body is invalid
-        let _result = extract_register_broker_body_from_request(&request, &request_header, Default::default());
-        assert!(_result.is_ok());
-    }
-
-    #[test]
-    fn extract_register_broker_body_from_request_with_empty_body() {
-        // Test with empty body (should initialize DataVersion to zeros)
-        let request = RemotingCommand::new_request(0, vec![]);
-        let request_header = RegisterBrokerRequestHeader::default();
-        let result = extract_register_broker_body_from_request(&request, &request_header, Default::default())
-            .expect("should succeed");
-
-        // Verify DataVersion fields are explicitly set to 0 (Java behavior)
-        let data_version = &result.topic_config_serialize_wrapper.mapping_data_version;
-        assert_eq!(data_version.get_counter(), 0, "counter should be 0");
-        assert_eq!(data_version.get_timestamp(), 0, "timestamp should be 0");
-        assert_eq!(data_version.get_state_version(), 0, "stateVersion should be 0");
-    }
-
-    #[test]
-    fn extract_register_broker_body_from_request_without_body() {
-        let request = RemotingCommand::new_request(0, vec![]);
-        let request_header = RegisterBrokerRequestHeader::default();
-        let result = extract_register_broker_body_from_request(&request, &request_header, Default::default())
-            .expect("should succeed");
-
-        // Verify DataVersion is explicitly initialized with zeros (align with Java logic)
-        assert_eq!(
-            result.topic_config_serialize_wrapper.mapping_data_version.get_counter(),
-            0
-        );
-        assert_eq!(
-            result
-                .topic_config_serialize_wrapper
-                .mapping_data_version
-                .get_timestamp(),
-            0
-        );
-        assert_eq!(
-            result
-                .topic_config_serialize_wrapper
-                .mapping_data_version
-                .get_state_version(),
-            0
-        );
-    }
-
-    #[test]
-    fn check_sum_crc32_valid_crc() {
-        let body = vec![/* some valid data */];
-        let crc32 = crc32_utils::crc32(&body);
-        let request = RemotingCommand::new_request(0, body);
-        let request_header = RegisterBrokerRequestHeader {
-            body_crc32: crc32,
-            ..Default::default()
-        };
-        let result = check_sum_crc32(&request, &request_header);
-        assert!(result);
-    }
-
-    #[test]
-    fn check_sum_crc32_invalid_crc() {
-        let body = vec![/* some valid data */];
-        let request = RemotingCommand::new_request(0, body);
-        let request_header = RegisterBrokerRequestHeader {
-            body_crc32: 12345, // some invalid crc32
-            ..Default::default()
-        };
-        let result = check_sum_crc32(&request, &request_header);
-        assert!(!result);
-    }
-
-    #[test]
-    fn check_sum_crc32_zero_crc() {
-        let body = vec![/* some valid data */];
-        let request = RemotingCommand::new_request(0, body);
-        let request_header = RegisterBrokerRequestHeader {
-            body_crc32: 0,
-            ..Default::default()
-        };
-        let result = check_sum_crc32(&request, &request_header);
-        assert!(result);
-    }
 
     #[test]
     fn build_effective_config_blacklist_includes_fixed_keys() {

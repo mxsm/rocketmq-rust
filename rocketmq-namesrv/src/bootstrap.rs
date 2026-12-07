@@ -1003,8 +1003,10 @@ impl NameServerRuntime {
                 runtime_handle.clone(),
             )))
         };
-        let default_request_processor =
-            crate::processor::default_request_processor::DefaultRequestProcessor::new(runtime_handle.clone());
+        let default_request_processor = crate::processor::default_request_processor::DefaultRequestProcessor::new(
+            runtime_handle.clone(),
+            self.inner.service_context.cpu_crypto().clone(),
+        );
 
         let auth_runtime = self.inner.auth_runtime();
         let detailed_requirement = namesrv_detailed_authorization_requirement(
@@ -2814,8 +2816,7 @@ mod tests {
         harness: &LocalChannelHarness,
         request: &mut RemotingCommand,
     ) -> RemotingCommand {
-        let processor =
-            DefaultRequestProcessor::new(NameServerRuntimeHandle::new(&bootstrap.name_server_runtime.inner));
+        let processor = default_processor(bootstrap);
         let broker_session = matches!(
             RequestCode::from(request.code()),
             RequestCode::RegisterBroker | RequestCode::BrokerHeartbeat
@@ -2839,6 +2840,14 @@ mod tests {
             .await
             .expect("request processing should succeed")
             .expect("processor should always return a response")
+    }
+
+    fn default_processor(bootstrap: &NameServerBootstrap) -> DefaultRequestProcessor {
+        let inner = &bootstrap.name_server_runtime.inner;
+        DefaultRequestProcessor::new(
+            NameServerRuntimeHandle::new(inner),
+            inner.service_context.cpu_crypto().clone(),
+        )
     }
 
     async fn process_with_name_server_processor(
@@ -3463,6 +3472,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn register_broker_publishes_routes_when_the_decode_lane_is_closed() {
+        let bootstrap = build_default_bootstrap();
+        let inner = &bootstrap.name_server_runtime.inner;
+        let decoder_scope = RuntimeContext::from_current("closed-register-decode").service_context("decoder");
+        let executor = decoder_scope.cpu_crypto().clone();
+        decoder_scope.task_group().cancel();
+        let processor = DefaultRequestProcessor::new(NameServerRuntimeHandle::new(inner), executor.clone());
+        let perm = PermName::PERM_READ | PermName::PERM_WRITE;
+        let mut request = register_broker_request(
+            &"cluster".into(),
+            &"broker".into(),
+            &"127.0.0.1:10911".into(),
+            MASTER_ID,
+            &"127.0.0.1:10912".into(),
+            &"zone".into(),
+            false,
+            topic_config_wrapper(&[("fallback-a", 0, perm), ("fallback-b", 0, perm)]),
+            Vec::new(),
+        );
+        let mut body = request.body().unwrap().to_vec();
+        body.resize(1024 * 1024, b' ');
+        request.add_ext_field("bodyCrc32", crc32_utils::crc32(&body).to_string());
+        let mut request = request.set_body(body);
+        let session = test_broker_session(SocketAddr::from(([127, 0, 0, 1], 10911))).0;
+        let response = processor
+            .handle_command(&mut request, Some(session))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(ResponseCode::from(response.code()), ResponseCode::Success);
+        assert_eq!(executor.snapshot().rejected, 1);
+        for topic in ["fallback-a", "fallback-b"] {
+            assert!(matches!(
+                inner.route_info_manager().pickup_topic_route_data(topic),
+                Ok(TopicRouteLookupStatus::Found(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn register_broker_crc_mismatch_answers_like_java() {
         let bootstrap = build_default_bootstrap();
         let harness = LocalChannelHarness::new(test_task_group("namesrv-local-harness"))
@@ -3482,12 +3532,14 @@ mod tests {
             topic_config_wrapper(&[("crc-topic", 0, PermName::PERM_READ | PermName::PERM_WRITE)]),
             Vec::new(),
         );
-        let mut request = request.set_body(b"tampered register body".to_vec());
-
-        let response = process_with_default_processor(&bootstrap, &harness, &mut request).await;
-
-        assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
-        assert_eq!(response.remark().map(|remark| remark.as_str()), Some("crc32 not match"));
+        for body in [b"tampered register body".to_vec(), vec![b'!'; 1024 * 1024]] {
+            let mut request = request.clone();
+            request.add_ext_field("bodyCrc32", (crc32_utils::crc32(&body) ^ 1).to_string());
+            let mut request = request.set_body(body);
+            let response = process_with_default_processor(&bootstrap, &harness, &mut request).await;
+            assert_eq!(ResponseCode::from(response.code()), ResponseCode::SystemError);
+            assert_eq!(response.remark().map(|remark| remark.as_str()), Some("crc32 not match"));
+        }
         assert!(bootstrap
             .name_server_runtime
             .inner
@@ -5088,8 +5140,7 @@ mod tests {
     #[tokio::test]
     async fn unsupported_request_code_returns_request_code_not_supported() {
         let bootstrap = build_default_bootstrap();
-        let processor =
-            DefaultRequestProcessor::new(NameServerRuntimeHandle::new(&bootstrap.name_server_runtime.inner));
+        let processor = default_processor(&bootstrap);
         let mut request = RemotingCommand::create_remoting_command(RequestCode::SendMessage);
 
         let response = processor
@@ -5307,8 +5358,7 @@ mod tests {
                 .as_slice(),
         );
 
-        let processor =
-            DefaultRequestProcessor::new(NameServerRuntimeHandle::new(&bootstrap.name_server_runtime.inner));
+        let processor = default_processor(&bootstrap);
         let result = processor
             .process_request_inner(None, RequestCode::UpdateNamesrvConfig, &mut request)
             .await;
