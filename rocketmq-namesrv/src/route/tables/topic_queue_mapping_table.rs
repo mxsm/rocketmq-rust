@@ -23,11 +23,12 @@ use cheetah_string::CheetahString;
 use dashmap::DashMap;
 use rocketmq_protocol::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 
+use super::broker_entries::BrokerEntries;
+
 use crate::route::types::public_name_from_route;
 use crate::route::types::route_broker_name;
 use crate::route::types::route_topic_name;
 use crate::route::types::BrokerName;
-use crate::route::types::RouteBrokerName;
 use crate::route::types::RouteTopicName;
 use crate::route::types::TopicName;
 
@@ -57,7 +58,7 @@ use crate::route::types::TopicName;
 pub struct TopicQueueMappingInfoTable {
     // Outer map: Topic -> Inner map
     // Inner map: BrokerName -> TopicQueueMappingInfo
-    inner: DashMap<RouteTopicName, DashMap<RouteBrokerName, Arc<TopicQueueMappingInfo>>>,
+    inner: DashMap<RouteTopicName, BrokerEntries<Arc<TopicQueueMappingInfo>>>,
 }
 
 impl Default for TopicQueueMappingInfoTable {
@@ -114,7 +115,7 @@ impl TopicQueueMappingInfoTable {
     pub fn get(&self, topic: &str, broker_name: &str) -> Option<Arc<TopicQueueMappingInfo>> {
         self.inner
             .get(topic)
-            .and_then(|broker_map| broker_map.get(broker_name).map(|v| v.clone()))
+            .and_then(|broker_map| broker_map.get(broker_name).map(Arc::clone))
     }
 
     /// Get all mapping info for a topic
@@ -128,7 +129,7 @@ impl TopicQueueMappingInfoTable {
         self.inner.get(topic).map(|broker_map| {
             broker_map
                 .iter()
-                .map(|entry| (public_name_from_route(entry.key()), (**entry.value()).clone()))
+                .map(|(broker, mapping_info)| (public_name_from_route(broker), (**mapping_info).clone()))
                 .collect()
         })
     }
@@ -143,8 +144,8 @@ impl TopicQueueMappingInfoTable {
     /// Removed mapping info if existed
     pub fn remove_broker(&self, topic: &str, broker_name: &str) -> Option<Arc<TopicQueueMappingInfo>> {
         self.inner
-            .get(topic)
-            .and_then(|broker_map| broker_map.remove(broker_name).map(|(_, v)| v))
+            .get_mut(topic)
+            .and_then(|mut broker_map| broker_map.remove(broker_name))
     }
 
     /// Remove all mapping info for a topic
@@ -219,7 +220,7 @@ impl TopicQueueMappingInfoTable {
         self.inner.get(topic).map(|broker_map| {
             broker_map
                 .iter()
-                .map(|entry| public_name_from_route(entry.key()))
+                .map(|(broker, _)| public_name_from_route(broker))
                 .collect()
         })
     }
@@ -252,7 +253,7 @@ impl TopicQueueMappingInfoTable {
                 let broker_map: HashMap<BrokerName, Arc<TopicQueueMappingInfo>> = entry
                     .value()
                     .iter()
-                    .map(|broker_entry| (public_name_from_route(broker_entry.key()), broker_entry.value().clone()))
+                    .map(|(broker, mapping_info)| (public_name_from_route(broker), Arc::clone(mapping_info)))
                     .collect();
                 (public_name_from_route(entry.key()), broker_map)
             })
