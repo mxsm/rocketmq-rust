@@ -288,14 +288,11 @@ pub trait ConsumeQueueStoreTrait: Sync + Any {
     /// * `min_phy_offset` - The minimum physical offset
     fn recover_offset_table(&mut self, min_phy_offset: i64);
 
-    /// Sets the topic queue table with the provided mapping.
+    /// Replaces the topic queue offset table with the supplied mapping.
     ///
-    /// This method updates the internal mapping of topic names to their latest logical offsets. It
-    /// is used for internal management and inspection of topic queues.
-    ///
-    /// # Arguments
-    /// * `topic_queue_table` - A `HashMap` where the key is a `String` representing the topic name,
-    ///   and the value is a 64-bit integer representing the latest logical offset for that topic.
+    /// Each key combines the topic name, a hyphen, and the decimal queue ID.
+    /// The value is the logical offset for that queue. For example, `orders-0`
+    /// and `orders-1` hold offsets for two queues of `orders`.
     fn set_topic_queue_table(&mut self, topic_queue_table: HashMap<CheetahString, i64>);
 
     /// Removes the mapping for a specific topic and queue ID from the topic queue table.
