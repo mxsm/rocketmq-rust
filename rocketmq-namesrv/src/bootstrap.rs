@@ -59,6 +59,8 @@ use rocketmq_runtime::ShutdownReport;
 use rocketmq_runtime::TaskGroup;
 use rocketmq_security_api::LayerRequirement;
 use rocketmq_security_api::Principal;
+use rocketmq_transport::api::AdmissionController;
+use rocketmq_transport::api::AdmissionLimits;
 #[cfg(test)]
 use rocketmq_transport::api::ClientShutdownReport;
 use rocketmq_transport::api::DefaultRequestProcessor;
@@ -441,7 +443,7 @@ impl NameServerRuntime {
         self.initialize_auth_runtime().await?;
 
         info!("Preparing remoting server");
-        self.initialize_network_components();
+        self.initialize_network_components()?;
 
         info!("Registering RPC hooks");
         self.initialize_rpc_hooks();
@@ -559,16 +561,24 @@ impl NameServerRuntime {
     }
 
     /// Initialize network server for handling client requests
-    fn initialize_network_components(&mut self) {
+    fn initialize_network_components(&mut self) -> NameServerResult<()> {
         let config = self.inner.server_config();
-        let context = &self.inner.service_context;
+        let component = self.inner.service_context.component("namesrv.remoting-server");
+        // Every broker, producer and consumer keeps a NameServer connection, and a Java
+        // NameServer accepts them without a count limit. A transport server built without an
+        // admission controller allows only 1,000 connections, so pass the standard transport
+        // limits (16,384 connections), still charged to the process memory budget.
+        let admission =
+            AdmissionController::try_new_with_budget(AdmissionLimits::default(), &component.process_budget())
+                .map_err(|error| namesrv_startup_failed("configure transport admission", error))?;
         let mut server = TransportServer::new_with_telemetry(
             config,
-            context.component("namesrv.remoting-server"),
+            component,
             self.init_processors(),
             self.inner.transport_telemetry.clone(),
         )
-        .with_session_registry(Arc::clone(&self.inner.session_registry));
+        .with_session_registry(Arc::clone(&self.inner.session_registry))
+        .with_admission_controller(Arc::new(admission));
         if let Some(transport_security) = &self.inner.transport_security {
             server =
                 server.with_transport_security(Arc::clone(transport_security), self.inner.transport_principal.clone());
@@ -578,6 +588,7 @@ impl NameServerRuntime {
             "Network server initialized on port {}",
             self.inner.server_config().listen_port
         );
+        Ok(())
     }
 
     /// Start scheduled tasks for system health monitoring
@@ -4599,6 +4610,81 @@ mod tests {
             .expect("namesrv report should include remoting server report");
         assert!(remoting_report.is_healthy(), "{}", remoting_report.to_json());
         assert_eq!(remoting_report.leaked, 0, "{}", remoting_report.to_json());
+    }
+
+    #[tokio::test]
+    async fn namesrv_serves_more_than_a_thousand_connections() {
+        use tokio::io::AsyncReadExt;
+        use tokio::io::AsyncWriteExt;
+
+        let server_config = namesrv_server_config();
+        let addr = format!("127.0.0.1:{}", server_config.listen_port);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+        let (namesrv_config, namesrv_root) = isolated_namesrv_config(NamesrvConfig::default());
+        let bootstrap = Builder::new(test_service_context(), TelemetryHandle::noop())
+            .set_name_server_config(namesrv_config)
+            .set_server_config(server_config)
+            .build();
+        let server_task = tokio::spawn(async move {
+            let _namesrv_root = namesrv_root;
+            bootstrap
+                .boot_with_shutdown_report(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+        });
+
+        let first = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match TokioTcpStream::connect(&addr).await {
+                    Ok(stream) => break stream,
+                    Err(_) => sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("namesrv should accept TCP connections before timeout");
+        // Brokers, producers and consumers each hold a connection; a Java NameServer has no
+        // count limit, and the transport's fallback for a server without limits is 1,000.
+        let mut connections = vec![first];
+        for _ in 0..1_100 {
+            connections.push(TokioTcpStream::connect(&addr).await.expect("connect"));
+        }
+
+        let header = serde_json::json!({
+            "code": RequestCode::GetRouteinfoByTopic as i32,
+            "language": "JAVA",
+            "version": 0,
+            "opaque": 7,
+            "flag": 0,
+            "extFields": { "topic": "connection-limit-topic" },
+        })
+        .to_string();
+        let mut frame = Vec::with_capacity(8 + header.len());
+        frame.extend_from_slice(&(4 + header.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&(header.len() as u32).to_be_bytes());
+        frame.extend_from_slice(header.as_bytes());
+        let last = connections.last_mut().expect("connections were opened");
+        last.write_all(&frame).await.expect("send route request");
+        let mut length = [0_u8; 4];
+        tokio::time::timeout(Duration::from_secs(5), last.read_exact(&mut length))
+            .await
+            .expect("the route response should arrive before the timeout")
+            .expect("the 1,101st connection should stay open and be answered");
+        let mut response = vec![0_u8; u32::from_be_bytes(length) as usize];
+        last.read_exact(&mut response).await.expect("read route response");
+        let header_length = (u32::from_be_bytes(response[..4].try_into().unwrap()) & 0x00FF_FFFF) as usize;
+        let response_header: serde_json::Value = serde_json::from_slice(&response[4..4 + header_length]).unwrap();
+        assert_eq!(response_header["opaque"], 7);
+        assert_eq!(response_header["code"], ResponseCode::TopicNotExist as i32);
+
+        drop(connections);
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(Duration::from_secs(10), server_task)
+            .await
+            .expect("namesrv should shut down before the server task join timeout")
+            .expect("namesrv task should not panic")
+            .expect("namesrv should return shutdown report");
     }
 
     #[tokio::test]
