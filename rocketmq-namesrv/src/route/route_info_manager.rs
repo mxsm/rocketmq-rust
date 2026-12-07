@@ -64,6 +64,7 @@ use crate::route::types::BrokerName;
 use crate::route::types::BrokerSession;
 
 use self::cooperative::TopicQueuePresence;
+use self::cooperative::VerifiedTopicSets;
 use crate::route::types::RemotingConnectionId;
 use crate::route::types::TopicName;
 use crate::route_info::broker_addr_info::BrokerAddrInfo;
@@ -128,6 +129,7 @@ pub struct RouteInfoManager {
     broker_live_table: BrokerLiveTable,
     filter_server_table: FilterServerTable,
     topic_queue_mapping_info_table: TopicQueueMappingInfoTable,
+    verified_topic_sets: VerifiedTopicSets,
     route_mutations: RouteMutationCoordinator,
     observation_incarnation: uuid::Uuid,
 
@@ -177,6 +179,7 @@ impl RouteInfoManager {
             broker_live_table: BrokerLiveTable::with_capacity_and_expiry_index(256, expiry_index_mode),
             filter_server_table: FilterServerTable::with_capacity(128),
             topic_queue_mapping_info_table: TopicQueueMappingInfoTable::with_capacity(256),
+            verified_topic_sets: VerifiedTopicSets::new(),
             route_mutations: RouteMutationCoordinator::with_metrics(metrics.clone()),
             observation_incarnation: uuid::Uuid::new_v4(),
 
@@ -878,6 +881,13 @@ impl RouteInfoManager {
             .topic_config_serialize_wrapper()
             .topic_config_table();
         let topic_queue_mapping_info_map = topic_config_wrapper.topic_queue_mapping_info_map();
+        // Read before any change, so a removal during or after this registration is never
+        // mistaken for one the recorded topic set has already seen.
+        let queue_removal_epoch = self.topic_queue_table.queue_removal_epoch();
+        let topic_set = presence.map_or_else(
+            || self.verified_topic_sets.fingerprint(topic_config_table.keys()),
+            TopicQueuePresence::topic_set,
+        );
         let mut dirty_topics = HashSet::new();
         let mut new_topic_count = 0usize;
         let mut changed_topic_count = 0usize;
@@ -1031,6 +1041,11 @@ impl RouteInfoManager {
                 }
             }
         }
+
+        // Every topic of the registration now has a queue for the broker: it had one, or it was
+        // inserted above.
+        self.verified_topic_sets
+            .record(broker_name, topic_set, queue_removal_epoch);
 
         if new_topic_count + changed_topic_count + removed_topic_count > 0 {
             info!(
@@ -1453,6 +1468,7 @@ impl RouteInfoManager {
         // Complete source-table cleanup before publishing affected topics.
         if broker_empty {
             self.broker_addr_table.remove(&broker_name);
+            self.verified_topic_sets.forget(broker_name.as_str());
             self.cluster_addr_table
                 .remove_broker(cluster_name.as_str(), broker_name.as_str());
             self.cleanup_topics_for_broker(broker_name.as_str())?;
@@ -1627,6 +1643,7 @@ impl RouteInfoManager {
                 if broker_addrs.is_empty() {
                     // Broker completely removed
                     self.broker_addr_table.remove(broker_name);
+                    self.verified_topic_sets.forget(broker_name.as_str());
                     info!("unregisterBroker, remove name from brokerAddrTable OK, {}", broker_name);
                     remove_broker_name = true;
                 } else {
@@ -2649,6 +2666,55 @@ mod tests {
             "the stale presence check must not hide the queue the delete removed"
         );
         assert!(applied.dirty_topics.contains(&deleted));
+    }
+
+    #[tokio::test]
+    async fn unchanged_registration_with_a_verified_topic_set_rechecks_after_a_queue_removal() {
+        let (_bootstrap, manager) = delta_route_manager();
+        let cluster_name = CheetahString::from_static_str("verified-cluster");
+        let broker_name = CheetahString::from_static_str("verified-broker");
+        let kept = CheetahString::from_static_str("verified-kept");
+        let deleted = CheetahString::from_static_str("verified-deleted");
+        let wrapper = || registration_wrapper_with_topics(1, &[(&kept, 4), (&deleted, 4)]);
+        manager
+            .register_broker_cooperatively(master_registration(&cluster_name, &broker_name, wrapper()))
+            .await
+            .expect("first registration should succeed");
+        let topic_set = manager.verified_topic_sets.fingerprint([&deleted, &kept]);
+        let removal_epoch = manager.topic_queue_table.queue_removal_epoch();
+        assert!(
+            manager
+                .verified_topic_sets
+                .is_verified(&broker_name, topic_set, removal_epoch),
+            "the first registration verifies its topic set"
+        );
+        assert!(!manager.verified_topic_sets.is_verified(
+            &broker_name,
+            manager.verified_topic_sets.fingerprint([&kept]),
+            removal_epoch
+        ));
+
+        // The delete keeps the broker's data version, so only the removal epoch tells the next
+        // registration that a queue of its verified topic set is gone.
+        manager.delete_topic(deleted.clone(), Some(cluster_name.clone()));
+        assert!(!manager.topic_queue_table.contains_queue(&deleted, &broker_name));
+        let unchanged = master_registration(&cluster_name, &broker_name, wrapper());
+        let presence = manager
+            .topic_queue_presence(&unchanged)
+            .await
+            .expect("an unchanged master registration checks topic presence");
+        assert_eq!(presence.missing_topics(), std::slice::from_ref(&deleted));
+        manager
+            .register_broker_cooperatively(unchanged)
+            .await
+            .expect("unchanged registration should succeed");
+        assert!(manager.topic_queue_table.contains_queue(&deleted, &broker_name));
+        assert!(manager.topic_route_snapshot_version(deleted.as_str()).is_some());
+        assert!(manager.verified_topic_sets.is_verified(
+            &broker_name,
+            topic_set,
+            manager.topic_queue_table.queue_removal_epoch()
+        ));
     }
 
     #[tokio::test]

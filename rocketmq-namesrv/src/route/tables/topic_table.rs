@@ -19,6 +19,8 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use dashmap::DashMap;
@@ -53,13 +55,24 @@ use crate::route::types::TopicName;
 /// let table = TopicQueueTable::new();
 /// // Operations are thread-safe without explicit locking
 /// ```
-#[derive(Clone)]
 pub struct TopicQueueTable {
     /// Outer map: Topic name -> Broker map
     /// Inner map: Broker name -> Queue data
     inner: DashMap<RouteTopicName, BrokerEntries<Arc<QueueData>>>,
     /// Reverse index: Broker name -> topic set
     broker_topics: DashMap<RouteBrokerName, HashSet<RouteTopicName>>,
+    /// Raised after every removal of a broker's queue, see [`Self::queue_removal_epoch`].
+    queue_removal_epoch: AtomicU64,
+}
+
+impl Clone for TopicQueueTable {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            broker_topics: self.broker_topics.clone(),
+            queue_removal_epoch: AtomicU64::new(self.queue_removal_epoch()),
+        }
+    }
 }
 
 impl TopicQueueTable {
@@ -68,6 +81,7 @@ impl TopicQueueTable {
         Self {
             inner: DashMap::new(),
             broker_topics: DashMap::new(),
+            queue_removal_epoch: AtomicU64::new(0),
         }
     }
 
@@ -81,6 +95,7 @@ impl TopicQueueTable {
         Self {
             inner: DashMap::with_capacity(capacity),
             broker_topics: DashMap::with_capacity(capacity),
+            queue_removal_epoch: AtomicU64::new(0),
         }
     }
 
@@ -125,6 +140,21 @@ impl TopicQueueTable {
         self.inner
             .get(topic)
             .is_some_and(|brokers| brokers.contains_key(broker))
+    }
+
+    /// A counter raised after every removal of a broker's queue data: by `remove_broker`,
+    /// `remove_topic` and `clear`. Inserts and permission updates leave it alone.
+    ///
+    /// While it is unchanged, every queue that was present when it was read is still present.
+    /// A removal that runs concurrently with the read may not be counted yet; callers that
+    /// rely on the counter serialize removals with their own check, as the route mutation gate
+    /// does.
+    pub fn queue_removal_epoch(&self) -> u64 {
+        self.queue_removal_epoch.load(Ordering::Acquire)
+    }
+
+    fn note_queue_removal(&self) {
+        self.queue_removal_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Get all queue data for a topic
@@ -174,6 +204,7 @@ impl TopicQueueTable {
         let removed = self.inner.get_mut(topic).and_then(|mut brokers| brokers.remove(broker));
         if removed.is_some() {
             self.remove_topic_from_broker_index(topic, broker);
+            self.note_queue_removal();
         }
         removed
     }
@@ -190,6 +221,7 @@ impl TopicQueueTable {
             for (broker, _) in brokers.iter() {
                 self.remove_topic_from_broker_index(topic, broker.as_str());
             }
+            self.note_queue_removal();
             true
         } else {
             false
@@ -226,6 +258,7 @@ impl TopicQueueTable {
     pub fn clear(&self) {
         self.inner.clear();
         self.broker_topics.clear();
+        self.note_queue_removal();
     }
 
     /// Clean up empty topic entries
@@ -593,6 +626,34 @@ mod tests {
 
         // Verify removed
         assert!(table.get("TestTopic", "broker-a").is_none());
+    }
+
+    #[test]
+    fn queue_removal_epoch_counts_removals_only() {
+        let table = TopicQueueTable::new();
+        table.insert(
+            CheetahString::from_static_str("topic-a"),
+            CheetahString::from_static_str("broker-a"),
+            create_test_queue_data(4, 4),
+        );
+        table.insert(
+            CheetahString::from_static_str("topic-b"),
+            CheetahString::from_static_str("broker-a"),
+            create_test_queue_data(4, 4),
+        );
+        table.update_queue_data_perm("topic-a", "broker-a", 4);
+        assert_eq!(table.queue_removal_epoch(), 0);
+
+        assert!(table.remove_broker("topic-a", "broker-missing").is_none());
+        assert!(!table.remove_topic("topic-missing"));
+        assert_eq!(table.queue_removal_epoch(), 0);
+
+        assert!(table.remove_broker("topic-a", "broker-a").is_some());
+        assert_eq!(table.queue_removal_epoch(), 1);
+        assert!(table.remove_topic("topic-b"));
+        assert_eq!(table.queue_removal_epoch(), 2);
+        table.clear();
+        assert_eq!(table.queue_removal_epoch(), 3);
     }
 
     #[test]
