@@ -41,6 +41,22 @@ Compare process resident memory with operating-system page cache and container m
 
 Network planning includes ingress payloads, protocol overhead, replication copies, consumer egress, retries, route/control traffic, and catch-up. A Proxy adds another hop and its own admission/stream retention. TLS and compression shift CPU cost; measure their actual selected path.
 
+## Brokers with many topics
+
+Each Broker sends its whole topic table to every NameServer once per `broker.registerNameServerPeriod` (30 seconds by default). Uncompressed, the body takes about 200 bytes per topic with default topic attributes; longer names and custom attributes add to that.
+
+| Topics on one Broker | Broker settings |
+| --- | --- |
+| Up to about 5,000 (body up to about 1 MB) | Defaults are fine. |
+| More than about 5,000 | Set `broker.compressedRegister = true`, and consider `broker.forceRegister = false`. |
+| More than 100,000, or an uncompressed body near 16 MiB | Also set `broker.enableSplitRegistration = true`. |
+
+- **`compressedRegister`** deflates the body. In a test with 5,000 topics the body shrank from 1.04 MB to 15 KB; the generated topic names were very similar, so expect a lower ratio for real names. Broker encoding took 9 ms instead of 0.9 ms per NameServer per period, and NameServer decoding was no slower. Java and Rust NameServers both accept compressed registration.
+- **`forceRegister = false`** sends a small `QUERY_DATA_VERSION` request first and sends the topic table only when the NameServer reports a change. The query also renews the Broker's liveness, and a NameServer that does not know the Broker (for example after a restart) reports a change. This saves the Broker's encoding and the NameServer's decoding, about 11–13 ms of NameServer CPU per 20,000 topics, on every unchanged period. The default `true` matches Java.
+- **`enableSplitRegistration`** sends `broker.splitRegistrationSize` topics (default 800) per request. A Rust NameServer accepts at most 100,000 topics, 16 MiB on the wire and 64 MiB decompressed in one registration, and every remoting frame is limited to 16 MiB. Use splitting only when one of these limits applies. With splitting on, each batch advances the topic data version, so the Broker sends every topic in every period and `forceRegister` has no effect.
+
+On the NameServer, keep `enableRegistrationDelta = true` (the default) so an unchanged registration does not rebuild routes, and leave `expiryIndexMode` and `namesrvRouteResponseCacheEnable` off. See [NameServer configuration](../reference/service-configuration.md#nameserver).
+
 ## Locate the limiting stage
 
 | Observation | Likely investigation | First controlled change |

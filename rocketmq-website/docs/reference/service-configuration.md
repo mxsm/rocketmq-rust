@@ -54,6 +54,7 @@ needWaitForService = false
 | `waitSecondsForService` | i32 / `45` | Seconds, range `0..=3600`; distinct from scan intervals in milliseconds. |
 | `namesrvRouteResponseCacheEnable` | bool / `false` | Route response cache, switchable at runtime. Keep it off: writing a route response costs less than a cache lookup, and enabling the cache raised NameServer CPU per route read and memory in benchmarks at route widths 4 and 16. Zone-filtered requests and `orderMessageEnable=true` bypass it. Capacity and shard settings are separate fields. |
 | `enableRegistrationDelta` | bool / `true` | Publishes only the topic routes a registration changed. Set `false` to roll back to full route rebuilds; read at startup only. |
+| `expiryIndexMode` | string / `off` | `off`, `shadow` or `active`. Keep it `off`: the full inactive-Broker scan takes about 14 µs for 1,000 Brokers, and the index adds work to every heartbeat without a measurable gain. `active` relies on `expirySafetyScanInterval` (default 300000 ms) to catch a Broker whose session closed without cleanup. |
 | `enableControllerInNamesrv` | bool / `false` | Requires the `embedded-controller` feature; without it, startup fails. This is separate from ordinary NameServer route service. |
 
 ### Administrative update behavior
