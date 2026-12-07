@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use cheetah_string::CheetahBuilder;
 use cheetah_string::CheetahString;
 use std::collections::HashMap;
 use std::env;
@@ -188,12 +189,16 @@ pub fn string_to_properties(input: &str) -> Option<HashMap<CheetahString, Cheeta
 }
 
 pub fn properties_to_string(properties: &HashMap<CheetahString, CheetahString>) -> CheetahString {
-    properties
-        .iter()
-        .map(|(key, value)| format!("{}={}", key.as_str(), value.as_str()))
-        .collect::<Vec<String>>()
-        .join("\n")
-        .into()
+    let mut body = CheetahBuilder::new();
+    for (key, value) in properties {
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(key.as_str());
+        body.push('=');
+        body.push_str(value.as_str());
+    }
+    body.finish()
 }
 
 #[cfg(test)]
@@ -270,6 +275,19 @@ mod tests {
     #[test]
     fn returns_false_for_none_metadata() {
         assert!(!is_lmq(None));
+    }
+
+    #[test]
+    fn properties_to_string_preserves_the_config_body_format() {
+        assert!(properties_to_string(&HashMap::new()).is_empty());
+        let properties = HashMap::from([
+            (CheetahString::from("empty"), CheetahString::new()),
+            (CheetahString::from("label"), CheetahString::from("值=a:b")),
+        ]);
+        let body = properties_to_string(&properties);
+        let mut lines: Vec<_> = body.split_char('\n').collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["empty=", "label=值=a:b"]);
     }
 
     #[test]
