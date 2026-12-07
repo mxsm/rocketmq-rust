@@ -18,6 +18,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use cheetah_string::CheetahString;
 use rocketmq_error::PublicErrorView;
+use rocketmq_model::common::FAQUrl;
 use rocketmq_model::version::RocketMqVersion;
 use rocketmq_observability::metrics::namesrv::NameServerMetrics;
 use rocketmq_observability::metrics::namesrv::NameServerRouteCacheEvent;
@@ -157,9 +158,9 @@ impl ClientRequestProcessor {
             Ok(TopicRouteLookupStatus::Found(data)) => data,
             Ok(TopicRouteLookupStatus::NotFound) => {
                 route_span.record("result", "not_found");
-                return Ok(Some(error_response(
-                    PublicErrorView::descriptor_only(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND),
-                    RemotingErrorTarget::Fresh(&self.command_factory),
+                return Ok(Some(topic_route_not_found_response(
+                    &self.command_factory,
+                    request_header.topic.as_str(),
                 )));
             }
             Err(error) => {
@@ -288,6 +289,14 @@ impl ClientRequestProcessor {
         }
         Ok(Some(response))
     }
+}
+
+pub(super) fn topic_route_not_found_response(factory: &RemotingCommandFactory, topic: &str) -> RemotingCommand {
+    let suggestion = FAQUrl::suggest_todo(FAQUrl::APPLY_TOPIC_URL);
+    factory.create_response_command_with_code_remark(
+        ResponseCode::TopicNotExist,
+        format!("No topic route info in name server for the topic: {topic}{suggestion}"),
+    )
 }
 
 #[cfg(test)]

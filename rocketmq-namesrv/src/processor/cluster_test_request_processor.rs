@@ -13,14 +13,11 @@
 // limitations under the License.
 
 use cheetah_string::CheetahString;
-use rocketmq_error::PublicErrorView;
 use rocketmq_protocol::code::request_code::RequestCode;
 use rocketmq_protocol::code::response_code::ResponseCode;
 use rocketmq_protocol::protocol::header::client_request_header::GetRouteInfoRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::remoting_command_defaults::RemotingCommandFactory;
-use rocketmq_transport::api::error_response;
-use rocketmq_transport::api::RemotingErrorTarget;
 use rocketmq_transport::api::RemotingRequest;
 use rocketmq_transport::api::RequestProcessor;
 use rocketmq_transport::api::ResponseAction;
@@ -29,6 +26,7 @@ use tracing::info;
 
 use crate::bootstrap::NameServerRuntimeHandle;
 use crate::processor::client_request_processor::encode_topic_route_response_for_zone;
+use crate::processor::client_request_processor::topic_route_not_found_response;
 use crate::processor::NAMESPACE_ORDER_TOPIC_CONFIG;
 use crate::route::route_info_manager::TopicRouteLookupStatus;
 use crate::route::zone_filter::filter_route_by_zone;
@@ -129,9 +127,9 @@ impl ClusterTestRequestProcessor {
             ));
         }
 
-        Ok(Some(error_response(
-            PublicErrorView::descriptor_only(&rocketmq_error::ROUTE_TOPIC_NOT_FOUND),
-            RemotingErrorTarget::Fresh(&self.command_factory),
+        Ok(Some(topic_route_not_found_response(
+            &self.command_factory,
+            request_header.topic.as_str(),
         )))
     }
 
@@ -281,7 +279,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cluster_test_absence_unavailable_and_failure_keep_fixed_owner_r17() {
+    async fn cluster_test_lookup_misses_return_the_java_topic_remark() {
         for result in [
             TestLookupResult::Outcome(ClusterTestTopicRouteResolution::NotFound),
             TestLookupResult::Outcome(ClusterTestTopicRouteResolution::Unavailable),
@@ -323,7 +321,10 @@ mod tests {
             assert_eq!(ResponseCode::from(response.code()), ResponseCode::TopicNotExist);
             assert_eq!(
                 response.remark().map(CheetahString::as_str),
-                Some("Topic route was not found")
+                Some(concat!(
+                    "No topic route info in name server for the topic: missing-topic\n",
+                    "See https://rocketmq.apache.org/docs/bestPractice/06FAQ for further details."
+                ))
             );
             assert_eq!(response.version(), 657);
             assert_eq!(
