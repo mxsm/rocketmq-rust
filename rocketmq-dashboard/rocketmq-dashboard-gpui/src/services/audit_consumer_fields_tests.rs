@@ -15,7 +15,7 @@
 use super::*;
 use rocketmq_dashboard_common::{
     AuditConsumerField, ConsumerConfigIdentity, ConsumerConfigPatch, ConsumerConfigPatchCommand,
-    ConsumerConfigPatchOutcome, ConsumerConfigSnapshot,
+    ConsumerConfigPatchReply, ConsumerConfigSnapshot,
 };
 use std::collections::BTreeSet;
 
@@ -218,7 +218,7 @@ fn audit_consumer_edit_dropped_waiter_keeps_reviewed_intent_and_never_persists_c
         let pending=fixture.services.audit_pending().await.unwrap().pop().unwrap();assert_eq!(pending.consumer_fields,expected);
         drop(waiter);fixture.services.sign_out().await.unwrap();
         let mut changes=fixture.services.audit_changes().unwrap();changes.borrow_and_update();
-        assert!(release.send(Ok(ConsumerConfigPatchOutcome::Applied {previous_generation:7,generation:8})).is_ok());
+        assert!(release.send(Ok(ConsumerConfigPatchReply::Applied {previous_generation:7,generation:8})).is_ok());
         changes.changed().await.unwrap();fixture.services.retry_audit_writes().await.unwrap();
         assert!(fixture.mutations.task_group().shutdown(Duration::from_secs(5)).await.is_healthy());
     });
@@ -258,7 +258,7 @@ fn audit_consumer_edit_dropped_waiter_keeps_reviewed_intent_and_never_persists_c
 fn audit_consumer_conflict_is_rejected_with_only_the_requested_field_intent() {
     let mut fixture = Fixture::new();
     let backend = Arc::new(FakeConsumerBackend::default());
-    backend.queue_patch(Ok(ConsumerConfigPatchOutcome::GenerationConflict {
+    backend.queue_patch(Ok(ConsumerConfigPatchReply::GenerationConflict {
         expected_generation: 7,
         actual_generation: 8,
     }));
@@ -311,7 +311,7 @@ fn audit_consumer_persistence_failure_and_uncertainty_keep_distinct_terminal_fac
     ] {
         let mut fixture = Fixture::new();
         let backend = Arc::new(FakeConsumerBackend::default());
-        backend.queue_patch(Ok(ConsumerConfigPatchOutcome::PersistenceIncomplete {
+        backend.queue_patch(Ok(ConsumerConfigPatchReply::PersistenceIncomplete {
             applied,
             previous_generation: 7,
             generation: 7 + u64::from(applied),

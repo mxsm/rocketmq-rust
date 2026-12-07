@@ -694,7 +694,7 @@ impl ConsumerConfigPatchCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConsumerConfigPatchOutcome {
+pub enum ConsumerConfigPatchReply {
     Applied {
         previous_generation: u64,
         generation: u64,

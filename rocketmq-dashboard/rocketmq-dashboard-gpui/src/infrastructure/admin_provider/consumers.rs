@@ -32,7 +32,7 @@ use rocketmq_admin_core::core::{
 use rocketmq_dashboard_common::{
     ConnectionScope, ConsumerCapabilities, ConsumerCategory, ConsumerClientIdentity, ConsumerClientObservation,
     ConsumerClients, ConsumerConfigEntries, ConsumerConfigIdentity, ConsumerConfigPatchCommand,
-    ConsumerConfigPatchOutcome, ConsumerConfigSnapshot, ConsumerConfiguration, ConsumerCreateCommand,
+    ConsumerConfigPatchReply, ConsumerConfigSnapshot, ConsumerConfiguration, ConsumerCreateCommand,
     ConsumerDeleteCommand, ConsumerDiagnosticPayload, ConsumerDiagnosticRequest, ConsumerFailureCode,
     ConsumerFailureStage, ConsumerGroupObservation, ConsumerIdentity, ConsumerInventory, ConsumerMutationGuarantee,
     ConsumerMutationKind, ConsumerMutationReport, ConsumerObservation, ConsumerObservationState, ConsumerProgress,
@@ -300,7 +300,7 @@ impl GpuiAdminProvider {
         self: &Arc<Self>,
         revision: u64,
         command: ConsumerConfigPatchCommand,
-    ) -> Result<ConsumerConfigPatchOutcome, ProviderFailure> {
+    ) -> Result<ConsumerConfigPatchReply, ProviderFailure> {
         let this = Arc::clone(self);
         self.run_owned("gpui-consumer-config-patch", move |cancellation| async move {
             let snapshot = this.snapshot_for_revision(revision)?;
@@ -332,18 +332,18 @@ impl GpuiAdminProvider {
                 rocketmq_admin_core::core::consumer_configuration::ConsumerWorkspaceConfigPatchResult::Applied {
                     previous_version,
                     version,
-                } => ConsumerConfigPatchOutcome::Applied {
+                } => ConsumerConfigPatchReply::Applied {
                     previous_generation: previous_version,
                     generation: version,
                 },
                 rocketmq_admin_core::core::consumer_configuration::ConsumerWorkspaceConfigPatchResult::VersionConflict {
                     expected_version,
                     actual_version,
-                } => ConsumerConfigPatchOutcome::GenerationConflict {
+                } => ConsumerConfigPatchReply::GenerationConflict {
                     expected_generation: expected_version,
                     actual_generation: actual_version,
                 },
-                rocketmq_admin_core::core::consumer_configuration::ConsumerWorkspaceConfigPatchResult::PersistenceIncomplete {applied,previous_version,version,persistence} => ConsumerConfigPatchOutcome::PersistenceIncomplete {
+                rocketmq_admin_core::core::consumer_configuration::ConsumerWorkspaceConfigPatchResult::PersistenceIncomplete {applied,previous_version,version,persistence} => ConsumerConfigPatchReply::PersistenceIncomplete {
                     applied,previous_generation:previous_version,generation:version,persistence:match persistence {
                         rocketmq_admin_core::core::consumer_configuration::ConsumerConfigPersistence::Failed=>rocketmq_dashboard_common::ConsumerConfigPersistence::Failed,
                         rocketmq_admin_core::core::consumer_configuration::ConsumerConfigPersistence::Unconfirmed=>rocketmq_dashboard_common::ConsumerConfigPersistence::Unconfirmed,
