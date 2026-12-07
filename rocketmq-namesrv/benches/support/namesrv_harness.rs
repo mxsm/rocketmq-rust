@@ -195,7 +195,6 @@ pub(crate) fn validate_workload_manifest(manifest: &RouteWorkloadManifest) -> Re
     reason = "Criterion uses the network half while manifest integration tests reuse only the workload contract"
 )]
 pub(crate) mod network {
-    use std::collections::VecDeque;
     use std::net::TcpListener;
     use std::path::PathBuf;
     use std::sync::atomic::AtomicI32;
@@ -486,6 +485,30 @@ pub(crate) mod network {
         success: bool,
     }
 
+    impl RequestSample {
+        fn from_response(started: Instant, response: &RemotingCommand) -> Self {
+            Self {
+                elapsed_micros: started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
+                response_bytes: response.body().map_or(0, |body| body.len()),
+                success: ResponseCode::from(response.code()) == ResponseCode::Success,
+            }
+        }
+    }
+
+    struct TraceSamples {
+        latencies: Vec<u64>,
+        errors: usize,
+        response_bytes: u64,
+    }
+
+    impl TraceSamples {
+        fn record(&mut self, sample: RequestSample) {
+            self.latencies.push(sample.elapsed_micros);
+            self.response_bytes = self.response_bytes.saturating_add(sample.response_bytes as u64);
+            self.errors += usize::from(!sample.success);
+        }
+    }
+
     impl RouteBenchHarness {
         pub(crate) async fn connect(endpoint: CheetahString, connections: usize) -> Result<Self> {
             let runtime_context = RuntimeContext::from_current("namesrv-route-e2e-client");
@@ -571,40 +594,37 @@ pub(crate) mod network {
                 .iter()
                 .filter(|entry| entry.operation == WorkloadOperation::RouteRead && entry.standard_json)
                 .count();
-            let mut latencies = Vec::with_capacity(profile.operations);
-            let mut errors = 0;
-            let mut response_bytes = 0_u64;
-            let mut elapsed = Duration::ZERO;
-            let mut remaining = trace.as_slice();
-            while !remaining.is_empty() {
-                // Keep client-side serialization and compression outside the measured interval.
-                // Unchanged profiles reuse their original request throughout one uninterrupted trace.
-                let mut prepared = VecDeque::new();
-                let count = if profile.registration_change == RegistrationChange::Unchanged {
-                    remaining.len()
-                } else {
-                    prepared = self.prepare_changed_batch(remaining)?;
-                    prepared.len()
-                };
-                let (batch, rest) = remaining.split_at(count);
-                remaining = rest;
-                let started = Instant::now();
-                let mut pending = FuturesUnordered::new();
-                let mut entries = batch.iter().copied();
-                for entry in entries.by_ref().take(profile.connections) {
-                    pending.push(self.execute(entry, prepared.pop_front()));
-                }
-                while let Some(sample) = pending.next().await {
-                    let sample = sample?;
-                    latencies.push(sample.elapsed_micros);
-                    response_bytes = response_bytes.saturating_add(sample.response_bytes as u64);
-                    errors += usize::from(!sample.success);
-                    if let Some(entry) = entries.next() {
-                        pending.push(self.execute(entry, prepared.pop_front()));
+            let mut samples = TraceSamples {
+                latencies: Vec::with_capacity(profile.operations),
+                errors: 0,
+                response_bytes: 0,
+            };
+            let elapsed = match profile.registration_change {
+                RegistrationChange::Unchanged => {
+                    let started = Instant::now();
+                    let mut pending = FuturesUnordered::new();
+                    let mut entries = trace.into_iter();
+                    for entry in entries.by_ref().take(profile.connections) {
+                        pending.push(self.execute(entry));
                     }
+                    while let Some(sample) = pending.next().await {
+                        samples.record(sample?);
+                        if let Some(entry) = entries.next() {
+                            pending.push(self.execute(entry));
+                        }
+                    }
+                    started.elapsed()
                 }
-                elapsed += started.elapsed();
-            }
+                RegistrationChange::Version | RegistrationChange::Churn => {
+                    self.run_changed_trace(&trace, profile.connections, &mut samples)
+                        .await?
+                }
+            };
+            let TraceSamples {
+                mut latencies,
+                errors,
+                response_bytes,
+            } = samples;
             latencies.sort_unstable();
             Ok(RouteTraceMetrics {
                 operations: profile.operations,
@@ -632,7 +652,7 @@ pub(crate) mod network {
                 zone: false,
                 standard_json: true,
             };
-            let sample = self.execute(entry, None).await?;
+            let sample = self.execute(entry).await?;
             if !sample.success {
                 bail!("criterion route request returned a non-success response");
             }
@@ -661,10 +681,36 @@ pub(crate) mod network {
             Ok(())
         }
 
-        fn prepare_changed_batch(&mut self, entries: &[WorkloadTraceEntry]) -> Result<VecDeque<RemotingCommand>> {
+        async fn run_changed_trace(
+            &mut self,
+            mut entries: &[WorkloadTraceEntry],
+            connections: usize,
+            samples: &mut TraceSamples,
+        ) -> Result<Duration> {
+            let mut elapsed = Duration::ZERO;
+            while !entries.is_empty() {
+                // Compression and serialization model work done by the Broker before it sends a registration.
+                let requests = self.prepare_changed_batch(entries)?;
+                entries = &entries[requests.len()..];
+                let started = Instant::now();
+                let mut pending = futures::stream::iter(requests)
+                    .map(|(entry, request)| self.execute_changed(entry, request))
+                    .buffer_unordered(connections);
+                while let Some(sample) = pending.next().await {
+                    samples.record(sample?);
+                }
+                elapsed += started.elapsed();
+            }
+            Ok(elapsed)
+        }
+
+        fn prepare_changed_batch(
+            &mut self,
+            entries: &[WorkloadTraceEntry],
+        ) -> Result<Vec<(WorkloadTraceEntry, RemotingCommand)>> {
             const BATCH_BYTES: usize = 64 * 1024 * 1024;
             let broker_count = self.registrations.len();
-            let mut requests = VecDeque::new();
+            let mut requests = Vec::new();
             let mut bytes = 0;
             for &entry in entries {
                 let request = match entry.operation {
@@ -674,7 +720,7 @@ pub(crate) mod network {
                     }
                 };
                 bytes += size_of::<RemotingCommand>() + request.body().map_or(0, |body| body.len());
-                requests.push_back(request);
+                requests.push((entry, request));
                 if bytes >= BATCH_BYTES {
                     break;
                 }
@@ -682,31 +728,34 @@ pub(crate) mod network {
             Ok(requests)
         }
 
-        async fn execute(&self, entry: WorkloadTraceEntry, prepared: Option<RemotingCommand>) -> Result<RequestSample> {
+        async fn execute(&self, entry: WorkloadTraceEntry) -> Result<RequestSample> {
             let client_index = (entry.topic_index ^ entry.broker_index) % self.clients.len();
-            let _write_turn;
-            let _read_turn;
-            let request = match (entry.operation, prepared) {
-                (WorkloadOperation::RouteRead, None) => self.route_request(entry),
-                (WorkloadOperation::RegistrationWrite, None) => self.registrations[entry.broker_index].initial.clone(),
-                // A Broker sends its next distinct version only once the previous registration is visible.
-                (WorkloadOperation::RegistrationWrite, Some(request)) => {
-                    _write_turn = self.registrations[entry.broker_index].turn.write().await;
-                    request
-                }
-                (WorkloadOperation::RouteRead, Some(request)) => {
-                    let owner = entry.topic_index % self.registrations.len();
-                    _read_turn = self.registrations[owner].turn.read().await;
-                    request
-                }
+            let request = match entry.operation {
+                WorkloadOperation::RouteRead => self.route_request(entry),
+                WorkloadOperation::RegistrationWrite => self.registrations[entry.broker_index].initial.clone(),
             };
             let started = Instant::now();
             let response = self.invoke(client_index, request).await?;
-            Ok(RequestSample {
-                elapsed_micros: started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
-                response_bytes: response.body().map_or(0, |body| body.len()),
-                success: ResponseCode::from(response.code()) == ResponseCode::Success,
-            })
+            Ok(RequestSample::from_response(started, &response))
+        }
+
+        async fn execute_changed(&self, entry: WorkloadTraceEntry, request: RemotingCommand) -> Result<RequestSample> {
+            let client_index = (entry.topic_index ^ entry.broker_index) % self.clients.len();
+            let _read_turn;
+            let _write_turn;
+            match entry.operation {
+                WorkloadOperation::RegistrationWrite => {
+                    // A Broker sends its next distinct version once the previous registration is visible.
+                    _write_turn = self.registrations[entry.broker_index].turn.write().await;
+                }
+                WorkloadOperation::RouteRead => {
+                    let owner = entry.topic_index % self.registrations.len();
+                    _read_turn = self.registrations[owner].turn.read().await;
+                }
+            }
+            let started = Instant::now();
+            let response = self.invoke(client_index, request).await?;
+            Ok(RequestSample::from_response(started, &response))
         }
 
         async fn invoke(&self, client_index: usize, request: RemotingCommand) -> Result<RemotingCommand> {
