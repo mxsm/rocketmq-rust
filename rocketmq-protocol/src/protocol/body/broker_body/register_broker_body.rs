@@ -227,15 +227,9 @@ impl RegisterBrokerBody {
 
         // Fast path: non-compressed data
         if !compressed {
-            // One UTF-8 check of the whole body instead of one per JSON string: a large topic
-            // table holds hundreds of thousands of short strings, and `from_str` trusts its input.
-            // Both forms reject the same bodies, since a non-ASCII byte outside a JSON string is
-            // a syntax error anyway.
-            let text = std::str::from_utf8(bytes.as_ref()).map_err(|source| {
-                error!("Failed to decode RegisterBrokerBody: {:?}", source);
-                invalid_registration_source(source)
-            })?;
-            let body = serde_json::from_str::<RegisterBrokerBody>(text).map_err(|source| {
+            // A large topic table holds hundreds of thousands of short strings; checking UTF-8
+            // once for the whole body instead of per string is much cheaper.
+            let body = crate::protocol::json_from_slice::<RegisterBrokerBody>(bytes.as_ref()).map_err(|source| {
                 error!("Failed to decode RegisterBrokerBody: {:?}", source);
                 invalid_registration_source(source)
             })?;
@@ -602,7 +596,8 @@ mod tests {
     }
 
     /// The uncompressed path checks UTF-8 once and parses the body as text; it must accept and
-    /// reject exactly the bodies a byte-slice parse does, and decode the same values.
+    /// reject exactly the bodies a byte-slice parse does, and decode the same values. That
+    /// includes invalid UTF-8 in a skipped unknown field, which a byte-slice parse accepts.
     #[test]
     fn uncompressed_decode_matches_a_byte_slice_parse() {
         let empty = String::from_utf8(RegisterBrokerBody::default().encode(false)).expect("encoded body is JSON text");
@@ -634,6 +629,13 @@ mod tests {
         invalid_in_string[at + 3] = 0xff;
         let mut invalid_outside_string = with_table(b"{}");
         invalid_outside_string.insert(1, 0xc3);
+        let mut invalid_in_unknown_field = with_table(b"{}");
+        invalid_in_unknown_field.splice(1..1, br#""unknown":"bad?","#.iter().copied());
+        let at = invalid_in_unknown_field
+            .iter()
+            .position(|byte| *byte == b'?')
+            .expect("placeholder");
+        invalid_in_unknown_field[at] = 0xff;
         let mut trailing = with_table(b"{}");
         trailing.extend_from_slice(b" x");
 
@@ -644,6 +646,7 @@ mod tests {
             with_table(br#"{"wrong":{"topicName":"wrong","readQueueNums":"8"}}"#),
             invalid_in_string,
             invalid_outside_string,
+            invalid_in_unknown_field,
             trailing,
         ];
         let mut accepted = 0;
@@ -669,7 +672,10 @@ mod tests {
                 ),
             }
         }
-        assert_eq!(accepted, 2, "the valid table and the duplicate key decode");
+        assert_eq!(
+            accepted, 3,
+            "the valid table, the duplicate key and the skipped invalid field decode"
+        );
         let decoded = RegisterBrokerBody::decode(&Bytes::from(bodies[0].clone()), false, RocketMqVersion::V5_0_0)
             .expect("valid body decodes");
         let table = decoded
