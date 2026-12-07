@@ -100,39 +100,7 @@ pub trait EvaluationContext {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageEvaluationContext {
     /// Internal storage for context variables
-    #[serde(with = "hashmap_serde")]
     properties: HashMap<CheetahString, CheetahString, RandomState>,
-}
-
-// Custom serde implementation for HashMap with RandomState
-mod hashmap_serde {
-    use super::*;
-    use serde::Deserialize;
-    use serde::Deserializer;
-    use serde::Serialize;
-    use serde::Serializer;
-
-    pub fn serialize<S>(
-        map: &HashMap<CheetahString, CheetahString, RandomState>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let standard_map: HashMap<CheetahString, CheetahString> =
-            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        standard_map.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<HashMap<CheetahString, CheetahString, RandomState>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let standard_map: HashMap<CheetahString, CheetahString> = HashMap::deserialize(deserializer)?;
-        let mut ahash_map = HashMap::with_hasher(RandomState::default());
-        ahash_map.extend(standard_map);
-        Ok(ahash_map)
-    }
 }
 
 impl Default for MessageEvaluationContext {
