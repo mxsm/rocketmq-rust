@@ -72,6 +72,8 @@ namesrvWorkloadAdmissionTimeoutMillis = 100
 routeFreshnessSampleInterval = 1000
 namesrvTypedZoneRouteEnable = false
 namesrvTypedZoneRouteShadow = false
+# Keep the route response cache off: writing a route response costs less than a
+# cache lookup, and enabling it raised CPU per route read and RSS in benchmarks.
 namesrvRouteResponseCacheEnable = false
 namesrvRouteResponseCacheMaxBytes = 67108864
 namesrvRouteResponseCacheMaxEntries = 10000

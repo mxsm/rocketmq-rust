@@ -52,7 +52,7 @@ needWaitForService = false
 | `scanNotActiveBrokerInterval` | u64 / `5000` | Milliseconds; domain range `1..=3600000`, restart required for administrative changes. |
 | `needWaitForService` | bool / `false` | Enables the configured startup waiting behavior; restart required. |
 | `waitSecondsForService` | i32 / `45` | Seconds, range `0..=3600`; distinct from scan intervals in milliseconds. |
-| `namesrvRouteResponseCacheEnable` | bool / `false` | Runtime-selectable route response cache behavior. Cache capacity and shard settings are separate configuration fields. |
+| `namesrvRouteResponseCacheEnable` | bool / `false` | Route response cache, switchable at runtime. Keep it off: writing a route response costs less than a cache lookup, and enabling the cache raised NameServer CPU per route read and memory in benchmarks at route widths 4 and 16. Zone-filtered requests and `orderMessageEnable=true` bypass it. Capacity and shard settings are separate fields. |
 | `enableRegistrationDelta` | bool / `true` | Publishes only the topic routes a registration changed. Set `false` to roll back to full route rebuilds; read at startup only. |
 | `enableControllerInNamesrv` | bool / `false` | Requires the `embedded-controller` feature; without it, startup fails. This is separate from ordinary NameServer route service. |
 
