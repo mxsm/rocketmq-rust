@@ -14,6 +14,8 @@ Business command construction uses [`RemotingCommandFactory`](src/protocol/remot
 
 The hidden `__request_header_codec` module is support for generated code, not a general integration entry point. Networking, frame limits, connection admission, and request deadlines belong to [rocketmq-transport](../rocketmq-transport/README.md).
 
+Compressed Broker registrations use the zlib stream format accepted by Apache RocketMQ 5.5.0. Rust NameServers also accept the raw DEFLATE format sent by older Rust Brokers. Upgrade Rust NameServers before upgrading Brokers that send compressed registrations.
+
 ## Features
 
 Default features are empty. `simd` enables accelerated decoding paths through `simd-json`; callers still use the same protocol APIs. There is no server binary in this package.
