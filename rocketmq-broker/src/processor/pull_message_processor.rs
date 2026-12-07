@@ -700,7 +700,7 @@ pub(super) fn rewrite_response_for_static_topic(
     };
     let mapping_detail = validated_mapping.mapping_detail;
     let leader_item = validated_mapping.leader_item;
-    let current_item = validated_mapping.current_item;
+    let mut current_item = validated_mapping.current_item;
     let earliest_item = validated_mapping.earliest_item;
     let mapping_items = validated_mapping.mapping_items;
 
@@ -742,8 +742,9 @@ pub(super) fn rewrite_response_for_static_topic(
             } else if request_offset >= max_offset {
                 if let Some(next_item) = TopicQueueMappingUtils::find_next(mapping_items, Some(current_item), true) {
                     is_revised = true;
-                    next_begin_offset = next_item.start_offset;
-                    min_offset = next_item.start_offset;
+                    current_item = next_item;
+                    next_begin_offset = current_item.start_offset;
+                    min_offset = current_item.start_offset;
                     max_offset = min_offset;
                     response_code = ResponseCode::PullRetryImmediately;
                 } else {
@@ -760,8 +761,9 @@ pub(super) fn rewrite_response_for_static_topic(
                 response_code = ResponseCode::PullRetryImmediately;
             } else if request_offset >= max_offset {
                 if let Some(next_item) = TopicQueueMappingUtils::find_next(mapping_items, Some(current_item), true) {
-                    next_begin_offset = next_item.start_offset;
-                    min_offset = next_item.start_offset;
+                    current_item = next_item;
+                    next_begin_offset = current_item.start_offset;
+                    min_offset = current_item.start_offset;
                     max_offset = min_offset;
                     response_code = ResponseCode::PullRetryImmediately;
                 } else {
@@ -1716,6 +1718,64 @@ mod tests {
                     response_header.group_sys_flag,
                     response_header.forbidden_type,
                 )
+            );
+        }
+    }
+
+    #[test]
+    fn static_topic_response_rewrite_at_segment_boundary() {
+        for (logical_starts, expected_code, expected_offsets) in [
+            (
+                vec![100, 200],
+                ResponseCode::PullRetryImmediately,
+                (200, 200, 300, Some(200)),
+            ),
+            (
+                vec![0, 100, 200],
+                ResponseCode::PullRetryImmediately,
+                (200, 200, 300, Some(200)),
+            ),
+            (vec![100], ResponseCode::PullNotFound, (180, 100, 200, Some(100))),
+        ] {
+            let items: Vec<_> = logical_starts
+                .iter()
+                .enumerate()
+                .map(|(generation, &offset)| static_topic_mapping_item(generation as i32, offset))
+                .collect();
+            let current = items.iter().find(|item| item.logic_offset == 100).cloned();
+            let leader = items.last().cloned();
+            let mut context = static_topic_mapping_context(items, leader, current);
+            let request = PullMessageRequestHeader {
+                queue_offset: 80,
+                ..Default::default()
+            };
+            let mut header = PullMessageResponseHeader {
+                next_begin_offset: 80,
+                min_offset: 0,
+                max_offset: 80,
+                ..Default::default()
+            };
+            let mut response = rewrite_response_for_static_topic(
+                &application_remoting_command_factory(),
+                &request,
+                &mut header,
+                &mut context,
+                ResponseCode::PullNotFound,
+            )
+            .unwrap()
+            .unwrap();
+
+            assert_eq!(response.code(), expected_code as i32);
+            let header = response.read_custom_header_mut::<PullMessageResponseHeader>().unwrap();
+            assert_eq!(
+                (
+                    header.next_begin_offset,
+                    header.min_offset,
+                    header.max_offset,
+                    header.offset_delta
+                ),
+                expected_offsets,
+                "logical starts {logical_starts:?}",
             );
         }
     }
