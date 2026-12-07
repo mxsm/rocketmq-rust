@@ -2,7 +2,7 @@
 title: "性能对标：RocketMQ Rust 与 Java 5.5.0"
 ---
 
-本页给出 RocketMQ Rust 与 Apache RocketMQ 5.5.0 在同一台机器、同样负载下的对比。所有数字都在 2026 年 11 月于同一台主机上测得，服务进程与压测客户端绑定在不同的 CPU 上。它们反映所列负载下的相对开销与吞吐，不是生产部署的容量；容量规划见[容量与性能](capacity-performance.md)。
+本页给出 RocketMQ Rust 与 Apache RocketMQ 5.5.0 在同一台机器、同样负载下的对比。Broker 和 Proxy 于 2026 年 11 月测量。12 月的 NameServer 对照在同一台主机上运行，服务与压测客户端分别绑定不同的 CPU。它们反映所列负载下的相对开销与吞吐，不是生产部署的容量；容量规划见[容量与性能](capacity-performance.md)。
 
 <a href="/benchmarks/2026-11-28/aliyun-conclusions.zh-CN.html" hrefLang="zh-CN">阿里云多机性能测试结论</a>汇总了 2026 年 11 月 28 日在单副本 Broker、gRPC Proxy 和三副本集群上测试的 26 个场景。测试服务器由维护者个人自费租用。
 
@@ -17,10 +17,10 @@ title: "性能对标：RocketMQ Rust 与 Java 5.5.0"
 | `SYNC_FLUSH` | 4 连接 1.04 倍，单连接 0.96 倍；两边都受 `msync` 延迟限制 |
 | 三副本（Controller 模式） | 1.20–1.43 倍，Broker 每条 CPU 为 Java 的 70%–79% |
 | Proxy，gRPC 发送 | 所测负载下吞吐为 Java Proxy 的 1.1–3.6 倍（不是相邻测得，见下文） |
-| NameServer，路由读取 | 每个 Topic 4 个 Broker 时吞吐为 Java 的 1.37 倍，16 个时 1.84 倍；每次读取 CPU 为 Java 的 71%–82% |
-| NameServer，Broker 注册 | 吞吐为 Java 的 1.02–1.53 倍，每次注册 CPU 为 Java 的 17%–63%；Topic 表越大，领先越少 |
+| NameServer，路由读取 | 每个 Topic 有 4 个和 16 个 Broker 时，吞吐分别为 Java 的 1.35 倍和 1.84 倍，单次读取的 CPU 分别为 Java 的 82% 和 71%。 |
+| NameServer，Broker 注册 | 含 2,000 至 10,000 个 Topic 的同版本 JSON 注册中，吞吐为 Java 的 2.58 至 3.02 倍，单次注册的 CPU 为 Java 的 9% 至 21%。 |
 
-目前只有一种负载 Rust 仍低于 Java：单连接、大量请求在途的异步发送（0.96 倍）。
+单连接、大量请求在途的 Broker 异步发送吞吐为 Java 的 0.96 倍。
 
 ## 测试环境
 
@@ -28,7 +28,7 @@ title: "性能对标：RocketMQ Rust 与 Java 5.5.0"
 | --- | --- |
 | 主机 | Intel Core i7-11700K（8 核 16 线程），Windows 上的 Docker Desktop，WSL 2 Linux 虚拟机（内核 6.18，16 GB 内存） |
 | CPU 分配 | NameServer、Broker、Proxy 绑定逻辑 CPU 0–7（4 个物理核的超线程）；压测客户端绑定 CPU 8–15 |
-| 网络与存储 | 回环地址；存储在容器自身的文件系统上，不是 tmpfs |
+| 网络与存储 | Broker 和 Proxy 使用回环地址。12 月的 NameServer 对照使用本机 Docker 桥接网络。Broker 数据写入容器文件系统。 |
 | RocketMQ Rust | 按发布镜像的方式构建（`docker/Dockerfile.base`）：发布特性，Broker 使用 PGO 与 BOLT，Proxy 使用 PGO |
 | RocketMQ Java | `apache/rocketmq:5.5.0` 镜像，默认启动脚本与 JVM 参数（OpenJDK 8） |
 | Broker 默认配置 | 单副本、`ASYNC_FLUSH`、1 KiB 消息，除非章节另有说明 |
@@ -103,35 +103,38 @@ Java Proxy 比 Rust Proxy 早一天测量，主机与设置相同，但不是相
 
 ## NameServer：路由读取与 Broker 注册
 
-NameServer 绑定 CPU 0–7，压测客户端绑定 CPU 8–15，各在一个容器里，同一个 Docker 网络。两种 NameServer 用同一个客户端 `rocketmq-namesrv/benches` 的 `namesrv_route_e2e_bench` 和同样带种子的负载。Rust NameServer 按发布镜像的特性构建（mimalloc，没有 PGO）。每次运行启动一个新的 NameServer，注册 Broker 和 Topic，先跑一遍负载预热，再跑一遍计量。NameServer CPU 是计量那一遍中容器的 CPU 时间除以操作数，内存是服务进程的峰值常驻内存。表中为 4 轮的中位数，Java 与 Rust 轮流先跑；每次运行都没有错误。
+2026-12-08 的对照在同一台 Docker Desktop Linux 引擎上运行。RocketMQ-Rust 版本为 `b50857796`，使用 Rust 1.95.0、release 模式和发行镜像的特性 `observability,otlp-metrics,otlp-traces,otlp-logs,allocator-mimalloc`。Java 使用官方 `apache/rocketmq:5.5.0` 镜像、Temurin OpenJDK 8u482 和默认的 1 GiB 堆。NameServer 绑定逻辑 CPU 0–7，同一个 Rust 客户端绑定 CPU 8–15，二者通过本机 Docker 桥接网络通信。两端使用种子 `20261205`，清单将 `standardJsonPercent` 设为 50、`zonePercent` 设为 0。每一档负载交替运行四轮。每次启动全新的 NameServer，用一个客户端进程完整预热，再用第二个进程测量。104 次正式测量共完成 16,333,600 次操作，全部零错误。
 
-| 负载 | Rust | Java 5.5.0 | Rust / Java | Rust 每次操作 CPU | p99，Rust / Java |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 路由读取：2 万个 Topic，每个 4 个 Broker，64 个连接 | 12.27 万/秒 | 8.98 万/秒 | 1.37 倍 | 49 µs（Java 的 82%） | 1.27 / 2.42 ms |
-| 路由读取：每个 Topic 16 个 Broker | 11.71 万/秒 | 6.38 万/秒 | 1.84 倍 | 57 µs（71%） | 1.52 / 3.93 ms |
-| 路由读取，另有 1% 为 4,000 个 Topic 的 Broker 注册 | 7.01 万/秒 | 3.69 万/秒 | 1.90 倍 | 106 µs（79%） | 3.39 / 6.07 ms |
-| 无变化注册，2,000 个 Topic | 917/秒 | 598/秒 | 1.53 倍 | 2.2 ms（17%） | 1.57 / 2.85 ms |
-| 无变化注册，5,000 个 Topic | 380/秒 | 353/秒 | 1.08 倍 | 5.2 ms（44%） | 3.58 / 4.15 ms |
-| 无变化注册，1 万个 Topic | 173/秒 | 169/秒 | 1.02 倍 | 11.3 ms（63%） | 7.75 / 10.63 ms |
+`reg-noop` 重发相同版本及配置，`reg-version` 在每次注册时递增该 Broker 的数据版本，`reg-churn` 还会替换 1% 的 Topic 名称。`-z` 表示注册请求体使用 zlib 压缩。混合负载的正式请求包含 39,600 次路由读取和 400 次各携带 4,000 个 Topic 的注册，延迟列涵盖两种操作。
 
-无变化注册指一个 Broker 以相同的数据版本再次发送整张 Topic 表，单连接、一次一个请求。两边的主要开销都是解码 JSON 请求体，所以 5,000 个 Topic 以上时吞吐接近；1 万个 Topic 时 Java 的中位延迟低 4%（5.49 对 5.72 ms），Rust 的 CPU 少 37%。
+吞吐与延迟取自正式请求序列。每次操作 CPU 用服务端容器在第二个客户端进程整个运行期间的 cgroup CPU 时间增量除以正式操作数。这段时间覆盖连接建立、拓扑注册、内部预热、正式请求、随后 Criterion 的路由读取，以及关闭连接。内存档有 100 个正式操作，注册档有 200 个，因此这两类的 CPU 数值也包含上述固定步骤的开销。峰值内存取第二个客户端进程结束时，内核报告的 NameServer 进程 `VmHWM`。
 
-| 持有的路由 | Rust 峰值内存 | Java 峰值内存 |
-| --- | ---: | ---: |
-| 2 万个 Topic，每个 1 个 Broker | 78 MB | 459 MB |
-| 2 万个 Topic，每个 4 个 Broker | 118 MB | 461 MB |
-| 10 万个 Topic，每个 1 个 Broker | 202 MB | 624 MB |
-| 2 万个 Topic，每个 4 个 Broker，读取 100 万次后 | 182 MB | 643 MB |
-| 2 万个 Topic，每个 16 个 Broker，读取 100 万次后 | 388 MB | 787 MB |
+| 负载 | Rust 操作/秒 | Java 操作/秒 | Rust / Java | Rust CPU µs/操作 | Java CPU µs/操作 | Rust p99 ms | Java p99 ms | Rust 峰值 MiB | Java 峰值 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `reg-noop-2k` | 1,645 | 609 | 2.70 | 1,172.74 | 12,706.84 | 0.886 | 2.697 | 56.0 | 616.8 |
+| `reg-noop-5k` | 934 | 309 | 3.02 | 2,081.57 | 12,794.40 | 1.556 | 5.034 | 64.2 | 614.8 |
+| `reg-noop-10k` | 422 | 163 | 2.58 | 4,199.24 | 20,464.40 | 3.368 | 11.136 | 73.3 | 622.2 |
+| `read-20k-w4-1m` | 128,710 | 95,267 | 1.35 | 46.90 | 56.95 | 1.087 | 2.168 | 179.1 | 636.9 |
+| `read-20k-w16-1m` | 120,082 | 65,284 | 1.84 | 56.53 | 80.09 | 1.296 | 3.881 | 358.0 | 784.8 |
+| `mixed-20k-w4` | 93,540 | 34,772 | 2.69 | 68.83 | 139.85 | 1.836 | 6.593 | 318.7 | 648.9 |
+| `mem-20k` | 5,603 | 1,988 | 2.82 | 626.56 | 7,054.35 | 0.265 | 0.857 | 78.6 | 450.9 |
+| `mem-20k-w4` | 5,855 | 2,156 | 2.72 | 979.24 | 6,387.91 | 0.265 | 0.779 | 107.8 | 466.5 |
+| `mem-100k` | 5,680 | 2,001 | 2.84 | 1,054.82 | 13,079.32 | 0.258 | 0.817 | 191.2 | 624.4 |
+| `reg-noop-10k-z` | 437 | 111 | 3.95 | 4,471.03 | 24,617.91 | 3.019 | 13.332 | 71.6 | 616.4 |
+| `reg-version-5k` | 513 | 308 | 1.67 | 3,752.72 | 11,383.52 | 2.921 | 4.871 | 63.1 | 606.8 |
+| `reg-version-10k-z` | 268 | 104 | 2.58 | 7,241.14 | 22,892.80 | 5.389 | 14.281 | 70.0 | 609.8 |
+| `reg-churn-10k` | 209 | 133 | 1.56 | 9,481.44 | 24,110.02 | 6.787 | 19.852 | 116.4 | 641.2 |
 
-Java 镜像以固定 1 GB 堆（`-Xms1g -Xmx1g`）启动 NameServer，所以它的内存更多反映堆设置，而不是持有的路由。
+每个 Topic 有 4 个和 16 个 Broker 时，Rust 路由读取吞吐分别为 Java 的 1.35 倍和 1.84 倍。含 1% 注册的混合负载中，Rust 与 Java 的吞吐中位数分别为每秒 93,540 和 34,772 次，端到端 p99 分别为 1.836 和 6.593 ms。对 10,000 个 Topic 重复发送同版本的压缩注册时，两者分别达到每秒 437 和 111 次。
+
+完整负载清单和 Docker 复现命令见 [NameServer 基准 README](https://github.com/mxsm/rocketmq-rust/blob/main/rocketmq-namesrv/benches/README.md)。
 
 ## 尚未覆盖
 
-- 多台机器与真实网络：以上结果都来自同一台主机的回环地址。在专用机器上的完整基准测试正在筹备，所需机器与赞助方式见 [issue #12801](https://github.com/mxsm/rocketmq-rust/issues/12801)。
+- 多台机器与物理网络仍有待单独测量。在专用机器上的完整基准测试正在筹备，所需机器与赞助方式见 [issue #12801](https://github.com/mxsm/rocketmq-rust/issues/12801)。
 - Push 与 POP 消费、TAG 与 SQL 过滤、读取已不在页缓存中的数据、大量 Topic 与队列，以及长时间运行与故障切换测试。
 - 经 Proxy 的消费：只测了 gRPC 发送。
-- NameServer：会改变 Topic 的注册、zone 过滤路由、大量 Broker 同时注册，都没有与 Java 对比。
+- NameServer 的 zone 过滤路由，以及大量 Broker 在同一时间集中注册的场景。
 
 ## 复现测量
 
