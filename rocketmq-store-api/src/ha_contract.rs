@@ -92,7 +92,9 @@ impl ReplicaCount {
 pub enum AckPolicy {
     /// Require only the local durable watermark.
     LocalDurable,
-    /// Require the local leader and the configured number of unique in-sync members.
+    /// Requires the configured total number of durable acknowledgements, including
+    /// one from the local leader. Each distinct remote member of the sync-state
+    /// set counts once its durable offset reaches the required offset.
     ReplicaCount(ReplicaCount),
     /// Require the local leader and every member of the current sync-state set.
     AllInSyncSet,
