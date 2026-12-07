@@ -396,18 +396,20 @@ impl Display for OrderInfo {
 }
 
 impl OrderInfo {
-    /// Builds a list of offsets from a given list of queue offsets.
-    /// If the list contains only one element, it returns the same list.
-    /// Otherwise, it returns a list where each element is the difference
-    /// between the current and the first element.
+    /// Encodes queue offsets using the first offset as the absolute base.
+    ///
+    /// An empty input produces an empty vector. For a nonempty input, element
+    /// zero holds the base and each later element holds its offset minus the base.
+    /// For example, `[100, 103, 109]` is stored as `[100, 3, 9]`.
     ///
     /// # Arguments
     ///
-    /// * `queue_offset_list` - A vector of queue offsets.
+    /// * `queue_offset_list` - Queue offsets in ascending order.
     ///
     /// # Returns
     ///
-    /// A vector of offsets.
+    /// An encoded offset vector with the first element stored verbatim and
+    /// subsequent elements stored relative to it.
     pub fn build_offset_list(queue_offset_list: Vec<u64>) -> Vec<u64> {
         if queue_offset_list.is_empty() {
             return Vec::new();
