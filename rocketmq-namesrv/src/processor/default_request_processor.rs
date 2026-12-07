@@ -137,12 +137,9 @@ impl DefaultRequestProcessor {
             RequestCode::QueryDataVersion => self.query_broker_topic_config(request),
             //handle register broker
             RequestCode::RegisterBroker => {
-                self.process_register_broker(
-                    broker_session
-                        .ok_or_else(|| crate::namesrv_error::invariant("namesrv.register_broker.session_missing"))?,
-                    request,
-                )
-                .await
+                let session = broker_session
+                    .ok_or_else(|| crate::namesrv_error::invariant("namesrv.register_broker.session_missing"))?;
+                rocketmq_runtime::task::box_in_place(|| self.process_register_broker(session, request)).await
             }
             RequestCode::UnregisterBroker => self.process_unregister_broker(request),
             RequestCode::BrokerHeartbeat => self.process_broker_heartbeat(

@@ -23,51 +23,141 @@ use crate::protocol::static_topic::topic_queue_mapping_detail::TopicQueueMapping
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use crate::protocol::DataVersion;
 
+mod representation {
+    use super::*;
+
+    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+    #[serde(from = "TopicConfigAndMappingWire<T>", bound(deserialize = "T: Deserialize<'de>"))]
+    pub struct TopicConfigAndMappingSerializeWrapper<T> {
+        #[serde(rename = "topicQueueMappingInfoMap")]
+        pub topic_queue_mapping_info_map: HashMap<CheetahString, TopicQueueMappingInfo>,
+        #[serde(rename = "topicQueueMappingDetailMap")]
+        pub topic_queue_mapping_detail_map: HashMap<CheetahString, TopicQueueMappingDetail>,
+        #[serde(rename = "mappingDataVersion")]
+        pub mapping_data_version: DataVersion,
+        #[serde(flatten)]
+        pub topic_config_serialize_wrapper: TopicConfigSerializeWrapper<T>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+    pub struct TopicConfigSerializeWrapper<T> {
+        #[serde(rename = "topicConfigTable")]
+        pub topic_config_table: HashMap<CheetahString, T>,
+        #[serde(rename = "dataVersion")]
+        pub data_version: DataVersion,
+    }
+}
+
+pub(crate) use representation::TopicConfigAndMappingSerializeWrapper as BrokerTopicConfigAndMapping;
+use representation::TopicConfigSerializeWrapper as BrokerTopicTable;
+
 /// A broker's topic configuration and static topic mappings, as sent in a registration body.
 ///
 /// The JSON object carries the mapping fields and the [`TopicConfigSerializeWrapper`] fields
 /// side by side. Decoding reads all five fields in one pass: through `#[serde(flatten)]` serde
 /// would first buffer the whole object, the topic table included, as generic values and then
 /// decode it a second time, which cost most of a NameServer's CPU per broker registration.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(from = "TopicConfigAndMappingWire")]
-pub struct TopicConfigAndMappingSerializeWrapper {
-    #[serde(rename = "topicQueueMappingInfoMap")]
-    pub topic_queue_mapping_info_map: HashMap<CheetahString /* topic */, TopicQueueMappingInfo>,
+pub type TopicConfigAndMappingSerializeWrapper = BrokerTopicConfigAndMapping<TopicConfig>;
+/// Snapshot of topic configurations in a broker registration.
+pub type TopicConfigSerializeWrapper = BrokerTopicTable<TopicConfig>;
+/// Routing queue properties and complete static mappings from a validated registration.
+pub type RouteRegistrationTopics = BrokerTopicConfigAndMapping<RegistrationQueueConfig>;
 
-    #[serde(rename = "topicQueueMappingDetailMap")]
-    pub topic_queue_mapping_detail_map: HashMap<CheetahString /* topic */, TopicQueueMappingDetail>,
+/// Queue properties used by the NameServer after the complete topic configuration was validated.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(from = "TopicConfig")]
+pub struct RegistrationQueueConfig {
+    pub read_queue_nums: u32,
+    pub write_queue_nums: u32,
+    pub perm: u32,
+    pub topic_sys_flag: u32,
+}
 
-    #[serde(rename = "mappingDataVersion")]
-    pub mapping_data_version: DataVersion,
-
-    #[serde(flatten)]
-    pub topic_config_serialize_wrapper: TopicConfigSerializeWrapper,
+impl From<TopicConfig> for RegistrationQueueConfig {
+    fn from(config: TopicConfig) -> Self {
+        Self {
+            read_queue_nums: config.read_queue_nums,
+            write_queue_nums: config.write_queue_nums,
+            perm: config.perm,
+            topic_sys_flag: config.topic_sys_flag,
+        }
+    }
 }
 
 /// The decoded form of [`TopicConfigAndMappingSerializeWrapper`]: the same required fields, with
 /// unknown fields ignored, all at the top level.
 #[derive(Deserialize)]
-struct TopicConfigAndMappingWire {
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
+struct TopicConfigAndMappingWire<T> {
     #[serde(rename = "topicQueueMappingInfoMap")]
     topic_queue_mapping_info_map: HashMap<CheetahString, TopicQueueMappingInfo>,
     #[serde(rename = "topicQueueMappingDetailMap")]
     topic_queue_mapping_detail_map: HashMap<CheetahString, TopicQueueMappingDetail>,
     #[serde(rename = "mappingDataVersion")]
     mapping_data_version: DataVersion,
-    #[serde(rename = "topicConfigTable")]
-    topic_config_table: HashMap<CheetahString, TopicConfig>,
+    #[serde(rename = "topicConfigTable", deserialize_with = "decode_topic_configs")]
+    topic_config_table: HashMap<CheetahString, T>,
     #[serde(rename = "dataVersion")]
     data_version: DataVersion,
 }
 
-impl From<TopicConfigAndMappingWire> for TopicConfigAndMappingSerializeWrapper {
-    fn from(wire: TopicConfigAndMappingWire) -> Self {
+thread_local! {
+    static REGISTRATION_TOPIC_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn with_registration_topic_hint<T>(hint: usize, decode: impl FnOnce() -> T) -> T {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REGISTRATION_TOPIC_HINT.set(self.0);
+        }
+    }
+    let _restore = Restore(REGISTRATION_TOPIC_HINT.replace(hint));
+    decode()
+}
+
+fn decode_topic_configs<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<HashMap<CheetahString, T>, D::Error> {
+    struct Topics<T>(usize, std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Topics<T> {
+        type Value = HashMap<CheetahString, T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut source: M) -> Result<Self::Value, M::Error> {
+            let mut topics = HashMap::new();
+            while let Some((name, config)) = source.next_entry()? {
+                let distinct = topics.len();
+                if distinct >= 256 && distinct == topics.capacity() && self.0 > distinct && !topics.contains_key(&name)
+                {
+                    // Grow only when this new key would already force a resize. Large property
+                    // values and filter lists do not justify reserving more topic buckets.
+                    let target = self.0.min(distinct.saturating_mul(4));
+                    let _ = topics.try_reserve(target - distinct);
+                }
+                topics.insert(name, config);
+            }
+            Ok(topics)
+        }
+    }
+    let hint = REGISTRATION_TOPIC_HINT.get();
+    if hint < 256 {
+        HashMap::deserialize(de)
+    } else {
+        de.deserialize_map(Topics(hint, std::marker::PhantomData))
+    }
+}
+
+impl<T> From<TopicConfigAndMappingWire<T>> for BrokerTopicConfigAndMapping<T> {
+    fn from(wire: TopicConfigAndMappingWire<T>) -> Self {
         Self {
             topic_queue_mapping_info_map: wire.topic_queue_mapping_info_map,
             topic_queue_mapping_detail_map: wire.topic_queue_mapping_detail_map,
             mapping_data_version: wire.mapping_data_version,
-            topic_config_serialize_wrapper: TopicConfigSerializeWrapper {
+            topic_config_serialize_wrapper: BrokerTopicTable {
                 topic_config_table: wire.topic_config_table,
                 data_version: wire.data_version,
             },
@@ -75,7 +165,7 @@ impl From<TopicConfigAndMappingWire> for TopicConfigAndMappingSerializeWrapper {
     }
 }
 
-impl TopicConfigAndMappingSerializeWrapper {
+impl<T> BrokerTopicConfigAndMapping<T> {
     pub fn topic_queue_mapping_info_map(&self) -> &HashMap<CheetahString, TopicQueueMappingInfo> {
         &self.topic_queue_mapping_info_map
     }
@@ -87,21 +177,13 @@ impl TopicConfigAndMappingSerializeWrapper {
     pub fn mapping_data_version(&self) -> &DataVersion {
         &self.mapping_data_version
     }
-    pub fn topic_config_serialize_wrapper(&self) -> &TopicConfigSerializeWrapper {
+    pub fn topic_config_serialize_wrapper(&self) -> &BrokerTopicTable<T> {
         &self.topic_config_serialize_wrapper
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-pub struct TopicConfigSerializeWrapper {
-    #[serde(rename = "topicConfigTable")]
-    pub topic_config_table: HashMap<CheetahString, TopicConfig>,
-    #[serde(rename = "dataVersion")]
-    pub data_version: DataVersion,
-}
-
-impl TopicConfigSerializeWrapper {
-    pub fn topic_config_table(&self) -> &HashMap<CheetahString, TopicConfig> {
+impl<T> BrokerTopicTable<T> {
+    pub fn topic_config_table(&self) -> &HashMap<CheetahString, T> {
         &self.topic_config_table
     }
 

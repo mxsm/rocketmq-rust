@@ -29,6 +29,9 @@ use rocketmq_model::version::RocketMqVersion;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::protocol::body::topic_info_wrapper::topic_config_wrapper::BrokerTopicConfigAndMapping;
+use crate::protocol::body::topic_info_wrapper::topic_config_wrapper::RegistrationQueueConfig;
+#[cfg(test)]
 use crate::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use crate::protocol::static_topic::topic_queue_mapping_info::TopicQueueMappingInfo;
 use crate::protocol::DataVersion;
@@ -38,13 +41,25 @@ use crate::protocol::RemotingSerializable;
 macro_rules! error { ($($tokens:tt)*) => { let _ = format_args!($($tokens)*); }; }
 macro_rules! debug { ($($tokens:tt)*) => { let _ = format_args!($($tokens)*); }; }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
-pub struct RegisterBrokerBody {
-    #[serde(rename = "topicConfigSerializeWrapper")]
-    pub topic_config_serialize_wrapper: TopicConfigAndMappingSerializeWrapper,
-    #[serde(rename = "filterServerList")]
-    pub filter_server_list: Vec<CheetahString>,
+mod representation {
+    use super::*;
+
+    #[derive(Debug, Serialize, Deserialize, Clone, Default)]
+    #[serde(bound(deserialize = "T: Deserialize<'de>"))]
+    pub struct RegisterBrokerBody<T> {
+        #[serde(rename = "topicConfigSerializeWrapper")]
+        pub topic_config_serialize_wrapper: BrokerTopicConfigAndMapping<T>,
+        #[serde(rename = "filterServerList")]
+        pub filter_server_list: Vec<CheetahString>,
+    }
 }
+
+use representation::RegisterBrokerBody as BrokerRegistrationBody;
+
+/// Complete registration body exchanged by Brokers and NameServers.
+pub type RegisterBrokerBody = BrokerRegistrationBody<TopicConfig>;
+/// Validated registration retaining the topic properties needed to publish routes.
+pub type RouteRegistrationBody = BrokerRegistrationBody<RegistrationQueueConfig>;
 
 /// Resource limits applied while decoding a broker registration body.
 ///
@@ -73,25 +88,27 @@ impl Default for RegisterBrokerDecodeLimits {
     }
 }
 
-impl RegisterBrokerBody {
+impl<T> BrokerRegistrationBody<T> {
     pub fn new(
-        topic_config_serialize_wrapper: TopicConfigAndMappingSerializeWrapper,
+        topic_config_serialize_wrapper: BrokerTopicConfigAndMapping<T>,
         filter_server_list: Vec<CheetahString>,
     ) -> Self {
-        RegisterBrokerBody {
+        Self {
             topic_config_serialize_wrapper,
             filter_server_list,
         }
     }
 
-    pub fn topic_config_serialize_wrapper(&self) -> &TopicConfigAndMappingSerializeWrapper {
+    pub fn topic_config_serialize_wrapper(&self) -> &BrokerTopicConfigAndMapping<T> {
         &self.topic_config_serialize_wrapper
     }
 
     pub fn filter_server_list(&self) -> &Vec<CheetahString> {
         &self.filter_server_list
     }
+}
 
+impl RegisterBrokerBody {
     pub fn encode(&self, compress: bool) -> Vec<u8> {
         // Fast path: non-compressed data
         if !compress {
@@ -211,12 +228,46 @@ impl RegisterBrokerBody {
         Self::decode_with_limits(bytes, compressed, broker_version, RegisterBrokerDecodeLimits::default())
     }
 
+    /// Decodes the full registration and enforces the configured wire, entry, and count limits.
+    ///
+    /// # Errors
+    /// Returns a protocol error when the input is malformed or exceeds a limit.
     pub fn decode_with_limits(
         bytes: &Bytes,
         compressed: bool,
         broker_version: RocketMqVersion,
         limits: RegisterBrokerDecodeLimits,
-    ) -> rocketmq_error::Result<RegisterBrokerBody> {
+    ) -> rocketmq_error::Result<Self> {
+        Self::decode_registration(bytes, compressed, broker_version, limits)
+    }
+}
+
+impl RouteRegistrationBody {
+    /// Validates each complete topic configuration and retains the properties used for routing.
+    ///
+    /// JSON keeps its outer table keys. A compressed entry obtains its key from its decoded
+    /// topic name. Mapping data and filter servers retain their ordinary wire representation.
+    ///
+    /// # Errors
+    /// Returns the same protocol, version-sensitive layout and limit errors as
+    /// [`RegisterBrokerBody::decode_with_limits`].
+    pub fn decode_with_limits(
+        bytes: &Bytes,
+        compressed: bool,
+        broker_version: RocketMqVersion,
+        limits: RegisterBrokerDecodeLimits,
+    ) -> rocketmq_error::Result<Self> {
+        Self::decode_registration(bytes, compressed, broker_version, limits)
+    }
+}
+
+impl<T: serde::de::DeserializeOwned + From<TopicConfig> + Default> BrokerRegistrationBody<T> {
+    fn decode_registration(
+        bytes: &Bytes,
+        compressed: bool,
+        broker_version: RocketMqVersion,
+        limits: RegisterBrokerDecodeLimits,
+    ) -> rocketmq_error::Result<Self> {
         if bytes.len() > limits.max_wire_bytes {
             return Err(invalid_registration(format!(
                 "registration body exceeds wire limit: {} > {} bytes",
@@ -229,7 +280,13 @@ impl RegisterBrokerBody {
         if !compressed {
             // A large topic table holds hundreds of thousands of short strings; checking UTF-8
             // once for the whole body instead of per string is much cheaper.
-            let body = crate::protocol::json_from_slice::<RegisterBrokerBody>(bytes.as_ref()).map_err(|source| {
+            // Estimate only, bounded independently of the decoded entry-count limit.
+            let hint = (bytes.len() / 192).min(limits.max_topic_count).min(32 * 1024);
+            let body = crate::protocol::body::topic_info_wrapper::topic_config_wrapper::with_registration_topic_hint(
+                hint,
+                || crate::protocol::json_from_slice::<Self>(bytes.as_ref()),
+            )
+            .map_err(|source| {
                 error!("Failed to decode RegisterBrokerBody: {:?}", source);
                 invalid_registration_source(source)
             })?;
@@ -261,11 +318,11 @@ impl RegisterBrokerBody {
             )));
         }
 
-        let mut buf = Bytes::from(decompressed);
+        let mut buf = decompressed.as_slice();
 
         // 1. Decode DataVersion
         let data_version_bytes = read_entry(&mut buf, "DataVersion", limits.max_single_entry_bytes)?;
-        let data_version = DataVersion::decode(data_version_bytes.as_ref()).map_err(|source| {
+        let data_version = DataVersion::decode(data_version_bytes).map_err(|source| {
             error!("Failed to decode DataVersion: {:?}", source);
             invalid_registration_source(source)
         })?;
@@ -280,8 +337,7 @@ impl RegisterBrokerBody {
 
         for i in 0..topic_config_number {
             let topic_config_bytes = read_entry(&mut buf, "topic config", limits.max_single_entry_bytes)?;
-            let topic_config_text =
-                std::str::from_utf8(topic_config_bytes.as_ref()).map_err(invalid_registration_source)?;
+            let topic_config_text = std::str::from_utf8(topic_config_bytes).map_err(invalid_registration_source)?;
             let mut topic_config = TopicConfig::default();
             if !topic_config.decode(topic_config_text) {
                 return Err(invalid_registration(format!(
@@ -291,12 +347,12 @@ impl RegisterBrokerBody {
             let Some(topic_name) = topic_config.topic_name.clone().filter(|name| !name.is_empty()) else {
                 return Err(invalid_registration(format!("topic config {i} has no topic name")));
             };
-            topic_config_table.insert(topic_name, topic_config);
+            topic_config_table.insert(topic_name, T::from(topic_config));
         }
 
         // 3. Decode filter server list
         let filter_server_list_json = read_entry(&mut buf, "filter server list", limits.max_single_entry_bytes)?;
-        let filter_server_list = serde_json::from_slice::<Vec<CheetahString>>(filter_server_list_json.as_ref())
+        let filter_server_list = serde_json::from_slice::<Vec<CheetahString>>(filter_server_list_json)
             .map_err(invalid_registration_source)?;
         if filter_server_list.len() > limits.max_filter_server_count {
             return Err(invalid_registration(format!(
@@ -316,7 +372,7 @@ impl RegisterBrokerBody {
 
             for i in 0..topic_queue_mapping_num {
                 let buffer = read_entry(&mut buf, "queue mapping", limits.max_single_entry_bytes)?;
-                let info = TopicQueueMappingInfo::decode(buffer.as_ref()).map_err(invalid_registration_source)?;
+                let info = TopicQueueMappingInfo::decode(buffer).map_err(invalid_registration_source)?;
                 let Some(topic) = info.topic.clone().filter(|topic| !topic.is_empty()) else {
                     return Err(invalid_registration(format!("queue mapping {i} has no topic name")));
                 };
@@ -331,7 +387,7 @@ impl RegisterBrokerBody {
             )));
         }
 
-        let mut register_broker_body = RegisterBrokerBody::default();
+        let mut register_broker_body = Self::default();
         register_broker_body.topic_config_serialize_wrapper.mapping_data_version = data_version.clone();
         register_broker_body
             .topic_config_serialize_wrapper
@@ -366,8 +422,8 @@ fn invalid_registration_source(source: impl std::error::Error + Send + Sync + 's
     crate::error::invalid_body_source("decode_register_broker_body", source)
 }
 
-fn read_count(buf: &mut Bytes, field: &str, maximum: usize) -> rocketmq_error::Result<usize> {
-    let count = read_i32(buf, &format!("{field} count"))?;
+fn read_count(buf: &mut &[u8], field: &str, maximum: usize) -> rocketmq_error::Result<usize> {
+    let count = read_i32(buf, field, "count")?;
     let count =
         usize::try_from(count).map_err(|_| invalid_registration(format!("{field} count must not be negative")))?;
     if count > maximum {
@@ -378,8 +434,8 @@ fn read_count(buf: &mut Bytes, field: &str, maximum: usize) -> rocketmq_error::R
     Ok(count)
 }
 
-fn read_entry(buf: &mut Bytes, field: &str, maximum: usize) -> rocketmq_error::Result<Bytes> {
-    let length = read_i32(buf, &format!("{field} length"))?;
+fn read_entry<'a>(buf: &mut &'a [u8], field: &str, maximum: usize) -> rocketmq_error::Result<&'a [u8]> {
+    let length = read_i32(buf, field, "length")?;
     let length =
         usize::try_from(length).map_err(|_| invalid_registration(format!("{field} length must not be negative")))?;
     if length > maximum {
@@ -393,17 +449,22 @@ fn read_entry(buf: &mut Bytes, field: &str, maximum: usize) -> rocketmq_error::R
             buf.remaining()
         )));
     }
-    Ok(buf.split_to(length))
+    let (entry, tail) = buf.split_at(length);
+    *buf = tail;
+    Ok(entry)
 }
 
-fn read_i32(buf: &mut Bytes, field: &str) -> rocketmq_error::Result<i32> {
+fn read_i32(buf: &mut &[u8], field: &str, measure: &str) -> rocketmq_error::Result<i32> {
     if buf.remaining() < std::mem::size_of::<i32>() {
-        return Err(invalid_registration(format!("insufficient data for {field}")));
+        return Err(invalid_registration(format!("insufficient data for {field} {measure}")));
     }
     Ok(buf.get_i32())
 }
 
-fn validate_decoded_body(body: &RegisterBrokerBody, limits: RegisterBrokerDecodeLimits) -> rocketmq_error::Result<()> {
+fn validate_decoded_body<T>(
+    body: &BrokerRegistrationBody<T>,
+    limits: RegisterBrokerDecodeLimits,
+) -> rocketmq_error::Result<()> {
     let topic_count = body
         .topic_config_serialize_wrapper
         .topic_config_serialize_wrapper
@@ -692,6 +753,129 @@ mod tests {
             .topic_config_table();
         assert!(table.contains_key("主题-ü"));
         assert!(table.contains_key("esc\"aped\u{e9}\n"));
+    }
+
+    #[test]
+    fn route_projection_validates_every_topic_before_replacing_duplicate_keys() {
+        let wire = String::from_utf8(RegisterBrokerBody::default().encode(false)).unwrap();
+        let (prefix, suffix) = wire.split_once("\"topicConfigTable\":{}").unwrap();
+        let mut config = serde_json::to_value(TopicConfig::with_queues("different", 4, 8)).unwrap();
+        config["topicName"] = serde_json::Value::Null;
+        let original = config.to_string();
+        let mut topics = (0..1025)
+            .map(|index| format!(r#""key-{index}":{original}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        config.as_object_mut().unwrap().remove("topicName");
+        config["perm"] = serde_json::json!(2);
+        config["readQueueNums"] = serde_json::json!(17);
+        config["attributes"] = serde_json::json!({"later-field":"value"});
+        let replacement = config.to_string();
+        topics.push_str(&format!(r#","key-42":{replacement}"#));
+        let input = |values: &str| Bytes::from(format!("{prefix}\"topicConfigTable\":{{{values}}}{suffix}"));
+        let decode_full = |bytes: &Bytes| {
+            RegisterBrokerBody::decode_with_limits(bytes, false, RocketMqVersion::V5_0_0, Default::default())
+        };
+        let decode_routes = |bytes: &Bytes| {
+            RouteRegistrationBody::decode_with_limits(bytes, false, RocketMqVersion::V5_0_0, Default::default())
+        };
+        let data = input(&topics);
+        let full = decode_full(&data).unwrap();
+        let routes = decode_routes(&data).unwrap();
+        let reference: RegisterBrokerBody = serde_json::from_slice(&data).unwrap();
+        let full = full
+            .topic_config_serialize_wrapper
+            .topic_config_serialize_wrapper
+            .topic_config_table;
+        let projected = routes
+            .topic_config_serialize_wrapper
+            .topic_config_serialize_wrapper
+            .topic_config_table;
+        assert_eq!(
+            full,
+            reference
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper
+                .topic_config_table
+        );
+        assert_eq!(full.len(), 1025);
+        assert_eq!(projected.len(), full.len());
+        for (key, config) in full {
+            assert_eq!(projected[&key], RegistrationQueueConfig::from(config));
+        }
+        assert_eq!(projected["key-42"].read_queue_nums, 17);
+        assert_eq!(projected["key-42"].perm, 2);
+        for (field, invalid) in [
+            ("attributes", serde_json::json!({"bad":true})),
+            ("topicName", serde_json::json!(12)),
+            ("order", serde_json::json!("false")),
+            ("topicFilterType", serde_json::json!("UNKNOWN")),
+        ] {
+            let mut incorrect = config.clone();
+            incorrect[field] = invalid;
+            let invalid_first = input(&format!(r#"{topics},"key-42":{incorrect},"key-42":{replacement}"#));
+            let full_error = decode_full(&invalid_first).unwrap_err();
+            let projected_error = decode_routes(&invalid_first).unwrap_err();
+            let serde_error = serde_json::from_slice::<RegisterBrokerBody>(&invalid_first).unwrap_err();
+            assert_eq!(
+                full_error.to_string(),
+                invalid_registration_source(serde_error).to_string()
+            );
+            assert_eq!(projected_error.to_string(), full_error.to_string(), "field {field}");
+        }
+        let more = input(&topics);
+        assert_eq!(
+            decode_routes(&more).unwrap().filter_server_list,
+            decode_full(&more).unwrap().filter_server_list
+        );
+    }
+
+    #[test]
+    fn route_projection_keeps_compressed_topic_names_and_count_limits() {
+        let mut body = RegisterBrokerBody::default();
+        let table = &mut body
+            .topic_config_serialize_wrapper
+            .topic_config_serialize_wrapper
+            .topic_config_table;
+        table.insert("outer-A".into(), TopicConfig::with_queues("inner", 3, 5));
+        table.insert("outer-B".into(), TopicConfig::with_queues("inner", 8, 2));
+        let compressed = Bytes::from(body.encode(true));
+        let json = Bytes::from(body.encode(false));
+        let version = RocketMqVersion::V5_0_0;
+        let route = |bytes: &Bytes, compressed| {
+            RouteRegistrationBody::decode_with_limits(bytes, compressed, version, Default::default()).unwrap()
+        };
+        let from_json = route(&json, false);
+        let json_topics = from_json
+            .topic_config_serialize_wrapper
+            .topic_config_serialize_wrapper
+            .topic_config_table;
+        assert_eq!(json_topics["outer-A"].read_queue_nums, 3);
+        assert_eq!(json_topics["outer-B"].write_queue_nums, 2);
+        assert!(!json_topics.contains_key("inner"));
+
+        let from_compressed = route(&compressed, true);
+        let compressed_topics = from_compressed
+            .topic_config_serialize_wrapper
+            .topic_config_serialize_wrapper
+            .topic_config_table;
+        let full = RegisterBrokerBody::decode(&compressed, true, version).unwrap();
+        let expected = full
+            .topic_config_serialize_wrapper
+            .topic_config_serialize_wrapper
+            .topic_config_table;
+        assert_eq!(compressed_topics.len(), 1);
+        assert_eq!(
+            compressed_topics["inner"],
+            RegistrationQueueConfig::from(expected["inner"].clone())
+        );
+        let limits = RegisterBrokerDecodeLimits {
+            max_topic_count: 1,
+            ..Default::default()
+        };
+        let full_error = RegisterBrokerBody::decode_with_limits(&compressed, true, version, limits).unwrap_err();
+        let route_error = RouteRegistrationBody::decode_with_limits(&compressed, true, version, limits).unwrap_err();
+        assert_eq!(route_error.to_string(), full_error.to_string());
     }
 
     #[test]

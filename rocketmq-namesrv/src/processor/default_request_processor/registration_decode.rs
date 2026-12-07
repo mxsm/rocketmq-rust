@@ -19,9 +19,9 @@ use bytes::Bytes;
 use rocketmq_error::SharedError;
 use rocketmq_model::utils::crc32_utils;
 use rocketmq_model::version::RocketMqVersion;
-use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerBody;
 use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerDecodeLimits;
-use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
+use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RouteRegistrationBody;
+use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::RouteRegistrationTopics;
 use rocketmq_protocol::protocol::header::namesrv::register_broker_header::RegisterBrokerRequestHeader;
 use rocketmq_protocol::protocol::remoting_command::RemotingCommand;
 use rocketmq_protocol::protocol::DataVersion;
@@ -39,7 +39,7 @@ const JSON_OFFLOAD_BYTES: usize = 256 * 1024;
 const COMPRESSED_OFFLOAD_BYTES: usize = 4 * 1024;
 
 pub(super) struct DecodedRegistration {
-    pub(super) body: RegisterBrokerBody,
+    pub(super) body: RouteRegistrationBody,
     pub(super) decode_duration: Duration,
 }
 
@@ -129,17 +129,17 @@ impl WireFormat {
         let modern = version >= RocketMqVersion::V3_0_11;
         let body = match bytes {
             Some(bytes) if modern => {
-                RegisterBrokerBody::decode_with_limits(bytes, self.compressed, version, self.limits)
+                RouteRegistrationBody::decode_with_limits(bytes, self.compressed, version, self.limits)
                     .inspect_err(|error| warn!("Failed to decode RegisterBrokerBody: {:?}", error))?
             }
-            Some(bytes) => RegisterBrokerBody::new(
-                TopicConfigAndMappingSerializeWrapper::decode(bytes).inspect_err(|error| {
+            Some(bytes) => RouteRegistrationBody::new(
+                RouteRegistrationTopics::decode(bytes).inspect_err(|error| {
                     warn!("Failed to decode TopicConfigAndMappingSerializeWrapper: {:?}", error)
                 })?,
                 Vec::new(),
             ),
             None => {
-                let mut body = RegisterBrokerBody::default();
+                let mut body = RouteRegistrationBody::default();
                 let wrapper = &mut body.topic_config_serialize_wrapper;
                 if modern {
                     wrapper.mapping_data_version = DataVersion::with_values(0, 0, 0);
@@ -158,6 +158,7 @@ impl WireFormat {
 
 #[cfg(test)]
 mod tests {
+    use rocketmq_protocol::protocol::body::broker_body::register_broker_body::RegisterBrokerBody;
     use std::sync::mpsc;
 
     use rocketmq_protocol::code::request_code::RequestCode;
@@ -218,18 +219,45 @@ mod tests {
         let full = decode_registration(&large, &large_header, Default::default(), &executor)
             .await
             .unwrap();
-        assert_eq!(full.body.encode(false), inline.body.encode(false));
+        assert_eq!(full.body.filter_server_list, inline.body.filter_server_list);
+        assert_eq!(
+            full.body.topic_config_serialize_wrapper.topic_config_serialize_wrapper,
+            inline
+                .body
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper
+        );
         assert_eq!(executor.snapshot().rejected, 1);
         release.send(()).unwrap();
         busy.await.unwrap();
         let admitted = queued.await.unwrap();
-        assert_eq!(admitted.body.encode(false), inline.body.encode(false));
+        assert_eq!(admitted.body.filter_server_list, inline.body.filter_server_list);
+        assert_eq!(
+            admitted
+                .body
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper,
+            inline
+                .body
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper
+        );
 
         executor.stop_admission().unwrap();
         let closed = decode_registration(&large, &large_header, Default::default(), &executor)
             .await
             .unwrap();
-        assert_eq!(closed.body.encode(false), inline.body.encode(false));
+        assert_eq!(closed.body.filter_server_list, inline.body.filter_server_list);
+        assert_eq!(
+            closed
+                .body
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper,
+            inline
+                .body
+                .topic_config_serialize_wrapper
+                .topic_config_serialize_wrapper
+        );
         assert_eq!(executor.snapshot().rejected, 2);
     }
 

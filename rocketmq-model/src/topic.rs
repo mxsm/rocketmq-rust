@@ -116,12 +116,30 @@ impl<'de> Deserialize<'de> for TopicFilterType {
     where
         D: Deserializer<'de>,
     {
-        let value = String::deserialize(deserializer)?;
-        match value.as_str() {
-            "SINGLE_TAG" => Ok(Self::SingleTag),
-            "MULTI_TAG" => Ok(Self::MultiTag),
-            _ => Err(serde::de::Error::unknown_variant(&value, &["SINGLE_TAG", "MULTI_TAG"])),
+        struct FilterVisitor;
+        impl serde::de::Visitor<'_> for FilterVisitor {
+            type Value = TopicFilterType;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "SINGLE_TAG" => Ok(TopicFilterType::SingleTag),
+                    "MULTI_TAG" => Ok(TopicFilterType::MultiTag),
+                    _ => Err(E::unknown_variant(value, &["SINGLE_TAG", "MULTI_TAG"])),
+                }
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
+                match std::str::from_utf8(value) {
+                    Ok(s) => self.visit_str(s),
+                    Err(_) => Err(E::invalid_value(serde::de::Unexpected::Bytes(value), &self)),
+                }
+            }
         }
+        deserializer.deserialize_string(FilterVisitor)
     }
 }
 
@@ -335,16 +353,22 @@ impl TopicConfig {
     }
 
     pub fn decode(&mut self, input: &str) -> bool {
-        let parts: Vec<&str> = input.splitn(6, Self::SEPARATOR).collect();
-        if parts.len() < 5 {
+        let mut fields = input.splitn(6, Self::SEPARATOR);
+        let (Some(name), Some(read), Some(write), Some(permission), Some(filter)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
             return false;
-        }
-        self.topic_name = Some(parts[0].into());
-        self.read_queue_nums = parts[1].parse().unwrap_or(Self::DEFAULT_READ_QUEUE_NUMS);
-        self.write_queue_nums = parts[2].parse().unwrap_or(Self::DEFAULT_WRITE_QUEUE_NUMS);
-        self.perm = parts[3].parse().unwrap_or(DEFAULT_TOPIC_PERMISSION);
-        self.topic_filter_type = parts[4].into();
-        if let Some(attributes) = parts.get(5).and_then(|value| serde_json::from_str(value).ok()) {
+        };
+        self.topic_name = Some(name.into());
+        self.read_queue_nums = read.parse().unwrap_or(Self::DEFAULT_READ_QUEUE_NUMS);
+        self.write_queue_nums = write.parse().unwrap_or(Self::DEFAULT_WRITE_QUEUE_NUMS);
+        self.perm = permission.parse().unwrap_or(DEFAULT_TOPIC_PERMISSION);
+        self.topic_filter_type = filter.into();
+        if let Some(attributes) = fields.next().and_then(|value| serde_json::from_str(value).ok()) {
             self.attributes = attributes;
         }
         true

@@ -29,6 +29,9 @@ use futures::StreamExt;
 use rocketmq_model::common::constant::PermName;
 use rocketmq_model::common::mix_all;
 use rocketmq_protocol::code::request_code::RequestCode;
+use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::RegistrationQueueConfig;
+use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::RouteRegistrationTopics;
+#[cfg(test)]
 use rocketmq_protocol::protocol::body::topic_info_wrapper::topic_config_wrapper::TopicConfigAndMappingSerializeWrapper;
 use rocketmq_protocol::protocol::header::namesrv::broker_request::UnRegisterBrokerRequestHeader;
 use rocketmq_protocol::protocol::header::namesrv::brokerid_change_request_header::NotifyMinBrokerIdChangeRequestHeader;
@@ -388,9 +391,27 @@ pub(crate) struct BrokerRegistration {
     pub(crate) zone_name: Option<CheetahString>,
     pub(crate) timeout_millis: Option<u64>,
     pub(crate) enable_acting_master: Option<bool>,
-    pub(crate) topic_config_wrapper: TopicConfigAndMappingSerializeWrapper,
+    pub(crate) topic_config_wrapper: RouteRegistrationTopics,
     pub(crate) filter_server_list: Vec<CheetahString>,
     pub(crate) broker_session: BrokerSession,
+}
+
+#[cfg(test)]
+fn routing_topics_from_fixture(full: TopicConfigAndMappingSerializeWrapper) -> RouteRegistrationTopics {
+    let topics = full.topic_config_serialize_wrapper;
+    let mut routing = RouteRegistrationTopics {
+        topic_queue_mapping_info_map: full.topic_queue_mapping_info_map,
+        topic_queue_mapping_detail_map: full.topic_queue_mapping_detail_map,
+        mapping_data_version: full.mapping_data_version,
+        ..Default::default()
+    };
+    routing.topic_config_serialize_wrapper.data_version = topics.data_version;
+    routing.topic_config_serialize_wrapper.topic_config_table = topics
+        .topic_config_table
+        .into_iter()
+        .map(|(name, config)| (name, config.into()))
+        .collect();
+    routing
 }
 
 /// The table changes of one registration, made under the mutation gate.
@@ -539,7 +560,7 @@ impl RouteInfoManager {
             zone_name,
             timeout_millis,
             enable_acting_master,
-            topic_config_wrapper,
+            topic_config_wrapper: routing_topics_from_fixture(topic_config_wrapper),
             filter_server_list,
             broker_session,
         };
@@ -825,7 +846,7 @@ impl RouteInfoManager {
         broker_addr: &CheetahString,
         zone_name: Option<&CheetahString>,
         enable_acting_master: Option<bool>,
-        topic_config_wrapper: &TopicConfigAndMappingSerializeWrapper,
+        topic_config_wrapper: &RouteRegistrationTopics,
     ) -> RouteResult<BrokerAddrUpdate> {
         let broker_name_arc: BrokerName = broker_name.clone();
         let mut is_min_broker_id_changed = false;
@@ -959,7 +980,7 @@ impl RouteInfoManager {
     fn update_topic_queue_table(
         &self,
         broker_name: &BrokerName,
-        topic_config_wrapper: &TopicConfigAndMappingSerializeWrapper,
+        topic_config_wrapper: &RouteRegistrationTopics,
         update: RegistrationQueueUpdate<'_>,
         dirty_topics: &mut HashSet<TopicName>,
     ) {
@@ -1028,7 +1049,7 @@ impl RouteInfoManager {
         // this broker has no queue for it yet. The data version cannot change inside this loop.
         // For an unchanged registration, a presence check that no mutation has overtaken already
         // lists the topics without a queue, so the per-topic lookups are skipped.
-        let queue = |(topic, config): (_, &rocketmq_model::topic::TopicConfig)| {
+        let queue = |(topic, config): (_, &RegistrationQueueConfig)| {
             let perm = if update.read_only {
                 config.perm & !PermName::PERM_WRITE
             } else {
@@ -2575,7 +2596,7 @@ mod tests {
             zone_name: None,
             timeout_millis: Some(60_000),
             enable_acting_master: Some(false),
-            topic_config_wrapper,
+            topic_config_wrapper: routing_topics_from_fixture(topic_config_wrapper),
             filter_server_list: Vec::new(),
             broker_session: test_broker_session(SocketAddr::from(([127, 0, 0, 1], 10911))),
         }
