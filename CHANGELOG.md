@@ -18,8 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **docs(store):** Clarify that the HA replica acknowledgement count includes the local leader ([#13796](https://github.com/mxsm/rocketmq-rust/issues/13796)).
 - **docs(model):** Make the SIMD JSON round-trip example runnable and show the mutable byte buffer required for in-place parsing ([#13773](https://github.com/mxsm/rocketmq-rust/issues/13773)).
+- **docs(store):** Clarify that the HA replica acknowledgement count includes the local leader ([#13796](https://github.com/mxsm/rocketmq-rust/issues/13796)).
 
 - **fix(proxy):** The cluster and local Proxy now acknowledge a message after forwarding it to the dead-letter queue, as the Java Proxy does, and the gRPC service stops renewing its receipt. Before, the Broker revived the message after every invisible time and it was forwarded again, adding one more dead-letter copy each time. A failed acknowledgement is logged and does not fail the forward ([#13648](https://github.com/mxsm/rocketmq-rust/issues/13648)).
 - **fix(proxy):** The cluster and local Proxy now move a popped record that they cannot decode, such as a body that cannot be decompressed, to the receiving group's dead-letter queue and acknowledge it, as POP push consumers do, instead of leaving it for the Broker to revive forever. If the move fails or the receive deadline has passed, the record stays unacknowledged and is offered again. LMQ topics and records with a broken layout are unchanged ([#13607](https://github.com/mxsm/rocketmq-rust/issues/13607)).
