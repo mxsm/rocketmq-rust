@@ -116,6 +116,22 @@ pub(crate) fn with_registration_topic_hint<T>(hint: usize, decode: impl FnOnce()
     decode()
 }
 
+pub(crate) fn insert_registration_topic<T>(
+    topics: &mut HashMap<CheetahString, T>,
+    hint: usize,
+    name: CheetahString,
+    config: T,
+) {
+    let distinct = topics.len();
+    if distinct >= 256 && distinct == topics.capacity() && hint > distinct && !topics.contains_key(&name) {
+        // Grow only when this new key already forces a resize. Large properties and filter
+        // lists do not justify reserving more topic buckets.
+        let target = hint.min(distinct.saturating_mul(4));
+        let _ = topics.try_reserve(target - distinct);
+    }
+    topics.insert(name, config);
+}
+
 fn decode_topic_configs<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<HashMap<CheetahString, T>, D::Error> {
@@ -130,15 +146,7 @@ fn decode_topic_configs<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
         fn visit_map<M: serde::de::MapAccess<'de>>(self, mut source: M) -> Result<Self::Value, M::Error> {
             let mut topics = HashMap::new();
             while let Some((name, config)) = source.next_entry()? {
-                let distinct = topics.len();
-                if distinct >= 256 && distinct == topics.capacity() && self.0 > distinct && !topics.contains_key(&name)
-                {
-                    // Grow only when this new key would already force a resize. Large property
-                    // values and filter lists do not justify reserving more topic buckets.
-                    let target = self.0.min(distinct.saturating_mul(4));
-                    let _ = topics.try_reserve(target - distinct);
-                }
-                topics.insert(name, config);
+                insert_registration_topic(&mut topics, self.0, name, config);
             }
             Ok(topics)
         }

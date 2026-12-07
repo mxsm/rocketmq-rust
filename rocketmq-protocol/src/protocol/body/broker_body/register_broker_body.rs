@@ -41,6 +41,8 @@ use crate::protocol::RemotingSerializable;
 macro_rules! error { ($($tokens:tt)*) => { let _ = format_args!($($tokens)*); }; }
 macro_rules! debug { ($($tokens:tt)*) => { let _ = format_args!($($tokens)*); }; }
 
+mod route_registration_json;
+
 mod representation {
     use super::*;
 
@@ -238,7 +240,9 @@ impl RegisterBrokerBody {
         broker_version: RocketMqVersion,
         limits: RegisterBrokerDecodeLimits,
     ) -> rocketmq_error::Result<Self> {
-        Self::decode_registration(bytes, compressed, broker_version, limits)
+        Self::decode_registration(bytes, compressed, broker_version, limits, |wire, _| {
+            crate::protocol::json_from_slice(wire)
+        })
     }
 }
 
@@ -257,7 +261,13 @@ impl RouteRegistrationBody {
         broker_version: RocketMqVersion,
         limits: RegisterBrokerDecodeLimits,
     ) -> rocketmq_error::Result<Self> {
-        Self::decode_registration(bytes, compressed, broker_version, limits)
+        Self::decode_registration(
+            bytes,
+            compressed,
+            broker_version,
+            limits,
+            route_registration_json::decode,
+        )
     }
 }
 
@@ -267,6 +277,7 @@ impl<T: serde::de::DeserializeOwned + From<TopicConfig> + Default> BrokerRegistr
         compressed: bool,
         broker_version: RocketMqVersion,
         limits: RegisterBrokerDecodeLimits,
+        decode_json: impl FnOnce(&[u8], usize) -> serde_json::Result<Self>,
     ) -> rocketmq_error::Result<Self> {
         if bytes.len() > limits.max_wire_bytes {
             return Err(invalid_registration(format!(
@@ -284,7 +295,7 @@ impl<T: serde::de::DeserializeOwned + From<TopicConfig> + Default> BrokerRegistr
             let hint = (bytes.len() / 192).min(limits.max_topic_count).min(32 * 1024);
             let body = crate::protocol::body::topic_info_wrapper::topic_config_wrapper::with_registration_topic_hint(
                 hint,
-                || crate::protocol::json_from_slice::<Self>(bytes.as_ref()),
+                || decode_json(bytes, hint),
             )
             .map_err(|source| {
                 error!("Failed to decode RegisterBrokerBody: {:?}", source);
@@ -762,7 +773,7 @@ mod tests {
         let mut config = serde_json::to_value(TopicConfig::with_queues("different", 4, 8)).unwrap();
         config["topicName"] = serde_json::Value::Null;
         let original = config.to_string();
-        let mut topics = (0..1025)
+        let mut topics = (0..2049)
             .map(|index| format!(r#""key-{index}":{original}"#))
             .collect::<Vec<_>>()
             .join(",");
@@ -780,6 +791,7 @@ mod tests {
             RouteRegistrationBody::decode_with_limits(bytes, false, RocketMqVersion::V5_0_0, Default::default())
         };
         let data = input(&topics);
+        assert!(data.len() >= 256 * 1024);
         let full = decode_full(&data).unwrap();
         let routes = decode_routes(&data).unwrap();
         let reference: RegisterBrokerBody = serde_json::from_slice(&data).unwrap();
@@ -798,7 +810,7 @@ mod tests {
                 .topic_config_serialize_wrapper
                 .topic_config_table
         );
-        assert_eq!(full.len(), 1025);
+        assert_eq!(full.len(), 2049);
         assert_eq!(projected.len(), full.len());
         for (key, config) in full {
             assert_eq!(projected[&key], RegistrationQueueConfig::from(config));
